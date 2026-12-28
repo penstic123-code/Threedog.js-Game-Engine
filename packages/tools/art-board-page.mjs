@@ -43,7 +43,7 @@ export function boardPage(data, out) {
     const p = it.preview, src = p?.abs ?? (p?.file && join(data.dir, p.file));
     return { ...it, preview: p && { ...p, abs: undefined, file: undefined, src: src ? hrefOf(out, src) : undefined } };
   });
-  const json = JSON.stringify({ ...data, items, words: WORDS }).replace(/</g, '\\u003c');
+  const json = JSON.stringify({ ...data, dir: undefined, items, words: WORDS }).replace(/</g, '\\u003c');
   return htmlPage({ title: `art board: ${data.game}`, style: STYLE, body: `<h1><span id="h"></span> <small>${data.game.replace(/[&<>"]/g, '')}</small></h1>
 <div class="top" id="top"></div><div class="bar" id="bar"></div><main id="grid"></main><div id="foot"></div><div id="ask"></div>
 <script>const D=${json};(${client.toString()})(D);</script>` });

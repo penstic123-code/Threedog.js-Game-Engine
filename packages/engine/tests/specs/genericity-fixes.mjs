@@ -42,6 +42,9 @@ export const specs = [
         const h = engine.control.take(p, { owner: 'test', layer: 'script' });   // the test drives the player (its keys pause): core/ops/control.js
         const walk = mode => { p.water = mode; p.placeAt([17, 0, -8]); p.swimming = false; for (let i = 0; i < 90; i++) h.move(1, 0, false, 1 / 60); return { x: +p.position.x.toFixed(2), swim: p.swimming, state: p.state }; };
         const out = { swim: walk('swim'), block: walk('block'), wade: walk('wade'), fn: walk((c, { depth }) => depth > 5 ? 'block' : 'swim') };
+        out.blockedEntry = events.includes('in:block');
+        // Blocked attempts finish on land. A character placed in deep water really is in block mode.
+        p.water = 'block'; p.placeAt([22, 0, -8]); h.move(0, 0, false, 1 / 60);
         p.water = 'swim'; p.placeAt([17, 0, -8]); for (let i = 0; i < 3; i++) h.move(0, 0, false, 1 / 60);
         delete engine.ground.water; off.remove(); h.remove();
         out.events = events;
@@ -51,6 +54,7 @@ export const specs = [
       check('[guard] block: stops at the shore and never swims', r.block.x <= 20.5 && !r.block.swim, JSON.stringify(r.block));
       check('wade: walks the bottom into deep water without swimming', r.wade.x > 20 && !r.wade.swim && r.wade.state !== 'swim', JSON.stringify(r.wade));
       check('a function decides per spot (depth 10 > 5: blocked)', r.fn.x <= 20.5 && !r.fn.swim, JSON.stringify(r.fn));
+      check('no entry event for a rejected step from dry land', !r.blockedEntry, JSON.stringify(r.events));
       check('character:water fires on entering and leaving with the mode', r.events.includes('in:swim') && r.events.includes('in:block') && r.events.includes('in:wade') && r.events.some(x => x.startsWith('out:')), JSON.stringify(r.events));
     },
   },

@@ -55,9 +55,9 @@ export class Grid {
      * World extent of the grid (null when it has no size), for the pixelSnap.bounds option of a camera rig: minX / maxX, and minZ / maxZ on xz or minY / maxY on xy
      * @task World extent of a tile map for the camera
      * @recipe 16-world.md §13
-     * @returns {import('../../../pixel').PixelBounds | null}
+     * @returns {import('../../../pixel.js').PixelBounds | null}
      */
-    get bounds(): import("../../../pixel").PixelBounds | null;
+    get bounds(): import("../../../pixel.js").PixelBounds | null;
     /**
      * Take the grid away: its tiles, collision and ray hooks go, and it is no longer found by name. Placed world records keep their grid field (they take no cells
      * until a grid of that name exists again). The player's changes to its layers stay in the grids save, so a grid added again under the same name has them

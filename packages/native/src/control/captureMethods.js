@@ -4,24 +4,21 @@ import { dirname, resolve } from 'node:path';
 import sharp from 'sharp';
 import { native } from '../addon.js';
 import { pngFromPixels } from '../../../tools/lib/pngBuild.mjs';
-import { RpcError, frameMeta } from './index.js';
+import { RpcError, requireScreen } from './index.js';
+
+import { pixel, attachment, decoder, sceneChannels, sceneReadAccess, measureExposure } from './pixel.js';
 
 const DEBUG_CHANNELS = [
-  'final', 'color_no_ui', 'linear_hdr',
-  'depth', 'world_normal', 'albedo', 'roughness', 'metallic',
-  'motion_vectors', 'object_id', 'material_id', 'shadow', 'ao',
+  'final', 'color_no_ui', ...sceneChannels, 'object_id', 'material_id', 'shadow',
   'direct_lighting', 'indirect_lighting', 'reflection', 'overdraw', 'lod',
 ];
 
 /** Read raw RGBA8 framebuffer pixels from NativeRenderer (with or without WebView2 UI). */
 export function readRawPixels(engine, withUI = true) {
-  const b = engine.renderer?.backend;
-  if (!b?._frame) throw new RpcError('state', 'cannot capture before the first frame is rendered');
-  if (withUI) {
-    native.webviewSyncCapture?.(2000);
-    return { rgba: native.readTexture(b._frame.color, b._frame.width, b._frame.height, { compositeUI: true }), width: b._frame.width, height: b._frame.height };
-  }
-  return { rgba: native.readTexture(b._frame.color, b._frame.width, b._frame.height), width: b._frame.width, height: b._frame.height };
+  const meta = requireScreen(engine);
+  const { color, width, height } = engine.renderer.backend._frame;
+  if (withUI) native.webviewSyncCapture?.(2000);
+  return { rgba: native.readTexture(color, width, height, { compositeUI: withUI }), width, height, meta };
 }
 
 /** Encode RGBA8 to PNG, optionally cropping and/or resizing via sharp. */
@@ -119,58 +116,20 @@ export function diagnosePixels(rgba, width, height, { grid = 4, prevGrid = null 
   };
 }
 
-function f16ToF32(h) {
-  const s = (h & 0x8000) >> 15, e = (h & 0x7c00) >> 10, f = h & 0x03ff;
-  if (e === 0) return (s ? -1 : 1) * Math.pow(2, -14) * (f / 1024);
-  if (e === 31) return f ? NaN : (s ? -Infinity : Infinity);
-  return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
-}
-
-function resolveAovTexture(engine, channel) {
-  const sp = engine.quality?.scenePass;
-  const rt = sp?.renderTarget;
-  const mrt = sp?.getMRT?.();
-  if (!rt) return null;
-  const byName = name => (mrt?.has?.(name) ? sp.getTexture?.(name) ?? rt.textures?.find(t => t.name === name) ?? null : null);
-  if (channel === 'depth') return rt.depthTexture ? { tex: rt.depthTexture, kind: 'depth' } : null;
-  if (channel === 'linear_hdr') { const t = byName('output') || rt.textures?.[0]; return t ? { tex: t, kind: 'hdr' } : null; }
-  if (channel === 'motion_vectors') { const t = byName('velocity'); return t ? { tex: t, kind: 'velocity' } : null; }
-  if (channel === 'albedo') { const t = byName('albedo'); return t ? { tex: t, kind: 'albedo' } : null; }
-  if (channel === 'world_normal') { const t = byName('normalRoughness'); return t ? { tex: t, kind: 'normal' } : null; }
-  if (channel === 'roughness') { const t = byName('normalRoughness'); return t ? { tex: t, kind: 'roughness' } : null; }
-  return null;
-}
-
 function visualizeAov(engine, info) {
-  const b = engine.renderer?.backend;
-  const td = b?.get?.(info.tex);
-  if (!td || td.id === undefined) throw new RpcError('unavailable', `AOV texture is not allocated on GPU yet`);
-  const w = info.tex.image?.width || engine.quality.scenePass.renderTarget.width;
-  const h = info.tex.image?.height || engine.quality.scenePass.renderTarget.height;
-  const raw = native.readTexture(td.id, w, h, { raw: true });
+  const { reason } = sceneReadAccess(engine);
+  if (reason) throw new RpcError('unavailable', reason);
+  const { width: w, height: h, id, format } = info.td;
+  engine.renderer.backend._sync();
+  const read = decoder(native.readTexture(id, w, h, { raw: true }), format);
   const n = w * h;
-  const bpp = raw.byteLength / n;
   const out = new Uint8Array(n * 4);
   const clamp8 = v => Math.max(0, Math.min(255, Math.round(v * 255)));
-  const u16 = (bpp === 4 || bpp === 8) ? new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2) : null;
-  const f32 = (bpp === 4 || bpp === 8 || bpp === 16) ? new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4) : null;
-  const isHalf = info.tex.type === 1016 || bpp === 8; // THREE.HalfFloatType = 1016
   let nanPixels = 0, infPixels = 0, negPixels = 0;
-
   for (let i = 0; i < n; i++) {
-    let r = 0, g = 0, bl = 0, a = 1;
-    if (info.kind === 'depth') {
-      r = f32 ? f32[i * (bpp === 8 ? 2 : 1)] : raw[i * bpp] / 255;
-      g = bl = r;
-    } else if (bpp === 16 && f32) {
-      r = f32[i * 4]; g = f32[i * 4 + 1]; bl = f32[i * 4 + 2]; a = f32[i * 4 + 3];
-    } else if (bpp === 8 && u16 && isHalf) {
-      r = f16ToF32(u16[i * 4]); g = f16ToF32(u16[i * 4 + 1]); bl = f16ToF32(u16[i * 4 + 2]); a = f16ToF32(u16[i * 4 + 3]);
-    } else if (bpp === 4 && u16 && isHalf) {
-      r = f16ToF32(u16[i * 2]); g = f16ToF32(u16[i * 2 + 1]);
-    } else if (bpp >= 4) {
-      r = raw[i * bpp] / 255; g = raw[i * bpp + 1] / 255; bl = raw[i * bpp + 2] / 255; a = raw[i * bpp + 3] / 255;
-    }
+    const row = read(i), c = info.components;
+    let [r,g = 0,bl = 0] = c ? c.map(k => row[k]) : row;
+    if (c?.length === 1) g = bl = r;
     if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(bl)) { nanPixels++; r = 1; g = 0; bl = 1; }
     else if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(bl)) { infPixels++; r = 0; g = 1; bl = 1; }
     else if (info.kind === 'hdr' && (r < 0 || g < 0 || bl < 0)) { negPixels++; }
@@ -179,7 +138,6 @@ function visualizeAov(engine, info) {
     if (info.kind === 'hdr') { vr = r / (1 + Math.max(0, r)); vg = g / (1 + Math.max(0, g)); vb = bl / (1 + Math.max(0, bl)); }
     else if (info.kind === 'velocity') { vr = 0.5 + r * 10; vg = 0.5 + g * 10; vb = 0.5; }
     else if (info.kind === 'normal') { vr = 0.5 + r * 0.5; vg = 0.5 + g * 0.5; vb = 0.5 + bl * 0.5; }
-    else if (info.kind === 'roughness') { vr = vg = vb = a; }
     const o = i * 4;
     out[o] = clamp8(vr); out[o + 1] = clamp8(vg); out[o + 2] = clamp8(vb); out[o + 3] = 255;
   }
@@ -187,18 +145,55 @@ function visualizeAov(engine, info) {
 }
 
 export function registerCaptureMethods(reg, engine, ctx) {
+  if (engine._lastScreen) engine._lastScreen.observe = true;
   let lastGrid = null;
   const asyncMeta = new Map();
 
+  async function capturePng(rgba, width, height, path, outWidth, region) {
+    const enc = await encodePng(rgba, width, height, { region, outWidth });
+    const savedPath = path ? resolve(ctx.root, path) : null;
+    if (savedPath) {
+      mkdirSync(dirname(savedPath), { recursive: true });
+      writeFileSync(savedPath, enc.png);
+    }
+    return { enc, savedPath };
+  }
+
+  reg.onDispose(() => {
+    for (const ticket of asyncMeta.keys()) {
+      try { native.cancelTextureReadback(ticket); } catch { /* device already gone */ }
+    }
+    asyncMeta.clear();
+  });
+
+  reg.register('capture.pixel', {
+    summary: 'Read pixel color and inspect lighting, available scene samples and CPU hit candidates. Set exposure:true to measure gain on the same frame. Transparency and UI may have multiple sources.',
+    params: { x: { type: 'number', integer: true, min: 0, required: true },
+      y: { type: 'number', integer: true, min: 0, required: true }, withUI: { type: 'boolean' }, exposure: { type: 'boolean' } },
+    handler(params) {
+      const sample = pixel(engine, params);
+      return params.exposure ? measureExposure(engine, sample) : sample;
+    },
+  });
+
   reg.register('capture.debugViews', {
-    summary: 'List render debug channels and live availability for the active pipeline.',
+    summary: 'List debug view modes and check support for normals, depth, ambient occlusion (AO) and shadow channels. Use only available channels with capture.frame.',
     handler() {
+      let stale;
+      try { requireScreen(engine); }
+      catch (error) {
+        if (error.kind !== 'state') throw error;
+        stale = error.message;
+      }
+      const blocked = stale ?? sceneReadAccess(engine).reason;
       return {
         channels: DEBUG_CHANNELS.map(name => {
+          if (stale) return { name, available: false, status: 'unavailable', reason: stale };
           if (name === 'final' || name === 'color_no_ui') return { name, available: true, status: 'available' };
-          const aov = resolveAovTexture(engine, name);
-          if (aov) return { name, available: true, status: 'available', source: 'scenePass' };
-          const knownMrt = ['linear_hdr', 'depth', 'motion_vectors', 'albedo', 'world_normal', 'roughness'].includes(name);
+          if (blocked && sceneChannels.includes(name)) return { name, available: false, status: 'unavailable', reason: blocked };
+          const aov = attachment(engine, name);
+          if (aov) return { name, available: true, status: 'available', source: name === 'ao' ? 'aoDenoise' : 'scenePass' };
+          const knownMrt = sceneChannels.includes(name);
           return { name, available: false, status: 'unavailable', reason: knownMrt ? 'not allocated by active quality tier / pipeline' : 'debug AOV pass not yet wired in native backend' };
         }),
       };
@@ -207,49 +202,96 @@ export function registerCaptureMethods(reg, engine, ctx) {
 
   reg.register('capture.frameAsync', {
     summary: 'Queue a non-blocking GPU texture readback ticket (poll with capture.poll).',
+    mutates: true,
     params: { withUI: { type: 'boolean' }, region: { type: 'object' } },
     handler({ withUI = true, region = null }) {
       if (typeof native.readTextureAsync !== 'function') throw new RpcError('unavailable', 'readTextureAsync requires rebuilt native addon');
-      const b = engine.renderer?.backend;
-      if (!b?._frame) throw new RpcError('state', 'cannot capture before the first frame is rendered');
+      const queued = requireScreen(engine);
+      const b = engine.renderer.backend;
       const opts = { compositeUI: withUI };
       let w = b._frame.width, h = b._frame.height;
       if (region) { opts.x = Math.round(region.x); opts.y = Math.round(region.y); opts.width = w = Math.round(region.width); opts.height = h = Math.round(region.height); }
       const ticket = native.readTextureAsync(b._frame.color, w, h, opts);
-      asyncMeta.set(ticket, { width: w, height: h, withUI, queuedFrame: engine.renderCount ?? 0 });
-      return { ticket, width: w, height: h, queuedFrame: engine.renderCount ?? 0 };
+      const receipt = { width: w, height: h, queuedFrame: queued.frame, drawTick: queued.drawTick };
+      asyncMeta.set(ticket, receipt);
+      return { ticket, ...receipt };
     },
   });
 
   reg.register('capture.poll', {
-    summary: 'Poll an async texture readback ticket (non-blocking).',
+    summary: 'Poll an async texture readback ticket (non-blocking). A completed poll consumes the ticket.',
+    mutates: true,
     params: { ticket: { type: 'number', integer: true, required: true }, path: { type: 'string' }, width: { type: 'number', integer: true, min: 32, max: 7680 }, diagnose: { type: 'boolean' } },
     async handler({ ticket, path, width, diagnose = false }) {
       if (typeof native.readTexturePoll !== 'function') throw new RpcError('unavailable', 'readTexturePoll requires rebuilt native addon');
       const meta = asyncMeta.get(ticket);
-      const rgba = native.readTexturePoll(ticket);
+      if (!meta) throw new RpcError('state', 'unknown or retired capture ticket');
+      let rgba;
+      try {
+        rgba = native.readTexturePoll(ticket, true);
+      } catch (err) {
+        asyncMeta.delete(ticket);
+        throw err;
+      }
       if (!rgba) return { ready: false, ticket };
       asyncMeta.delete(ticket);
-      const enc = await encodePng(rgba, meta.width, meta.height, { outWidth: width });
-      let savedPath = null;
-      if (path) { savedPath = resolve(ctx.root, path); mkdirSync(dirname(savedPath), { recursive: true }); writeFileSync(savedPath, enc.png); }
+      const { enc, savedPath } = await capturePng(rgba, meta.width, meta.height, path, width);
       const diag = diagnose ? diagnosePixels(rgba, meta.width, meta.height) : undefined;
-      return { ready: true, ticket, path: savedPath, width: enc.width, height: enc.height, bytes: enc.png.length, queuedFrame: meta.queuedFrame, ...(diag ? { diagnostics: diag } : {}) };
+      return { ready: true, ticket, path: savedPath, width: enc.width, height: enc.height, bytes: enc.png.length, queuedFrame: meta.queuedFrame, drawTick: meta.drawTick, ...(diag ? { diagnostics: diag } : {}) };
     },
   });
 
   reg.register('capture.cancel', {
     summary: 'Cancel a queued async texture readback ticket.',
+    mutates: true,
     params: { ticket: { type: 'number', integer: true, required: true } },
     handler({ ticket }) {
-      asyncMeta.delete(ticket);
+      if (!asyncMeta.delete(ticket)) throw new RpcError('state', 'unknown or retired capture ticket');
       native.cancelTextureReadback?.(ticket);
       return { cancelled: true, ticket };
     },
   });
 
+  async function captureFrame({ path, withUI = true, render = false, width, region, base64 = false, diagnose = false, channel = 'final' }) {
+    if (channel !== 'final' && channel !== 'color_no_ui') {
+      if (render) engine._tools.render(0);
+      const aov = attachment(engine, channel);
+      if (!aov) throw new RpcError('unavailable', `debug channel "${channel}" is not available on the active pipeline`, { status: 'unavailable', channel });
+      const meta = requireScreen(engine);
+      const vis = visualizeAov(engine, aov);
+      const { enc, savedPath } = await capturePng(vis.rgba, vis.width, vis.height, path, width, region);
+      return { path: savedPath, width: enc.width, height: enc.height, sourceWidth: vis.width, sourceHeight: vis.height, bytes: enc.png.length, channel, anomaly: vis.anomaly, ...meta, ...(base64 ? { base64: enc.png.toString('base64') } : {}) };
+    }
+    const includeUI = channel === 'color_no_ui' ? false : withUI;
+    if (render) {
+      if (includeUI) await engine.ui.wait?.();
+      engine._tools.render(0);
+    }
+    const raw = readRawPixels(engine, includeUI);
+    ctx.lastCapture = raw;
+    const { enc, savedPath } = await capturePng(raw.rgba, raw.width, raw.height, path, width, region);
+    let diag = undefined;
+    if (diagnose) {
+      diag = diagnosePixels(raw.rgba, raw.width, raw.height, { prevGrid: lastGrid });
+      lastGrid = diag.grid.luma;
+    }
+    return {
+      path: savedPath,
+      width: enc.width,
+      height: enc.height,
+      sourceWidth: raw.width,
+      sourceHeight: raw.height,
+      bytes: enc.png.length,
+      withUI: includeUI,
+      channel,
+      ...raw.meta,
+      ...(diag ? { diagnostics: diag } : {}),
+      ...(base64 ? { base64: enc.png.toString('base64') } : {}),
+    };
+  }
+
   reg.register('capture.frame', {
-    summary: 'Capture current (or rendered) frame or available AOV to PNG/base64, with optional diagnostics.',
+    summary: 'Take a screenshot or capture an AOV of the current view as PNG without changing simulation time. Set render:true to redraw at the current tick. Supports base64 and diagnostics.',
     params: {
       path: { type: 'string' },
       withUI: { type: 'boolean' },
@@ -260,50 +302,7 @@ export function registerCaptureMethods(reg, engine, ctx) {
       diagnose: { type: 'boolean' },
       channel: { type: 'string' },
     },
-    async handler({ path, withUI = true, render = false, width, region, base64 = false, diagnose = false, channel = 'final' }) {
-      if (channel !== 'final' && channel !== 'color_no_ui') {
-        const aov = resolveAovTexture(engine, channel);
-        if (!aov) throw new RpcError('unavailable', `debug channel "${channel}" is not available on the active pipeline`, { status: 'unavailable', channel });
-        if (render) engine._tools.render();
-        const vis = visualizeAov(engine, aov);
-        const enc = await encodePng(vis.rgba, vis.width, vis.height, { region, outWidth: width });
-        let savedPath = null;
-        if (path) { savedPath = resolve(ctx.root, path); mkdirSync(dirname(savedPath), { recursive: true }); writeFileSync(savedPath, enc.png); }
-        return { path: savedPath, width: enc.width, height: enc.height, sourceWidth: vis.width, sourceHeight: vis.height, bytes: enc.png.length, channel, anomaly: vis.anomaly, ...frameMeta(engine), ...(base64 ? { base64: enc.png.toString('base64') } : {}) };
-      }
-      const includeUI = channel === 'color_no_ui' ? false : withUI;
-      if (render) {
-        if (includeUI) await engine.ui.wait?.();
-        engine._tools.render();
-      }
-      const raw = readRawPixels(engine, includeUI);
-      ctx.lastCapture = raw;
-      const enc = await encodePng(raw.rgba, raw.width, raw.height, { region, outWidth: width });
-      let savedPath = null;
-      if (path) {
-        savedPath = resolve(ctx.root, path);
-        mkdirSync(dirname(savedPath), { recursive: true });
-        writeFileSync(savedPath, enc.png);
-      }
-      let diag = undefined;
-      if (diagnose) {
-        diag = diagnosePixels(raw.rgba, raw.width, raw.height, { prevGrid: lastGrid });
-        lastGrid = diag.grid.luma;
-      }
-      return {
-        path: savedPath,
-        width: enc.width,
-        height: enc.height,
-        sourceWidth: raw.width,
-        sourceHeight: raw.height,
-        bytes: enc.png.length,
-        withUI: includeUI,
-        channel,
-        ...frameMeta(engine),
-        ...(diag ? { diagnostics: diag } : {}),
-        ...(base64 ? { base64: enc.png.toString('base64') } : {}),
-      };
-    },
+    handler: captureFrame,
   });
 
   reg.register('capture.region', {
@@ -319,18 +318,18 @@ export function registerCaptureMethods(reg, engine, ctx) {
       base64: { type: 'boolean' },
     },
     handler: ({ x, y, width, height, path, outWidth, withUI = true, base64 = false }) =>
-      reg.invoke('capture.frame', { path, width: outWidth, region: { x, y, width, height }, withUI, base64 }).then(r => r.value),
+      captureFrame({ path, width: outWidth, region: { x, y, width, height }, withUI, base64 }),
   });
 
   reg.register('capture.diagnose', {
-    summary: 'Diagnose current framebuffer without saving a PNG.',
+    summary: 'Diagnose a black screen, white screen or flat frame without saving a PNG.',
     params: { withUI: { type: 'boolean' }, grid: { type: 'number', integer: true, min: 2, max: 16 }, resetHistory: { type: 'boolean' } },
     handler({ withUI = true, grid = 4, resetHistory = false }) {
       if (resetHistory) lastGrid = null;
       const raw = readRawPixels(engine, withUI);
       const diag = diagnosePixels(raw.rgba, raw.width, raw.height, { grid, prevGrid: lastGrid });
       lastGrid = diag.grid.luma;
-      return { width: raw.width, height: raw.height, ...frameMeta(engine), ...diag };
+      return { width: raw.width, height: raw.height, ...raw.meta, ...diag };
     },
   });
 
@@ -355,12 +354,10 @@ export function registerCaptureMethods(reg, engine, ctx) {
         if ((diag.metrics.maxCellDelta ?? 0) > worstDelta) { worstDelta = diag.metrics.maxCellDelta; worstFrame = engine.renderCount; }
         let savedPath = null;
         if (outDir) {
-          const enc = await encodePng(raw.rgba, raw.width, raw.height, { outWidth: width });
-          savedPath = resolve(ctx.root, outDir, `seq_${String(i).padStart(3, '0')}.png`);
-          mkdirSync(dirname(savedPath), { recursive: true });
-          writeFileSync(savedPath, enc.png);
+          const file = resolve(ctx.root, outDir, `seq_${String(i).padStart(3, '0')}.png`);
+          savedPath = (await capturePng(raw.rgba, raw.width, raw.height, file, width)).savedPath;
         }
-        samples.push({ index: i, frame: engine.renderCount, ok: diag.ok, errors: diag.errors, warnings: diag.warnings, metrics: diag.metrics, ...(savedPath ? { path: savedPath } : {}) });
+        samples.push({ index: i, ...raw.meta, ok: diag.ok, errors: diag.errors, warnings: diag.warnings, metrics: diag.metrics, ...(savedPath ? { path: savedPath } : {}) });
       }
       return { count, interval, worstLocalDelta: +worstDelta.toFixed(4), worstFrame, anyErrors: samples.some(s => !s.ok), samples };
     },

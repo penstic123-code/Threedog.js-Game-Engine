@@ -58,18 +58,23 @@ window.exposure = async () => {
   fx.set({ key: 0.36 });
   const keyed = await settle(), live = engine.gfx.post._pipe.output === built;
   // max holds a dark place below its goal
-  fx.set({ key: 0.18, max: 2 }); amb.intensity = 0.4;
+  fx.set({ key: 0.18, max: 2 }); amb.intensity = 0.1;
   const capped = await settle();
-  // slow and in small steps (0.15 per second at 60 frames a second, as 0.3 at 120): the stored value must reach the goal, not stall short of it
   fx.set({ max: 10 });
-  const goal = await settle(), steps = [];
-  fx.set({ speedUp: 0.15 }); amb.intensity = 0.4 / 1.15;
+  const uncapped = await settle();
+  // slow and in small steps (0.15 per second at 60 frames a second, as 0.3 at 120): the stored value must reach the goal, not stall short of it
+  // Measure the target at the same light level. The compensation curve deliberately moves it with the light.
+  amb.intensity = 0.4; await settle();
+  const steps = [];
+  fx.set({ speedUp: 0.15 }); amb.intensity = 0.2;
   for (let i = 0; i < 18; i++) steps.push(await settle(40, 1 / 60));
+  fx.set({ speedUp: 3 });
+  const goal = await settle();
   fx.remove();
   await brightness();
   const left = textures() - tex0;
   floor.removeFromParent(); amb.removeFromParent();
-  return { plain, dark, path, keyed, live, capped, order, made, left, slow: { goal, steps } };
+  return { plain, dark, path, keyed, live, capped, uncapped, order, made, left, slow: { goal, steps } };
 };
 
 // A near-white backdrop behind one small mid-grey box, seen from straight above: the backdrop's displayed value with auto exposure on against off.

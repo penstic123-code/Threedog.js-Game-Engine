@@ -1,7 +1,9 @@
-// three.js backend over the native addon (NVRHI / D3D12). Modeled on three/src/renderers/webgpu/WebGPUBackend.js (0.187.0).
+// three.js backend over the native addon (NVRHI / D3D12). Modeled on three/src/renderers/webgpu/WebGPUBackend.js (0.188.0).
 // Reuses three's own helpers where they do not touch a GPU device: WebGPUUtils (formats / sample data), WebGPUAttributeUtils.getVertexBufferLayout,
 // WebGPUPipelineUtils state mapping, getFormat, and the cache-key functions of WebGPUBackend. The addon speaks WebGPU descriptor *vocabulary* (strings) only.
+import { borrowRenderer } from '../../engine/render/backend.js';
 import Backend from 'three/src/renderers/common/Backend.js';
+import { AttributeType } from 'three/src/renderers/common/Constants.js';
 import { offGBuffer, thinSheet } from './lighting.js';
 import WebGPUBackend from 'three/src/renderers/webgpu/WebGPUBackend.js';
 import WebGPUUtils from 'three/src/renderers/webgpu/utils/WebGPUUtils.js';
@@ -10,7 +12,7 @@ import WebGPUPipelineUtils from 'three/src/renderers/webgpu/utils/WebGPUPipeline
 import { getFormat } from 'three/src/renderers/webgpu/utils/WebGPUTextureUtils.js';
 import HLSLNodeBuilder from './HLSLNodeBuilder.js';
 import {
-  Compatibility, RepeatWrapping, MirroredRepeatWrapping,
+  Compatibility, UVMapping, RepeatWrapping, MirroredRepeatWrapping,
   NearestFilter, NearestMipmapNearestFilter, NearestMipmapLinearFilter, LinearMipmapLinearFilter,
   NeverCompare, LessCompare, EqualCompare, LessEqualCompare, GreaterCompare, GreaterEqualCompare, AlwaysCompare, NotEqualCompare,
   FloatType, HalfFloatType, UnsignedIntType, IntType, UnsignedShortType, ShortType, ByteType,
@@ -19,8 +21,16 @@ import {
 import { native, isDeviceLost } from './addon.js';
 import { CommandStream, DRAW_INDEXED, DRAW_INDEX16, DRAW_SLICE, DRAW_FIRST_INSTANCE } from './CommandStream.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
+import { validIndex, indexFormat, indexUpload, indexReadback } from './indexBuffer.js';
 import { disposeRaytracing } from './raytracing.js';
 import { nodeOwner } from '../../engine/render/shaderErrors.js';
+
+// A failed upload must not publish a valid-looking GPU handle to Three or BLAS.
+function uploadBuffer(id, array) {
+  try { native.writeBuffer(id, 0, array); }
+  catch (error) { native.release(id); throw error; }
+  return id;
+}
 
 const COMPARE = {
   [NeverCompare]: 'never', [LessCompare]: 'less', [EqualCompare]: 'equal', [LessEqualCompare]: 'less-equal',
@@ -40,15 +50,20 @@ function flipRows(src, w, h) {
 /** Bytes a texture takes in video memory, from its WebGPU format name: BC blocks exact, other formats by their per-texel size (full mip chain counted as given by `levels`) */
 const FIXED_TEXEL_BYTES = { 'depth32float-stencil8': 8, stencil8: 1, rgb9e5ufloat: 4 };   // 不能靠名字里的数字推的：带模板的深度、模板、RGB9E5（打包的 32 位）
 const BLOCK_BYTES = { 'bc1-rgba-unorm': 8, 'bc1-rgba-unorm-srgb': 8, 'bc4-r-unorm': 8, 'bc4-r-snorm': 8 };   // other bc* formats: 16 per 4x4 block
-function textureByteSize(format, w, h, levels, depth) {
+const mipSize = (size, level) => Math.max(1, size >> level);
+const mipDepth = (data, level) => data.dimension === '3d' ? mipSize(data.depth, level) : data.depth || 1;
+
+function textureByteSize(data) {
+  const { format, width, height, levels } = data;
   const bc = /^bc\d/.test(format);
   const texel = bc ? 0 : FIXED_TEXEL_BYTES[format] ?? (/32float|32uint|32sint/.test(format) ? (/^rgba/.test(format) ? 16 : /^rg/.test(format) ? 8 : 4) : /16/.test(format) ? (/^rgba/.test(format) ? 8 : /^rg/.test(format) ? 4 : 2) : /^r8|^depth16/.test(format) ? 1 : /^rg8/.test(format) ? 2 : 4);   // shortcut: depth24plus / packed formats counted as 4 B, upgrade when a budget needs them exact
   let sum = 0;
   for (let i = 0; i < levels; i++) {
-    const lw = Math.max(1, w >> i), lh = Math.max(1, h >> i);
-    sum += bc ? Math.ceil(lw / 4) * Math.ceil(lh / 4) * (BLOCK_BYTES[format] ?? 16) : lw * lh * texel;
+    const lw = mipSize(width, i), lh = mipSize(height, i);
+    const slice = bc ? Math.ceil(lw / 4) * Math.ceil(lh / 4) * (BLOCK_BYTES[format] ?? 16) : lw * lh * texel;
+    sum += slice * (data.dimension === 'cube' ? 6 : mipDepth(data, i));
   }
-  return sum * depth;
+  return sum;
 }
 
 /** Anything three asks of us that native does not implement stops here with the method's name. */
@@ -89,12 +104,15 @@ export default class NativeBackend extends Backend {
     this.utils = new WebGPUUtils(this);
     this.attributeUtils = new WebGPUAttributeUtils(this);
     this.pipelineUtils = new WebGPUPipelineUtils(this);
+    this._materialAnisotropy = 1;
     this._lodBias = 0;   // textureLodBias below
     this.capabilities = { getMaxAnisotropy: () => 16, getUniformBufferLimit: () => 65536 };
     this._samplers = new Map();
+    this._cameraIndexBufs = [];
     this._frame = null;   // default framebuffer {color, depth, width, height}
     this._stream = new CommandStream(native);
     this._stream.step = !!process.env.THREEDOG_NATIVE_DEBUG;
+    this._stream.onPassAbandoned = () => { if (this._passDepth > 0) this._passDepth--; };
     this._passDepth = 0;
     /** pipelines DXC or D3D12 refused since the fault exit last took them (faults.js drains this once a frame) */
     this.shaderFaults = [];
@@ -114,19 +132,114 @@ export default class NativeBackend extends Backend {
     /** The window this backend presents to (openWindow), null when headless or not yet opened. @type {number | null} */
     this.windowId = null;
     this._deviceRef = false;
+    this._disposed = false;
+    this._pendingPipelines = new Set();
+    this._compileScope = null;
+  }
+
+  get deviceGen() {
+    return native.gpuValidationReceipt?.(false)?.deviceGen ?? 0;
+  }
+
+  /** Create an isolated compile-attribution scope for candidate post or material verification. */
+  createCompileScope(id = 0) {
+    const self = this;
+    return {
+      id,
+      faults: [],
+      pipelines: new Set(),
+      promises: [],
+      deviceLost: null,
+      failed: false,
+      released: false,
+      release() {
+        if (this.released) return;
+        this.released = true;
+        for (const pipeline of this.pipelines) {
+          // Backend.get creates a record even if teardown already removed it.
+          if (self.has(pipeline)) self.get(pipeline).waitScopes?.delete(this);
+        }
+      },
+      async waitAll() {
+        if (this.promises.length) await Promise.all(this.promises.splice(0));
+        if (this.deviceLost) throw this.deviceLost;
+        return this;
+      },
+    };
+  }
+
+  // Only the synchronous offscreen draw borrows the renderer. Async PSOs already
+  // carry their own scope into waitAll(). Other frames must never inherit it.
+  withCompileScope(scope, fn) {
+    const previous = this._compileScope;
+    this._compileScope = scope;
+    const r = this.renderer, node = r._nodes?.nodeFrame;
+    const onFrame = r.onFrame, frame = r.info.frame, frameId = node?.frameId, renderId = node?.renderId;
+    const xr = r.xr?.enabled, space = r.outputColorSpace;
+    const render = { ...r.info.render }, compute = { ...r.info.compute };
+    try {
+      r.onFrame = null;
+      return borrowRenderer(r, () => {
+        r.setScissorTest(false);
+        return fn(scope);
+      }, { clean: true });
+    } finally {
+      this._compileScope = previous;
+      r.onFrame = onFrame;
+      // info.calls is the monotonic render id used by Three's node caches.
+      Object.assign(r.info.render, render);
+      Object.assign(r.info.compute, compute);
+      r.info.frame = frame;
+      if (node) { node.frameId = frameId; node.renderId = renderId; }
+      if (r.xr && xr !== undefined) r.xr.enabled = xr;
+      if (r.outputColorSpace !== space) r.outputColorSpace = space;
+    }
+  }
+
+  /** Verify every pipeline captured by scope exists with a non-null native PSO handle and zero attributed faults. */
+  verifyScopePipelines(scope, { requirePipelines = false, release = true } = {}) {
+    if (!scope) return { ok: false, reason: 'missing-scope', faults: [], missing: [] };
+    try {
+      if (scope.deviceLost) throw scope.deviceLost;
+      // Only a live backend can distinguish a missing PSO from normal teardown.
+      if (this._disposed) return { ok: false, reason: 'disposed', faults: [], missing: [] };
+      if (scope.faults.length > 0) return { ok: false, reason: 'compile-fault', faults: [...scope.faults], missing: [] };
+      if (requirePipelines && scope.pipelines.size === 0) {
+        return { ok: false, reason: 'no-pipelines-verified', faults: [], missing: [] };
+      }
+      const missing = [];
+      for (const pipeline of scope.pipelines) {
+        const d = this.get(pipeline);
+        if (!d || d.disposed || d.failedFault || d.pipeline === undefined || d.pipeline === null) {
+          missing.push(pipeline);
+        }
+      }
+      if (missing.length > 0) return { ok: false, reason: 'empty-pso', faults: [...scope.faults], missing };
+      return { ok: true, reason: null, faults: [], missing: [] };
+    } finally {
+      if (release) scope.release?.();
+    }
   }
 
   async init(renderer) {
     await super.init(renderer);
     this.native = native;
-    this.adapter = native.init(!!this.parameters.warp, !!this.parameters.windowed);
+    this.adapter = native.init(!!this.parameters.warp, !!this.parameters.windowed, {
+      streamline: !!this.parameters.streamline,
+      frameGen: !!this.parameters.frameGen,
+    });
     this._deviceRef = true;   // native.init counts users of the one device; this backend gives its count back once (dispose)
     this.device.adapterInfo = { description: this.adapter || '' };
     this.raytracingSupported = native.queryRaytracing();
-    this._upscaleInfo = null;
+    // Pure read-only snapshot of vendor upscaler capabilities: unprobed features stay 'unknown' until explicitly requested.
+    this._upscaleSnapshot = { fsr3: 'unknown', dlss: 'unknown', dlaa: 'unknown', dlssRR: 'unknown', reason: '' };
   }
   // renderer.dispose() 走到这里：整条 C++ 拆除（WebView、交换链、窗口、设备），重复 dispose 无害
   dispose() {
+    this._disposed = true;
+    this._compileScope = null;
+    for (const pData of this._pendingPipelines) pData.disposed = true;
+    this._pendingPipelines.clear();
     if (this._readbackTimer !== null) {
       (globalThis.__realClearTimeout || clearTimeout)(this._readbackTimer);
       this._readbackTimer = null;
@@ -145,6 +258,8 @@ export default class NativeBackend extends Backend {
     }
     for (const id of this._samplers.values()) native.release(id);
     this._samplers.clear();
+    for (const id of this._cameraIndexBufs) native.release(id);
+    this._cameraIndexBufs.length = 0;
     for (const owner of this.upscaleOwners) native.releaseUpscaleOwner(owner);
     this.upscaleOwners.clear();
     // a window other than 0 closes with its renderer; window 0 closes with the device, at the last shutdown
@@ -156,14 +271,34 @@ export default class NativeBackend extends Backend {
     // once only: a second dispose must not take another renderer's count (the device would go while that renderer still draws)
     if (this._deviceRef) { this._deviceRef = false; native.shutdown(); }
   }
+  /** Pure read-only snapshot of vendor upscaler capabilities (never triggers DLL load or Streamline init). */
   get upscaleInfo() {
-    if (this._upscaleInfo === null) this._upscaleInfo = native.queryUpscale();
-    return this._upscaleInfo;
+    return { ...(this._upscaleSnapshot ?? { fsr3: 'unknown', dlss: 'unknown', dlaa: 'unknown', dlssRR: 'unknown', reason: '' }) };
+  }
+  /** Explicitly probe only the requested vendor upscaler features (idempotent: already-probed features never re-init). */
+  probeUpscale({ fsr3 = false, dlss = false, dlssRR = false } = {}) {
+    const snap = this._upscaleSnapshot ?? (this._upscaleSnapshot = { fsr3: 'unknown', dlss: 'unknown', dlaa: 'unknown', dlssRR: 'unknown', reason: '' });
+    const needFsr = !!fsr3 && snap.fsr3 === 'unknown';
+    const needDlss = !!dlss && snap.dlss === 'unknown';
+    const needRR = !!dlssRR && snap.dlssRR === 'unknown';
+    if (needFsr || needDlss || needRR) {
+      const res = native.queryUpscale({ fsr3: needFsr, dlss: needDlss, dlssRR: needRR, probe: true });
+      this._upscaleSnapshot = {
+        fsr3: res.fsr3,
+        dlss: res.dlss,
+        dlaa: res.dlaa,
+        dlssRR: res.dlssRR,
+        reason: res.reason || '',
+      };
+      if (this.renderer?.info) this.renderer.info.upscale = { ...this._upscaleSnapshot };
+    }
+    return { ...this._upscaleSnapshot };
   }
 
   get coordinateSystem() { return 2001; } // WebGPUCoordinateSystem
   beginFrame() {
     native.beginFrame();
+    this._passDepth = 0;
     if (this._readbacks.length) this._pollReadbacks();
   }
   _pollReadbacks() {
@@ -215,11 +350,13 @@ export default class NativeBackend extends Backend {
 
   updateViewport(ctx) {
     if (this._passDepth === 0) throw codedError('native-outside-pass', 'setViewport outside render pass');
+    this._observePass?.(ctx, null);
     const v = ctx.viewportValue;
     this._stream.viewport(v.x, v.y, v.width, v.height);
   }
   updateScissor(ctx) {
     if (this._passDepth === 0) throw codedError('native-outside-pass', 'setScissor outside render pass');
+    this._observePass?.(ctx, null);
     const s = ctx.scissorValue;
     this._stream.scissor(s.x, s.y, s.width, s.height);
   }
@@ -251,8 +388,15 @@ export default class NativeBackend extends Backend {
     const data = this.get(attribute);
     if (data.id !== undefined) return;
     if (kind === 'vertex' && attribute.itemSize > 1 && attribute.itemSize * attribute.array.BYTES_PER_ELEMENT % 4 !== 0) unsupported('vertex attributes whose item size is not a multiple of 4 bytes');
-    data.id = native.createBuffer(attribute.array.byteLength, kind);
-    native.writeBuffer(data.id, 0, attribute.array);
+    const index = kind === 'index';
+    if (index && !validIndex(attribute)) unsupported('index layout (use scalar, non-normalized Uint8, Uint16 or Uint32 BufferAttribute)');
+    const array = index ? indexUpload(attribute.array) : attribute.array;
+    const id = uploadBuffer(native.createBuffer(array.byteLength, kind), array);
+    if (index) {
+      data.indexBytes = attribute.array.BYTES_PER_ELEMENT;
+      data.indexLength = attribute.count;
+    }
+    data.id = id;
   }
   // 存储缓冲本体只是字节；着色器用的是视图（_storageView），步长与读写方式由着色器声明给出
   // 与 three 的 WebGPU 后端同一规矩：itemSize 3 的存储属性补成 4（WGSL 存储里 vec3 步长 16），并把补好的数组与 itemSize 写回属性，
@@ -266,8 +410,7 @@ export default class NativeBackend extends Backend {
       a.array = padded;
       a.itemSize = 4;
     }
-    data.id = native.createStorageBuffer(a.array.byteLength, isIndirect);
-    native.writeBuffer(data.id, 0, a.array);
+    data.id = uploadBuffer(native.createStorageBuffer(a.array.byteLength, isIndirect), a.array);
   }
   // WebGPU 的绑定布局里存储缓冲分 read-only-storage / storage 两种，元素步长来自 WGSL 类型；这里一一对应成 SRV / UAV 视图，
   // 按（读写方式, 步长）缓存在属性上。binding.readOnly / binding.elemStride 由 HLSLNodeBuilder 在声明时写好
@@ -279,6 +422,12 @@ export default class NativeBackend extends Backend {
     if (id === undefined) views.set(key, id = native.createStorageView(data.id, !binding.readOnly, binding.elemStride));
     return id;
   }
+  // Early SRV reads precede the first compute binding. Register ownership with Three
+  // before allocating the view, so attribute.dispose() works even if setup fails.
+  _storageReadIndex(attr, elemStride) {
+    this.renderer._attributes.update(attr, AttributeType.STORAGE);
+    return native.getHeapIndex(this._storageView(attr, { readOnly: true, elemStride }));
+  }
   createAttribute(a) { this._buffer(a, 'vertex'); }
   createIndexAttribute(a) { this._buffer(a, 'index'); }
   createStorageAttribute(a) { this._storageBuffer(a, false); }
@@ -287,15 +436,21 @@ export default class NativeBackend extends Backend {
   updateAttribute(a) {
     this._sync();
     const attr = this.getBufferAttribute(a);
-    const id = this.get(attr).id;
+    const { id, indexBytes, indexLength } = this.get(attr);
     const array = attr.array;
+    if (indexBytes && (!validIndex(attr) || indexBytes !== array.BYTES_PER_ELEMENT || indexLength !== attr.count))
+      unsupported('changing index layout or length in place (replace the index attribute)');
     const ranges = attr.updateRanges;
     if (ranges.length === 0) {
-      native.writeBuffer(id, 0, array);
+      native.writeBuffer(id, 0, indexBytes === 1 ? indexUpload(array) : array);
       return;
     }
     const bpe = array.BYTES_PER_ELEMENT;
     for (const r of ranges) {
+      if (indexBytes === 1) {
+        native.writeBuffer(id, r.start * 4, indexUpload(array.subarray(r.start, r.start + r.count)));
+        continue;
+      }
       // writeBuffer 要 4 字节对齐（Uint8/Uint16 数组的区间向外取整到 4 字节）
       const byteStart = Math.floor(r.start * bpe / 4) * 4;
       const byteEnd = Math.min(array.byteLength, Math.ceil((r.start + r.count) * bpe / 4) * 4);
@@ -355,7 +510,7 @@ export default class NativeBackend extends Backend {
   }
   /** Keeps `textureBytes` (renderer.info.memory.textureBytes) equal to what the live textures take: called on create, re-create and destroy */
   _countTexture(data) {
-    this.textureBytes += (data.bytes = textureByteSize(data.format, data.width, data.height, data.levels, data.dimension === 'cube' ? 6 : data.depth || 1)) - (data.countedBytes ?? 0);
+    this.textureBytes += (data.bytes = textureByteSize(data)) - (data.countedBytes ?? 0);
     data.countedBytes = data.bytes;
   }
   createDefaultTexture(texture) {
@@ -499,7 +654,7 @@ export default class NativeBackend extends Backend {
     if (srcData.id === undefined || dstData.id === undefined) throw codedError('native-resource-not-ready', 'copyTextureToTexture texture not initialized');
     this._sync();
     let srcX = 0, srcY = 0, srcZ = 0;
-    let srcWidth = srcTexture.image?.width ?? srcData.width, srcHeight = srcTexture.image?.height ?? srcData.height, srcDepth = srcTexture.image?.depth || srcData.depth || 1;
+    let srcWidth = mipSize(srcData.width, srcLevel), srcHeight = mipSize(srcData.height, srcLevel), srcDepth = mipDepth(srcData, srcLevel);
     if (srcRegion !== null) {
       srcX = srcRegion.min.x; srcY = srcRegion.min.y;
       srcWidth = srcRegion.max.x - srcRegion.min.x; srcHeight = srcRegion.max.y - srcRegion.min.y;
@@ -573,10 +728,11 @@ export default class NativeBackend extends Backend {
     if (data.id === undefined) throw codedError('native-resource-not-ready', 'readBufferAsync attribute not uploaded');
     const bytes = byteLength === -1 ? attr.array.byteLength - offset : byteLength;
     this._sync();
-    const ticket = native.readBufferAsync(data.id, offset, bytes);
-    const p = new Promise((resolve, reject) => this._readbacks.push({ ticket, out: new ArrayBuffer(bytes), resolve, reject }));
+    const scale = data.indexBytes === 1 ? 4 : 1;
+    const ticket = native.readBufferAsync(data.id, offset * scale, bytes * scale);
+    const p = new Promise((resolve, reject) => this._readbacks.push({ ticket, out: new ArrayBuffer(bytes * scale), resolve, reject }));
     this._scheduleReadbackPoll();
-    return p;
+    return scale === 1 ? p : p.then(indexReadback);
   }
   async getArrayBufferAsync(attribute, target = null, offset = 0, count = -1) {
     if (target !== null && target.isReadbackBuffer) unsupported('ReadbackBuffer');
@@ -594,12 +750,13 @@ export default class NativeBackend extends Backend {
       return target;
     }
     this._sync();
-    if (target === null) {
-      const out = new ArrayBuffer(byteLength);
-      native.readBuffer(data.id, offset, byteLength, new Uint8Array(out));
-      return out;
-    }
-    native.readBuffer(data.id, offset, byteLength, new Uint8Array(target, 0, byteLength));
+    const scale = data.indexBytes === 1 ? 4 : 1;
+    const out = target && scale === 1 ? target : new ArrayBuffer(byteLength * scale);
+    native.readBuffer(data.id, offset * scale, byteLength * scale, new Uint8Array(out, 0, byteLength * scale));
+    if (scale === 1) return out;
+    const bytes = indexReadback(out);
+    if (target === null) return bytes;
+    new Uint8Array(target, 0, byteLength).set(new Uint8Array(bytes));
     return target;
   }
 
@@ -612,6 +769,13 @@ export default class NativeBackend extends Backend {
     this._texReallocGen++;
   }
 
+  set materialAnisotropy(value) {
+    if (this._materialAnisotropy === value) return;
+    this._materialAnisotropy = value;
+    this._texReallocGen++;
+  }
+  get materialAnisotropy() { return this._materialAnisotropy; }
+
   updateSampler(binding) {
     const t = binding.texture;
     const isCmp = t.isDepthTexture === true && t.compareFunction !== null && t.compareFunction !== undefined && binding.textureNode?.isSampleCompare?.() === true;
@@ -622,7 +786,11 @@ export default class NativeBackend extends Backend {
     const magFilter = depthNoCmp ? 'nearest' : filter(t.magFilter);
     const minFilter = depthNoCmp ? 'nearest' : filter(t.minFilter);
     const mipmapFilter = depthNoCmp ? 'nearest' : mip(t.minFilter);
-    const maxAnisotropy = magFilter === 'linear' && minFilter === 'linear' && mipmapFilter === 'linear' ? Math.min(t.anisotropy || 1, 16) : 1;
+    // Texture authors retain point filtering, explicit anisotropy, and data / pass samplers.
+    const surface = t.mapping === UVMapping && !t.isDepthTexture && !t.isRenderTargetTexture && !t.isStorageTexture
+      && !t.isCubeTexture && !t.isData3DTexture && !t.isDataArrayTexture && (t.generateMipmaps || t.mipmaps?.length > 1);
+    const taps = t.anisotropy > 1 ? t.anisotropy : surface ? this._materialAnisotropy : 1;
+    const maxAnisotropy = magFilter === 'linear' && minFilter === 'linear' && mipmapFilter === 'linear' ? Math.min(taps, 16) : 1;
     const compare = isCmp ? COMPARE[t.compareFunction] : null;
     // an upscaler renders at a lower resolution, so mip selection must look at the display's texel density (negative bias): only on material textures (not render targets, whose mips the post passes read on purpose)
     const mipBias = this.textureLodBias !== 0 && mipmapFilter === 'linear' && !depthNoCmp && !isCmp && !t.isRenderTargetTexture && !t.isStorageTexture ? this.textureLodBias : 0;
@@ -637,7 +805,7 @@ export default class NativeBackend extends Backend {
     }
     const d = this.get(binding);
     d.sampler = id;
-    d.lodBias = this._lodBias;
+    d.samplerGen = this._texReallocGen;
     return key;
   }
   destroySampler() {}
@@ -664,8 +832,8 @@ export default class NativeBackend extends Backend {
           ids[i] = td.id;
         }
       } else if (b.isSampler) {
-        // made under another LOD bias: three only asks again when the texture's version changes, so re-pick it here (key and sampler)
-        if (this.get(b).lodBias !== this._lodBias) b.samplerKey = this.updateSampler(b);
+        // made under another filter, mip residency or LOD bias: three only asks again when the texture's version changes, so re-pick it here (key and sampler)
+        if (this.get(b).samplerGen !== this._texReallocGen) b.samplerKey = this.updateSampler(b);
         ids[i] = this.get(b).sampler;
       } else {
         unsupported('binding kind ' + b.constructor.name);
@@ -687,16 +855,70 @@ export default class NativeBackend extends Backend {
   deleteBindGroupData(bindGroup) { this.delete(bindGroup); }
 
   // ---- pipelines
-  /** A pipeline that could not be made: it stays without a PSO (draw / compute skip it) and goes to the fault exit as native-shader-failed; `ro` (a render object) names whose it is when it is a draw */
-  _pipelineFailed(pipeline, cause, ro = null, passName = '') {
-    this.get(pipeline).pipeline = undefined;
-    const owner = ro ? nodeOwner(ro) : `compute pass '${passName || 'unnamed'}'`;
-    this.shaderFaults.push(Object.assign(codedError('native-shader-failed', `${owner}: ${compilerText(cause)}`), { compilerError: cause, renderObject: ro }));
+  _attachCompileScope(pipeline, scope) {
+    const pData = this.get(pipeline);
+    if (!pData.waitScopes) pData.waitScopes = new Set();
+    if (scope) {
+      pData.waitScopes.add(scope);
+      scope.pipelines.add(pipeline);
+      if (pData.failedFault && !scope.faults.includes(pData.failedFault)) {
+        scope.faults.push(pData.failedFault);
+        scope.failed = true;
+      }
+      if (pData.pending && pData.pendingPromise) scope.promises.push(pData.pendingPromise);
+    } else {
+      pData.hasLiveCaller = true;
+    }
+    return pData;
   }
-  createRenderPipeline(ro) {
+
+  /** A pipeline that could not be made: it stays without a PSO (draw / compute skip it) and routes faults to its attributed candidate scopes or global shaderFaults. */
+  _pipelineFailed(pipeline, cause, ro = null, passName = '', scope = null) {
+    const pData = this.get(pipeline);
+    pData.pipeline = undefined;
+    const owner = ro ? nodeOwner(ro) : `compute pass '${passName || 'unnamed'}'`;
+    const err = Object.assign(codedError('native-shader-failed', `${owner}: ${compilerText(cause)}`), { compilerError: cause, renderObject: ro, pipeline });
+    pData.failedFault = err;
+    pData.reported = new WeakSet();
+    const scopes = new Set(pData.waitScopes ?? []);
+    if (scope) scopes.add(scope);
+    for (const s of scopes) {
+      if (!s.faults.includes(err)) s.faults.push(err);
+      s.failed = true;
+    }
+    // Live rendering faults always reach global shaderFaults; candidate-only scopes never pollute or truncate global shaderFaults.
+    if (pData.hasLiveCaller || scopes.size === 0) this._reportLiveFault(pData, ro);
+  }
+
+  // Three may reuse a failed verification PSO without calling create*Pipeline
+  // again. Report the actual live owner once, never the old offscreen proxy.
+  _pipelineForUse(pipeline, ro = null) {
+    const scope = this._compileScope;
+    const data = scope ? this._attachCompileScope(pipeline, scope) : this.get(pipeline);
+    if (!scope && data.failedFault) this._reportLiveFault(data, ro);
+    return data.pipeline;
+  }
+
+  _reportLiveFault(data, ro) {
+    const err = data.failedFault, key = ro?.material ?? err.pipeline;
+    if (data.reported.has(key)) return;
+    data.reported.add(key);
+    this.shaderFaults.push(ro && err.renderObject !== ro
+      ? Object.assign(codedError('native-shader-failed', `${nodeOwner(ro)}: ${compilerText(err.compilerError)}`),
+        { compilerError: err.compilerError, renderObject: ro, pipeline: err.pipeline })
+      : err);
+  }
+
+  createRenderPipeline(ro, promises = null) {
     const { object, material, geometry, pipeline, context } = ro;
+    const scope = this._compileScope;
+    const pData = this._attachCompileScope(pipeline, scope);
+    if (pData.pending && pData.pendingPromise) {
+      if (Array.isArray(promises)) promises.push(pData.pendingPromise);
+      return;
+    }
     const failed = [pipeline.vertexProgram, pipeline.fragmentProgram].map(p => p && this.get(p).failed).find(Boolean);
-    if (failed) return this._pipelineFailed(pipeline, failed, ro);
+    if (failed) return this._pipelineFailed(pipeline, failed, ro, '', scope);
     const u = this.pipelineUtils, utils = this.utils;
     const sampleCount = utils.getSampleCountRenderContext(context);
     const alphaFactor = f => f === 'src' ? 'src-alpha' : f === 'one-minus-src' ? 'one-minus-src-alpha' : f === 'dst' ? 'dst-alpha' : f === 'one-minus-dst' ? 'one-minus-dst-alpha' : f;
@@ -754,8 +976,7 @@ export default class NativeBackend extends Backend {
         back: face,
       };
     }
-    let made;
-    try { made = native.createPipeline({
+    const desc = {
       vs: this.get(pipeline.vertexProgram).id, fs: pipeline.fragmentProgram ? this.get(pipeline.fragmentProgram).id : null,
       vertexBuffers: this.attributeUtils.getVertexBufferLayout(ro), targets, depthFormat, sampleCount,
       depthWrite: material.depthWrite && !sheet, depthCompare: u._getDepthCompare(material),
@@ -764,15 +985,72 @@ export default class NativeBackend extends Backend {
       alphaToCoverage: material.alphaToCoverage === true,
       stencil,
       primitive: u._getPrimitiveState(object, geometry, material),
-    }); } catch (e) { if (isDeviceLost(e)) throw e; return this._pipelineFailed(pipeline, e, ro); }
-    this.get(pipeline).pipeline = made;
+    };
+    this._submitPipeline(pipeline, pData, ro, desc, promises, scope);
   }
-  createComputePipeline(pipeline) {
+  createComputePipeline(pipeline, _bindings = null, promises = null) {
+    const scope = this._compileScope;
+    const pData = this._attachCompileScope(pipeline, scope);
+    if (pData.pending && pData.pendingPromise) {
+      if (Array.isArray(promises)) promises.push(pData.pendingPromise);
+      return;
+    }
     const failed = this.get(pipeline.computeProgram).failed;
-    if (failed) return this._pipelineFailed(pipeline, failed, null, pipeline.computeProgram.name);
-    this.get(pipeline).pipeline = native.createComputePipeline(this.get(pipeline.computeProgram).id);
+    if (failed) return this._pipelineFailed(pipeline, failed, null, pipeline.computeProgram.name, scope);
+    const csId = this.get(pipeline.computeProgram).id;
+    this._submitPipeline(pipeline, pData, null, csId, promises, scope);
   }
-  destroyPipeline(p) { const id = this.get(p).pipeline; if (id !== undefined) native.release(id); this.delete(p); }
+
+  _submitPipeline(pipeline, data, ro, input, promises, scope) {
+    const asyncCreate = ro ? native.createPipelineAsync : native.createComputePipelineAsync;
+    const deferred = Array.isArray(promises) && typeof asyncCreate === 'function';
+    const generation = deferred ? this.deviceGen : 0;
+    const fail = error => {
+      if (isDeviceLost(error)) {
+        for (const s of data.waitScopes) s.deviceLost = error;
+        throw error;
+      }
+      this._pipelineFailed(pipeline, error, ro, ro ? '' : pipeline.computeProgram.name, scope);
+    };
+    // The addon validates descriptors synchronously, even for deferred compilation.
+    let result;
+    try {
+      result = deferred ? asyncCreate.call(native, input) : ro ? native.createPipeline(input) : native.createComputePipeline(input);
+    } catch (error) { return fail(error); }
+    data.failedFault = null;
+    if (!deferred) { data.pipeline = result; return; }
+
+    data.disposed = false;
+    data.pending = true;
+    this._pendingPipelines.add(data);
+    const finish = made => {
+      data.pending = false;
+      data.pendingPromise = null;
+      this._pendingPipelines.delete(data);
+      if (generation && this.deviceGen !== generation) return false;
+      if (!data.disposed && !this._disposed) return true;
+      if (made !== undefined) {
+        try { native.release(made); } catch { /* device already shut down */ }
+      }
+      return false;
+    };
+    const pending = result.then(
+      made => { if (finish(made)) data.pipeline = made; },
+      error => { if (finish()) fail(error); },
+    );
+    data.pendingPromise = pending;
+    promises.push(pending);
+    if (scope) scope.promises.push(pending);
+  }
+  destroyPipeline(p) {
+    const d = this.get(p);
+    d.disposed = true;
+    if (d.pipeline !== undefined) {
+      native.release(d.pipeline);
+      d.pipeline = undefined;
+    }
+    this.delete(p);
+  }
 
   // ---- passes
   _target(ctx) {
@@ -825,17 +1103,13 @@ export default class NativeBackend extends Backend {
     };
   }
   _ensureCameraIndexBufs(camera) {
-    const cameraData = this.get(camera);
-    const cameras = camera.cameras;
-    if (cameraData.indexBufs === undefined || cameraData.indexBufs.length !== cameras.length) {
-      if (cameraData.indexBufs) for (const id of cameraData.indexBufs) native.release(id);
-      cameraData.indexBufs = cameras.map((_, idx) => {
-        const id = native.createBuffer(16, 'uniform');
-        native.writeBuffer(id, 0, new Uint32Array([idx, 0, 0, 0]));
-        return id;
-      });
+    // The uniform stores only the eye index. All cameras on this backend can share it.
+    const buffers = this._cameraIndexBufs;
+    while (buffers.length < camera.cameras.length) {
+      const index = new Uint32Array([buffers.length, 0, 0, 0]);
+      buffers.push(uploadBuffer(native.createBuffer(index.byteLength, 'uniform'), index));
     }
-    return cameraData.indexBufs;
+    return buffers;
   }
   _passDesc(ctx, { clearColor = ctx.clearColor, clearDepth = ctx.clearDepth, clearStencil = ctx.clearStencil } = {}) {
     const { colors, resolveColors, depth, resolveDepth } = this._target(ctx);
@@ -874,6 +1148,7 @@ export default class NativeBackend extends Backend {
     ctxData.occIndex = 0;
     ctxData.occObjects = [];
     const { desc, isArrayLayerCam } = this._passDesc(ctx);
+    this._observePass?.(ctx, desc);
     ctxData.isArrayLayerCam = isArrayLayerCam;
     if (this._markers) native.debugMarker(`pass ${ctx.renderTarget?.texture?.name || (ctx.renderTarget ? 'rt' : 'canvas')} ${ctx.width}x${ctx.height}`);
     desc.name = ctx.renderTarget?.name || ctx.renderTarget?.texture?.name || (ctx.renderTarget ? 'rt' : 'canvas');
@@ -883,8 +1158,11 @@ export default class NativeBackend extends Backend {
   finishRender(ctx) {
     const ctxData = ctx ? this.get(ctx) : null;
     const occCount = ctxData?.occIndex || 0;
-    this._stream.flush(true);   // 剩下的命令随 endPass 一起过界
-    if (this._passDepth > 0) this._passDepth--;
+    try {
+      this._stream.flush(true);   // 剩下的命令随 endPass 一起过界
+    } finally {
+      if (this._passDepth > 0) this._passDepth--;
+    }
     if (occCount > 0) {
       const vis = native.resolveOcclusionQueries(occCount);
       const occSet = new Set();
@@ -955,12 +1233,12 @@ export default class NativeBackend extends Backend {
     if (this._passDepth === 0) throw codedError('native-outside-pass', 'draw outside render pass');
     const params = ro.getDrawParameters();
     if (params === null) return;
-    const psoId = this.get(ro.pipeline).pipeline;
+    const psoId = this._pipelineForUse(ro.pipeline, ro);
     if (psoId === undefined) return;   // its pipeline failed (shaderFaults): nothing to draw it with until the fault exit swaps the material
     const vbs = ro.getVertexBuffers();
     const index = ro.getIndex();
     const indexBuf = index ? this.get(index).id : 0;
-    const indexFlags = index ? (index.array instanceof Uint16Array ? DRAW_INDEXED | DRAW_INDEX16 : DRAW_INDEXED) : 0;
+    const indexFlags = index ? (indexFormat(index.array) === 'uint16' ? DRAW_INDEXED | DRAW_INDEX16 : DRAW_INDEXED) : 0;
     const bindGroups = ro.getBindings();
     let bindCount = 0;
     for (let i = 0; i < bindGroups.length; i++) bindCount += bindGroups[i].bindings.length;
@@ -1079,7 +1357,8 @@ export default class NativeBackend extends Backend {
       }
       dispatchSize = data.dispatchSize;
     }
-    if (this.get(pipeline).pipeline === undefined) return;   // its pipeline failed (shaderFaults): the pass is skipped
+    const psoId = this._pipelineForUse(pipeline);
+    if (psoId === undefined) return;   // its pipeline failed (shaderFaults): the pass is skipped
     let total = 0;
     for (let i = 0; i < bindings.length; i++) total += bindings[i].bindings.length;
     if (this._markers) native.debugMarker(`compute ${computeNode.name || computeNode.id}`);
@@ -1091,7 +1370,7 @@ export default class NativeBackend extends Backend {
       total++;
     }
     this._stream.dispatch(
-      this.get(pipeline).pipeline,
+      psoId,
       dispatchSize[0], indirect ? 0 : dispatchSize[1] || 1, indirect ? 0 : dispatchSize[2] || 1,
       indirectId ?? 0, groups, total,
     );

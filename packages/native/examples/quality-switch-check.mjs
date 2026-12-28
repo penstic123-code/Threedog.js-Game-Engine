@@ -11,7 +11,7 @@ const ri = process.argv.indexOf('--rounds'), N = ri > 0 ? +process.argv[ri + 1] 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = createEngine({ title: 'quality-switch', name: 'quality-switch', width: 256, height: 144, headless: true, lights: false, quality: { preset: 'high', log: false } });
+const engine = createEngine({ tools: true, title: 'quality-switch', name: 'quality-switch', width: 256, height: 144, headless: true, lights: false, quality: { preset: 'high', log: false } });
 await engine.start();
 const ask = (name, v) => engine.mod.get(name).take({ owner: 'switch-check', layer: 'settings', set: v });
 const frames = async n => { for (let i = 0; i < n; i++) await engine.dev.step(1 / 60); };
@@ -25,27 +25,33 @@ try {
   engine.scene.add(ground, box, sun);
   engine.camera.position.set(6, 4, 8); engine.camera.lookAt(0, 1, 0);
   await settled(); await frames(6);
-  const q0 = engine.quality, rays = q0.caps.path === 'rays';
-  console.log(`start: path ${q0.caps.path}, upscaler ${q0.upscaleMode ?? 'none'}`);
+  const q0 = engine.quality, backend = engine.renderer.backend;
+  const rays = !!backend.raytracingSupported && backend.probeUpscale({ dlssRR: true }).dlssRR === true;
+  check(q0.caps.path === 'raster', `default start is raster path (${q0.caps.path})`);
+  console.log(`start: path ${q0.caps.path}, upscaler ${q0.upscaleMode ?? 'none'}, raysAvailable ${rays}`);
 
-  // 1. rt off / on: a new Quality each time, the old one disposed, the picture keeps drawing
+  // 1. rt off / on: a new Quality each time when rays are available, the old one disposed, the picture keeps drawing
   const seen = [];
   let h0 = null;
   for (let k = 0; k < N; k++) {
-    for (const rt of [false, true]) {
+    for (const rt of [true, false]) {
       const before = engine.quality;
       ask('render.rayTracing', rt);
       await settled(); await frames(4);
       seen.push(engine.quality.caps.path);
-      check(engine.quality !== before && before._disposed === true, `round ${k + 1} rt=${rt}: a new Quality, the old one disposed`);
-      check(engine.quality.caps.path === (rt && rays ? 'rays' : 'raster'), `round ${k + 1} rt=${rt}: path ${engine.quality.caps.path}`);
+      if (rays) {
+        check(engine.quality !== before && before._disposed === true, `round ${k + 1} rt=${rt}: a new Quality, the old one disposed`);
+        check(engine.quality.caps.path === (rt ? 'rays' : 'raster'), `round ${k + 1} rt=${rt}: path ${engine.quality.caps.path}`);
+      } else {
+        check(engine.quality === before && !before._disposed && engine.quality.caps.path === 'raster', `round ${k + 1} rt=${rt}: no ray hardware, stays raster without rebuild`);
+      }
     }
     const m = mem();
     if (k === 1) h0 = m;
     if (k >= 2 && h0) check(m.handles <= h0.handles, `round ${k + 1}: handles ${m.handles} <= ${h0.handles}`);
   }
   // 2. the upscaler
-  if (engine.renderer.info.upscale.fsr3) {
+  if (backend.probeUpscale({ fsr3: true }).fsr3 === true) {
     ask('render.rayTracing', false); await settled();
     ask('render.upscaler', 'fsr3'); await settled(); await frames(4);
     check(engine.quality.upscaleMode === 'fsr3', 'upscaler fsr3 asked: fsr3 runs');
@@ -81,7 +87,7 @@ try {
   ask('render.rayTracing', true);
   await settled(); await frames(4);
   check(engine.quality.caps.path === (rays ? 'rays' : 'raster') && engine.quality.prepared && !engine.quality._disposed, `A, B (running), A: ends on ${engine.quality.caps.path}`);
-  check(engine.describe().renderer.method.running.rt === true, 'the method that runs is the one the points ask for');
+  check(engine.describe().renderer.method.running.rt === rays, 'the method that runs is the one the points ask for');
   // on a card without ray hardware the ray request runs what already runs: no rebuild
   if (!rays) {
     const before = engine.quality;
@@ -91,7 +97,7 @@ try {
 
   // 5. a switch asked while the first prepare is in flight: it waits for it, then the new Quality is built, no half-torn one
   await engine.dispose();
-  const e2 = createEngine({ title: 'quality-switch-2', name: 'quality-switch-2', width: 256, height: 144, headless: true, lights: false, quality: { preset: 'high', log: false } });
+  const e2 = createEngine({ tools: true, title: 'quality-switch-2', name: 'quality-switch-2', width: 256, height: 144, headless: true, lights: false, quality: { preset: 'high', log: false } });
   try {
     e2.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(20, 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x888888 })), new THREE.AmbientLight(0xffffff, 1));
     e2.camera.position.set(6, 4, 8); e2.camera.lookAt(0, 0, 0);
@@ -100,14 +106,23 @@ try {
     const prepare = Quality.prototype.prepare;
     let asked = false;
     Quality.prototype.prepare = function (...a) {
-      if (!asked) { asked = true; Quality.prototype.prepare = prepare; e2.mod.get('render.rayTracing').take({ owner: 'switch-check', layer: 'settings', set: false }); }
+      if (!asked) {
+        asked = true;
+        Quality.prototype.prepare = prepare;
+        if (rays) e2.mod.get('render.rayTracing').take({ owner: 'switch-check', layer: 'settings', set: true });
+        else e2.mod.get('render.upscaler').take({ owner: 'switch-check', layer: 'settings', set: 'off' });
+      }
       return prepare.apply(this, a);
     };
     const started = e2.start();
     await started;
     check(asked, 'the request was made inside the first prepare');
     for (let i = 0; i < 400 && (e2.quality?.pending || !e2.quality?.prepared); i++) await e2.dev.step(1 / 60);
-    check(e2.quality.prepared && !e2.quality._disposed && e2.quality.caps.path === 'raster', `switch during the first prepare: a prepared raster Quality runs (${e2.quality.caps.path})`);
+    if (rays) {
+      check(e2.quality.prepared && !e2.quality._disposed && e2.quality.caps.path === 'rays', `switch during the first prepare: a prepared ray Quality runs (${e2.quality.caps.path})`);
+    } else {
+      check(e2.quality.prepared && !e2.quality._disposed && e2.quality.upscaleMode === null, `switch during the first prepare: a prepared no-upscaler Quality runs (${e2.quality.upscaleMode ?? 'none'})`);
+    }
     check(e2.faults.describe().last.every(e => e.code !== 'native-quality-switch'), 'no switch failure was told');
     await e2.dev.step(1 / 60);
   } finally { await e2.dispose(); }

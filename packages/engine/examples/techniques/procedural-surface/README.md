@@ -25,7 +25,7 @@ zoom to see it, the scale is wrong for this game, whatever it looks like in a cl
   (no UVs, no stretching on walls).
 - Painted textures in code: [CanvasTexture](https://threejs.org/docs/#api/en/textures/CanvasTexture), created when first needed.
 - Cavity: occlusion written into a vertex `color` attribute (`vertexColors: true`), or an `aoMap`.
-- Edge wear: a custom vertex attribute (distance to the edge) read with `attribute()` in a node material's `colorNode`.
+- Edge wear: a custom vertex attribute (distance to the edge) read with `attribute` from `three/tsl` in a node material's `colorNode`.
 - Instance jitter: `InstancedMesh.setColorAt` ([InstancedMesh](https://threejs.org/docs/#api/en/objects/InstancedMesh)).
 - Texture files instead: `map`, `roughnessMap`, `normalMap` on [MeshStandardMaterial](https://threejs.org/docs/#api/en/materials/MeshStandardMaterial).
 

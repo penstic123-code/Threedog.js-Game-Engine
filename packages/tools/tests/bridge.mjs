@@ -5,6 +5,7 @@
 // Waits poll a condition with a deadline; no fixed sleeps.
 import { wrongServer } from '../lib/shot-name.mjs';
 import { createServer, build } from 'vite';
+import { chromium } from 'playwright';
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,9 +41,24 @@ export async function run({ check, browser }) {
 
     // 2. Headless fallback page (no real browser connected)
     // snap first, before anything stepped: a paused page had drawn nothing yet and snap saved a black picture (r4 G11)
-    const s0 = await threedog('shot', '--live', 'tick0'), lum0 = +(/Picture: luminance ([\d.]+)/.exec(s0.out)?.[1] ?? 0);
+    // Capture this launch only. Chromium ignores window.close() from pages it opened itself.
+    const launch = chromium.launch;
+    let fallback, s0;
+    try {
+      chromium.launch = async opts => (fallback = await launch.call(chromium, opts));
+      s0 = await threedog('shot', '--live', 'tick0');
+    } finally { chromium.launch = launch; }
+    const lum0 = +(/Picture: luminance ([\d.]+)/.exec(s0.out)?.[1] ?? 0);
     check('shot --live at tick 0 draws the page before reading (not black)', s0.code === 0 && lum0 > 0.02, s0.out.slice(0, 300));
-    const d = (await threedog('describe'));
+    const command = cmd => fetch('http://localhost:' + dev.port + '/__threedog/cmd', {
+      method: 'POST', headers: { 'x-threedog-token': dev.token }, body: JSON.stringify(cmd),
+    }).then(r => r.json());
+    await fallback.contexts()[0].pages()[0].close();
+    const closed = await until(async () => !(await command({ op: 'ping' })).value.headless);
+    const unknown = await command({ op: 'bogus' });
+    check('unknown command leaves the closed page closed', unknown.ok === false && !(await command({ op: 'ping' })).value.headless);
+    const d = await threedog('describe');
+    check('[guard] the command after a closed headless page opens a new one', closed && d.code === 0 && (await command({ op: 'ping' })).value.headless);
     const startClock = (await threedog('describe', 'time.clock')).out.replace(/"/g, '');
     // toasts on the headless page live on the stepped time (r4 G10): shown, step past their time, then snap -> gone (after startClock: reload must find the initial clock)
     const toastCount = async () => +(await threedog('js', "document.querySelectorAll('.threedog-toast').length")).out.replace(/[^\d]/g, '');
@@ -113,6 +129,8 @@ export async function run({ check, browser }) {
     const twice = await threedog('js', "step(1), JSON.parse('{')");
     const moved = Number((await threedog('js', 'engine.time.tick')).out.replace('✓ ', '')) - tickBefore;
     check('[guard] js: an expression that throws a SyntaxError runs once', twice.code !== 0 && moved < 90, `moved ${moved} ticks: ${twice.out}`);
+    const invalid = await threedog('js', "for (const v of [null, false, '']) expect(v).toBeCloseTo(0); expect(0).toBeCloseTo(null); expect(1).toBeCloseTo(0, Infinity)");
+    check('close comparisons require finite numbers', invalid.code !== 0 && /5 of 5 checks failed/.test(invalid.out), invalid.out);
     const close = await threedog('js', "expect(1).toBeCloseTo(1, 'one is one'); expect(1.5).toBeCloseTo(1, 1, 'tolerance then message'); expect(2).toBeCloseTo(1, 'two is not one')");
     check('[guard] expect.toBeCloseTo: a message may stand where the tolerance goes', close.code !== 0 && /1 of 3 checks failed/.test(close.out) && /two is not one/.test(close.out) && !/one is one/.test(close.out), close.out);
     check('js: a script may declare its own log, step or engine', (await threedog('js', 'const log = 2; const step = 3; return log + step')).out === '✓ 5');
@@ -231,6 +249,8 @@ export async function run({ check, browser }) {
       check('describe --diff: no name says the value is missing', (await threedog('describe', '--diff')).out.includes('--diff needs a value'));
     } finally { rmSync(sd, { force: true }); }
     // [guard] a fade waits on frames and the bridge halts the page first: the command hung until the bridge gave up after two minutes
+    const instant = await threedog('skip', 'seconds=60', 'fade=0');
+    check('skip accepts an explicit zero fade', instant.code === 0 && /Skipped/.test(instant.out), instant.out);
     const faded = await threedog('skip', 'seconds=60', 'fade=0.05');
     check('[guard] skip with fade= ends on a halted page', faded.code === 0 && /Skipped/.test(faded.out), faded.out);
     check('reload: after reloading the scenario is back to its initial state',
@@ -254,7 +274,7 @@ export async function run({ check, browser }) {
     check('real page: shot --live advances no game time', await page.evaluate(() => engine.time.tick) === liveTick, String(liveTick));
     check('real page: resume restores real time', (await threedog('resume')).code === 0 && !(await page.evaluate(() => engine.dev.halted)));
     // [guard] the old socket closing is not the page being back: the next command landed in the gap and opened a headless page beside the real one
-    const rl = await threedog('reload'), back = await fetch(`http://localhost:${dev.port}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': dev.token }, body: '{"op":"ping"}' }).then(r => r.json());
+    const rl = await threedog('reload'), back = await command({ op: 'ping' });
     check('[guard] real page: reload answers once the page is connected again', rl.code === 0 && back.value.live && !back.value.headless, JSON.stringify(back) + ' ' + rl.out);
     // a command still running when its page reloads fails at once, not after the 2-minute timeout
     const tr = Date.now(), hang = threedog('js', 'window.__hang = true; return new Promise(() => {})');

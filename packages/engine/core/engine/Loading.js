@@ -58,13 +58,25 @@ export class Loading {
     this.timeoutMs = 120000;
   }
 
+  // Live file providers keep their own lifetime (including evictions). Read once per query,
+  // never mirror them into the retained table or append a second set of counts to view().
+  _all() {
+    const all = [...this.tasks.values()];
+    for (const { name, what } of this.engine.assets?.tasks?.() ?? []) {
+      const t = new Task(name, 'model');
+      t.phase(what, what === 'done' ? 1 : 0);
+      all.push(t);
+    }
+    return all;
+  }
+
   /** @internal Update monotonic scalar activity timestamp */
   _touch(now = performance.now()) {   // measure
     if (now > this.lastAt) this.lastAt = now;
   }
 
   /** @internal keep a late module init in flight until it ends (wait() waits for these) */
-  _track(p, into = this._inits) { into.add(p); p.finally(() => into.delete(p)); }
+  _track(p, into = this._inits) { into.add(p); const clean = () => into.delete(p); p.then(clean, clean); }
   /**
    * Resolves when every module installed after start() has finished its init() (also when one failed: its state is then 'failed' in engine.moduleStates and the error went through the error tiers),
    * and its save parts took back what the last save kept for them, afterLoad round included: until then the load holds gameplay, as any load does (core/saves/stateReplace.js).
@@ -150,7 +162,7 @@ export class Loading {
    * @example engine.loading.get('hero')   // { phase: 'done', source: { manifest: 'main', url: '/models/hero.glb', animations: ['idle', 'walk'] } ... }
   */
   get(name, kind) {
-    const t = kind ? this.tasks.get(kind + ':' + name) : [...this.tasks.values()].find(x => x.name === name);
+    const t = this._all().find(x => x.name === name && (!kind || x.kind === kind));
     return t?.toJSON() ?? null;
   }
   /**
@@ -159,15 +171,15 @@ export class Loading {
    * @example engine.loading.list({ phase: 'failed' })
   */
   list({ kind, phase } = {}) {
-    return [...this.tasks.values()].filter(t => (!kind || t.kind === kind) && (!phase || t.state === phase)).map(t => t.toJSON());
+    return this._all().filter(t => (!kind || t.kind === kind) && (!phase || t.state === phase)).map(t => t.toJSON());
   }
 
   /** Pending items: unfinished tasks + modules whose isReady is false or whose init is not done + the stream's required builds (live, not stored) */
-  _pending() {
-    const e = this.engine, out = [...this.tasks.values()].filter(t => !END.has(t.state));
+  _pending(all = this._all()) {
+    const e = this.engine, out = all.filter(t => !END.has(t.state));
     // a module whose init runs already has its own task above: name it once
     for (const m of unreadyModules(e)) if (!out.some(t => t.kind === 'module' && t.name === m.name)) out.push(Object.assign(new Task(m.name, 'module', { critical: true }), { state: 'build', label: e._moduleName(m) }));
-    if (!e.stream.ready) out.push(Object.assign(new Task('stream', 'stream', { critical: true }), { state: 'build' }));
+    if (e._runtime.settled?.() === false) out.push(Object.assign(new Task('stream', 'stream', { critical: true }), { state: 'build' }));
     return out;
   }
   /** The item to name when asked "what are we waiting for": a critical one first, else the oldest */
@@ -179,7 +191,7 @@ export class Loading {
    * @returns {import('../../types/core').LoadingView}
   */
   view() {
-    const pending = this._pending(), all = [...this.tasks.values()];
+    const all = this._all(), pending = this._pending(all);
     const failed = all.filter(t => t.state === 'failed'), warned = all.filter(t => t.state === 'done' && t.missing.length);
     const cur = this._current(pending);
     return {
@@ -198,14 +210,15 @@ export class Loading {
     const cur = this._current(this._pending());
     if (!cur) return null;
     const e = this.engine, name = cur.label ?? (cur.kind === 'stream' ? e.i18n.t('common.world') : cur.name);
-    return e.i18n.t(cur.kind === 'module' || cur.kind === 'stream' ? 'common.generating' : 'loading.' + cur.state, { name });
+    return e.i18n.t(cur.kind === 'module' || cur.kind === 'stream' || !Object.hasOwn(VERB, cur.state) ? 'common.generating' : 'loading.' + cur.state, { name });
   }
 }
 
 /** English line for describe / the bridge: 'decoding model "hero" (/models/hero.glb, manifest "main") 40%' */
 function waitingText(t) {
+  if (!Object.hasOwn(VERB, t.state)) return t.name + ': ' + t.state;
   const verb = t.kind === 'module' ? VERB.module : VERB[t.state];
-  // module: its id only; t.label is the player-facing translated name (the loading screen's), which put "(地形)" into this English line
+  // module: its id only; t.label is the player-facing translated name (the loading screen's), which previously leaked into this English line
   const what = t.kind === 'module' ? t.name : t.kind === 'stream' ? 'the stream\'s required nearby builds' : `${t.kind} "${t.name}"`;
   const src = t.source?.url && t.source.url !== t.name ? ` (${t.source.url}${t.source.manifest ? `, manifest "${t.source.manifest}"` : ''})` : '';
   return `${verb} ${what}${src}${t.state === 'download' && t.progress > 0 ? ' ' + Math.round(t.progress * 100) + '%' : ''}`;

@@ -4,7 +4,8 @@
 // hold none (under the roof, or above it and hidden by it), the right half as many as with the roof taken away.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, weather } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { weather } from '@threedog/kits/open-world';
 import { readLayer } from '../../render/backend.js';
 
 const W = 256, H = 192;

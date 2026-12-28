@@ -39,7 +39,7 @@ AI 已经很擅长用 Three.js 做出漂亮的场景了。我们试着让它把�
 | [![暖光照亮修理铺里的工具和机械](docs/brand/trials/workshop.png)](docs/brand/trials/workshop.png) | [![雨夜码头的起重机与水面倒影](docs/brand/trials/harbor-night.png)](docs/brand/trials/harbor-night.png) |
 | **雨后修理铺** | **潮汐班次 · 雨夜** |
 
-[更多盲测作品与原始截图](docs/brand/trials/README.zh-CN.md) · [Native 光照与渲染示例](NATIVE.zh-CN.md)
+[更多盲测作品与原始截图](docs/brand/trials/README.zh-CN.md) · [Native 光照与渲染示例](docs/brand/native/GALLERY.zh-CN.md)
 
 ## 快速开始
 
@@ -60,24 +60,26 @@ npm run dev
 
 打开终端显示的网址，就能看到游戏。起步项目已经接好了相机、灯光、开始画面、存档和设置菜单。玩法从 `main.js` 写起，画面放在 `picture/` 里。第一次用命令行截图或运行浏览器测试时，执行 `npx playwright install chromium` 安装 Chromium。
 
-### Windows 原生游戏
+### Windows 原生游戏 · Native 1.0.0
 
-Native 让同样的 JavaScript 和 Three.js 代码通过 Direct3D 12 绘制到 Windows 窗口。第一次使用时，需要从源码构建原生插件。准备好 Node.js 22.x（22.17 起）、Visual Studio C++ 工具、Windows SDK 和 CMake，在仓库根目录打开 PowerShell，按[构建说明](packages/native/README.md)运行以下命令。
+Native 让同样的 JavaScript 和 Three.js 代码通过 Direct3D 12 绘制到 Windows 窗口。第一次使用时，需要从源码构建原生插件。准备好 Node.js 22.x（22.17 起）、Visual Studio C++ 工具和 CMake，在仓库根目录打开 PowerShell，按[构建说明](packages/native/README.md)运行以下命令。
 
 ```powershell
 git submodule update --init packages/native/thirdparty/nvrhi
-Set-Location packages/native
-npm.cmd run build
-node bin/shot.mjs classroom out/classroom.png --quality high --frames 48
+npm.cmd --prefix packages/native run build
+node packages/native/bin/threedog-native.mjs --init ../my-game
+Set-Location ../my-game
+npm.cmd run shot
+npm.cmd start
 ```
 
-这条命令会渲染一间午后的教室，把画面保存到 `packages/native/out/classroom.png`。接着可以按 [Native 指南](NATIVE.zh-CN.md#渲染第一张图)从同一机位再拍一张，比较两种光照设置下的阴影和反射。
+`npm.cmd run shot` 会生成 `frame.png`，`npm.cmd start` 打开游戏窗口。新项目把输入和玩家状态放在 [main.mjs](packages/native/templates/main.mjs)，把经常修改的场景陈设放在 [stage.mjs](packages/native/templates/stage.mjs)。调整家具、灯光或材质时，可以在同一个预览窗口里重新加载场景，玩家还留在原来的位置。具体操作见 [Native 开发指南](NATIVE.zh-CN.md)。
 
 ## 设计思路
 
 **Three.js 优先。** 早期的 Threedog 给雾、灯光和材质都设计了自己的接口。后来我们发现，AI 原本就会用 Three.js 做这些事。多包一层，它得重新学一套写法，碰到接口没有提供的效果，反而更难做。现在项目可以直接创建和修改 Three.js 对象，也可以用 TSL 写自己的着色器。
 
-例如，要在 Web 项目里添加一个旋转的方块，可以从 `threedog` 导入 `THREE`，在创建引擎并布置好灯光后写入下面的代码。
+例如，在一个有灯光的场景里加一个旋转的方块，只要把下面的代码放进 Native 的 `runGame` 回调，或放到 Web 项目创建引擎之后。Web 项目可以从 `threedog` 一起导入 `THREE`。
 
 ```js
 const marker = new THREE.Mesh(
@@ -103,13 +105,15 @@ engine.onFrame(dt => {
 
 拿经营游戏里常见的建筑搬迁来说，玩家想把一口井挪到另一块地上。用 Three.js 改模型坐标很容易，不过建造系统还得知道原来的格子空出来了，新位置也可能已经有了别的建筑。
 
-在上面创建的 Web 项目里，AI 可以先查找与网格放置相关的功能。
+在 Native 项目里，AI 可以用英文描述这个需求，再查看推荐操作的参数和依赖。
 
-```sh
-npx threedog how "placement grid"
+```powershell
+node .threedog/run.mjs tools how "move a building on a grid"
+node .threedog/run.mjs native --schema grid.move
+npm.cmd run --silent schema -- services
 ```
 
-搜索结果会指向[世界与网格示例](packages/engine/docs/recipes/16-world.md)。第 13 节演示了如何用 `grid.place` 放置物件，再用 `grid.move` 移动它。游戏把已放置物件的 ID 和目标格子交给网格系统，移动成功后再更新模型。测试时可以先把井移到空地，再试着移进已有建筑的格子。第二次移动被拒绝后，井和它的占地都应该留在刚才的空地上。
+这里查到的是 `grid.move`。游戏把已放置物件的 ID 和目标格子交给网格系统，移动成功后再更新模型。测试时可以先把井移到空地，再试着移进已有建筑的格子。第二次移动被拒绝后，井和它的占地都应该留在刚才的空地上。
 
 Web 项目用 `npx threedog how "<task>"` 查询，`npx threedog how --browse` 浏览主题。4.0 的新项目会在 `AGENTS.md` 里提醒 AI，规划新系统前先查已有功能，再根据游戏需要选择实现方式。比如允许玩家以任意角度自由摆放家具的游戏，就可以自己写放置规则。
 
@@ -131,19 +135,19 @@ Threedog 最早运行在浏览器里，使用 Three.js 的 WebGPURenderer，在�
 
 GPU 在相邻两步之间可以直接使用上一步的结果。如果玩法代码每一步都要读回所有位置，数据传输也会占用时间。选择执行方式时，数据接下来交给谁用，和计算量一样重要。
 
-[测试源码](packages/native/examples/gpu-bench.mjs) · [绘制提交与数据更新实测](NATIVE.zh-CN.md#两组性能实测)
+[测试源码](packages/native/examples/gpu-bench.mjs) · [绘制提交与数据更新实测](docs/brand/native/GALLERY.zh-CN.md#两组性能实测)
 
-## 4.0 开发版
+## Threedog 4.0.0 与 Native 1.0.0 源码
 
-随着玩法模块越来越多，我们把背包、任务、开放世界、拍照和预设等功能拆到了 `@threedog/kits`。4.0 开发版使用 Three.js r188，`threedog` 和 `threedog/core` 提供相同的核心与通用模块。开发中的 Native 模板把玩家状态和场景陈设分开放置，调整家具、灯光或材质时，可以在同一个预览窗口里重新加载场景，玩家还留在原来的位置。
+随着玩法模块越来越多，我们把背包、任务、开放世界、拍照和预设等功能拆到了 `@threedog/kits`。4.0 开发版使用 Three.js r188，`threedog` 和 `threedog/core` 提供相同的核心与通用模块。已有项目升级时，可以按模块查找新的导入路径，详见[迁移指南](packages/engine/MIGRATING-4.0.md)。
 
-4.0 的 Native 后端默认使用 DDGI 计算间接光，逐像素光追和路径追踪可以按需开启。点开下方的教室示例，可以对比同一机位开启和关闭光追时的室内光照。
+Native 默认使用 DDGI 计算间接光，逐像素光追和路径追踪可以按需开启。点开下方的教室示例，可以对比同一机位开启和关闭光追时的室内光照。
 
 ## 更多实机画面与示例
 
-| [![午后教室里的阳光和课桌](docs/brand/native/classroom.jpg)](NATIVE.zh-CN.md) | [![暮色中骑手经过城门](docs/brand/native/miniature.jpg)](NATIVE.zh-CN.md) |
+| [![午后教室里的阳光和课桌](docs/brand/native/classroom.jpg)](docs/brand/native/GALLERY.zh-CN.md) | [![暮色中骑手经过城门](docs/brand/native/miniature.jpg)](docs/brand/native/GALLERY.zh-CN.md) |
 |:---:|:---:|
-| [午后教室 · 光照路径对比](NATIVE.zh-CN.md#午后教室) | [雾湾王冠 · 微缩景观](NATIVE.zh-CN.md) |
+| [午后教室 · 光照路径对比](docs/brand/native/GALLERY.zh-CN.md#午后教室) | [雾湾王冠 · 微缩景观](docs/brand/native/GALLERY.zh-CN.md) |
 
 <details>
 <summary>展开更多历史游戏测试与编辑器画面</summary>

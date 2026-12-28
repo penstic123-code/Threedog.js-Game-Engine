@@ -40,6 +40,7 @@ const engineChecks = (r, check) => {
   check('rays: statics hold the full meshes and no level', r.statics.full && !r.statics.low, s);
   check('rays: far away the full model is not drawn, by layer with visible true and no field of its own, and is still the one hit', !r.far0.drawn && r.far0.visible && !r.far0.field && r.rayHitsFull, s);
   check("a game's own Raycaster never hits a level, and far off still reaches the full model", r.ownRay.hits > 0 && !r.ownRay.twice && r.ownRay.low === 0 && r.ownRay.full, s);
+  check('a clone retains each level after the original leaves and returns every lease on engine.remove', r.cloneHeld && r.cloneReleased, s);
   check('a copy taken far off: same far state, rays and a game Raycaster hit its full model', r.clone.far > 0 && !r.clone.farDrawn && r.clone.rayFull && r.clone.ownFull, s);
   check('near again: the old mask back with what the game enabled meanwhile, and a game Raycaster gets the same hits as far off', r.nearAgain === 0 && r.backMask === (1 | 1 << 4) && r.nearOwn.hits === r.ownRay.hits && !r.nearOwn.twice, s);
   check('batching: plain copies batch, LOD copies never do, and none of their meshes is moved to the batch layer', r.plainBatched > 0 && r.lodBatched === 0 && r.lodLayers, s);

@@ -1,20 +1,22 @@
 #!/usr/bin/env node
+import { raySkipReason } from './ray-path.mjs';
 // 阴影总开关 shadows.enabled 在 native 上跟设置走：玩家（settings 层）或游戏关它，光栅路径不画阴影图、光追路径不追阴影光线，再开恢复；
 // 切渲染路径（重建 Quality）后开关仍然有效（Quality 不拥有这个开关）。用法：node examples/quality-shadows-check.mjs
 import '../src/register.js';
+const { runFrames } = await import('../src/scripted.js');
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 const W = 320, H = 180;
-const engine = createEngine({ title: 'quality-shadows', name: 'quality-shadows', width: W, height: H, headless: true, lights: false, quality: { preset: 'high', log: false } });
-await engine.start();
-const frames = async n => { for (let i = 0; i < n; i++) await engine.dev.step(1 / 60); };
-const settled = async () => { for (let i = 0; i < 400 && (engine.quality?.pending || !engine.quality?.prepared); i++) await engine.dev.step(1 / 60); };
+const engine = createEngine({ title: 'quality-shadows', name: 'quality-shadows', width: W, height: H, headless: true, lights: false, quality: { preset: 'high', rt: true, log: false } });
+const frames = async n => { for (let i = 0; i < n; i++) await runFrames(engine, 1); };
+const settled = async () => { for (let i = 0; i < 400 && (engine.quality?.pending || !engine.quality?.prepared); i++) await runFrames(engine, 1); };
 const point = engine.mod.get('shadows.enabled');
 const ask = v => point.take({ owner: 'shadows-check', layer: 'settings', set: v });
 try {
+  await engine.start();
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(30, 30).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xcccccc }));
   const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial({ color: 0xaa5533 }));
   box.position.y = 1; box.castShadow = true; ground.receiveShadow = true;
@@ -41,19 +43,21 @@ try {
     const on1 = ratio();
     check(engine.gfx.shadows.enabled === true && on1 < 0.7, `${label}: shadows back on, the shadow is back (${on1.toFixed(2)})`);
   };
-  const path0 = engine.quality.caps.path;
-  await cycle(`${path0} path`);
+  // DLSS-RR must be requested at startup, before switching to raster.
+  const reason = raySkipReason(engine.renderer);
+  if (reason) console.log('skip: cross-path shadows: ' + reason);
+  else {
+    check(engine.quality.caps.path === 'rays', 'started on rays');
+    await cycle('rays path');
+    ask(false); await frames(4);
+    engine.mod.get('render.rayTracing').take({ owner: 'shadows-check', layer: 'settings', set: false });
+    await settled(); await frames(12);
+    check(!engine.renderer.shadowMap.enabled && ratio() > 0.9, `shadows off across a path switch: still off (${ratio().toFixed(2)})`);
+    point.release('shadows-check'); await frames(12);
+  }
+  check(engine.quality.caps.path === 'raster', 'raster path active');
+  await cycle('raster path');
 
-  // the other path: rebuilding Quality keeps the switch (it is the engine's, not Quality's)
-  engine.mod.get('render.rayTracing').take({ owner: 'shadows-check', layer: 'settings', set: path0 !== 'rays' });
-  await settled(); await frames(8);
-  if (engine.quality.caps.path !== path0) await cycle(`${engine.quality.caps.path} path`);
-  // off before a switch: the new Quality draws no shadow either
-  ask(false); await frames(4);
-  engine.mod.get('render.rayTracing').take({ owner: 'shadows-check', layer: 'settings', set: path0 === 'rays' });
-  await settled(); await frames(12);
-  check(!engine.renderer.shadowMap.enabled && ratio() > 0.9, `shadows off across a path switch: still off (${ratio().toFixed(2)})`);
-  point.release('shadows-check');
   // the game's own write is the same switch
   engine.gfx.shadows.enabled = false; await frames(2);
   check(!engine.renderer.shadowMap.enabled, 'engine.gfx.shadows.enabled = false works on native');

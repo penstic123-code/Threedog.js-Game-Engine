@@ -1,4 +1,4 @@
-// The buried-probe counts on a real GPU (render/heightField.js solidCount through render/giCover.js coverHeights and CoverRing), one code for the three backends: the
+// The buried-probe counts on a real GPU (render/heightField.js solidCount through render/giCoverDraw.js coverHeights and CoverRing), one code for the three backends: the
 // gi-volume page runs it on WebGPU and WebGL2, packages/native/examples/solid-count-check.mjs on 3dog.native. Its own scene of boxes and a sheet with known answers:
 // a 1 m thick slab (y 0..1), a 3 m foundation (y -3..0) under a 0.2 m roof slab (y 3..3.2) with nothing between (the room), a single upward sheet at y 0 (terrain).
 // Analytic signed count under a height (downward faces +1, upward −1, below the height): 1 inside the slab and the foundation, 0 in the room, −1 over the sheet, 0 elsewhere.
@@ -6,7 +6,8 @@
 // What the Node test cannot prove: the additive one + one blend and frontFacing on this backend (an upward face is front-facing from above), the half-float readback layout,
 // and that the lattice texel centres land on the probe points. dispose() hands every texture back (gi.js _drop disposes the same coverHeights).
 import * as THREE from 'three/webgpu';
-import { CoverRing, coverHeights, TEXELS_PER_SPACING } from '../../render/giCover.js';
+import { CoverRing, TEXELS_PER_SPACING } from '../../render/giCover.js';
+import { coverHeights } from '../../render/giCoverDraw.js';
 
 /** The fixture's static casters: [size x, size y, size z, centre x, centre y, centre z] */
 const BOXES = [[4, 1, 4, 0, 0.5, 0], [4, 3, 4, 10, -1.5, 0], [4, 0.2, 4, 10, 3.1, 0]];

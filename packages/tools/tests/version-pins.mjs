@@ -11,14 +11,16 @@ import { accepts, stalePins } from '../lib/pin-range.mjs';
 export const name = 'version pins: threedog / @threedog/* ranges accept the current versions, three ranges share one minor';
 
 export async function run({ check }) {
-  const pkgDirs = ['packages/engine', 'packages/tools', 'packages/post-effects', 'packages/terrain-noise'];
+  const pkgDirs = ['packages/arch', 'packages/characters-ext', 'packages/engine', 'packages/flora', 'packages/kits', 'packages/tools', 'packages/post-effects', 'packages/shaders', 'packages/synth', 'packages/terrain-noise', 'packages/vfx'];
   const pkgs = pkgDirs.filter(d => existsSync(join(ROOT, d, 'package.json'))).map(d => ({ file: `${d}/package.json`, json: JSON.parse(readFileSync(join(ROOT, d, 'package.json'), 'utf8')) }));
   const current = Object.fromEntries(pkgs.map(p => [p.json.name, p.json.version]));
-  check('the four published packages are found', ['threedog', '@threedog/tools', '@threedog/post-effects', '@threedog/terrain-noise'].every(n => current[n]), JSON.stringify(current));
+  check('the eleven published packages are found', ['@threedog/arch', '@threedog/characters-ext', 'threedog', '@threedog/flora', '@threedog/kits', '@threedog/tools', '@threedog/post-effects', '@threedog/shaders', '@threedog/synth', '@threedog/terrain-noise', '@threedog/vfx'].every(n => current[n]), JSON.stringify(current));
 
   const template = JSON.parse(readFileSync(join(ROOT, 'packages/tools/templates/game/package.json'), 'utf8'));
+  const blankTemplate = JSON.parse(readFileSync(join(ROOT, 'packages/tools/templates/blank/package.json'), 'utf8'));
   const sources = [...pkgs.map(p => ({ file: p.file, deps: { ...p.json.dependencies, ...p.json.devDependencies, ...p.json.peerDependencies } })),
     { file: 'packages/tools/templates/game/package.json', deps: template.dependencies },
+    { file: 'packages/tools/templates/blank/package.json', deps: blankTemplate.dependencies },
     { file: 'package.json', deps: JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).devDependencies }];
 
   const bad = [], threeMinors = new Set();
@@ -31,9 +33,9 @@ export async function run({ check }) {
   check('every threedog / @threedog/* range accepts the current version (bump them together)', bad.length === 0, bad.join(' | '));
   check('three and @types/three ranges are on one minor everywhere', threeMinors.size === 1, [...threeMinors].join(', '));
   // the checker itself: 0.x caret semantics are the whole point
-  check('accepts(): ^0.2.0 takes 0.2.5 but not 0.3.0; ~0.187.0 takes 0.187.2', accepts('^0.2.0', '0.2.5') && !accepts('^0.2.0', '0.3.0') && accepts('~0.187.0', '0.187.2') && !accepts('^0.3.0', '0.2.9'));
+  check('accepts(): ^0.2.0 takes 0.2.5 but not 0.3.0; ~0.188.0 takes 0.188.2', accepts('^0.2.0', '0.2.5') && !accepts('^0.2.0', '0.3.0') && accepts('~0.188.0', '0.188.2') && !accepts('^0.3.0', '0.2.9'));
   // what `threedog doctor` reports and --fix rewrites in a game of the repo: a ^0.7.1 pin (ETARGET) and a ^0.8.0 pin (second engine) are stale, "*" is not
   const cur = n => current[n] ?? null, stale = deps => stalePins({ dependencies: deps }, cur).map(s => s[1]).join();
   check('doctor: ^0.7.1 and ^0.8.0 pins are reported against the current engine, "*" is not',
-    stale({ threedog: '^0.7.1', '@threedog/tools': '^0.8.0', three: '~0.187.0' }) === 'threedog,@threedog/tools' && stale({ threedog: '*', '@threedog/tools': '*' }) === '' && stale({ threedog: `^${current.threedog}` }) === '');
+    stale({ threedog: '^0.7.1', '@threedog/tools': '^0.8.0', three: '~0.188.0' }) === 'threedog,@threedog/tools' && stale({ threedog: '*', '@threedog/tools': '*' }) === '' && stale({ threedog: `^${current.threedog}` }) === '');
 }

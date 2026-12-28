@@ -19,7 +19,7 @@ export const STRINGS = {
 const mustBePlain = (w, kind, saved) => saved || !!w._s.sims.get(kind)?.worker;
 
 export function addRecord(w, def, opts) {
-  DEV && w.engine.ops.guard('world.add');
+  DEV && w.engine.ops?.guard('world.add');
   if (!def?.kind) throw codedError('world-add', STRINGS.noKind);
   if (DEV) { readParams('world.add(def, opts)', keysSchema(['initial', 'save']), opts); if (mustBePlain(w, def.kind, opts?.save !== false)) checkPlain({ ...def, position: undefined }, def.kind); }
   const { id: given, kind } = def, initial = !!opts?.initial;
@@ -36,7 +36,7 @@ export function addRecord(w, def, opts) {
   if (have) throw codedError('world-id', fmt(STRINGS.dupId, { id }));
   claimId(w.engine, id);
   if (opts?.save === false) w._unsaved.add(id);
-  if (DEV) w._origin.set(id, { spawned: { op: w.engine.ops.running, tick: w.engine.time.tick } });   // who made it (inspect / pick)
+  if (DEV) w._origin.set(id, { spawned: { op: w.engine.ops?.running, tick: w.engine.time.tick } });   // who made it (inspect / pick)
   return w._insert(rec, true);
 }
 
@@ -91,18 +91,35 @@ export function orphanIds(w) {
   return out;
 }
 
+// move writes straight into rec.position when possible. set stages it until the other fields pass validation.
+export function commitMove(w, rec, live, to) {
+  if (live) {   // A character owns its place. A write that agrees with it is just its record following.
+    const p = live.root.position;
+    if (p.x !== to.x || p.y !== to.y || p.z !== to.z) live.placeRecord(to);
+    to = p;
+  }
+  if (to !== rec.position) { rec.position.x = to.x; rec.position.y = to.y; rec.position.z = to.z; }
+  w._v.placed(rec);
+  w._index(rec);
+}
+
 export function setRecord(w, id, patch) {
-  DEV && w.engine.ops.guard('world.set');
+  DEV && w.engine.ops?.guard('world.set');
   const rec = w._need(id, 'set');
   if ('id' in patch || 'kind' in patch) throw codedError('world-add', fmt(STRINGS.setKey, { id }));
-  if (DEV && mustBePlain(w, w.records.get(id).kind, !w._unsaved.has(id))) checkPlain({ ...patch, position: undefined }, id);
+  if (DEV && mustBePlain(w, rec.kind, !w._unsaved.has(id))) checkPlain({ ...patch, position: undefined }, id);
   const { position, ...rest } = patch, live = w.engine.control?.characterOf(id);
   w._parts.check({ ...rec, ...rest }, Object.keys(rest));   // before anything is written: a refused part leaves the record as it was
+  const owner = position && w._character(rec), to = position && { y: (owner ? owner.root.position : rec.position).y };
+  if (position) {
+    DEV && w.engine.ops?.guardClientAllowed('world.move');
+    putPos(`world.set("${id}")`, position, to);
+  }
   // a character owns its rot and scale like its position: told before any field lands, so a refusal writes nothing. Its facing is in its motion: a rot kept here would go stale.
   // Any standing model counts, far too: there is no later build to hand the write to
   if (live) { live.takePose(rest); delete rest.rot; }
   Object.assign(rec, rest);
-  if (position) w.move(id, position);
+  if (position) commitMove(w, rec, owner, to);
   w._parts.changed(rec, Object.keys(rest));
   w._touch(id);
   if (w._v.presenters.get(rec.kind)?.show) w._v.dirty = true;
@@ -126,7 +143,7 @@ function takeOut(w, rec) {
 }
 
 export function removeRecord(w, id) {
-  DEV && w.engine.ops.guard('world.remove');
+  DEV && w.engine.ops?.guard('world.remove');
   const rec = w.records.get(id); if (!rec) return;
   takeOut(w, rec);
   if (w._base.has(id)) w._removed.add(id); else w._origin.delete(id);
@@ -140,7 +157,7 @@ export function removeRecord(w, id) {
  * @returns {boolean} whether the record is gone from the world's tables
  */
 export function releaseRecord(w, id, opts) {
-  DEV && w.engine.ops.guard('world.release');
+  DEV && w.engine.ops?.guard('world.release');
   const base = w._base.get(id); if (!base) return false;
   const rec = w.records.get(id);
   if (!rec) { if (w._removed.has(id)) return false; w._base.delete(id); w._origin.delete(id); return true; }
@@ -159,12 +176,12 @@ export function releaseRecord(w, id, opts) {
  * @returns {any} the live record, or null when the id is removed (its tombstone stays) or nothing is live
  */
 export function rebaseRecord(w, id, def) {
-  DEV && w.engine.ops.guard('world.rebase');
+  DEV && w.engine.ops?.guard('world.rebase');
   const old = w._base.get(id);
   if (!old) return addRecord(w, { ...def, id }, { initial: true });
   const next = recordOf(w, id, def, 'world.rebase()'), have = w.records.get(id);
   // y is settled from the ground once the model is built (world.rest moves the baseline with it): only x and z decide whether the generator moved a thing, as repose does
-  const same = k => k === 'position' ? old.position.x === next.position.x && old.position.z === next.position.z : JSON.stringify(old[k]) === JSON.stringify(next[k]);
+  const same = k => JSON.stringify(old[k]) === JSON.stringify(next[k]);
   const keys = [...new Set([...Object.keys(old), ...Object.keys(next)])].filter(k => k !== 'id' && !same(k));
   if (!keys.length) return have ?? null;
   w._base.set(id, next);

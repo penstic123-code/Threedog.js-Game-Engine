@@ -13,8 +13,8 @@ const DESIGN = new URL('../editor/design.js', import.meta.url).href;
 let loads = 0;
 
 /** A page with one content file: fields by id, one queue of held replies; a fresh design.js, because the history lives in the module */
-async function page(files) {
-  const store = new Map(), held = [], sent = [], fields = structuredClone(files);
+async function page(files, store = new Map(), project = 'default') {
+  const held = [], sent = [], fields = structuredClone(files);
   let holding = false, reloads = 0, down = false;
   const answer = body => {
     const f = fields[body.id];
@@ -26,6 +26,7 @@ async function page(files) {
     return { ok: true, change: JSON.stringify(body.fields), kind: body.kind };
   };
   Object.assign(globalThis, {
+    document: { querySelector: () => ({ dataset: { editorProject: project } }) },
     sessionStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
     location: { reload: () => { reloads++; } },
     requestAnimationFrame: f => setTimeout(f, 0),
@@ -66,6 +67,70 @@ export async function run({ check }) {
   const { pickAt } = await import(`${DESIGN}?pick`);
   check('[guard] a click on a mesh with no id selects nothing', pickAt({ rays: { pick: () => ({ thing: { id: null, mesh: 'x' } }) } }, 0, 0) === null);
   const realFetch = globalThis.fetch;
+  {
+    const p = await page({ a: { scale: 1 } });
+    let applied = false, early = false;
+    const load = p.engine.content.load;
+    p.engine.content.load = async data => { await tick(); load(data); applied = true; };
+    p.engine.world.setOrigin = () => { if (!applied) early = true; };
+    const result = await p.d.setField(p.engine, await p.entry('a'), 'scale', 2);
+    check('origin and successful reply follow async content publication', result.ok && applied && !early);
+    let attempts = 0;
+    p.engine.content.load = data => {
+      if (attempts++) return load(data);
+      const failed = Promise.reject(new Error('cannot build'));
+      failed.catch(() => {}); // the loader also observes its own rejection
+      return failed;
+    };
+    const failed = await p.d.setField(p.engine, await p.entry('a'), 'scale', 3);
+    check('async load rejection compensates the file and leaves the successful step undoable',
+      !failed.ok && attempts === 2 && p.fields.a.scale === 2 && p.history().done.length === 1, JSON.stringify(failed));
+  }
+  {
+    const p = await page({ a: { scale: 1 } });
+    const entry = await p.entry('a');
+    check('live records do not pin a world model in the file cache', !entry.object && !!p.d.modelOf(p.engine, entry));
+    p.engine.world.view = () => null;
+    check('an unbuilt model has no stale selection target', !p.d.modelOf(p.engine, entry));
+    const rebuilt = {};
+    p.engine.world.view = () => rebuilt;
+    check('the selection follows the rebuilt model', p.d.modelOf(p.engine, entry) === rebuilt);
+  }
+  {
+    const p = await page({ a: { scale: 1 } });
+    const load = p.engine.content.load;
+    let settled = false;
+    p.engine.content.load = data => {
+      load(data);
+      p.engine.world.whenReady = tick().then(() => { settled = true; });
+    };
+    p.engine.world.view = () => null;
+    const result = await p.d.setField(p.engine, await p.entry('a'), 'scale', 2);
+    check('a distant model waits for world readiness without requiring its own view', result.ok && settled);
+  }
+  // Same origin, same id and same expected value, but two independent project sessions.
+  {
+    const store = new Map();
+    const a = await page({ a: { scale: 1 } }, store, 'one');
+    await a.d.setField(a.engine, await a.entry('a'), 'scale', 2);
+    const snapshot = new Map(store);
+    check('the editor tags each request with its project session', a.sent.length > 0 && a.sent.every(r => r.project === 'one'));
+    const b = await page({ a: { scale: 2 } }, store, 'two');
+    const refused = await b.d.undo(b.engine);
+    check('a different project cannot replay the prior undo', !refused.ok && !b.sent.length && b.fields.a.scale === 2);
+    const same = await page({ a: { scale: 2 } }, snapshot, 'one');
+    const undo = await same.d.undo(same.engine);
+    check('reloading the same project keeps its undo', undo.ok && same.fields.a.scale === 1);
+    const again = await page({ a: { scale: 1 } }, snapshot, 'one');
+    check('redo survives another reload', (await again.d.redo(again.engine)).ok && again.fields.a.scale === 2);
+    const key = [...snapshot.keys()][0], raw = JSON.parse(snapshot.get(key));
+    for (const bad of [{ done: raw.done, undone: [] }, { ...raw, done: [null] }, { ...raw, done: [{ ...raw.done[0], back: null }] }, { ...raw, undone: {} },
+      { ...raw, done: [{ ...raw.done[0], back: { ...raw.done[0].back, expect: {} } }] }]) {
+      const broken = await page({ a: { scale: 2 } }, new Map([[key, JSON.stringify(bad)]]), 'one');
+      const result = await broken.d.undo(broken.engine).catch(() => null);
+      check('malformed history makes no request and leaves the editor usable', result?.ok === false && !broken.sent.length, JSON.stringify(bad));
+    }
+  }
   // [guard] the review's case: a good save, a save and a Ctrl+Z in flight, a hand edit, both refused
   {
     const p = await page({ a: { scale: 1 } });
@@ -207,10 +272,12 @@ export async function run({ check }) {
       check('[guard] a remove replies a token for its undo, not the cut text', rm.ok && typeof rm.restore?.token === 'string' && rm.restore.cut === undefined, JSON.stringify(rm));
       const back = await post({ op: 'restore', id: 'a', kind: 'props', ...rm.restore });
       check('[guard] the token puts the same bytes back (the editor undo still works)', back.ok && readFileSync(file, 'utf8') === ours, JSON.stringify(back));
+      const wrong = await post({ project: 'other', op: 'write', id: 'a', kind: 'props', fields: { x: 99 }, expect: { x: 2 } });
+      check('a stale page cannot edit a restarted server', !wrong.ok && readFileSync(file, 'utf8') === ours);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 
   // every test of a run shares this process: editor-loop needs the real fetch
-  for (const k of ['sessionStorage', 'location', 'requestAnimationFrame']) delete globalThis[k];
+  for (const k of ['sessionStorage', 'location', 'requestAnimationFrame', 'document']) delete globalThis[k];
   globalThis.fetch = realFetch;
 }

@@ -6,6 +6,7 @@ import { Gen } from '../../modules/gen/Gen.js';
 import { GenStore } from '../../core/gen/store.js';
 import { bundledKinds, makeGenHandler } from '../../modules/gen/genJob.js';
 import { hashValue } from '../../core/base/hash.js';
+import { createTerrain } from '@threedog/kits/open-world';
 
 const url = '/tests/threads/';
 // the engine a Gen needs: its threads, maybe terrain, and the assets' store (no dev cache here: nothing is read or written, the action table is memory)
@@ -14,7 +15,7 @@ const engine = parts => ({ ...parts, assets: { store: new GenStore({}) } });
 const fakeWorkers = kinds => {
   const made = [];
   class FakeWorker {
-    constructor() { this.h = makeGenHandler(kinds); this.runs = 0; made.push(this); }
+    constructor() { this.h = makeGenHandler(kinds, null, createTerrain); this.runs = 0; made.push(this); }
     postMessage({ id, data }) {
       const msg = structuredClone(data);
       if (!id) { this.h(msg); return; }
@@ -25,7 +26,7 @@ const fakeWorkers = kinds => {
   }
   return { made, Worker: FakeWorker };
 };
-const ground = cfg => ({ genInput: () => ({ cfg, edits: null }) });
+const ground = cfg => ({ genInput: () => ({ cfg, edits: null, make: createTerrain }) });
 
 const layout = { name: 'layout', run: ctx => ({ streets: Float32Array.from([ctx.rng(), ctx.rng(), ctx.rng()]) }) };
 const district = {
@@ -92,12 +93,12 @@ export const specs = [
       const h1 = (await g.get('onGround', [1, 0])).h; await g.get('plain', [1, 0]);
       // the terrain module hands out a new config object when its config is replaced (ChunkManager.reinit)
       const cfg2 = { seed: 1, height: '(x, z) => x * 0.2' };
-      terrain.genInput = () => ({ cfg: cfg2, edits: null });
+      terrain.genInput = () => ({ cfg: cfg2, edits: null, make: createTerrain });
       const h2 = (await g.get('onGround', [1, 0])).h; await g.get('plain', [1, 0]);
       check('the instance reading the terrain ran again with the new height', g._stats.kinds.onGround.runs === 2 && Math.abs(h1 - 2.4) < 1e-6 && Math.abs(h2 - 4.8) < 1e-6, JSON.stringify({ h1, h2, k: g._stats.kinds }));
       check('the instance not reading it was a hit', g._stats.kinds.plain.runs === 1 && g._stats.kinds.plain.hits === 1, JSON.stringify(g._stats.kinds));
       // an edit under the instance's box changes its key too
-      terrain.genInput = () => ({ cfg: cfg2, edits: { h: [3, 0, 9], t: [] } });
+      terrain.genInput = () => ({ cfg: cfg2, edits: { h: [3, 0, 9], t: [] }, make: createTerrain });
       await g.get('onGround', [1, 0]);
       check('a terrain edit in reach invalidates it as well', g._stats.kinds.onGround.runs === 3, JSON.stringify(g._stats.kinds));
     },

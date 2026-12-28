@@ -3,6 +3,12 @@ import * as THREE from 'three/webgpu';
 
 const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2();
 
+// A view without an explicit focus follows the ground or, above the horizon, the camera in world space.
+export function cameraFocus(engine, camera, out) {
+  const ground = screenToGround(engine, 0, 0, { camera });
+  return ground ? out.copy(ground) : camera.getWorldPosition(out);
+}
+
 /**
  * Screen coordinates -> point on the ground (for click-to-move). Samples engine.ground.height along the ray, then bisects once it crosses the ground.
  * ndcX/ndcY are screen coordinates in -1..1 (input.pointer.ndcX/ndcY). Returns null if the ray points up or the ground is too far.
@@ -14,8 +20,9 @@ const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2();
  * @returns {THREE.Vector3 | null}
  */
 export function screenToGround(e, ndcX, ndcY, { camera = e.camera, maxDistance = /** @type {any} */ (camera).far } = {}) {
+  if (!Number.isFinite(maxDistance) || maxDistance < 0) return null;
   const cam = camera;
-  cam.updateMatrixWorld();
+  cam.updateWorldMatrix(true, false);
   _ray.setFromCamera(_ndc.set(ndcX, ndcY), cam);
   const o = _ray.ray.origin, d = _ray.ray.direction;
   const above = t => o.y + d.y * t - e.ground.height(o.x + d.x * t, o.z + d.z * t);
@@ -25,7 +32,7 @@ export function screenToGround(e, ndcX, ndcY, { camera = e.camera, maxDistance =
   while (t < maxDistance) {
     // Step size: faster the higher above ground (estimated from descent rate), but at most 8 m and at least 0.25 m
     const step = d.y < -1e-3 ? Math.min(8, Math.max(0.25, h0 / -d.y * 0.5)) : 8;
-    t = t0 + step;
+    t = Math.min(t0 + step, maxDistance);
     const h = above(t);
     if (h <= 0) {
       let a = t0, b = t;

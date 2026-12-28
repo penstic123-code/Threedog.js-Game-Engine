@@ -56,7 +56,7 @@ export function fakeNetwork(opts = {}) {
       const ev = emitter();
       host = { ev, peers: new Map(), closed: false };
       return {
-        send: (msg, to) => { const c = host.peers.get(to); if (c) post(c.link, () => { if (c.open) c.ev.emit('message', msg); }, msg, false, c); },
+        send: (msg, to) => { const c = host.peers.get(to); if (c) post(c.link, copy => { if (c.open) c.ev.emit('message', copy); }, msg, false, c); },
         on: ev.on,
         close() { host.closed = true; for (const c of host.peers.values()) c.drop(); },
         /** Simulate the host losing its link (the relay connection died): the host gets 'close' and no leaves, every client gets 'close', like net-relay.mjs */
@@ -75,7 +75,7 @@ export function fakeNetwork(opts = {}) {
       c.ping = () => post(c.up, () => { if (c.open) post(c.link, () => {}, null, false, c); }, null, false, c);
       const t = {
         id, key: secret,
-        send(msg) { if (c.open && !host.closed) post(c.up, () => { if (c.open) host.ev.emit('message', msg, id); }, msg, false, c); },
+        send(msg) { if (c.open && !host.closed) post(c.up, copy => { if (c.open) host.ev.emit('message', copy, id); }, msg, false, c); },
         on: ev.on,
         close: () => c.drop(),
         /** Simulate a dropped connection (both sides notice at once) */

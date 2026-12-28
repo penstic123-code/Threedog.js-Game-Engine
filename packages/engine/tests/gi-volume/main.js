@@ -75,12 +75,12 @@ async function points(list, { clay = true, camera = cam, sunOff = false } = {}) 
   const view = camera === cam ? cam.clone() : camera;   // not the engine camera itself: renderOnce draws that one through the post chain, tone mapped
   engine.scene.overrideMaterial = over; r.toneMapping = THREE.NoToneMapping; engine.gfx.renderOnce(rt, view); r.toneMapping = keep; engine.scene.overrideMaterial = null;
   if (sun) sun.intensity = sunWas;
-  const px = new Float32Array(await r.readRenderTargetPixelsAsync(rt, 0, 0, W, H)); over?.dispose();
+  const px = await readLayer(r, rt, W, H, 0); over?.dispose();
   const out = {};
   for (const [name, p] of Object.entries(list)) {
     const v = new THREE.Vector3(...p).project(camera), x = Math.round((v.x * 0.5 + 0.5) * (W - 1));
-    // rows: try both orders and keep the one whose pixel is drawn (a readback is top-first on WebGPU, bottom-first on WebGL2); the page checks by a known point
-    const yb = Math.round((v.y * 0.5 + 0.5) * (H - 1)), y = engine.renderer.backend.isWebGPUBackend ? H - 1 - yb : yb, i = (y * W + x) * 4;
+    // readLayer returns the top row first on both backends.
+    const y = H - 1 - Math.round((v.y * 0.5 + 0.5) * (H - 1)), i = (y * W + x) * 4;
     out[name] = +(0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]).toFixed(4);
   }
   return out;
@@ -344,11 +344,11 @@ window.stripeRun = async () => {
   const shot = async () => {
     const clay = new THREE.MeshStandardMaterial({ color: 0xb3b3b3, roughness: 1 }), keep = r.toneMapping;
     engine.scene.overrideMaterial = clay; r.toneMapping = THREE.NoToneMapping; r.setRenderTarget(rt2); r.render(engine.scene, cam); r.setRenderTarget(null); r.toneMapping = keep; engine.scene.overrideMaterial = null;
-    const px = new Float32Array(await r.readRenderTargetPixelsAsync(rt2, 0, 0, W2, H2)); clay.dispose();
+    const px = await readLayer(r, rt2, W2, H2, 0); clay.dispose();
     const pool = gi.pool, maps = pool.cover.maps(), s0 = pool.spacing, texel = s0 / 4;
     const lum = [], biased = [], normal = [];
     for (const p of pts) {
-      const v = p.clone().project(cam), x = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), yb = Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), y = r.backend.isWebGPUBackend ? H2 - 1 - yb : yb, i = (y * W2 + x) * 4;
+      const v = p.clone().project(cam), x = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), y = H2 - 1 - Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), i = (y * W2 + x) * 4;
       lum.push(0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]);
       const V = cam.position.clone().sub(p).normalize();
       const layer = q => coveredAt(maps.top(q.x, q.z), maps.bottom(q.x, q.z), q.y, 0) ? 'c' : 'o';
@@ -393,9 +393,9 @@ window.eaveRun = async ({ auto = false } = {}) => {
   const shot = async () => {
     const clay = new THREE.MeshStandardMaterial({ color: 0xb3b3b3, roughness: 1 }), keep = r.toneMapping;
     engine.scene.overrideMaterial = clay; r.toneMapping = THREE.NoToneMapping; r.setRenderTarget(rt2); r.render(engine.scene, cam); r.setRenderTarget(null); r.toneMapping = keep; engine.scene.overrideMaterial = null;
-    const px = new Float32Array(await r.readRenderTargetPixelsAsync(rt2, 0, 0, W2, H2)); clay.dispose();
+    const px = await readLayer(r, rt2, W2, H2, 0); clay.dispose();
     const at = (x, y, z) => {
-      const v = new THREE.Vector3(x, y, z).project(cam), ix = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), yb = Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), iy = r.backend.isWebGPUBackend ? H2 - 1 - yb : yb, i = (iy * W2 + ix) * 4;
+      const v = new THREE.Vector3(x, y, z).project(cam), ix = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), iy = H2 - 1 - Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), i = (iy * W2 + ix) * 4;
       return +(0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]).toFixed(4);
     };
     const out = Object.fromEntries(Object.entries(X).map(([k, x]) => [k, ys.map(y => at(x, y, -6.04 + dz))]));
@@ -453,8 +453,8 @@ window.doorRun = async ({ dx = 0, dz = 0, scan = false } = {}) => {
   const shot = async () => {
     const keep = r.toneMapping;
     r.toneMapping = THREE.NoToneMapping; r.setRenderTarget(rt2); r.render(engine.scene, cam); r.setRenderTarget(null); r.toneMapping = keep;
-    const px = new Float32Array(await r.readRenderTargetPixelsAsync(rt2, 0, 0, W2, H2));
-    const at = (x, y, z) => { const v = new THREE.Vector3(x, y, z).project(cam), ix = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), yb = Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), iy = r.backend.isWebGPUBackend ? H2 - 1 - yb : yb, i = (iy * W2 + ix) * 4;
+    const px = await readLayer(r, rt2, W2, H2, 0);
+    const at = (x, y, z) => { const v = new THREE.Vector3(x, y, z).project(cam), ix = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), iy = H2 - 1 - Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), i = (iy * W2 + ix) * 4;
       return 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; };
     return { ground: zs.map(z => at(-3 + dx, -0.2, z + dz)), foot: foot.map(z => at(-3 + dx, -0.2, z + dz)), wall: at(-3 + dx, 1.5, 2.201 + dz), lines: lines.map(l => linePts(l).map(p => at(...p))) };
   };
@@ -511,8 +511,8 @@ window.floorRun = async ({ dx = 0, dz = 0, late = false } = {}) => {
   const shot = async () => {
     const keep = r.toneMapping, W2 = 400, H2 = 250, rt2 = new THREE.RenderTarget(W2, H2, { type: THREE.FloatType });
     r.toneMapping = THREE.NoToneMapping; r.setRenderTarget(rt2); r.render(engine.scene, cam); r.setRenderTarget(null); r.toneMapping = keep;
-    const px = new Float32Array(await r.readRenderTargetPixelsAsync(rt2, 0, 0, W2, H2)); rt2.dispose();
-    return pts.map(p => { const v = new THREE.Vector3(...p).project(cam), ix = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), yb = Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), iy = r.backend.isWebGPUBackend ? H2 - 1 - yb : yb, i = (iy * W2 + ix) * 4;
+    const px = await readLayer(r, rt2, W2, H2, 0); rt2.dispose();
+    return pts.map(p => { const v = new THREE.Vector3(...p).project(cam), ix = Math.round((v.x * 0.5 + 0.5) * (W2 - 1)), iy = H2 - 1 - Math.round((v.y * 0.5 + 0.5) * (H2 - 1)), i = (iy * W2 + ix) * 4;
       return +(0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]).toFixed(5); });
   };
   await settle();

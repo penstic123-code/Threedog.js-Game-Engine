@@ -1,0 +1,31 @@
+{
+  "name": "__NAME__",
+  "version": "0.1.0",
+  "private": true,
+  "description": "__NAME__: a zero-L3 3Dog game project (design in DESIGN.md, progress in STATUS.md)",
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "dev": "threedog dev",
+    "build": "threedog build",
+    "preview": "threedog preview",
+    "test": "threedog test",
+    "check": "threedog check",
+    "map": "threedog map",
+    "shot": "threedog shot",
+    "perf": "threedog perf",
+    "bake": "threedog bake",
+    "assets": "threedog assets",
+    "doctor": "threedog doctor"
+  },
+  "dependencies": {
+    "three": "~0.188.0",
+    "threedog": "^4.0.0",
+    "@threedog/post-effects": "^4.0.0"
+  },
+  "devDependencies": {
+    "@threedog/tools": "^4.0.0"
+  }
+}

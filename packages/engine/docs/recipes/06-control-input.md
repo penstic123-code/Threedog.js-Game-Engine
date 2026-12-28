@@ -5,7 +5,7 @@
 > **Shortest:** `engine.control.take(character, { owner, step })`. Or: `createEngine({ bindings: { attack: ['KeyJ', 'Mouse0'] } })`.
 > **Sections:** Who takes what: who drives the · Control is not the body · Moved by script: ride a boat, · Vehicles · Saves · Advanced: your own mover (flight, swimming, · 1 Input: modules declare actions, the game · 2 Bind keys (the game) · 3 Contexts: the top one wins · 4 In a module: declare, read, leave · 5 What the engine tells you · 6 Rebinding (the player) · 7 Fullscreen and browser keys while playing · Local players on one screen · 8 Read a key while the world
 
-Every character (the player, an NPC, a hand-built `Character`) has one control slot. One owner is in charge of it at a time, and only that
+Every engine character (the player, an NPC, a hand-built `Character`) has one control slot. Ordinary Three.js objects do not need this service. One owner is in charge of it at a time, and only that
 owner moves the character. Take it, steer, give it back:
 
 ```js fragment
@@ -139,7 +139,8 @@ Only the basics have default keys: WASD / arrows move (`moveForward` ...), `conf
 
 ## 2. Bind keys (the game)
 ```js
-import { createEngine, presets } from 'threedog';
+import { createEngine } from 'threedog';
+import { presets } from '@threedog/kits/presets';
 const engine = createEngine({ canvas, bindings: {
   attack: ['KeyJ', 'Mouse0', 'PadX'],  // keyboard, mouse buttons (Mouse0 / 1 / 2) and gamepad buttons go in one list
   ...presets.bindings.dialogNumbers,  // 1-9 pick dialogue choices

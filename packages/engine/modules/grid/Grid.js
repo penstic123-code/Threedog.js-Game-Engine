@@ -23,7 +23,7 @@ export const MAIN = 'main';
 /** Occupancy index key: one per (layer, level, cell) */
 export const occKey = (occupy, level, i, j) => `${occupy}|${level}|${i},${j}`;
 const cap = s => s[0].toUpperCase() + s.slice(1);
-const FLAT_SAMPLES = [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+const FLAT_CORNERS = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
 // [x, z] here (a grid is flat), [x, y, z] / Vector3 / Object3D / { x, z } as everywhere else
 export const planar = v => (Array.isArray(v) && v.length === 2 ? v : xzOf(v));
 // the same for the xy plane: [x, y, z] / Vector3 / Object3D / { x, y }
@@ -74,6 +74,7 @@ export class Grid {
     /** Height of one level (m): level n stands at (y or the ground) + n * levelHeight @type {number} */
     this.levelHeight = opts.levelHeight ?? 3;
     /** @internal { toCell(x, z) => [i, j], center([i, j]) => [x, z] }: the one place cell <-> world math lives */
+    /** @internal Only custom grids need a world-to-cell frame for walls. */ this._customMapping = !!opts.mapping;
     this._map = opts.mapping ?? {
       toCell: (x, v) => [Math.floor((x - this.origin.x) / this.cell), Math.floor((v - this.origin[this._v]) / this.cellDepth)],
       center: ([i, j]) => [this.origin.x + (i + 0.5) * this.cell, this.origin[this._v] + (j + 0.5) * this.cellDepth],
@@ -136,12 +137,19 @@ export class Grid {
    * @returns {{ x: number, y: number, z: number }}
    */
   toWorld(cell, size = [1, 1], rotation = 0, level = 0) {
+    const p = this._anchor(cell, size, rotation, level);
+    if (!Number.isFinite(p.y)) p.y = level * this.levelHeight;   // a rejected cell still needs a drawable preview
+    return p;
+  }
+  /** @internal The actual placement point, before any visual fallback. */
+  _anchor(cell, size, rotation, level) {
     const [w, d] = rotation & 1 ? [size[1], size[0]] : size;
     // the middle of the first and last cell's centers: the footprint center for the square lattice, a sane anchor for a replaced mapping
     const [ax, az] = this._map.center(cell), [bx, bz] = this._map.center([cell[0] + w - 1, cell[1] + d - 1]);
     const x = (ax + bx) / 2, z = (az + bz) / 2;
     if (this.plane === 'xy') return { x, y: z, z: 0 };   // a wall grid has no ground and no storeys
-    return { x, y: (this.y ?? this.engine.ground.height(x, z)) + level * this.levelHeight, z };
+    const y = this.y ?? this.engine.ground.height(x, z);
+    return { x, y: y + level * this.levelHeight, z };
   }
   /**
    * Snap a world position to the center of the cell it is in
@@ -221,22 +229,37 @@ export class Grid {
     for (const c of cells) { const by = this.at(c, { occupy, level }); if (by && by !== ignore) return { code: 'occupied', cell: c, by }; }
     // ground type and flatness are about the terrain: only level 0 on a grid that follows the ground stands on it
     const onGround = this.plane === 'xz' && level === 0 && this.y == null;
+    if (this.plane === 'xz' && this.y == null && (!onGround || cells.length > 1)
+      && !Number.isFinite(this._anchor(cell, rule.size, rotation, level).y)) {
+      return { code: 'wrongGround', cell, text: 'no ground under the footprint center' };
+    }
     const ground = rule.ground == null || !onGround ? null : [].concat(rule.ground);
+    const flat = rule.flat ?? this.flat;
+    let lo = Infinity, hi = -Infinity;
     for (const c of cells) {
-      const p = this.toWorld(c);
-      if (ground && !ground.includes(e.ground.type(p.x, p.z))) return { code: 'wrongGround', cell: c, text: `ground is ${e.ground.type(p.x, p.z)}, needs ${ground.join(' / ')}` };
+      if (onGround) {
+        const [x, z] = this._map.center(c);
+        const h = e.ground.height(x, z);
+        if (!Number.isFinite(h)) return { code: 'wrongGround', cell: c, text: 'no ground under this cell' };
+        if (ground) {
+          const type = e.ground.type(x, z);
+          if (!ground.includes(type)) return { code: 'wrongGround', cell: c, text: `ground is ${type}, needs ${ground.join(' / ')}` };
+        }
+        lo = Math.min(lo, h); hi = Math.max(hi, h);
+      }
       for (const [layer, field] of Object.entries(rule.layer ?? {})) {
         if (!this._layers.get(layer)?.get(c)?.[field]) return { code: 'not' + cap(field), cell: c, text: `layer ${layer} has no ${field} here` };
       }
     }
-    const flat = rule.flat ?? this.flat;
     if (flat < Infinity && onGround) {
-      let lo = Infinity, hi = -Infinity;
-      // each cell's center and the four points half a cell off it (the corners on the square lattice): a step inside the footprint counts too
-      const h2 = this.cell / 2;
+      const hx = this.cell / 2, hz = this.cellDepth / 2;
       for (const c of cells) {
         const [x, z] = this._map.center(c);
-        for (const [dx, dz] of FLAT_SAMPLES) { const h = e.ground.height(x + dx * h2, z + dz * h2); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+        for (const [dx, dz] of FLAT_CORNERS) {
+          const h = e.ground.height(x + dx * hx, z + dz * hz);
+          if (!Number.isFinite(h)) return { code: 'wrongGround', cell: c, text: 'no ground under a cell corner' };
+          lo = Math.min(lo, h); hi = Math.max(hi, h);
+        }
       }
       if (hi - lo > flat) return { code: 'notFlat', text: `height varies ${(hi - lo).toFixed(2)} m, allowed ${flat}` };
     }

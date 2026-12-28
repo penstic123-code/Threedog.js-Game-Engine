@@ -20,6 +20,86 @@ const diff = (a, b, path = '', out = []) => {
 
 export const specs = [
   {
+    name: '[guard] session late environment: carried world data and configured restart remain distinct',
+    url: THREADS,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, 'late-environment', {});
+        await E.start();
+        E.dev.halt();
+        const load = n => {
+          const d = structuredClone(E.saves.collect());
+          Object.assign(d.parts, {
+            calendar: { day: n, time: 0.5, at: E.time.now('calendar') },
+            weather: { name: 'storm', current: { rain: n / 10 }, from: { rain: 0 }, to: { rain: 1 }, t: n / 10, dur: 1 },
+            terrain: { h: [1, 2, n], t: [] },
+            vegetation: { removed: { 'veg:oak:0,0:1': n } },
+            swarm: { coins: { serial: 2, id: [1048576], cols: { x: [n] } } },
+          });
+          Object.assign(d.versions, { calendar: 1, weather: 1, terrain: 1, vegetation: 1, swarm: 1 });
+          return E.saves.apply(d);
+        };
+        const read = () => {
+          const p = E.saves.collect().parts;
+          return [p.calendar.day, p.calendar.time, p.weather.name, p.weather.current.rain,
+            p.terrain.h[2] ?? 0, p.vegetation.removed['veg:oak:0,0:1'] ?? 0, p.swarm.coins.cols.x[0] ?? 0];
+        };
+        await load(3);
+        E.use(T.calendar({ day: 4, time: '06:00', dayLength: 120 }),
+          T.weather({ start: 'drizzle', types: { drizzle: { rain: 0.25 }, storm: { rain: 1 } } })[0],
+          T.terrain({ height: () => 0, viewDistance: 40 })[0], T.vegetation()[0], T.swarm());
+        await E.loading.wait();
+        await E.saves.settled();
+        E.swarm({ name: 'coins', capacity: 8, save: true });
+        const adopted = read();
+        await load(7);
+        const live = read(), restarted = await E.session.newGame(), opening = read();
+        E.dispose();
+        return { adopted, live, restarted, opening };
+      });
+      check('late world owners adopt the carried values', show(r.adopted) === show([3, 0.5, 'storm', 0.3, 3, 3, 3]), show(r));
+      check('another save replaces all five values', show(r.live) === show([7, 0.5, 'storm', 0.7, 7, 7, 7]), show(r));
+      check('restart restores authored defaults and clears edits', r.restarted && show(r.opening) === show([4, 0.25, 'drizzle', 0.25, 0, 0, 0]), show(r));
+    },
+  },
+  {
+    name: '[guard] session late owners: a save reaches later modules without becoming their opening state',
+    url: THREADS,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, 'late-owners', {});
+        await E.start();
+        const load = n => {
+          const d = structuredClone(E.saves.collect());
+          Object.assign(d.parts, {
+            inventory: { seq: n, items: [{ id: 'pear', count: n }] },
+            containers: { chest: [{ id: 'seed', count: n }] },
+            quests: { state: { travel: { step: n } }, checkIn: 0 },
+            world: { seq: n, records: { obj: { kind: 'crate', position: { x: n, y: 0, z: 1 } } } },
+            rigid: { b: [n, 2, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, false] },
+          });
+          Object.assign(d.versions, { inventory: 1, containers: 2, quests: 3, world: 6, rigid: 1 });
+          return E.saves.apply(d);
+        };
+        const read = () => {
+          const p = E.saves.collect().parts;
+          return [E.inventory.of().count('pear'), E.inventory.of('chest').count('seed'),
+            p.quests.state.travel?.step ?? 0, E.world.get('obj')?.position.x ?? 0, p.rigid.b?.[0] ?? 0];
+        };
+        await load(3);
+        E.use(T.world(), T.inventory(), T.quests(), T.colliders(), T.rigid());
+        await E.loading.wait();
+        const adopted = read();
+        await load(7);
+        const live = read(), restarted = await E.session.newGame(), opening = read();
+        E.dispose();
+        return { adopted, live, restarted, opening };
+      });
+      check('later owners adopt the carried save and accept the next save', r.adopted.every(n => n === 3) && r.live.every(n => n === 7), show(r));
+      check('restart uses the opening values of all five parts', r.restarted && r.opening.every(n => n === 0), show(r));
+    },
+  },
+  {
     name: '[guard] session fresh page: after a new game describe() matches a fresh page, apart from the fields declared in this spec',
     url: THREADS,
     async run({ check, ev }) {
@@ -86,7 +166,7 @@ export const specs = [
         const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, 'rule-late', {});
         await E.start();
         let s = null;
-        E.use({ name: 'ruleLate', type: 'rules', install(e, c) { c.saves.define('ruleLate', { save: () => s, load: d => { s = d; } }); }, init() { s = { hp: 10 }; } });
+        E.use({ name: 'ruleLate', type: 'rules', install(e, c) { c.saves.define('ruleLate', { initial: () => s, save: () => s, load: d => { s = d; } }); }, init() { s = { hp: 10 }; } });
         await E.loading.settled?.(); await new Promise(res => setTimeout(res, 0));
         s.hp = 1;
         await E.session.newGame();

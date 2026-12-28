@@ -17,6 +17,7 @@
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname, relative, extname, basename, isAbsolute, sep } from 'node:path';
 import { within } from './project.mjs';
+import { gltfLocalRefs, parseGltfText } from './lib/gltf-source.mjs';
 import { walk } from './lib/text.mjs';
 import { posix } from './paths.mjs';
 
@@ -63,6 +64,14 @@ export function exportsOf(text) {
   }
   return out;
 }
+
+// Keep the package, including its scope, not the subpath or a built-in module.
+function packageOf(spec) {
+  if (/^[./#]|\s|:/.test(spec)) return null;
+  return spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+}
+
+export const importedPackages = text => refsOf(text).map(r => packageOf(r.spec)).filter(Boolean);
 
 /** String references in a module: [{ spec, start, end }] (start / end = the spec's offsets in text, for rewriting) */
 function refsOf(text) {
@@ -120,7 +129,7 @@ function pick(src, names) {
   if (!names.length) return src.files ?? (code.length ? [...code, ...all.filter(f => extname(f) === '.glsl')] : all);
   return names.map(n => {
     const want = posix(n).replace(/^\.\//, '');
-    const byPath = all.find(f => { const r = posix(relative(src.root, f)); return r === want || r.replace(/\.(m?js)$/, '') === want || basename(f) === want || basename(f).replace(/\.(m?js)$/, '') === want; });
+    const byPath = all.find(f => posix(relative(src.root, f)) === want) ?? all.find(f => { const r = posix(relative(src.root, f)); return r === want || r.replace(/\.(m?js)$/, '') === want || basename(f) === want || basename(f).replace(/\.(m?js)$/, '') === want; });
     if (byPath) return byPath;
     const byFn = code.find(f => exportsOf(readFileSync(f, 'utf8')).some(e => e.name === n || e.local === n));
     if (byFn) return byFn;
@@ -133,36 +142,60 @@ function pick(src, names) {
  * when there is a conflict without force.
  * @param {string} source
  * @param {string[]} names
- * @param {{ to?: string, force?: boolean, dry?: boolean, cwd?: string }} [o]
+ * @param {{ to?: string, force?: boolean, dry?: boolean, cwd?: string, game?: string, modelExport?: string }} [o]
  */
-export function copyArt(source, names = [], { to = 'art', force = false, dry = false, cwd = process.cwd(), game: into } = {}) {
+export function copyArt(source, names = [], { to = 'art', force = false, dry = false, cwd = process.cwd(), game: into, modelExport } = {}) {
   // into: the destination root when it is not the game around cwd (lib add writes into a library entry folder)
   const src = resolveSource(source, cwd), game = into ? resolve(into) : gameRoot(cwd) ?? resolve(cwd);
   const dest = resolve(game, to), pub = join(game, 'public'), srcPub = join(src.game, 'public');
   const picked = pick(src, names);
   // where each source file goes: inside the art folder → same layout under dest; '/...' files → public/; other local files → dest/shared/
-  const target = f => {
+  const destination = f => {
     if (within(f, srcPub)) return join(pub, relative(srcPub, f));
     if (within(f, src.root) || dirname(f) === src.root) return join(dest, relative(src.root, f));
     // a dependency above the source folder gives '../..' here; that would write outside the project, so each '..' level becomes a folder 'up' (levels stay distinct) and a drive prefix is dropped
     const rel = relative(dirname(src.root), f).split(/[\\/]/).filter(x => x && !/^[a-z]:$/i.test(x)).map(x => x === '..' ? 'up' : x);
     return join(dest, 'shared', ...rel);
   };
+  // The copy plan and every URI referring to a file share its destination.
+  const targets = new Map();
+  const target = f => {
+    if (!targets.has(f)) targets.set(f, destination(f));
+    return targets.get(f);
+  };
   const plan = new Map(), packages = new Set(), missing = [], queue = [...picked];
   while (queue.length) {
     const f = queue.shift();
     if (plan.has(f)) continue;
     if (!CODE.includes(extname(f))) {
-      plan.set(f, { buf: readFileSync(f) });
-      if (/\.gltf$/i.test(f)) {   // a .gltf names its .bin and textures by relative uri; they keep their place next to it
-        try { const j = JSON.parse(readFileSync(f, 'utf8')); for (const x of [...(j.buffers ?? []), ...(j.images ?? [])]) if (x.uri && !/^data:|^[a-z]+:\/\//i.test(x.uri)) { const d = resolve(dirname(f), decodeURI(x.uri)); if (existsSync(d)) queue.push(d); else missing.push(`${x.uri} (named by ${basename(f)})`); } } catch { /* not JSON: copied as is */ }
+      let buf = readFileSync(f);
+      if (/\.gltf$/i.test(f)) {
+        const model = parseGltfText(buf);
+        const folder = dirname(target(f));
+        let changed = false;
+        for (const { ref, path, suffix } of gltfLocalRefs(model)) {
+          const absolute = path.startsWith('/');
+          const file = absolute ? resolve(srcPub, '.' + path) : resolve(dirname(f), path);
+          if (!path || (absolute && !within(file, srcPub)) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
+            throw new Error('art: missing glTF dependency ' + ref.uri + ' in ' + f);
+          }
+          queue.push(file);
+          if (absolute || resolve(folder, path) === target(file)) continue;
+          ref.uri = posix(relative(folder, target(file))).split('/').map(encodeURIComponent).join('/') + suffix;
+          changed = true;
+        }
+        if (changed) buf = Buffer.from(JSON.stringify(model));
       }
+      plan.set(f, { buf });
       continue;
     }
     const text = readFileSync(f, 'utf8'), edits = [];
     for (const r of refsOf(text)) {
-      if (!r.spec.startsWith('.') && !r.spec.startsWith('/')) { if (/\s/.test(r.spec)) continue;   // `// from "The Book of Shaders"` is no package
-        packages.add(r.spec.startsWith('@') ? r.spec.split('/').slice(0, 2).join('/') : r.spec.split('/')[0]); continue; }
+      if (!r.spec.startsWith('.') && !r.spec.startsWith('/')) {
+        const pkg = packageOf(r.spec);
+        if (pkg) packages.add(pkg);
+        continue;
+      }
       if (r.spec.startsWith('/')) {   // a URL served from the source game's public/ folder: copy it there, the string stays
         const d = resolve(srcPub, r.spec.slice(1));
         if (!within(d, srcPub)) continue;
@@ -198,7 +231,7 @@ export function copyArt(source, names = [], { to = 'art', force = false, dry = f
   // model / texture / sound files by URL. Imports a picked module only uses internally need nothing.
   const fns = [], files = { models: [], textures: [], sounds: [] };
   for (const f of picked) {
-    if (CODE.includes(extname(f))) { const ex = exportsOf(readFileSync(f, 'utf8')).map(e => e.name).filter(n => n !== 'default'); if (ex.length) fns.push({ path: dotRel(game, target(f)), names: ex }); continue; }
+    if (CODE.includes(extname(f))) { const ex = exportsOf(readFileSync(f, 'utf8')).map(e => e.name).filter(n => n !== 'default' && (!modelExport || n === modelExport)); if (ex.length) fns.push({ path: dotRel(game, target(f)), names: ex }); continue; }
     const t = target(f), url = t.startsWith(pub + sep) ? '/' + posix(relative(pub, t)) : dotRel(game, t), key = basename(f).replace(/\.[^.]+$/, '').replace(/[^\w$]/g, '_');
     (MODEL.test(f) ? files.models : TEXTURE.test(f) ? files.textures : SOUND.test(f) ? files.sounds : []).push(`${key}: '${url}'`);
   }
@@ -209,7 +242,7 @@ export function copyArt(source, names = [], { to = 'art', force = false, dry = f
   if (files.textures.length) parts.push(`textures: { ${files.textures.join(', ')} }`);
   if (files.sounds.length) parts.push(`sounds: { ${files.sounds.join(', ')} }`);
   if (parts.length) register.push(`engine.assets.manifest({ name: 'art', ${parts.join(', ')} });`);
-  const result = { root: src.root, writes: writes.map(({ from, to }) => ({ from, to })), same, conflicts, packages: [...packages].sort(), missing, register, picked };
+  const result = { root: src.root, entryFiles: picked.map(f => posix(relative(game, target(f)))), writes: writes.map(({ from, to }) => ({ from, to })), same, conflicts, packages: [...packages].sort(), missing, register, picked };
   if (dry || (conflicts.length && !force)) return result;
   for (const w of writes) { mkdirSync(dirname(w.to), { recursive: true }); writeFileSync(w.to, w.out); }
   return result;

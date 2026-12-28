@@ -21,7 +21,7 @@
 import { HalfFloatType, NearestFilter, RedFormat, RGBAFormat, Storage3DTexture, StorageTexture, UnsignedByteType } from 'three/webgpu';
 import { Fn, If, Loop, float, int, vec2, vec3, vec4, ivec2, ivec3, uniform, uniformArray, globalId, smoothstep, storageTexture3D, texture3D, texture3DLoad, textureLoad, textureStore, texture, screenSize,
   screenCoordinate, interleavedGradientNoise, hash, select, exp, exp2, log2, max, min, mix, dot, atan, tan } from 'three/tsl';
-import { phase, WEATHER_FLOOR } from './fog.tsl.js';
+import { bandInterval, phase, WEATHER_FLOOR } from './fog.tsl.js';
 import { sunVisibility, inUnit } from './sunVisibility.tsl.js';
 
 /** Slices along the view, the cell size in pixels and the largest grid (UE's and Wronski's numbers; the cap keeps 1440p and 4K at the 1080p-ish cost) */
@@ -189,7 +189,7 @@ export function froxelVolume(engine, S, P, L, renderNode, skyShare = null) {
           w.assign(a1.sub(a0).div(hs.mul(max(tb.sub(ta), 1e-6)).mul(NEAR_RAYS)).mul(hs.mul(hs).add(t.sub(tc).pow(2))));
         });
         const toL = pr.xyz.sub(p), dist = toL.length(), l = toL.div(max(dist, 1e-4));
-        const fall = float(1).div(max(dist.pow(cd.w), 0.01)).mul(w);
+        const fall = float(1).div(max(dist.pow(cd.w), 0.12)).mul(w);
         const att = select(pr.w.greaterThan(0), fall.mul(dist.div(pr.w).pow(4).oneMinus().clamp(0, 1).pow(2)), fall)
           .mul(smoothstep(cn.x, cn.y, dot(l.negate(), ax.xyz))).toVar();
         // a point outside the cone or reach skips the map read and the phase
@@ -241,7 +241,7 @@ export function froxelVolume(engine, S, P, L, renderNode, skyShare = null) {
         const jRay = ray ? mix(vec3(0.5), K.raySeq.add(shift).fract(), K.jitter) : j;
         const dirRay = ray ? rayOf(vec2(g.xy).add(jRay.xy)) : dir;
         const pRay = ray ? K.camPos.add(dirRay.mul(dOfT(float(g.z).add(jRay.z).div(Z), ld))) : p;
-        const sigmaT = K.density.div(max(weather, WEATHER_FLOOR)).mul(exp(K.falloff.negate().mul(max(p.y.sub(K.height), 0))));
+        let sigmaT = K.density.div(max(weather, WEATHER_FLOOR)).mul(exp(K.falloff.negate().mul(max(p.y.sub(K.height), 0))));
         const resetVis = ray ? K.history.lessThan(0.01).or(K.jitter.lessThan(0.5)) : null;
         const myTurn = ray ? resetVis.or(int(g.x).add(int(g.y)).add(int(g.z)).add(int(K.frame)).mod(4).equal(0)) : null;
         const gi3 = ray ? ivec3(int(g.x), int(g.y), int(g.z)) : null;
@@ -268,6 +268,11 @@ export function froxelVolume(engine, S, P, L, renderNode, skyShare = null) {
         if (ray) storageTexture3D(lampVisTex, g, nextLampVis).toStack();
         // the sky light the cell's air sees: a room's air only the share its roof and walls leave open (skyShare), the open air all of it
         const skyL = skyShare ? K.ambient.mul(skyShare(p, j.x)) : K.ambient;
+        if (K.bandWidth) {
+          const near = dOfT(float(g.z).div(Z), ld), far = dOfT(float(g.z).add(1).div(Z), ld);
+          const [a, b] = bandInterval(K, K.camPos, dir, near, far);
+          sigmaT = sigmaT.mul(b.sub(a).div(far.sub(near).max(1e-6)));
+        }
         const cur = vec4(sunL.add(lampL).add(skyL).mul(vec3(K.albedo)).mul(sigmaT), sigmaT);
         // the history: the cell's centre where last frame's camera saw it, read from last frame's cells (the same medium and light moved to this
         // frame's grid). Outside last frame's volume the cell starts again from this sample (UE takes extra samples there: shortcut: one sample, a cell newly in
@@ -437,10 +442,14 @@ export function froxelVolume(engine, S, P, L, renderNode, skyShare = null) {
       return true;
     },
     /** Run the passes over a gw x gh grid @param {any} renderer @param {number} gw @param {number} gh */
-    run(renderer, gw, gh) {
-      renderer.compute(inject, [Math.ceil(gw / 4), Math.ceil(gh / 4), Z / 4]);
-      renderer.compute(integrate, [Math.ceil(gw / 8), Math.ceil(gh / 8), 1]);
-      renderer.compute(tailCopy, [Math.ceil(gw * SUB / 8), Math.ceil(gh * SUB / 8), 1]);
+    run(renderer, gw, gh, timers = {}) {
+      const dispatch = (timer, node, grid) => {
+        timer?.begin();
+        try { renderer.compute(node, grid); } finally { timer?.end(); }
+      };
+      dispatch(timers.inject, inject, [Math.ceil(gw / 4), Math.ceil(gh / 4), Z / 4]);
+      dispatch(timers.integrate, integrate, [Math.ceil(gw / 8), Math.ceil(gh / 8), 1]);
+      dispatch(timers.tailCopy, tailCopy, [Math.ceil(gw * SUB / 8), Math.ceil(gh * SUB / 8), 1]);
     },
     dispose() { inject.dispose(); integrate.dispose(); tailCopy.dispose(); injTex.dispose(); intTex.dispose(); histTex.dispose(); tailTex.dispose(); tailHist.dispose(); sunVisTex?.dispose(); sunVisHist?.dispose(); lampVisTex?.dispose(); lampVisHist?.dispose(); },
   };

@@ -6,11 +6,14 @@
 //   - the packed exe runs headless by itself and its output lands in launcher.log (no console on a GUI exe).
 // Needs build/ (pack takes the addon dlls from there).
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, existsSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..'), out = join(root, 'out/pack-release-check');
+isolateTestSession();
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const work = tempProject('3dog-pack-release-'), out = join(work, 'dist');
 let failed = false;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
 
@@ -27,9 +30,8 @@ if (p.status === 0) {
   readSync(fd, b, 0, 2, peAt.readUInt32LE(0) + 24 + 68);
   closeSync(fd);
   check(b.readUInt16LE(0) === 2, `PE subsystem is WINDOWS_GUI (2): ${b.readUInt16LE(0)}`);
-  const r = spawnSync(exe, ['--headless', '--frames', '30'], { cwd: out, encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync(exe, ['--headless', '--frames', '30', '--save-dir', join(work, 'saves')], { cwd: out, encoding: 'utf8', timeout: 120000 });
   const log = existsSync(join(out, 'launcher.log')) ? readFileSync(join(out, 'launcher.log'), 'utf8') : '';
   check(r.status === 0 && /final pos=/.test(log), `packed exe runs and writes launcher.log: status ${r.status}, log ${JSON.stringify(log.trim().split('\n').pop()?.slice(0, 200) ?? '')}`);
 }
-rmSync(out, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

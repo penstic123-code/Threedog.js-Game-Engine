@@ -10,7 +10,7 @@
 // words the docs never use and where to read instead.
 // Why each hit carries `at` (path#section) and `para`: progressive disclosure. The AI reads one paragraph of the matching section, not a whole
 // recipe (they run to 28 KB); an AI.md row is resolved to the best-matching section of the recipe it points at.
-// The docs are English: a Chinese task is mapped to English search words by the term table in how-words.mjs (translateZh); another language is translated by the AI first.
+// The caller translates the task to English before searching.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { within } from './project.mjs';
@@ -18,14 +18,12 @@ import { metadata } from 'threedog/metadata';
 import { docRef, parseDocRef, docReadCommand } from 'threedog/error-hints';
 import { ENGINE, rel } from './paths.mjs';
 import { walk, esc, slug } from './lib/text.mjs';
-import { STOP as STOP_WORDS, SYNONYMS, translateZh } from './how-words.mjs';
-import { MODULES, GROUPS, RECIPES } from './how-tasks.mjs';
+import { STOP as STOP_WORDS, SYNONYMS, englishTask } from './how-words.mjs';
 
-/** Lower-case word / number tokens of a text (Chinese game terms translated to standard English keywords first) */
+/** Lower-case word / number tokens of a text. */
 export function tokens(s) {
-  const src = /[\u4e00-\u9fff]/.test(s) ? translateZh(s).text : s;
   const out = [];
-  for (const m of src.toLowerCase().matchAll(/[a-z0-9_.]{2,}/g)) out.push(m[0].replace(/\.+$/, ''));
+  for (const m of s.toLowerCase().matchAll(/[a-z0-9_.]{2,}/g)) out.push(m[0].replace(/\.+$/, ''));
   return out.filter(t => t.length >= 2);
 }
 const STOP = new Set(STOP_WORDS);
@@ -33,7 +31,10 @@ const STOP = new Set(STOP_WORDS);
 export const DOCS = join(ENGINE, 'docs'), docPath = f => rel(join(DOCS, f));
 // synonym groups, looked up in lower case: each word points at the one group it belongs to (a word belongs to one group only; how-words.mjs says why)
 const GROUP = new Map();
-for (const g of SYNONYMS) for (const w of g) GROUP.set(w.toLowerCase(), g.map(x => x.toLowerCase()));
+for (const g of SYNONYMS) {
+  const words = g.map(x => x.toLowerCase());
+  for (const word of words) GROUP.set(word, words);
+}
 
 /** One typed word as a "concept": the word, its plural-stripped stem, and its synonym group (a synonym hit counts a little less than the typed word) */
 function concept(w) {
@@ -55,6 +56,7 @@ function concept(w) {
 
 /** { main: the distinct tokens typed, stop words dropped; concepts: each with its stem and synonyms } */
 export function queryTokens(q) {
+  if (!englishTask(q)) return { main: [], concepts: [] };
   const main = [...new Set(tokens(q).filter(t => !STOP.has(t)))], concepts = main.map(concept);
   // each typed word counts on its own: fps no longer lists slow among its synonyms (slow is a word of its own), or one slow in a text counts twice,
   // and a networking recipe that mentions slow in passing would beat the performance line that says both slow and fps
@@ -85,7 +87,7 @@ function hit(t, w) {
 const camelCache = new Map();
 const camelSplit = t => { let s = camelCache.get(t); if (s === undefined) { s = t.replace(/([a-z0-9])([A-Z])/g, '$1 $2'); camelCache.set(t, s === t ? null : s); } return s; };
 /** How well a concept hits a text: the best of its alternatives (typed word 1, synonym 0.8; whole word 1, word start 0.4) */
-const conceptHit = (text, c) => {
+export const conceptHit = (text, c) => {
   const split = camelSplit(text);
   let b = 0;
   // a split part is half a word of a code name (the time of uTimeOfDay), a little weaker than a word in prose, so one uniform name does not beat the line that says "time of day"
@@ -145,25 +147,35 @@ function paragraph(lines, i) {
   const out = [];
   for (; i < lines.length && !/^#/.test(lines[i]); i++) {
     const l = lines[i];
-    if (l.startsWith('```') || l.startsWith('|') || l.startsWith('<!--') || !l.trim()) { if (out.length) break; continue; }
+    if (l.startsWith('|') || l.startsWith('<!--') || !l.trim()) { if (out.length) break; continue; }
     out.push(l.trim());
   }
   const t = out.join(' ');
   return t.length > 480 ? t.slice(0, 479) + '…' : t;
 }
-/** The ```js blocks of a section, in order (a heading ends the section; a # inside a block is code) */
-function sectionBlocks(lines, i) {
-  const out = [];
-  for (let buf = null; i < lines.length; i++) {
-    const l = lines[i];
-    if (buf) { if (l.startsWith('```')) { out.push(buf.join('\n')); buf = null; } else buf.push(l); }
-    else if (/^```js\s*$/.test(l)) buf = [];
-    else if (/^#/.test(l)) break;
-  }
-  return out;
+// Preserve line numbers while keeping code out of headings, summaries and search prose.
+function proseLines(lines, examples) {
+  let start = -1;
+  return lines.map((line, i) => {
+    if (!line.startsWith('```')) return start < 0 ? line : '';
+    if (start < 0) start = i;
+    else {
+      if (examples && /^```js\s*$/.test(lines[start])) examples.set(start, lines.slice(start + 1, i).join('\n'));
+      start = -1;
+    }
+    return '';
+  });
 }
 /** A section's own text (to score which section of a recipe an AI.md row should open) */
-function sectionText(lines, i) { let t = ''; for (; i < lines.length && !/^#/.test(lines[i]); i++) t += lines[i] + ' '; return t; }
+function sectionContent(lines, i, examples) {
+  let body = '';
+  const blocks = [];
+  for (; i < lines.length && !/^#/.test(lines[i]); i++) {
+    body += lines[i] + ' ';
+    if (examples.has(i)) blocks.push(examples.get(i));
+  }
+  return { body, blocks };
+}
 
 /**
  * AI.md's "What exists" rows by domain: [{ domain, task, use, where, text }]. One parser for the three readers of that table: the search (one entry per row),
@@ -171,10 +183,14 @@ function sectionText(lines, i) { let t = ''; for (; i < lines.length && !/^#/.te
  * `where` is the recipe column with its folder: "recipes/21-picture-code.md §1, 23-lighting.md".
  */
 export function aiTable(docsDir) {
-  const ai = join(docsDir, 'AI.md'), out = [];
-  if (!existsSync(ai)) return out;
+  const ai = join(docsDir, 'AI.md');
+  return existsSync(ai) ? parseAiTable(readFileSync(ai, 'utf8')) : [];
+}
+
+export function parseAiTable(text) {
+  const out = [];
   let domain = '';
-  for (const line of readFileSync(ai, 'utf8').split('\n')) {
+  for (const line of text.split('\n')) {
     const h = /^###\s+(.*)/.exec(line);
     if (h) { domain = h[1].trim(); continue; }
     if (/^## /.test(line)) domain = '';
@@ -215,13 +231,17 @@ export function docEntries(docsDir) {
   }
   const rdir = join(docsDir, 'recipes');
   if (existsSync(rdir)) for (const f of readdirSync(rdir).filter(x => x.endsWith('.md')).sort()) {
-    const lines = readFileSync(join(rdir, f), 'utf8').split('\n');
+    const raw = readFileSync(join(rdir, f), 'utf8').split('\n'), examples = new Map(), lines = proseLines(raw, examples);
     let h1 = '', inTasks = false;   // in the tasks recipe only the sections after "Common tasks, complete" are whole examples
     lines.forEach((l, i) => {
       const m = /^(#{1,3})\s+(.*)/.exec(l);
       if (!m) return;
       if (m[1] === '#') h1 = m[2];
-      let snip = ''; for (let j = i + 1; j < lines.length && !/^#/.test(lines[j]); j++) if (lines[j].trim() && !lines[j].startsWith('```') && !lines[j].startsWith('|')) { snip = lines[j]; break; }
+      let snip = '', leading = true;
+      for (let j = i + 1; j < lines.length && !/^#/.test(lines[j]); j++) {
+        if (raw[j].startsWith('```')) leading = false;
+        if (lines[j].trim() && !lines[j].startsWith('|')) { snip = lines[j]; break; }
+      }
       const sec = /^(\d+)\./.exec(m[2]);
       // snip is shown but only some of it ranks: a recipe's top ranks by its card's first line (Covers, R22), which says what the page is about, never by
       // the card's Sections line, which names every section and would outrank the section that answers; a bullet speaks for one item of a list, so one word in an example ("one street lamp shot out") would decide for the whole section
@@ -230,10 +250,12 @@ export function docEntries(docsDir) {
       if (opensTasks) inTasks = true;
       const task = inTasks && !opensTasks && f === TASKS_RECIPE && m[1] === '##', skeleton = task && m[2].startsWith(SKELETON);
       if (task) snip = 'a whole example, run by a test';
-      const ranks = !task && !/^> \*\*Sections:\*\*|^\s*[-*] /.test(snip);
+      const { body, blocks } = sectionContent(lines, i + 1, examples);
+      // Prose following an example can explain it without describing the whole section.
+      const ranks = leading && !task && !/^> \*\*Sections:\*\*|^\s*[-*] /.test(snip);
       out.push({ src: 'recipe', title: m[2], h1, where: `recipes/${f}${m[1] === '#' ? '' : sec ? ` §${sec[1]}` : ` "${m[2]}"`}`, snip, name: m[2].replace(/^\d+\.\s*/, ''), text: ranks ? m[2] + ' ' + snip : m[2].replace(SKELETON, ''), head: m[1] === '#' ? '' : h1,
-        at: `recipes/${f}${m[1] === '#' ? '' : '#' + slug(m[2])}`, ref: docRef(`recipes/${f}`, m[1] === '#' ? '' : m[2]), para: paragraph(lines, i + 1), body: sectionText(lines, i + 1), blocks: sectionBlocks(lines, i + 1),
-        task, skeleton, nofit: NOFIT.exec(sectionText(lines, i + 1))?.[1] });
+        at: `recipes/${f}${m[1] === '#' ? '' : '#' + slug(m[2])}`, ref: docRef(`recipes/${f}`, m[1] === '#' ? '' : m[2]), para: paragraph(lines, i + 1), body, blocks,
+        task, skeleton, nofit: NOFIT.exec(body)?.[1] });
     });
   }
   // api/*.md: one entry per documented name (the "- `music.playStinger(...)` — what it does" lines). Why: these pages are the only place that names helpers like
@@ -261,10 +283,9 @@ function docLines(docsDir) {
   out = [];
   for (const f of walk(docsDir, { exts: /\.md$/, unscoped: true })) {
     const file = relative(docsDir, f).replaceAll('\\', '/');
-    let fence = false;
-    readFileSync(f, 'utf8').split('\n').forEach((text, i) => {
-      if (text.startsWith('```')) { fence = !fence; return; }
-      if (text.trim() && !isRule(text)) out.push({ file, n: i + 1, text, code: fence });
+    const lines = readFileSync(f, 'utf8').split('\n'), plain = proseLines(lines);
+    lines.forEach((text, i) => {
+      if (!text.startsWith('```') && text.trim() && !isRule(text)) out.push({ file, n: i + 1, text, code: !plain[i] });
     });
   }
   linesCache.set(docsDir, out);
@@ -319,18 +340,21 @@ export function search(docsDir, q, max = 5, opts = {}) {
   // and only for a typed word that none of the top rows holds as itself (a stem or synonym does not count) and that the line holds as typed: that is the case the floor is for.
   // A variant in the line is not enough: "the resolution climbs back" is no answer to "climb", and a row with the synonym (ladder) is
   const topRows = [...hits].sort((a, b) => b.cov - a.cov).slice(0, 5), missing = qt.concepts.map(c => !topRows.some(h => conceptHit(h.e.text, c) >= 0.9));
-  for (const h of lineHits) if (h.cov >= Math.max(0.5, bestRow + (h.e.src === 'api' || h.e.src === 'cmd' ? 0.1 : 0.3)) && qt.concepts.reduce((a, c, i) => a + (missing[i] && conceptHit(h.e.text, c) === 1 ? qt.w[i] : 0), 0) / total >= 0.6) hits.push(h);   // the missing word(s) carry 60% of the query's weight
+  for (const h of lineHits) if (h.cov >= Math.max(0.5, bestRow + (h.e.src === 'api' ? 0.1 : 0.3)) && qt.concepts.reduce((a, c, i) => a + (missing[i] && conceptHit(h.e.text, c) === 1 ? qt.w[i] : 0), 0) / total >= 0.6) hits.push(h);   // the missing word(s) carry 60% of the query's weight
   const entry = e => e.task ? 2 : e.src === 'AI.md' || e.src === 'entry' ? 1 : e.src === 'api' ? -1 : e.src === 'line' ? -2 : 0, band = h => Math.round(h.cov * 20);
   hits.sort((a, b) => band(b) - band(a) || (b.e.task ? 1 : 0) - (a.e.task ? 1 : 0) || (b.e.plain ? 1 : 0) - (a.e.plain ? 1 : 0) || entry(b.e) - entry(a.e) || b.s - a.s || a.order - b.order);
   // at most 3 plain three.js hits, so the engine route for the same task (coordination: time, weather, saves...) stays in the list
   const aiRows = all.filter(e => e.src === 'AI.md'), seen = new Set(), out = [], plainMax = Math.max(1, max - 2);
   let plain = 0;
-  for (const { s, e } of hits) {
+  for (const { s, e, cov } of hits) {
     const open = e.src === 'AI.md' || e.src === 'AI.md-also' ? openSection(sections, e.where, qt) : e.src === 'recipe' ? e : e.src === 'entry' ? entrySection(sections, e, qt, aiRows) : null;
     if (e.src === 'line') { const lk = 'line' + e.title; if (seen.has(lk + 2)) continue; seen.add(seen.has(lk) ? lk + 2 : lk); }   // two text lines per file: five lines of one recipe are not five answers
     if (seen.has(e.where + e.title) || (e.plain && plain >= plainMax)) continue;
     seen.add(e.where + e.title); if (e.plain) plain++;
-    out.push({ score: Math.round(s * 10) / 10, line: e.src === 'AI.md' || e.src === 'AI.md-also' ? `AI.md · ${e.title} → ${clip(e.use, 90)} → ${e.where || 'AI.md'}`
+    // Some hosts need a *single* relevant reference before offering a route.
+    // Keep that evidence distinct from list-wide coverage and ranking below.
+    const evidence = opts.evidence ? { coverage: cov, title: e.title } : {};
+    out.push({ ...evidence, score: Math.round(s * 10) / 10, line: e.src === 'AI.md' || e.src === 'AI.md-also' ? `AI.md · ${e.title} → ${clip(e.use, 90)} → ${e.where || 'AI.md'}`
       : e.src === 'entry' ? `CONVENTIONS.md "One task, which entry" · ${e.title} → ${clip(e.use, 260)}`
       : e.plain ? `plain three.js · ${clip(e.title, 60)} → ${clip(e.use, 100)} → ${e.where}`
       : e.src === 'line' ? `docs text · ${e.where} — ${clip(e.text, 150)}`
@@ -350,7 +374,7 @@ export function search(docsDir, q, max = 5, opts = {}) {
   // the answers that are right never cover less than 0.56 of the query, while wrong ones sit anywhere from 0.29 up, and a long query is no easier to answer than a short one; coverage can only catch the clearest misses,
   // the rest is for the docs to fix (words, headings), not for a stricter threshold, which would call right answers "not sure"
   // the verdict reads the whole list, not the first line: a query's words often sit in different rows, and judged on one row alone a small rewording of that row turned a right answer into "no match"
-  const listed = hits.slice(0, max), cover = qt.concepts.reduce((s, c, i) => s + Math.max(0, ...listed.map(h => conceptHit(h.e.text, c))) * qt.w[i], 0) / total;
+  const cover = qt.concepts.reduce((s, c, i) => s + Math.max(0, ...out.map(h => conceptHit(h.text, c))) * qt.w[i], 0) / total;
   out.weak = out.length > 0 && cover < 0.45;
   // "unused" only after looking at every line of every docs file (not only the indexed rows)
   const used = qt.concepts.map(c => lines.some(l => conceptHit(l.text, c) > 0));
@@ -424,8 +448,7 @@ export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, ind
   const r = parseDocRef(ref), p = r && join(docsDir, r.file);
   if (!p || !within(p, docsDir) || !existsSync(p)) return null;   // a pointer names a docs page: ../ out of the docs folder answers nothing
   const L = readFileSync(p, 'utf8').split('\n'), heads = [];
-  let fence = false;
-  L.forEach((l, i) => { if (l.startsWith('```')) fence = !fence; const m = !fence && /^(#{1,4})\s+(.*)/.exec(l); if (m) heads.push({ i, level: m[1].length, title: m[2].trim() }); });
+  proseLines(L).forEach((l, i) => { const m = /^(#{1,4})\s+(.*)/.exec(l); if (m) heads.push({ i, level: m[1].length, title: m[2].trim() }); });
   const low = s => s.toLowerCase().replace(/[`*]/g, '');
   const h = r.sec ? heads.find(x => x.title.startsWith(r.sec + '.')) : r.title ? heads.find(x => low(x.title).startsWith(low(r.title))) : r.anchor ? heads.find(x => slug(x.title) === r.anchor) ?? heads.find(x => x.title.startsWith(r.anchor + '.') || slug(x.title).startsWith(r.anchor)) : null;
   if ((r.sec || r.title || r.anchor) && !h) return null;
@@ -451,7 +474,7 @@ export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, ind
       const roomFor = needEllipsis => ({ lines: maxLines - usedLines - (needEllipsis ? 1 : 0), bytes: max - usedBytes - (needEllipsis ? elBytes : 0) });
       for (let i = 0; i < prose.length; i++) {
         const b = lineBytes(prose[i]), moreAfter = i < prose.length - 1, room = roomFor(moreAfter);
-        if (keptProse.length + 1 > room.lines || b > room.bytes) break;
+        if (room.lines < 1 || b > room.bytes) break;
         keptProse.push(prose[i]); usedLines++; usedBytes += b;
       }
       const compressed = keptProse.length < prose.length;
@@ -494,7 +517,7 @@ export function tryNext(res) {
 export function libraryHits(list, q, max = 3) {
   const { concepts } = queryTokens(q);
   if (!concepts.length) return [];
-  const need = Math.ceil(concepts.length / 2), out = [];
+  const need = concepts.length <= 2 ? concepts.length : Math.ceil(concepts.length / 2), out = [];
   for (const e of list) {
     const text = `${e.name.replace(/[-_]/g, ' ')} ${e.summary ?? ''}`, n = concepts.filter(c => conceptHit(text, c) > 0).length;
     if (n >= need) out.push({ n, e });

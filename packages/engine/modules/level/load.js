@@ -6,7 +6,7 @@
 import * as THREE from 'three/webgpu';
 import { buildHeightfield } from './heightfield.js';
 import { colliderBoxes } from './geometry.js';
-import { sortNodes, groundTypeOf, readMarkers, chainHas, chainValue, COL_RE } from './meshes.js';
+import { sortNodes, groundTypeOf, readMarkers, chainHas, chainValue } from './meshes.js';
 import { toast } from '../../ui/UI.js';
 import { runSections, DROPPED } from '../../core/base/sections.js';
 import { whenSettled } from '../../core/engine/headlessLoad.js';
@@ -26,7 +26,7 @@ export const levelSection = st => ({
   prepare: (data, c) => typeof data === 'string' || isScene(data) ? prepareLevel(st, data, c) : null,
   // an overtaken load's pack goes in on the level that won, so it waits to see which. Not for a pack queued behind this one: that one waits for this
   waitFor: p => p && !isNewest(st, p) && st.asks.length && !st.asks.at(-1).behind ? new Promise(res => st.idle.push(res)) : undefined,
-  commit: (p, c) => p ? commitLevel(st, p, c) : undefined,
+  commit: (p, c, addUndo) => p ? commitLevel(st, p, c, addUndo) : undefined,
   cancel: p => { if (p) letGo(st, p.ask ?? p); },
   undo: p => p ? backToLevel(st) : undefined,
   get once() { return st.kept; },   // the level came back through the save part: the pack's is older than where the game stood
@@ -73,7 +73,8 @@ function letGo(st, ask) {
   if (!st.asks.length) st.done = true;
   if (!root) return;
   ask.root = null;
-  if (typeof source === 'string') st.e.remove(root); else st.nodeSet.giveBack(taken);
+  st.nodeSet.giveBack(taken);
+  if (typeof source === 'string') st.e.remove(root);
 }
 
 /** A save that stays on this level: what is on its way would land on top of it. The first load is the level itself, so it goes on */
@@ -108,7 +109,7 @@ function prepareLevel(st, source, c) {
 }
 
 /** The swap, or giving way to a newer load: the newest level wins, the pack's other sections do not depend on that. Prepare checked what it can, so a throw here is a bug: told like any failure */
-function commitLevel(st, p, c) {
+function commitLevel(st, p, c, addUndo) {
   const { e, api } = st;
   if (!isNewest(st, p)) { letGo(st, p); return DROPPED; }
   try {
@@ -119,15 +120,16 @@ function commitLevel(st, p, c) {
     if (e.world) e.world.zone = nameOf(p.source);
     st.current = nameOf(p.source);   // before the records are placed: level nodes read it as their zone
     adoptScene(st, p);
-    finishLoad(st);
+    finishLoad(st, addUndo);
   } catch (err) { failLevel(st, p.source, err, c); }
 }
 
-export function finishLoad(st) {
+export function finishLoad(st, addUndo) {
   const { e, api } = st;
   addColliders(st);                  // if the collision module is installed after level, add colliders here
   // nodes tagged template / id become world records (loading is setup, not a gameplay action) before anyone (hlod...) sees level:loaded
-  e.ops.allow(() => { st.nodeSet.place(st.taken.splice(0)); st.nodeSet.placeTriggers(api.markers); });
+  const place = () => { st.nodeSet.place(st.taken.splice(0), addUndo); st.nodeSet.placeTriggers(api.markers); };
+  if (e.ops) e.ops.allow(place); else place();
   st.done = true;
   e.assets.trim();                   // old level's models have no copies in use: return GPU memory
   e.events.emit('level:loaded', { root: api.root, markers: api.markers, spawn: api.spawn });
@@ -143,23 +145,32 @@ export function finishLoad(st) {
 
 /** Read a scene without touching the game: classify meshes, build the heightfield, read markers */
 export function readScene(st, root) {
-  const { e, o } = st;
-  root.userData.budgetTag ??= 'level';
   root.updateMatrixWorld(true);
-  const taken = st.nodeSet.take(root);   // record nodes leave the level root first: no ground, collision or ray registration for them, and hlod never bakes them
-  const { meshes, cols, markerObjs, walk, walkSet } = sortNodes(root, o);
+  const taken = [];
+  try {
+    st.nodeSet.take(root, taken);
+    return readTerrain(st, root, taken);
+  } catch (err) {
+    st.nodeSet.giveBack(taken);
+    throw err;
+  }
+}
+
+// Record nodes have left the root, so ground, collision and ray registration exclude them.
+function readTerrain({ e, o }, root, taken) {
+  const { meshes, cols, markerObjs, hidden, walk, walkSet } = sortNodes(root, o);
   const t0 = performance.now();   // measure
-  const hf = buildHeightfield(walk, { cellSize: o.cellSize, outside: o.outside, typeOf: groundTypeOf(root), sharpEdge: o.sharpEdge, stepUp: e.control.movement.stepHeight, layerGap: e.control.movement.height });
+  const hf = buildHeightfield(walk, { cellSize: o.cellSize, outside: o.outside, typeOf: groundTypeOf(root), sharpEdge: o.sharpEdge, stepUp: e.movement.stepHeight, layerGap: e.movement.height });
   const buildMs = performance.now() - t0;   // measure: heightfield build time (shown in the debug panel)
-  const markers = readMarkers(markerObjs, o.hideMarkers);
+  const markers = readMarkers(markerObjs);
   const sp = markers.spawn || Object.values(markers).find(m => /^spawn_/i.test(m.name));
   // rays: all meshes; collision meshes and shown non-walkable meshes also occlude the camera, unless a node says userData.occluder = false (a glass roof, a thin railing).
   // col_ meshes are hidden by design and still block; any other hidden mesh is not on screen, so the arm has nothing to avoid
   const blocks = m => chainValue(m, root, 'occluder') !== false, shownHere = m => !chainHas(m, root, p => !p.visible);
   return {
-    root, taken, walk, hf, buildMs, markers,
+    root, taken, hidden, walk, hf, buildMs, markers,
     spawn: sp ? sp.position.clone() : new THREE.Vector3(0, hf.height(0, 0), 0),
-    colliders: o.colliders === false ? cols.filter(m => COL_RE.test(m.name) || chainValue(m, root, 'collider')) : cols,
+    colliders: o.colliders === false ? [] : cols,
     occluders: [...cols.filter(blocks), ...meshes.filter(m => !walkSet.has(m) && shownHere(m) && blocks(m))],
   };
 }
@@ -167,6 +178,8 @@ export function readScene(st, root) {
 /** A read scene becomes the level. Colliders wait for the collision module (may not be installed at install time) */
 export function adoptScene(st, p) {
   const { e, api, o } = st;
+  for (const mesh of p.hidden) mesh.visible = false;
+  p.root.userData.budgetTag ??= 'level';
   api.root = p.root;
   if (o.addToScene && !p.root.parent) e.add(p.root, { owner: 'level' });
   st.taken = p.taken;
@@ -174,7 +187,7 @@ export function adoptScene(st, p) {
   st.hf = api.heightfield = p.hf; api.buildMs = p.buildMs;
   api.markers = p.markers; api.spawn = p.spawn;
   st.colliders = p.colliders;
-  st.removers.push(e.rays.addStatic(p.root), e.rays.addStatic(p.occluders, { occluder: true }));
+  if (e.rays) st.removers.push(e.rays.addStatic(p.root), e.rays.addStatic(p.occluders, { occluder: true }));
   st.trimeshCache = null; st.version++;
   addColliders(st);
 }

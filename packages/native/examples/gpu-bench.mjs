@@ -66,6 +66,7 @@ async function runBench(target, gpu = null) {
     elapsed = performance.now() - t0;
     await world.sync('Position');
     withSync = performance.now() - t0;
+    await world.sync('Velocity');   // correctness only; keep the one-sync timing comparable
   } else {
     elapsed = performance.now() - t0;
   }
@@ -78,9 +79,17 @@ async function runBench(target, gpu = null) {
     if (x < min) min = x;
     if (x > max) max = x;
   }
+  const samples = [];
+  for (const component of ['Position', 'Velocity']) for (const axis of 'xyz') {
+    const column = world.columns[component][axis];
+    for (let i = 0; i < N; i++) {
+      if (!Number.isFinite(column[i])) throw Error(target + ': invalid ' + component + '.' + axis + ' at ' + i);
+    }
+    for (let j = 0; j <= 64; j++) samples.push(column[Math.floor(j * (N - 1) / 64)]);
+  }
   sys.remove();
   world.dispose();
-  return { target: actualTarget, elapsed, tick0Ms, withSync, mean: sum / N, min, max };
+  return { target: actualTarget, elapsed, tick0Ms, withSync, mean: sum / N, min, max, samples };
 }
 
 const renderer = await new NativeRenderer({ width: 64, height: 64, warp }).init();
@@ -124,7 +133,12 @@ console.log(`native:       ${nat.elapsed.toFixed(2)}ms (${(nat.elapsed / TICKS).
 console.log(`gpu(compute): ${gpu.elapsed.toFixed(2)}ms (${(gpu.elapsed / TICKS).toFixed(3)}ms/tick; tick0=${gpu.tick0Ms.toFixed(1)}ms, steady=${(gpuSteady / (TICKS - 1)).toFixed(3)}ms/tick) Position.x mean=${gpu.mean.toFixed(4)} min=${gpu.min.toFixed(4)} max=${gpu.max.toFixed(4)} (${(js.elapsed / gpu.elapsed).toFixed(2)}x vs js, ${(nat.elapsed / gpu.elapsed).toFixed(2)}x vs native, relDiff=${relGpu.toExponential(3)})`);
 console.log(`gpu(+1 sync): ${gpu.withSync.toFixed(2)}ms (${(gpu.withSync / TICKS).toFixed(3)}ms/tick) (${(js.elapsed / gpu.withSync).toFixed(2)}x vs js, ${(nat.elapsed / gpu.withSync).toFixed(2)}x vs native)`);
 
-if (relNat >= 1e-3 || relGpu >= 1e-3) {
+for (const result of [nat, gpu]) {
+  const worst = Math.max(...js.samples.map((v, i) => Math.abs(result.samples[i] - v) / Math.max(1, Math.abs(v))));
+  console.log(result.target + ': worst scaled field error ' + worst);
+  if (!(worst < 1e-3)) throw Error(result.target + ': sampled fields diverged');
+}
+if (!(relNat < 1e-3 && relGpu < 1e-3)) {
   console.error(`FAIL: relative mean diff exceeded 1e-3 (native=${relNat}, gpu=${relGpu})`);
   process.exit(1);
 }

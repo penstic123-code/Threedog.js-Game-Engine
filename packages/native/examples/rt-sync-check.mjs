@@ -4,10 +4,171 @@
 // compared with what the scene says (instance record words, material record), and the picture's ray shadow appears / disappears with the mesh. Also: at steady state
 // no getHeapIndex call, at most one buildTLAS call and no allocation per frame in the sync. Skipped where the adapter has no ray tracing.
 import '../src/register.js';
+import assert from 'node:assert/strict';
 import { Session } from 'node:inspector';
+import { execFileSync } from 'node:child_process';
 const THREE = await import('three');
+const { describeRaytracingScene, describeRayDiagnostics, updateRaytracingScene, disposeRaytracing } = await import('../src/raytracing.js');
+
+// Real scene collection and table sync, with a CPU spy at the device boundary.
+// An equal-sized replacement can overwrite every slot without moving the next batch.
+function checkInstanceSlots() {
+  let id = 0, builds = 0, writes = 0, failWrite = false, tlas, words;
+  let failStride = 0, failAttribute = false;
+  const shapes = [];
+  const attrs = new WeakMap(), buffers = new Set();
+  const backend = {
+    get(a) { if (!attrs.has(a)) attrs.set(a, { id: ++id }); return attrs.get(a); },
+    native: {
+      createSampler: () => ++id, getHeapIndex: handle => handle,
+      createBuffer(size, kind, stride) {
+        if (stride === failStride) throw Error('buffer growth failed');
+        buffers.add(++id);
+        return id;
+      },
+      createBLAS(desc) { shapes.push(desc); return desc.vertexBuffer; }, compactBLAS() {}, release(handle) { buffers.delete(handle); },
+      buildTLAS(count, xf, blas, flags) {
+        if (count !== null) { builds++; tlas = [xf[3], blas[0], flags[0]]; }
+        return 1;
+      },
+      writeBuffer(handle, offset, data) {
+        assert.ok(buffers.has(handle), 'retry wrote to a released buffer');
+        if (handle !== describeRaytracingScene(backend).instBufId) return;
+        if (failWrite) throw Error('instance upload failed');
+        writes++;
+        words = new Uint32Array(data.slice().buffer);
+      },
+    },
+  };
+  const renderer = backend.renderer = {
+    _geometries: { has: () => true },
+    _attributes: {
+      has: attr => attrs.has(attr), get: attr => backend.get(attr),
+      update(attr) {
+        if (failAttribute) throw Error('attribute upload failed');
+        backend.get(attr).version = attr.version;
+      },
+      delete(attr) { attrs.delete(attr); },
+    },
+    backend, info: { frame: 0 }, raytracing: { probes: true }, coordinateSystem: THREE.WebGPUCoordinateSystem,
+    xr: { enabled: false }, getMRT() {}, setMRT() {}, getRenderTarget() {}, setRenderTarget() {},
+    getActiveMipmapLevel() {}, getActiveCubeFace() {}, render() {},
+  };
+  const scene = new THREE.Scene();
+  const a = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+  const b = new THREE.InstancedMesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial(), 1);
+  a.position.x = 3; b.position.x = 8; a.castShadow = true;
+  scene.add(a, b);
+  const sync = () => updateRaytracingScene(renderer, scene);
+  const next = () => { renderer.info.frame++; sync(); };
+  const verify = mesh => {
+    const position = backend.get(mesh.geometry.attributes.position).id;
+    assert.deepEqual(tlas, [mesh.position.x, position, (mesh.castShadow ? 3 : 1) << 8], 'wrong TLAS slot owner');
+    assert.equal(words[0], position, 'wrong hit-shading vertex stream');
+    assert.equal(describeRaytracingScene(backend).matCount, 1);
+  };
+  try {
+    for (const mesh of [a, b, a]) {
+      a.material.visible = mesh === a; b.material.visible = mesh === b;
+      next(); verify(mesh);
+    }
+    for (let i = 0; i < 10; i++) next(); // settle BLAS compaction
+    const stable = [writes, builds];
+    next(); sync();
+    assert.deepEqual([writes, builds], stable, 'steady slots must not be uploaded or rebuilt');
+    const size = shapes.length;
+    a.geometry.attributes.position.needsUpdate = true;
+    failAttribute = true;
+    assert.throws(next, /attribute upload failed/);
+    failAttribute = false;
+    sync(); next();
+    assert.equal(shapes.length, size + 1, 'edited position rebuilds once, including after an upload failure');
+    a.geometry.index.needsUpdate = true;
+    next();
+    assert.equal(shapes.length, size + 2, 'edited indices invalidate the cached BLAS');
+    a.geometry.attributes.normal.needsUpdate = true;
+    next();
+    assert.equal(shapes.length, size + 2, 'shading-only edit must not rebuild static triangles');
+    for (let i = 0; i < 10; i++) next();
+    const priorBuilds = builds;
+    a.geometry.setDrawRange(3, 5);
+    next();
+    assert.ok(builds > priorBuilds, 'a rebuilt static BLAS may reuse its numeric handle, but the TLAS must update');
+    assert.equal(shapes.at(-1).indexCount, 3, 'only complete visible triangles');
+    assert.notEqual(shapes.at(-1).indexBuffer, backend.get(a.geometry.index).id, 'nonzero start rebases triangle zero');
+    a.geometry.setDrawRange(0, Infinity);
+    next();
+    assert.equal(shapes.at(-1).indexBuffer, backend.get(a.geometry.index).id, 'restoring the full mesh reuses the original index');
+    const original = a.material, otherSlot = new THREE.MeshBasicMaterial();
+    a.material = [original, otherSlot];
+    original.visible = false;
+    next();
+    assert.equal(shapes.at(-1).indexCount, 6, 'only the second box group has a visible slot');
+    assert.notEqual(shapes.at(-1).indexBuffer, backend.get(a.geometry.index).id);
+    original.visible = true;
+    next();
+    assert.equal(describeRaytracingScene(backend).matCount, 2, 'both opaque groups shade independently');
+    original.transparent = true;
+    next();
+    assert.equal(describeRaytracingScene(backend).matCount, 1, 'transparent first group cannot hide the second');
+    original.transparent = false;
+    otherSlot.userData.raytrace = false;
+    next();
+    verify(a);
+    a.material = original;
+    otherSlot.dispose();
+    next();
+    a.material.visible = false; b.material.visible = true;
+    failWrite = true;
+    assert.throws(next, /instance upload failed/);
+    failWrite = false;
+    sync(); verify(b); // retry the same scene in the same renderer frame
+    a.material.visible = true; b.material.visible = false;
+    next(); verify(a);
+    const other = new THREE.Scene();
+    other.add(b); b.material.visible = true;
+    updateRaytracingScene(renderer, other); verify(b);
+    sync(); verify(a); // different scenes, same renderer frame
+    a.setColorAt(0, new THREE.Color(0xff0000));
+    a.material.roughnessNode = { value: 0.25 };
+    a.material.needsUpdate = true;
+    next();
+    const diag = describeRayDiagnostics(backend);
+    assert.equal(diag.ignoredInstanceColors, 1);
+    assert.deepEqual(diag.ignoredNodes.list[0].estimated, ['roughnessNode']);
+    diag.ignoredNodes.list[0].slots.length = 0;
+    assert.deepEqual(describeRayDiagnostics(backend).ignoredNodes.list[0].slots, ['roughnessNode']);
+    updateRaytracingScene(renderer, other);
+    assert.equal(describeRayDiagnostics(backend).ignoredNodes.count, 0);
+    assert.equal(describeRayDiagnostics(backend).derivedMaterials.length, 0);
+    sync();
+    assert.equal(describeRayDiagnostics(backend).ignoredNodes.count, 1);
+    const { matStride, instStride } = describeRaytracingScene(backend);
+    for (const stride of [matStride, instStride]) {
+      const large = new THREE.Scene();
+      if (stride === matStride) {
+        for (let i = 0; i < 17; i++) large.add(new THREE.Mesh(a.geometry, a.material.clone()));
+      } else large.add(new THREE.InstancedMesh(a.geometry, a.material, 65));
+      failStride = stride;
+      assert.throws(() => updateRaytracingScene(renderer, large), /buffer growth failed/);
+      failStride = 0;
+      sync(); verify(a);
+      for (const mesh of large.children) {
+        if (mesh.isInstancedMesh) mesh.dispose();
+        else mesh.material.dispose();
+      }
+    }
+  } finally {
+    disposeRaytracing(backend);
+    for (const m of [a, b]) { m.dispose(); m.geometry.dispose(); for (const mat of [m.material].flat()) mat.dispose(); }
+  }
+  console.log('ok   instance slots survive visibility changes, same-frame scene switches, upload and growth failures');
+}
+if (process.argv.includes('--cpu-only')) { checkInstanceSlots(); process.exit(0); }
+// The spy and real device return different handle shapes. Run both, but keep
+// the allocation profile independent of the spy's inline caches.
+execFileSync(process.execPath, [import.meta.filename, '--cpu-only'], { stdio: 'inherit' });
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
-const { describeRaytracingScene, updateRaytracingScene } = await import('../src/raytracing.js');
 const { native } = await import('../src/addon.js');
 
 const renderer = await new NativeRenderer({ width: 160, height: 160 }).init();

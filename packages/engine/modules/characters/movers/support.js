@@ -173,10 +173,11 @@ export function endMove(c, dt, hit, ground = 'ground') {
   v.kind = c.swimming ? 'water' : s.on ? 'platform' : c.grounded ? ground : null;
   v.object = s.on?.object ?? null; v.id = s.on?.id ?? null; v.safe = s.on ? s.on.safe : v.kind !== 'water';
   v.velocity.x = s.vel.x; v.velocity.y = s.vel.y; v.velocity.z = s.vel.z;
+  // A rescue is a teleport. Leave the pre-rescue position for the mover to detect next step.
+  (s.last ??= new THREE.Vector3()).copy(p);
+  if (fallCheck(c, s)) return;
   // safe spot: standing still on something that is not moving and not marked unsafe. Not on the landing step: nothing has carried the rider yet, so a moving platform still reads as speed 0
   if (c.grounded && !c.swimming && v.safe && !landed && s.vel.lengthSq() < 1e-8) (c.safeGround ??= new THREE.Vector3()).copy(p);
-  fallCheck(c, s);
-  (s.last ??= new THREE.Vector3()).copy(p);
 }
 
 /** Dev, once: a player gone past the void with nobody deciding stays gone, which reads as a bug in the game unless something names the choice */
@@ -195,16 +196,18 @@ function fallCheck(c, s) {
   if (!f) return;
   const out = typeof f.belowY === 'function' ? !!f.belowY(c) : c.root.position.y < f.belowY;
   if (!out) { s.fell = false; return; }
-  if (s.fell) return;   // the rule kept it out there: say it once, not every step
+  if (s.fell) return true;   // the rule kept it out there: say it once, not every step
   s.fell = true;
   const safe = c.safeGround ? c.safeGround.clone() : null;
   c.engine.events.emit('character:fall', { character: c, safe });
-  if (c.engine.mod.rule('fall', false, ['rescue']).decide(c.id, { kind: 'character', who: c, position: c.root.position.clone(), safe }) !== 'rescue') return;
+  if (c.engine.mod.rule('fall', false, ['rescue']).decide(c.id, { kind: 'character', who: c, position: c.root.position.clone(), safe }) !== 'rescue' || !c.safeGround) return true;
   // the exact spot, not placeAt: a platform that was under this spot may have moved away, and placeAt would land on the ground below it
-  if (c.safeGround) c.root.position.copy(c.safeGround);
+  c.root.position.copy(c.safeGround);
   detach(c); c.velocity.set(0, 0); c.vy = 0; c._push = 0; c.grounded = true;
   s.fell = false;
+  c.resetJumps();
   c._store();
+  return true;
 }
 
 /**

@@ -54,28 +54,38 @@ class FnTable {
     this._onError = onError;
   }
   get size() { return this._fns.size; }
-  encode(owner, val) {
-    if (typeof val === 'function') {
-      const id = this._nextId++;
-      this._fns.set(id, { fn: val, owner });
-      let set = this._owners.get(owner);
-      if (!set) this._owners.set(owner, set = new Set());
-      set.add(id);
-      return { $fn: id };
-    }
-    if (!val || typeof val !== 'object') return val;
-    if (ArrayBuffer.isView(val)) return Array.from(val);
-    if (Array.isArray(val)) return val.map(x => this.encode(owner, x));
-    const out = {};
-    for (const [k, v] of Object.entries(val)) {
-      if (v !== undefined) out[k] = this.encode(owner, v);
-    }
-    return out;
+  // A queued click may outlive a redraw. Keep the same callback callable,
+  // but never redirect its ID to a replacement at the same position.
+  encode(owner, data) {
+    const prev = this._owners.get(owner);
+    let next;
+    const visit = val => {
+      if (typeof val === 'function') {
+        const id = next?.get(val) ?? prev?.get(val) ?? this._nextId++;
+        (next ??= new Map()).set(val, id);
+        return { $fn: id };
+      }
+      if (!val || typeof val !== 'object') return val;
+      if (ArrayBuffer.isView(val)) return Array.from(val);
+      if (Array.isArray(val)) return val.map(visit);
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) out[k] = visit(v);
+      }
+      return out;
+    };
+    const encoded = visit(data);
+    if (prev) for (const [fn, id] of prev) if (!next?.has(fn)) this._fns.delete(id);
+    if (next) {
+      for (const [fn, id] of next) this._fns.set(id, fn);
+      this._owners.set(owner, next);
+    } else if (prev) this._owners.delete(owner);
+    return encoded;
   }
   releaseOwner(owner) {
-    const set = this._owners.get(owner);
-    if (!set) return;
-    for (const id of set) this._fns.delete(id);
+    const slots = this._owners.get(owner);
+    if (!slots) return;
+    for (const id of slots.values()) this._fns.delete(id);
     this._owners.delete(owner);
   }
   clear() {
@@ -83,10 +93,10 @@ class FnTable {
     this._owners.clear();
   }
   call(id, args = []) {
-    const entry = this._fns.get(id);
-    if (!entry) return;
+    const fn = this._fns.get(id);
+    if (!fn) return;
     try {
-      const r = entry.fn(...args);
+      const r = fn(...args);
       if (r && typeof r.then === 'function') r.catch(err => this._onError?.(err));
     } catch (err) {
       this._onError?.(err);
@@ -157,6 +167,7 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         dirtySinceSync: false,
         syncSeq: 0,
         ackSeq: 0,
+        syncError: null,
         hostError: null,
         lastFade: 0,
         fadeCtl: null,
@@ -192,34 +203,42 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         };
       };
 
-      const dumpModuleTemplates = () => {
-        const out = {};
-        for (const [k, v] of Object.entries(parts.templates)) {
-          if (isModulePart(v)) out[k] = { module: resolveModuleUrl(v.module), export: v.export ?? 'default' };
-        }
-        return out;
+      const sendTemplate = (name, value) => {
+        if (typeof name !== 'string' || !overlay._booted || state.customLoaded) return;
+        sendHost(isModulePart(value)
+          ? { type: 'ui:template', name, module: resolveModuleUrl(value.module), export: value.export ?? 'default' }
+          : { type: 'ui:template', name, module: null });
       };
 
       const ensureHost = () => {
-        if (state.customLoaded || overlay._booted) return;
-        overlay.load('https://threedog-engine.local/native/src/uiHost.html', {
-          'threedog-engine.local': PACKAGES_ROOT,
-          'threedog-game.local': gameRoot,
-        });
+        if (state.customLoaded || overlay._booted || overlay._failed) return overlay._booted;
+        try {
+          overlay.load('https://threedog-engine.local/native/src/uiHost.html', {
+            'threedog-engine.local': PACKAGES_ROOT,
+            'threedog-game.local': gameRoot,
+          });
+        } catch (err) {
+          state.hostError = `WebView2 init failed: ${err?.message ?? err}`;
+          reportError(engine, err, 'native-ui-init', { soft: true });
+          return false;
+        }
         sendHost({
           type: 'ui:init',
           headless: !!headless,
           theme: uiOpts?.theme ?? null,
           css: uiOpts?.css ?? null,
           i18n: dumpI18n(),
-          templates: dumpModuleTemplates(),
         });
+        for (const [name, value] of Object.entries(parts.templates)) {
+          if (isModulePart(value)) sendTemplate(name, value);
+        }
         if (rootDisplay) sendHost({ type: 'ui:rootStyle', prop: 'display', value: rootDisplay });
         for (const [prop, value] of rootProps) sendHost({ type: 'ui:rootStyle', prop, value });
         for (const reg of partRegs.values()) {
           sendHost({ type: 'part:create', instId: reg.instId, name: reg.name, options: reg.options, customModule: reg.customModule });
         }
         if (state.lastFade > 0) sendHost({ type: 'fade:set', value: state.lastFade });
+        return true;
       };
       state.ensureHost = ensureHost;
       state.dumpI18n = dumpI18n;
@@ -249,7 +268,10 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
             state.hostError = `${msg.message} (${msg.file})`;
             break;
           case 'ui:ack':
-            if (typeof msg.seq === 'number' && msg.seq > state.ackSeq) state.ackSeq = msg.seq;
+            if (typeof msg.seq === 'number' && msg.seq > state.ackSeq) {
+              state.ackSeq = msg.seq;
+              state.syncError = msg.error ?? null;
+            }
             break;
         }
       });
@@ -319,20 +341,12 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         set(target, prop, value) {
           if (typeof value === 'function') throw fnError(`engine.ui.templates.${String(prop)} = fn`);
           target[prop] = value;
-          if (overlay._booted && !state.customLoaded && typeof prop === 'string') {
-            if (isModulePart(value)) {
-              sendHost({ type: 'ui:template', name: prop, module: resolveModuleUrl(value.module), export: value.export ?? 'default' });
-            } else {
-              sendHost({ type: 'ui:template', name: prop, module: null });
-            }
-          }
+          sendTemplate(prop, value);
           return true;
         },
         deleteProperty(target, prop) {
           delete target[prop];
-          if (overlay._booted && !state.customLoaded && typeof prop === 'string') {
-            sendHost({ type: 'ui:template', name: prop, module: null });
-          }
+          sendTemplate(prop);
           return true;
         },
       });
@@ -381,7 +395,6 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
           },
           update(data) {
             ensureHost();
-            fnTable.releaseOwner(updateOwner);
             sendHost({ type: 'part:update', instId, data: fnTable.encode(updateOwner, data) });
           },
           hide() {
@@ -400,32 +413,41 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         };
       };
 
-      // engine.ui.wait(): the core one only waits for fades; here it also waits until the WebView2 page has applied every message and its capture is current
+      const checkHost = () => {
+        if (state.hostError || overlay._failed) {
+          throw codedError('native-ui-init', `engine.ui.wait(): ${state.hostError || overlay.stats.initError || 'WebView2 host failed to initialize'}`);
+        }
+      };
+      // A concurrent waiter or a timed-out caller may have sent the barrier already.
+      // Wait for it too. Bound follow-up flushes so a live clock cannot starve capture.
       parts.wait = async (timeoutMs = 5000) => {
         await Promise.all([...parts._fading]);
+        checkHost();
         if (!overlay._booted) return true;
-        if (state.customLoaded) {
-          const ok = overlay.sync(timeoutMs, false);
-          if (!ok) throw codedError('native-ui-timeout', 'engine.ui.wait() timed out waiting for WebView2 capture' + (state.hostError ? `; page script error: ${state.hostError}` : ''));
-          return true;
-        }
-        const deadline = Date.now() + timeoutMs;
-        for (let pass = 0; pass < 4 && state.dirtySinceSync; pass++) {
-          state.dirtySinceSync = false;
-          const seq = ++state.syncSeq;
-          overlay.send({ type: 'ui:sync', seq });
-          while (state.ackSeq < seq) {
-            const rem = deadline - Date.now();
-            if (rem <= 0) throw codedError('native-ui-timeout', 'engine.ui.wait() timed out waiting for WebView2 UI sync' + (state.hostError ? `; page script error: ${state.hostError}` : ''));
-            overlay._poll();
-            if (state.ackSeq >= seq) break;
-            await new Promise(r => setTimeout(r, Math.min(8, rem)));
-            overlay._poll();
+        const deadline = Date.now() + (Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 5000);
+        if (!state.customLoaded) {
+          for (let pass = 0; pass < 4; pass++) {
+            if (state.dirtySinceSync) {
+              state.dirtySinceSync = false;
+              overlay.send({ type: 'ui:sync', seq: ++state.syncSeq });
+              checkHost();
+            }
+            const seq = state.syncSeq;
+            while (state.ackSeq < seq) {
+              overlay._poll();
+              checkHost();
+              if (state.ackSeq >= seq) break;
+              const rem = deadline - Date.now();
+              if (rem <= 0) throw codedError('native-ui-timeout', 'engine.ui.wait() timed out waiting for WebView2 UI sync');
+              await new Promise(r => setTimeout(r, Math.min(8, rem)));
+            }
+            if (!state.dirtySinceSync) break;
           }
+          if (state.syncError) throw codedError('native-ui-init', `engine.ui.wait(): ${state.syncError}`);
         }
-        const rem = Math.max(50, deadline - Date.now());
-        const ok = overlay.sync(rem, false);
-        if (!ok) throw codedError('native-ui-timeout', 'engine.ui.wait() timed out waiting for WebView2 capture' + (state.hostError ? `; page script error: ${state.hostError}` : ''));
+        const ok = overlay.sync(Math.max(1, deadline - Date.now()), false);
+        checkHost();
+        if (!ok) throw codedError('native-ui-timeout', 'engine.ui.wait() timed out waiting for WebView2 capture');
         return true;
       };
 
@@ -446,7 +468,7 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
       };
 
       return Object.assign(parts, {
-        load: (p, mappings) => { state.customLoaded = true; overlay.load(p, mappings); },
+        load: (p, mappings) => { overlay.load(p, mappings); state.customLoaded = true; state.hostError = null; },
         send: m => overlay.send(m),
         on: fn => overlay.on(fn),
         _poll: () => overlay._poll(),
@@ -475,6 +497,8 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         state.dressedSubs.push(
           engine.events.on('i18n:change', pushI18n),
           engine.events.on('input:rebind', pushI18n),
+          engine.events.on('window:blur', () => state.overlay.setFocused(false)),
+          engine.events.on('window:focus', () => state.overlay.setFocused(true)),
         );
         if (headless) {
           state.clockHook = engine.onFrame(dt => {
@@ -497,6 +521,13 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
       const ownerKey = 'win:' + id;
       const navHandle = { remoteTarget: ownerKey };
       let isOpen = false, focus = null, ctx = null;
+      const hide = () => {
+        isOpen = false;
+        ctx?.remove(); ctx = null;
+        focus?.remove(); focus = null;
+        fnTable.releaseOwner(ownerKey);
+        if (overlay._booted && !state.customLoaded) sendHost({ type: 'win:hide', id });
+      };
 
       const api = {
         el: navHandle,
@@ -507,7 +538,6 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         refresh() {
           if (!isOpen) return;
           ensureHost();
-          fnTable.releaseOwner(ownerKey);
           const rawData = data();
           const encodedData = fnTable.encode(ownerKey, rawData);
           const tplSpec = engine.ui.templates[id];
@@ -529,17 +559,15 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         },
         toggle(on = !isOpen) {
           if (on === isOpen) return;
-          isOpen = !!on;
-          if (isOpen) {
-            ctx = engine.input.push('win-' + id);
-            focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null), nav: () => navHandle });
-            api.refresh();
-          } else {
-            ctx?.remove(); ctx = null;
-            focus?.remove(); focus = null;
-            fnTable.releaseOwner(ownerKey);
-            if (overlay._booted && !state.customLoaded) sendHost({ type: 'win:hide', id });
-          }
+          if (on) {
+            const own = engine.input.push('win-' + id);
+            ctx = own; isOpen = true;
+            try {
+              focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null), nav: () => navHandle });
+              api.refresh();
+            } catch (err) { if (ctx === own) hide(); throw err; }
+            if (ctx !== own) return;
+          } else hide();
           engine.events.emit(isOpen ? 'ui:open' : 'ui:close', id);
         },
         _part: onHide => ({
@@ -580,7 +608,7 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
 
     fadeScreen(engine, to, fadeOpts) {
       const state = hosts.get(engine);
-      if (!state) return Promise.resolve();
+      if (!state || !state.fadeCtl) return Promise.resolve();
       const { seconds, owner } = parseFadeScreen(engine, to, fadeOpts);
       if (to > 0 || state.overlay._booted) state.ensureHost();
       return state.fadeCtl.run(to, seconds, owner);

@@ -76,6 +76,11 @@ export async function run({ check }) {
   check('other lists, and words that only contain bag, are not inventory', kinds('const pts = [];\npts.push(v);\nconst airbag = [];\nairbag.push(1);\nconst baggage = { };\n') === '');
   check('inventory() installed in the file is not flagged', kinds('const inv = [];\nengine.use(inventory({}));\n') === '');
   check('unrelated arrays are not flagged', kinds('const items = [];\nconst bagOfTricks = foo();\nconst invoice = {};\n') === '');
+  // F-003: scalar price list and block-scoped price variable stay quiet; object-literal price still flags; file-level quiet remains intact
+  check('a scalar price list is not flagged as inventory', kinds('const bag = [];\nconst price = 10;\nbag.push(price);\nconsole.log(Math.min(...bag));\n') === '');
+  check('a block statement with price variable and push is not flagged as inventory', kinds('const bag = [];\nfunction f() { const price = 10; bag.push(price); }\n') === '');
+  check('an object literal carrying price still flags inventory', kinds('const inventory = [];\nconst price = 10;\ninventory.push({ id: 1, price });\n') === 'inventory');
+  check('a mixed-use file referencing engine.inventory stays quiet (current file-level contract)', kinds('const inventory = [];\nconst price = 10;\ninventory.push({ id: 1, price });\nengine.inventory.of();\n') === '');
 
   // grid
   const bilinear = 'const x0 = Math.floor(u), z0 = Math.floor(v), tx = u - x0, tz = v - z0;\nconst a = heights[z0 * W + x0], b = heights[z0 * W + x0 + 1];\nreturn a * (1 - tx) + b * tx;\n';
@@ -170,6 +175,12 @@ export async function run({ check }) {
   fires('settings', "const m = document.createElement('div'); m.id = 'settings-menu';\n", "const m = document.createElement('div'); m.id = 'score';\n", "engine.use(settings());\nconst m = document.getElementById('settings');\n");
   fires('quests', 'const quests = [];\n', 'const quest = getQuest();\n', 'engine.quests.start("a");\nconst quests = [];\n');
   fires('physics', "import * as CANNON from 'cannon-es';\n", "import * as THREE from 'three';\n", "engine.use(rigid({}));\nimport RAPIER from '@dimforge/rapier3d-compat';\n");
+  // E7: neutral optional-preset hints for @threedog/synth, @threedog/flora, and @threedog/shaders
+  fires('synthSfx', 'const osc = ctx.createOscillator();\nosc.start();\n', "import { synthSfx } from '@threedog/synth';\nconst osc = ctx.createOscillator();\n", "const sfx = synthSfx('jump', { engine });\n");
+  fires('floraTree', 'function makeOakTree() {\n  const trunk = new THREE.CylinderGeometry(0.2, 0.3, 3);\n  return trunk;\n}\n', "import { createTree } from '@threedog/flora';\nfunction makeOakTree() {\n  return new THREE.CylinderGeometry(0.2, 0.3, 3);\n}\n", 'function makeCrate() {\n  return new THREE.BoxGeometry(1, 1, 1);\n}\n');
+  fires('shaderNoise', "import { Fn, mx_noise_float } from 'three/tsl';\nconst myVoronoi = Fn(([p]) => mx_noise_float(p));\n", "import { voronoiNoise } from '@threedog/shaders';\nconst myVoronoi = Fn(([p]) => voronoiNoise(p));\n", 'function fbm(x, z) {\n  return Math.sin(x) + Math.cos(z);\n}\n');
+  check('E7 optional-preset hints are neutrally worded as optional presets', ['synthSfx', 'floraTree', 'shaderNoise'].every(k => metadata.hints[k]?.layer === 'optional-preset')
+    && /^optional preset: @threedog\/synth/.test(scanText('const o = ctx.createOscillator();\n')[0]?.short ?? ''));
   check('a pathfinder of its own is never hinted', kinds('const open = [start];\nfunction astar(a, b) { return path; }\n') === '');
 
   // the patterns live with their owners: R40 holds none, every kind says where it came from, and a hint-off of a new kind works like the old ones
@@ -179,7 +190,7 @@ export async function run({ check }) {
   check('a new kind switches off like the old ones', kinds('// hint-off-file(tween)\nconst k = elapsed / duration;\n') === '' && kinds('const k = elapsed / duration;   // hint-off(tween)\n') === '' && !activeKinds({ picking: false }, undefined).has('picking'));
   check('a module with no answer is reported, an answer is enough', silent({ a: { file: 'a.js' }, b: { file: 'b.js', handRolled: 'none: no code shape' }, c: { file: 'c.js', handRolled: ['x'] } }).length === 1 && !silent(metadata.modules).length, JSON.stringify(silent(metadata.modules)).slice(0, 200));
 
-  check('a new game is told about the hints', /threedog check. may print reminders .*hint-off/.test(readFileSync(join(TOOLS, 'templates/game/CLAUDE.md'), 'utf8')));
+  check('a new game is told about the hints', /threedog check.*may print reminders .*hint-off/.test(readFileSync(join(TOOLS, 'templates/game/AGENTS.md'), 'utf8')));
 
   // nothing false in what ships: the examples and the templates are correct engine use, so a warning there is a pattern that fires too wide
   const samples = [join(ENGINE, 'examples'), join(TOOLS, 'templates')].flatMap(d => walk(d, { unscoped: true, skip: ['tests', 'docs', 'scripts', 'node_modules', 'dist'] }));

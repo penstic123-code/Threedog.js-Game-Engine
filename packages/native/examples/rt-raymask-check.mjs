@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startRays } from './ray-path.mjs';
 // What the shadow sees, per tier (low = shadow map, high = rays): src/raySceneRules.js is the one owner of the membership rule, so both must agree.
 //   1. a mesh with castShadow = false casts no shadow;
 //   2. a transparent + alphaTest cut-out card casts a cut-out shadow (about half of the solid one, the right half of its map is clear);
@@ -29,9 +30,10 @@ function hardShadowPixels(camera) {
 
 // returns the number of shadowed ground pixels, and the hard-edged count geometry predicts for the solid card
 async function shadowPixels(tier, kind) {
-  const engine = createEngine({ title: 'rt-raymask', name: 'rt-raymask', width: W, height: W, headless: true, lights: false, quality: tier });
-  await engine.start();
+  const engine = createEngine({ tools: true, title: 'rt-raymask', name: 'rt-raymask', width: W, height: W, headless: true, lights: false, quality: { preset: tier, rt: tier === 'high', upscaler: 'off' } });
   try {
+    if (tier === 'low') await engine.start();
+    else if (!await startRays(engine)) return null;
     const scene = engine.scene;
     scene.background = new THREE.Color(0x203040);
     const sun = new THREE.DirectionalLight(0xffffff, 3);
@@ -45,6 +47,13 @@ async function shadowPixels(tier, kind) {
     ground.scale.set(8, 0.1, 8); ground.receiveShadow = true;
     scene.add(ground);
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, side: THREE.DoubleSide });
+    if (kind === 'vertex') {
+      card.deleteAttribute('uv');
+      const colors = [];
+      for (const x of [-.5, .5, -.5, .5]) colors.push(1, 1, 1, x + .5);
+      card.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+      Object.assign(mat, { vertexColors: true, alphaTest: 0.5 });
+    }
     if (kind === 'cutout') {
       // 2x1 map: left texel opaque, right texel alpha 0
       const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255, 255, 255, 255, 0]), 2, 1);
@@ -65,6 +74,9 @@ async function shadowPixels(tier, kind) {
     }
     engine.camera.position.set(0, 7, 0.001); engine.camera.up.set(0, 0, -1); engine.camera.lookAt(0, 0, 0); engine.camera.updateMatrixWorld();
     for (let i = 0; i < 16; i++) await engine.dev.step(1 / 60);
+    const path = engine.quality.caps.path;
+    if (path !== (tier === 'high' ? 'rays' : 'raster')) throw new Error('unexpected shadow path');
+    console.log(tier, kind, path);
     const px = engine.renderer.readPixels();
     // the ground is lit ~0.8 grey and the shadow is the ambient only: a pixel is shadowed when it is clearly darker than the lit ground, measured over the whole picture (the white caster and the lit ground are bright)
     let dark = 0;
@@ -76,15 +88,18 @@ async function shadowPixels(tier, kind) {
 let failed = false;
 const ok = (c, m) => { console.log(`${c ? 'ok  ' : 'FAIL'} ${m}`); if (!c) failed = true; };
 for (const tier of ['low', 'high']) {
-  let solid, noCast, cutout, batched, expected;
-  try {
-    ({ dark: solid, expected } = await shadowPixels(tier, 'solid'));
-    noCast = (await shadowPixels(tier, 'noCast')).dark; cutout = (await shadowPixels(tier, 'cutout')).dark; batched = (await shadowPixels(tier, 'batched')).dark;
-  } catch (e) { if (/not available/.test(e.message)) { console.log(`${tier}: skipped (${e.message.split('\n')[0].slice(0, 90)})`); continue; } throw e; }
-  console.log(`${tier}: dark pixels solid ${solid} (geometry ${expected}) noCast ${noCast} cutout ${cutout} batched ${batched}`);
+  const first = await shadowPixels(tier, 'solid');
+  if (!first) continue;
+  const { dark: solid, expected } = first;
+  const vertex = (await shadowPixels(tier, 'vertex')).dark;
+  const noCast = (await shadowPixels(tier, 'noCast')).dark;
+  const cutout = (await shadowPixels(tier, 'cutout')).dark;
+  const batched = (await shadowPixels(tier, 'batched')).dark;
+  console.log(`${tier}: dark pixels solid ${solid} (geometry ${expected}) vertex ${vertex} noCast ${noCast} cutout ${cutout} batched ${batched}`);
   // the soft edge (penumbra, PCF) moves where the dark test cuts the edge by about a pixel along the ~90 px perimeter of a ~440 px square: 25% either way
   ok(solid > expected * 0.75 && solid < expected * 1.25, `${tier}: the solid caster casts the shadow geometry predicts`);
   ok(noCast < solid * 0.05, `${tier}: castShadow=false casts none`);
+  ok(vertex > solid * 0.3 && vertex < solid * 0.7, `${tier}: RGBA vertex alpha without UV cuts half the shadow`);
   ok(cutout > solid * 0.3 && cutout < solid * 0.7, `${tier}: the cut-out card casts about half the solid shadow`);
   ok(batched < solid * 0.05, `${tier}: a far BatchedMesh leaves no phantom shadow`);
 }

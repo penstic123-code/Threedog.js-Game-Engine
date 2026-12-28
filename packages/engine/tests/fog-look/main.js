@@ -10,7 +10,8 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import { Fn, int, ivec2, ivec3, vec3, uniform, instanceIndex, instancedArray, texture3DLoad, textureLoad, positionWorld, cameraPosition, mix, smoothstep, dot } from 'three/tsl';
-import { createEngine, fog } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { fog } from '@threedog/kits/open-world';
 
 const q = new URLSearchParams(location.search), FOG = q.get('fog') !== '0', num = (k, d) => Number(q.get(k) ?? d);
 const SCENE = q.get('scene') ?? 'backlit', BACKLIT = SCENE === 'backlit', ACCURACY = SCENE === 'accuracy', OUTDOOR = SCENE === 'outdoor', LAMPS = SCENE === 'lamps', CSM = q.get('csm') !== '0';
@@ -27,7 +28,7 @@ if (q.get('fps')) {
 }
 const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
 if (q.get('w')) Object.assign(canvas.style, { width: `${q.get('w')}px`, height: `${q.get('h')}px` });
-const renderer = new TG.WebGPURenderer({ canvas, antialias: false, trackTimestamp: true });
+const renderer = new TG.WebGPURenderer({ canvas, antialias: false });
 renderer.shadowMap.enabled = true;   // a page's own renderer is configured by the page (the engine configures only the one it makes)
 // a fixed exposure (autoExposure: false below): auto exposure drifts with the frame count and pictures stop being comparable. The accuracy scene reads linear values
 renderer.toneMapping = ACCURACY ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
@@ -159,18 +160,17 @@ const frames = async n => { for (let i = 0; i < n; i++) await raf(); };
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? +s[s.length >> 1].toFixed(3) : null; };
 const info = () => ({ canvas: [size.x, size.y], adapter: renderer.backend.isWebGPUBackend ? 'webgpu' : 'webgl2', fog: engine.describe().fog ?? null });
 
-/** GPU ms per pass, medians: the compute passes from the engine's timer (describe().perf.compute), the scene pass from three's render pool, fog on and with no fogNode
+/** GPU ms per pass, medians: the compute passes from the engine's timer (describe().perf.compute), whole frame including compute from Three GPUTimer, fog on and with no fogNode
  *  (the sampling in the materials has no pass of its own: its cost is the difference) */
 async function measure(n) {
   const acc = {};
   for (let i = 0; i < n; i++) {
-    await frames(4);
+    await frames(3);
+    const timer = new TG.GPUTimer(renderer); timer.begin();
+    await raf();
     for (const [k, v] of Object.entries(engine.describe().perf.compute ?? {})) (acc[k] ??= []).push(v);
-    const pool = renderer.backend.timestampQueryPool?.render;
-    pool?.timestamps.clear();   // three leaves the table as it was when a poll finds no new query
-    await renderer.resolveTimestampsAsync('render');
-    const per = {}; for (const [uid, ms] of pool?.timestamps ?? []) { const fr = uid.split(':').at(-1); per[fr] = (per[fr] ?? 0) + ms; }
-    if (Object.keys(per).length) (acc.render ??= []).push(Object.values(per).reduce((a, b) => a + b, 0) / Object.keys(per).length);
+    const elapsed = await timer.end();
+    if (elapsed?.delta > 0) (acc.frame ??= []).push(elapsed.delta);
   }
   return Object.fromEntries(Object.entries(acc).map(([k, v]) => [k, median(v)]));
 }
@@ -182,7 +182,7 @@ window.fogLook = async () => {
   engine.scene.fogNode = null; await frames(20);   // materials recompile without the fog: let them settle
   out.fogOff = await measure(30);
   engine.scene.fogNode = node; await frames(20);
-  out.samplingMs = +(out.fogOn.render - out.fogOff.render).toFixed(3);
+  out.frameDifferenceMs = out.fogOn.frame && out.fogOff.frame ? +(out.fogOn.frame - out.fogOff.frame).toFixed(3) : null;
   return out;
 };
 

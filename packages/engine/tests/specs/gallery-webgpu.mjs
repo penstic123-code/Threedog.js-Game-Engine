@@ -42,6 +42,7 @@ export const specs = [
       check('exposure 2.5 is brighter than 0.4 (the override reaches the gallery renderer)', r.exposure[1] > r.exposure[0] + 30, JSON.stringify(r.exposure));
       check('--material: a TSL material found by name in the game\'s scene is drawn alone, its albedo is its own green', r.material.names.join() === 'lava:material' && !r.material.errors.length && r.material.albedo[1] > 2 * r.material.albedo[0], JSON.stringify(r.material));
       check('--material with an unknown name says so and lists the names', /no material named "nope".*lava/.test(r.missing ?? ''), r.missing);
+      check('classic assets retain the channel selector and draw', r.glLive.drawn && !r.glLive.disabled, JSON.stringify(r.glLive));
       check('live grid: the header switch to roughness turns the probe cell from lit red to its gray', r.liveFinal && r.liveRough && r.liveFinal[0] > 1.5 * r.liveFinal[1] && dist(r.liveRough, [204, 204, 204]) < 30, JSON.stringify({ final: r.liveFinal, rough: r.liveRough }));
     },
   },

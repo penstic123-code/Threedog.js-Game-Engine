@@ -22,14 +22,17 @@ export const specs = [
       check('without mouseLook: false the drag turns the view and the wheel zooms (the test can see it)', free.yaw !== before.yaw && free.size !== before.size, JSON.stringify([before, free]));
       await ev(o => {
         window.h1.remove();
-        window.view = new engine.scene.constructor();   // any Object3D
+        window.view = new THREE.Group();
+        const parent = new THREE.Group();
+        parent.position.x = 100;
+        parent.add(window.view);
         window.h1 = engine.cameras.add(rigs.followRig({ ...o, mouseLook: false, smoothing: 1000, target: () => window.view }), { priority: 10, blend: 0 });
       }, iso);
       await frames(3);
-      const a = await read(), offset = () => ev(() => engine.camera.position.clone().sub(window.view.position).toArray());
+      const a = await read(), offset = () => ev(() => engine.camera.position.clone().sub(window.view.getWorldPosition(new THREE.Vector3())).toArray());
       const o1 = await offset();
       await drag();
-      await ev(() => { window.view.position.set(30, 0, -12); });
+      await ev(() => { window.view.parent.rotation.y = Math.PI / 2; window.view.position.set(30, 0, -12); });
       await frames(5);
       const b = await read(), o2 = await offset();
       const same = (x, y) => x.every((v, i) => Math.abs(v - y[i]) < 1e-4);
@@ -201,12 +204,20 @@ export const specs = [
         out.parallel = Math.abs(ndc(0, 0, 0).x - ndc(0, 0, 5).x) < 1e-6;   // no perspective: depth does not change the x position
         engine.dev.step(0.1);
         out.desc = engine.describe().camera.type;
-        h.remove();
+        const custom = cam.clone();
+        custom.position.x = 8; custom.zoom = 1.5;
+        const cut = engine.cameras.add({ camera: custom }, { priority: 20, blend: .2 });
+        engine.dev.step(.1);
+        out.mid = engine.camera.position.x;
+        engine.dev.step(.1);
+        out.end = [engine.camera.position.x, engine.camera.zoom];
+        cut.remove(); h.remove();
         engine.dev.step(0.1);
         out.back = engine.camera === home && home.isPerspectiveCamera === true;
         console.error = oe; out.errs = errs.length;
         return out;
       });
+      check('a static orthographic shot keeps its target pose and zoom throughout a blend', Math.abs(r.mid - 4) < 1e-4 && r.end[0] === 8 && r.end[1] === 1.5, JSON.stringify(r));
       check('the orthographic camera is the output, the screen centre is on target', r.ortho && r.centre, JSON.stringify(r));
       check('world x=2 lands at ndc.x = 2/(size/2*aspect); 3 m farther along the ground moves 2.12/5 up the screen', Math.abs(r.x - r.wantX) < 2e-3 && Math.abs(r.upY - 0.424) < 2e-3, JSON.stringify(r));
       check('no perspective: depth does not change x; no console.error while rendering; removing it restores perspective', r.parallel && r.errs === 0 && r.back, JSON.stringify(r));

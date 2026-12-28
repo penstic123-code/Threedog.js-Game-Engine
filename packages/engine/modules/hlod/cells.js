@@ -13,7 +13,7 @@
 // "a hidden building keeps its cell near" rule, which fought the merge, is this one rule). Proxies are never ray targets: world's ray provider answers for records.
 import * as THREE from 'three/webgpu';
 import { fixedParts } from '../../render/staticGeometry.js';
-import { mergeCommon } from '../../render/mergeCommon.js';
+import { mergeCommon, cloneTransformedGeometry } from '../../render/mergeCommon.js';
 import { movesVertices } from '../../render/patches.js';
 import { holdFar, releaseFar, noRaycast } from '../../render/occlusion.js';
 import { viewDistance } from '../../core/assets/assetLod.js';
@@ -31,7 +31,7 @@ export class StandInCells {
   /** @param {any} e the engine */
   constructor(e) {
     this.e = e;
-    this.cells = new Map();   // table cell key → { key, version, job, proxy: Mesh[], owned: Set<Mesh> (merged: geometry ours to dispose), count, center, near, far, watch, held: Set<Object3D>, bytes, triangles }
+    this.cells = new Map();   // table cell key → { key, version, job, proxy: Mesh[], owned: Set<Mesh> (merged: geometry ours to dispose), covered, center, near, far, watch, held: Set<Object3D>, bytes, triangles }
     this.leases = new Map();  // 'name|scale|near' → { result, failed }: farParts of each model asked once, given back with the module
     this.group = null;
     this.claim = e.stream.standIns.claim('hlod');
@@ -45,7 +45,7 @@ export class StandInCells {
     for (const [key, c] of T.cells) {
       if (c.state === 'out') continue;
       let s = this.cells.get(key);
-      if (!s) this.cells.set(key, s = { key, version: -1, job: false, proxy: [], owned: new Set(), count: 0, center: new THREE.Vector3(), near: T.near, far: false, watch: null, held: new Set(), fixed: new Map(), bytes: 0, triangles: 0, freeing: false });
+      if (!s) this.cells.set(key, s = { key, version: -1, job: false, proxy: [], owned: new Set(), covered: [], get count() { return this.covered.length; }, center: new THREE.Vector3(), near: T.near, far: false, watch: null, held: new Set(), fixed: new Map(), bytes: 0, triangles: 0, freeing: false });
       if (s.version !== c.version && !s.job) this.merge(s, c);
     }
     for (const [key, s] of this.cells) {
@@ -59,7 +59,7 @@ export class StandInCells {
   show(s, c, scale) {
     if (!s.proxy.length) return;
     let pending = false;
-    for (const m of c.members) if (m.resident() === 'pending') { pending = true; break; }
+    for (const m of s.covered) if (m.cell === c && m.resident() === 'pending') { pending = true; break; }
     const far = pending || viewDistance(this.e.camera, s.center, scale) >= (s.far ? s.near * (1 - NEAR_HYSTERESIS) : s.near);
     if (far !== s.far) {
       s.far = far;
@@ -69,13 +69,13 @@ export class StandInCells {
     }
     this.hold(s, far ? c : null);
   }
-  /** Hold every mesh of the built members of c away (null: let all go). Every pass: an object built meanwhile is held too, one that went is let go */
+  /** Hold only built members represented by the installed proxy (null: let all go). Every pass: an object built meanwhile is held too, one that went is let go */
   hold(s, c) {
     // A generated static tree cannot gain or lose a part without invalidating fixedParts.
     // Hold each such tree once, not a fresh Set of thousands of meshes on every pass.
     const seen = new Set(), fixed = new Map();
-    if (c) for (const m of c.members) {
-      if (m.resident() !== 'built') continue;
+    if (c) for (const m of s.covered) {
+      if (m.cell !== c || m.resident() !== 'built') continue;
       const root = m.object?.(), parts = root && fixedParts(root);
       if (parts) {
         fixed.set(root, parts);
@@ -108,38 +108,40 @@ export class StandInCells {
       _m.copy(T.placeOf(m)); _s.setFromMatrixScale(_m);
       const l = this.lease(m.model, Math.max(Math.abs(_s.x), Math.abs(_s.y), Math.abs(_s.z)), T.nearOf(m));
       if (!l.failed && !l.result) return;   // not yet: the next pass asks again
-      if (l.result) jobs.push({ m, far: l.result });
+      if (l.result?.parts.length) jobs.push({ m, far: l.result });
     }
     s.job = true;
     const self = this;
     this.e.jobs.add(function* mergeFarVersions() {
       const byMat = new Map(), loose = [], center = new THREE.Vector3(), made = [];
-      let count = 0;
+      const covered = [];
       let n = 0, near = Infinity;
       for (const m of members) {   // stand-ins an owner merged already (gen's): their meshes come as they are, so a start that finds them in the cache merges nothing here
         if (typeof m.made !== 'function') continue;
-        center.add(_s.setFromMatrixPosition(T.placeOf(m))); near = Math.min(near, T.nearOf(m)); count++;
-        for (const p of m.made()) made.push({ p, owned: true });
+        const meshes = m.made();
+        if (!meshes.length) continue;
+        center.add(_s.setFromMatrixPosition(T.placeOf(m))); near = Math.min(near, T.nearOf(m)); covered.push(m);
+        for (const p of meshes) made.push({ p, owned: true });
         yield;
       }
       for (const { m, far } of jobs) {
         const at = T.placeOf(m);
-        center.add(_s.setFromMatrixPosition(at)); near = Math.min(near, T.nearOf(m)); count++;
+        center.add(_s.setFromMatrixPosition(at)); near = Math.min(near, T.nearOf(m)); covered.push(m);
         for (const part of far.parts) {
           const world = new THREE.Matrix4().multiplyMatrices(at, part.matrix), mat = part.material;
           if (Array.isArray(mat) || movesVertices(mat) || world.determinant() < 0) loose.push({ geometry: part.geometry, material: mat, matrix: world });
-          else (byMat.get(mat) ?? byMat.set(mat, []).get(mat)).push(part.geometry.clone().applyMatrix4(world));
+          else (byMat.get(mat) ?? byMat.set(mat, []).get(mat)).push(cloneTransformedGeometry(part.geometry, world));
           if (++n % PARTS_PER_STEP === 0) yield;
         }
       }
       for (const [mat, geos] of byMat) { const p = new THREE.Mesh(mergeCommon(geos), mat); self.mergeCalls++; made.push({ p, owned: true }); }
       for (const l of loose) { const p = new THREE.Mesh(l.geometry, l.material); p.matrixAutoUpdate = false; p.matrix.copy(l.matrix); made.push({ p, owned: false }); }
-      self.swap(s, version, made, count, count ? center.divideScalar(count) : null, near);
+      self.swap(s, version, made, covered, covered.length ? center.divideScalar(covered.length) : null, near);
     }).catch(err => { s.job = false; reportError(self.e, err, 'hlod far version merge', { soft: true }); });
   }
 
   /** The merge is done: the new proxies replace the old ones in one go (unless the cell was freed meanwhile) */
-  swap(s, version, made, count, center, near) {
+  swap(s, version, made, covered, center, near) {
     s.job = false;
     const drop = () => { for (const { p, owned } of made) if (owned) p.geometry.dispose(); };
     if (s.freeing || this.cells.get(s.key) !== s) return drop();
@@ -155,10 +157,14 @@ export class StandInCells {
       if (owned) s.owned.add(p);
       this.group.add(p); s.proxy.push(p);
     }
-    s.version = version; s.count = count; if (center) s.center.copy(center); if (near < Infinity) s.near = near;
+    s.version = version; s.covered = covered; if (center) s.center.copy(center); if (near < Infinity) s.near = near;
     s.bytes = 0; s.triangles = 0;
     for (const p of s.proxy) { s.bytes += bytesOf(p.geometry); s.triangles += trianglesOf(p.geometry); }
-    if (s.far) s.watch = this.e.gfx.occlusion.watch(s.proxy);
+    if (s.far) {
+      s.far = s.proxy.length > 0;
+      if (s.far) s.watch = this.e.gfx.occlusion.watch(s.proxy);
+      this.hold(s, s.far ? this.e.stream.standIns.cells.get(s.key) : null);
+    }
   }
   /** Take the proxies of a cell out of the scene; the geometry the merge made goes, the level geometry others share stays */
   dispose1(s) {

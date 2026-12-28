@@ -7,33 +7,17 @@
 // Where the text tables are collected from: every object literal in the whole project (engine, add-ons, examples and games, their picture/ folders included) that has both 'zh-CN' and en keys (CORE in I18n.js, each module's STRINGS,
 //   e.i18n.set({...}), createEngine({ strings })), whose values are object literals or same-file constants.
 // Limitation: text keys held in variables (such as the passthrough of a.label in content) are only checked for literals in content/actions.js; dynamically built keys are not found.
-import { ts, parse, visit, lineOf, strValue, objectKeys, constInit, walk, isEngineCode, P } from './_lib.mjs';
+import { ts, parse, visit, lineOf, strValue, localeKeys, initializer, constInit, walk, isEngineCode, P } from './_lib.mjs';
 
 // Allowlist: [text key, reason]
 const ALLOW = [];
 const KEYLIKE = /^[\w-]+(\.[\w-]+)+$/;
 
-function tables(files) {
-  const zh = new Set(), en = new Set();
-  for (const f of files) {
-    const sf = parse(f);
-    visit(sf, n => {
-      if (!ts.isObjectLiteralExpression(n)) return;
-      const prop = name => n.properties.find(p => ts.isPropertyAssignment(p) && p.name && (p.name.text ?? p.name.getText()) === name);
-      const z = prop('zh-CN'), e = prop('en');
-      if (!z || !e) return;
-      for (const k of objectKeys(sf, z.initializer).keys) zh.add(k);
-      for (const k of objectKeys(sf, e.initializer).keys) en.add(k);
-    });
-  }
-  return { zh, en };
-}
-
 export default {
   id: 'R9', title: 'Key text keys exist in every locale',
   run() {
     const files = [P.INDEX_JS_REL, ...[...P.ENGINE_CODE_DIRS_REL, ...P.ADDONS_REL, ...P.GAME_CODE_DIRS_REL].flatMap(d => walk(d, ['.js']))];
-    const T = tables(files), out = [];
+    const T = localeKeys(files), out = [];
     const check = (f, line, key, where) => {
       if (ALLOW.some(([k]) => k === key)) return;
       const isEngine = isEngineCode(f);
@@ -55,7 +39,7 @@ export default {
           const o = n.arguments[1];
           // options given as an object literal: read its label; anything else (a spread, a variable) cannot be checked here
           if (o && (!ts.isObjectLiteralExpression(o) || o.properties.some(p => ts.isSpreadAssignment(p)))) return;
-          arg = o?.properties.find(p => ts.isPropertyAssignment(p) && p.name.getText() === 'label')?.initializer;
+          arg = o && initializer(o, 'label');
         } else if (m === 'addTouchButton') arg = n.arguments[1]; else return;
         const action = strValue(n.arguments[0]) ?? n.arguments[0]?.getText();
         if (!arg) { if (isEngineCode(f)) out.push({ level: 'warn', file: f, line: lineOf(n), msg: `input.${m}('${action}') has no display text key`, fix: "add label: 'module.action' (a text key), otherwise the rebinding menu shows the action name" }); return; }

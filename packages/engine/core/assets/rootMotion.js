@@ -76,7 +76,12 @@ function findTrack(anim, clip, boneName) {
   let byKey = store.tracks.get(clip);
   if (!byKey) store.tracks.set(clip, byKey = new Map());
   if (byKey.has(key)) return byKey.get(key);
-  const posTracks = clip.tracks.filter(tr => tr.name.endsWith('.position') && tr.getValueSize() === 3);
+  const posTracks = clip.tracks.filter(tr => {
+    if (!tr.name.endsWith('.position')) return false;
+    // GLTFLoader stores incoming tangent, position and outgoing tangent per cubic key.
+    const stride = tr.getValueSize();
+    return stride === 3 || (stride === 9 && tr.createInterpolant?.isInterpolantFactoryMethodGLTFCubicSpline);
+  });
   const want = boneName ?? boneEntry(anim, null)?.bone.name ?? null, wantSan = want ? THREE.PropertyBinding.sanitizeNodeName(want) : null;
   let hit = want ? (posTracks.find(tr => { const n = THREE.PropertyBinding.parseTrackName(tr.name).nodeName; return n === want || THREE.PropertyBinding.sanitizeNodeName(n) === wantSan; }) ?? null) : null;
   if (!hit && !boneName) hit = posTracks.find(tr => ROOT_BONE.test(THREE.PropertyBinding.parseTrackName(tr.name).nodeName)) ?? posTracks[0] ?? null;

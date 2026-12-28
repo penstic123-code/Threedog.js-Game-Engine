@@ -8,6 +8,7 @@
 // 不同就抛 native-scene-cull-mismatch：examples/scene-cull-check.mjs 用它。
 import StandardDrawingPipeline from 'three/src/renderers/common/StandardDrawingPipeline.js';
 import RenderList from 'three/src/renderers/common/RenderList.js';
+import { assertSingleThreeObject } from '../singleThreeGuard.js';
 import { SceneGather } from './gather.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 import { RESERVED_LAYERS } from '../../../engine/render/layers.js';
@@ -29,8 +30,16 @@ export class NativeDrawingPipeline extends StandardDrawingPipeline {
 
   project(object, camera, groupOrder, renderList, clippingContext) {
     const r = this.renderer;
-    if (this._fallbackDepth > 0) return super.project(object, camera, groupOrder, renderList, clippingContext);
-    if ((camera.layers.mask & (1 << RESERVED_LAYERS.batched)) || object.isScene !== true || camera.isArrayCamera === true || this._bundleDepth > 0 || r.sortObjects !== true || r._opaqueSort !== null || r._transparentSort !== null) {
+    // A cached gather describes the whole scene, including lights. For an
+    // exclusion pass use Three's recursive projection and prune at the root
+    // of each excluded subtree, without touching visibility or the main list.
+    const exclude = r._reflectionViews?.get(camera)?.exclude;
+    if (exclude?.has(object)) return;
+    if (this._fallbackDepth > 0) {
+      assertSingleThreeObject(object);
+      return super.project(object, camera, groupOrder, renderList, clippingContext);
+    }
+    if (exclude?.size || (camera.layers.mask & (1 << RESERVED_LAYERS.batched)) || object.isScene !== true || camera.isArrayCamera === true || this._bundleDepth > 0 || r.sortObjects !== true || r._opaqueSort !== null || r._transparentSort !== null) {
       this.stats.fallback++;
       return this._fallback(object, camera, groupOrder, renderList, clippingContext);
     }
@@ -41,6 +50,7 @@ export class NativeDrawingPipeline extends StandardDrawingPipeline {
   }
 
   _fallback(object, camera, groupOrder, renderList, clippingContext) {
+    assertSingleThreeObject(object);
     this._fallbackDepth++;
     try { super.project(object, camera, groupOrder, renderList, clippingContext); } finally { this._fallbackDepth--; }
   }

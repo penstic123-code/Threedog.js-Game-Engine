@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Headless render of a shared scene on D3D12 (NVRHI), written as PNG.
-// Usage: node bin/shot.mjs <scene> <out.png> [--bench (managed, >=60 frames)] [--style realistic|paint|toon] [--warp] [--no-loading-ui (headless examples)] [--rt] [--no-rt-shadow] [--sun-move] [--skip-warp] [--upscale off|fsr3|dlss|dlss-rr] [--quality auto|low|medium|high|ultra (managed scenes: bedroom) | quality|balanced|performance (upscale scene)] [--frames N] [--skip-unsupported] [--no-rt-quality (raster)] [--physical-sky (static managed scene)] [--auto-gi (managed raster interior, waits for baked probes)] [--lights N (manylights)] [--moving M (manylights: M lights move every frame)] [--restir auto|on|off|reference] [--regir auto|on|off] [--restir-spatial biased|unbiased] [--frame-stats] [--grain (managed scenes: frame-to-frame mean squared difference)] [--size WxH (output size instead of the scene's, e.g. 3840x2160)] [--query "a=1&b=2" (a browser example: shot.mjs <example dir or main.js> <out.png> runs it through bin/run.mjs with this address query)] [--reference <spp> (path-traced reference image instead of the realtime pipeline; also writes <out>.pfm, linear float)]
+// Usage: node bin/shot.mjs <scene> <out.png> [--bench (managed, >=60 frames)] [--style realistic|paint|toon] [--warp] [--no-loading-ui (headless examples)] [--rt] [--no-rt-shadow] [--sun-move] [--skip-warp] [--upscale off|fsr3|dlss|dlss-rr] [--quality auto|low|medium|high|ultra (managed scenes: bedroom) | quality|balanced|performance (upscale scene)] [--frames N] [--skip-unsupported] [--rt-quality (explicit opt-in to heavy per-pixel RT)] [--no-rt-quality (raster)] [--physical-sky (static managed scene)] [--auto-gi (managed raster interior, waits for baked probes)] [--lights N (manylights)] [--moving M (manylights: M lights move every frame)] [--restir auto|on|off|reference] [--regir auto|on|off] [--restir-spatial biased|unbiased] [--frame-stats] [--grain (managed scenes: frame-to-frame mean squared difference)] [--size WxH (output size instead of the scene's, e.g. 3840x2160)] [--query "a=1&b=2" (a browser example: shot.mjs <example dir or main.js> <out.png> runs it through bin/run.mjs with this address query)] [--reference <spp> (path-traced reference image instead of the realtime pipeline; also writes <out>.pfm, linear float)]
 import '../src/register.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -33,24 +33,26 @@ if ((style && existsSync(resolve(name))) || ((style || bench) && argv.includes('
 if (style && !['realistic','paint','toon'].includes(style)) throw Error('Use --style realistic|paint|toon');
 const physicalSky = argv.includes('--physical-sky');
 const autoGI = argv.includes('--auto-gi');
-if (autoGI && (!argv.includes('--no-rt-quality') || existsSync(resolve(name)) || argv.includes('--reference')))
+const warp = argv.includes('--warp');
+const rtQuality = argv.includes('--rt-quality');
+const noRtQuality = argv.includes('--no-rt-quality');   // turns off Quality ray tracing (--rt is separate: legacy ray scene)
+if (rtQuality && noRtQuality) throw Error('shot: cannot combine --rt-quality and --no-rt-quality');
+if (autoGI && (rtQuality || !noRtQuality || existsSync(resolve(name)) || argv.includes('--reference')))
   throw Error('--auto-gi requires a managed raster scene with --no-rt-quality');
 if (physicalSky && (argv.includes('--sun-move') || existsSync(resolve(name))))
   throw Error('--physical-sky requires a still scene. For live skies use the sky() module.');
 if (existsSync(resolve(name))) {
   const [w, h] = flagValue('--size')?.split('x') ?? [];
   process.argv = [...process.argv.slice(0, 2), name, '--headless', '--shot', out, '--frames', String(parseInt(flagValue('--frames') || '0', 10) || EXAMPLE_FRAMES),
-    ...(w ? ['--width', w, '--height', h] : []), ...(flagValue('--quality') ? ['--quality', flagValue('--quality')] : []), ...(argv.includes('--no-rt-quality') ? ['--no-rt'] : []),
+    ...(w ? ['--width', w, '--height', h] : []), ...(flagValue('--quality') ? ['--quality', flagValue('--quality')] : []), ...(noRtQuality ? ['--no-rt'] : rtQuality ? ['--rt-quality'] : []), ...(warp ? ['--warp'] : []),
     ...(flagValue('--query') != null ? ['--query', flagValue('--query')] : []), ...(bench ? ['--bench'] : []), ...(argv.includes('--no-upscale') ? ['--no-upscale'] : []), ...(argv.includes('--no-loading-ui') ? ['--no-loading-ui'] : []), ...(argv.includes('--allow-blank') ? ['--allow-blank'] : [])];
   await import('./run.mjs');
 }
-const warp = argv.includes('--warp');
 const qualityArg = flagValue('--quality');
 const rt = argv.includes('--rt');
 const noRtShadow = argv.includes('--no-rt-shadow');
 const sunMove = argv.includes('--sun-move');
 const skipWarp = argv.includes('--skip-warp');
-const noRtQuality = argv.includes('--no-rt-quality');   // 引擎的 quality 关光追（--rt 是另一回事：旧光追场景）
 const skipUnsupported = argv.includes('--skip-unsupported');
 let upscaleMode = flagValue('--upscale');
 const upscaleQuality = qualityArg || 'quality';
@@ -85,7 +87,7 @@ let engine = null, renderer, quality = null;
 if (useQuality) {
   const { createEngine } = await import('../src/engine.js');
   try {
-    engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: qualityArg || 'auto', ...(noRtQuality && {rt: false}), upscaler: rasterUpscaler || 'auto', restir: flagValue('--restir') || 'auto', restirSpatial: flagValue('--restir-spatial') || 'biased', regir: flagValue('--regir') || 'auto', ...(exposureArg > 0 && { exposure: { ev100: exposureToEv100(exposureArg) } }) } });
+    engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: qualityArg || 'auto', ...(noRtQuality ? { rt: false } : rtQuality ? { rt: true } : {}), upscaler: rasterUpscaler || 'auto', restir: flagValue('--restir') || 'auto', restirSpatial: flagValue('--restir-spatial') || 'biased', regir: flagValue('--regir') || 'auto', ...(exposureArg > 0 && { exposure: { ev100: exposureToEv100(exposureArg) } }) } });
     if (autoGI) engine.gfx.gi.set({ auto: true });
     await engine.start();
   } catch (e) {
@@ -95,6 +97,11 @@ if (useQuality) {
   }
   renderer = engine.renderer;
   quality = engine.quality;
+  if (rtQuality && skipUnsupported && quality.caps.path !== 'rays') {
+    console.log(`skip: --rt-quality unsupported on ${quality.caps.adapter} (${quality.caps.why})`);
+    await engine.dispose();
+    process.exit(0);
+  }
   engine.scene = scene;
   engine.camera = camera;
   built.configureShadows?.(engine);
@@ -108,11 +115,15 @@ if (useQuality) {
     await renderer.dispose();
     process.exit(0);
   }
-  const upscaleKey = m => (m === 'dlss-rr' ? 'dlssRR' : m);
-  if (upscaleMode && skipUnsupported && !renderer.info.upscale[upscaleKey(upscaleMode)]) {
-    console.log(`skip: ${upscaleMode} unsupported on ${renderer.backend.adapter} (${renderer.info.upscale.reason})`);
-    await renderer.dispose();
-    process.exit(0);
+  if (upscaleMode === 'off') upscaleMode = null;
+  if (upscaleMode && skipUnsupported) {
+    const key = upscaleMode === 'dlss-rr' ? 'dlssRR' : upscaleMode;
+    const caps = renderer.backend.probeUpscale({ [key]: true });
+    if (caps[key] !== true) {
+      console.log(`skip: ${upscaleMode} unsupported on ${renderer.backend.adapter} (${caps.reason})`);
+      await renderer.dispose();
+      process.exit(0);
+    }
   }
   if (rt) renderer.raytracing = { shadows: !noRtShadow, reflections: true, sunAngularSize: built.sunAngularSize || 0 };
 }
@@ -154,6 +165,7 @@ ${SIZE.width} ${SIZE.height}
 } else {
   if (!frames) frames = upscaleMode ? 16 : 1;
   if (beforeRender) await beforeRender(renderer);
+  if (!quality && exposureArg > 0) renderer.toneMappingExposure *= exposureArg;
   if (style) await (await import('../tools/daylightAudit.mjs')).styleScene(scene, style);
   if (quality) await quality.prepare(scene, camera);   // before the clock starts: effects that read the scene's content are built here
   if (autoGI) {
@@ -183,40 +195,39 @@ ${SIZE.width} ${SIZE.height}
     // runFrames calls the update once per fixed step, one step per drawn frame, before that frame is drawn
     let f = 0;
     const { runFrames } = await import('../src/scripted.js');
-    await runFrames(engine, frames, { sample: meter?.take, update: () => {
+    await runFrames(engine, frames, { meter, update: () => {
       if (f === warmFrames) { tWarm = performance.now(); cpuWarm = process.cpuUsage(); scene.userData.lightPool?.takeCpuMs(); }   // steady frames only
       step?.(f, frames, renderer);
       f++;
     } });
     meter?.save(out + '.bench.json');
-  } else if (createPipeline || upscaleMode) {
-    const { RenderPipeline } = await import('three/webgpu');
-    const { pass } = await import('three/tsl');
-    const pipeline = new RenderPipeline(renderer);
-    const scenePass = pass(scene, camera);
-    pipeline.outputNode = scenePass;
-    if (createPipeline) createPipeline(pipeline, scenePass, renderer);
-    if (upscaleMode) {
-      // the scene pass's MRT belongs to the caller (Quality, or here): the upscaler's inputs
-      const { upscale, upscaleMRT } = await import('../src/upscale/UpscaleNode.js');
-      scenePass.setMRT(upscaleMRT(upscaleMode));
-      pipeline.outputNode = upscale(scenePass, { mode: upscaleMode, quality: upscaleQuality });
-    }
-    for (let f = 0; f < frames; f++) {
-      if (f === warmFrames) { tWarm = performance.now(); cpuWarm = process.cpuUsage(); }
-      renderer.beginFrame();
-      if (step) step(f, frames, renderer);
-      updateRaytracingScene(renderer, scene, { camera });   // no engine here: this loop owns the ray-traced scene (no-op without --rt)
-      pipeline.render();
-    }
-    pipeline.dispose();
   } else {
-    for (let f = 0; f < frames; f++) {
-      if (f === warmFrames) { tWarm = performance.now(); cpuWarm = process.cpuUsage(); }
-      renderer.beginFrame();
-      if (step) step(f, frames, renderer);
-      updateRaytracingScene(renderer, scene, { camera });
-      renderer.render(scene, camera);
+    let pipeline;
+    try {
+      if (createPipeline || upscaleMode) {
+        const { RenderPipeline } = await import('three/webgpu');
+        const { pass } = await import('three/tsl');
+        pipeline = new RenderPipeline(renderer);
+        const scenePass = pass(scene, camera);
+        pipeline.outputNode = scenePass;
+        if (createPipeline) createPipeline(pipeline, scenePass, renderer);
+        if (upscaleMode) {
+          // The caller owns the scene pass's MRT, the upscaler's inputs.
+          const { upscale, upscaleMRT } = await import('../src/upscale/UpscaleNode.js');
+          scenePass.setMRT(upscaleMRT(upscaleMode));
+          pipeline.outputNode = upscale(scenePass, { mode: upscaleMode, quality: upscaleQuality });
+        }
+      }
+      for (let f = 0; f < frames; f++) {
+        if (f === warmFrames) { tWarm = performance.now(); cpuWarm = process.cpuUsage(); }
+        renderer.beginFrame();
+        if (step) step(f, frames, renderer);
+        updateRaytracingScene(renderer, scene, { camera });   // no engine here: this loop owns the ray-traced scene
+        if (pipeline) pipeline.render();
+        else renderer.render(scene, camera);
+      }
+    } finally {
+      pipeline?.dispose();
     }
   }
   renderMs = performance.now() - t0;
@@ -255,7 +266,7 @@ if (process.argv.includes('--frame-stats')) {
 // 临时贴图别名（渲染图 G3）：每张临时贴图各自要多少、别名堆实际多大、省了多少
 const mem = renderer.frame.describe().memory;
 if (autoGI) console.log('automatic GI:', JSON.stringify(engine.describe().render.gi.pool?.auto));
-if (mem?.transients) console.log(`memory: transientMB ${mem.transientMB} / peakMB ${mem.peakMB} / savedMB ${mem.savedMB} (${mem.transients} transient textures, mode ${mem.aliasMode}, rebuilds ${mem.aliasRebuilds}, violations ${mem.aliasViolations})`);
+if (mem?.aliasMode) console.log(`memory: transientMB ${mem.transientMB} / peakMB ${mem.peakMB} / savedMB ${mem.savedMB} (${mem.transients} transient textures, mode ${mem.aliasMode}, rebuilds ${mem.aliasRebuilds}, violations ${mem.aliasViolations})`);
 const tags = [];
 if (quality) {
   const q = quality.describe();
@@ -264,7 +275,8 @@ if (quality) {
 }
 if (exposure != null) tags.push(`exposure=${exposure.toPrecision(5)}`);
 else if (exposureArg > 0) tags.push(`exposure=${exposureArg} (given)`);
-if (rt) tags.push(noRtShadow ? 'rt=reflect' : 'rt=shadow+reflect');
+if (quality) tags.push('rt=' + (quality.caps.path === 'rays' ? 'on' : 'off'));
+else if (rt && !referenceInfo) tags.push(noRtShadow ? 'rt=reflect' : 'rt=shadow+reflect');
 if (sunMove) tags.push('sun-move');
 if (!useQuality && upscaleMode) tags.push(`${upscaleMode}/${upscaleQuality}`);
 if (referenceInfo) tags.push(`reference ${referenceInfo.spp} spp`, `${(renderMs / 1000).toFixed(1)} s`, `${steadyMs.toFixed(1)}ms/spp`);

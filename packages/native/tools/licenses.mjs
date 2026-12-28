@@ -56,7 +56,8 @@ const STATIC = [
     name: 'Node.js (with its bundled dependencies)', version: process.version, license: 'MIT, plus the third-party licences listed in the text', use: '<Game>.exe launcher (node.exe)',
     texts: [lit(nativeRoot, 'node', process.version)],
   }),
-  ({ nativeRoot }) => {
+  ({ nativeRoot, hasDll }) => {
+    if (hasDll && !hasDll('amd_fidelityfx_dx12.dll')) return null;
     const cmake = read(join(nativeRoot, 'addon/CMakeLists.txt'));
     const tag = field(cmake, /set\(FFX_SDK_TAG "([^"]+)"\)/, 'FFX_SDK_TAG');
     return { name: 'AMD FidelityFX SDK (FSR 3)', version: tag, license: 'MIT', use: 'amd_fidelityfx_dx12.dll', texts: [lit(nativeRoot, 'FidelityFX-SDK', tag)] };
@@ -68,7 +69,7 @@ const STATIC = [
   ({ nativeRoot }) => {
     const dir = join(nativeRoot, 'thirdparty/nvrhi');
     const g = spawnSync('git', ['ls-tree', '--full-tree', 'HEAD', 'packages/native/thirdparty/nvrhi'], { cwd: nativeRoot, encoding: 'utf8' });
-    const rev = g.stdout.match(/commit\s+([0-9a-f]{40})/)?.[1];
+    const rev = g.stdout?.match(/commit\s+([0-9a-f]{40})/)?.[1];
     return {
       name: 'NVRHI', version: rev ? `submodule commit ${rev.slice(0, 12)}` : 'submodule (commit unknown: no git)', license: 'MIT', use: 'statically linked in threedog_native.node (render hardware interface)',
       texts: [{ label: 'LICENSE.txt', path: join(dir, 'LICENSE.txt') }, { label: 'ThirdPartyLicenses.txt', path: join(dir, 'ThirdPartyLicenses.txt') }],
@@ -112,7 +113,8 @@ const STATIC = [
       texts: ['LICENSE.txt', 'NOTICE.txt'].map(f => ({ label: f, path: join(d, f) })),
     };
   },
-  ({ nativeRoot }) => {
+  ({ nativeRoot, hasDllPrefix }) => {
+    if (hasDllPrefix && !hasDllPrefix('sl.')) return null;
     const f = read(join(nativeRoot, 'tools/fetch-nvidia.mjs'));
     const m = f.match(/MAJOR = (\d+), MINOR = (\d+), PATCH = (\d+)/);
     if (!m) throw new Error('cannot read the Streamline version from tools/fetch-nvidia.mjs');
@@ -124,18 +126,29 @@ const STATIC = [
     };
   },
   // Closed-source runtimes: redistributable only under the NVIDIA RTX SDKs LICENSE, which forces the downstream terms (see EULA template).
-  ({ nativeRoot }) => ({
-    name: 'NVIDIA DLSS and DLSS Frame Generation runtimes', version: 'as shipped with the Streamline SDK above', license: 'NVIDIA RTX SDKs LICENSE (v. March 14, 2024) + RTX supplement; proprietary',
-    use: 'nvngx_dlss.dll, nvngx_dlssg.dll (redistribution needs an EULA with NVIDIA terms: licenses/EULA-NVIDIA-terms-template.txt)',
-    texts: [{ label: 'nvngx_dlss.license.txt', path: join(nativeRoot, 'thirdparty/nvidia/streamline/bin/x64/nvngx_dlss.license.txt') }],
-  }),
+  ({ nativeRoot, hasDllPrefix }) => {
+    if (hasDllPrefix && !hasDllPrefix('nvngx_')) return null;
+    return {
+      name: 'NVIDIA DLSS and DLSS Frame Generation runtimes', version: 'as shipped with the Streamline SDK above', license: 'NVIDIA RTX SDKs LICENSE (v. March 14, 2024) + RTX supplement; proprietary',
+      use: 'nvngx_dlss.dll, nvngx_dlssg.dll (redistribution needs an EULA with NVIDIA terms: licenses/EULA-NVIDIA-terms-template.txt)',
+      texts: [{ label: 'nvngx_dlss.license.txt', path: join(nativeRoot, 'thirdparty/nvidia/streamline/bin/x64/nvngx_dlss.license.txt') }],
+    };
+  },
 ];
 
 // Collect the full set; throws one Error listing every problem (missing file, version without vendored text, package without a licence file).
-export function collectLicenses({ files, nativeRoot }) {
+export function collectLicenses({ files, nativeRoot, shippedDlls = null }) {
   const dirs = new Map();
   for (const f of files) { const d = npmPackageDir(f); if (d) dirs.set(JSON.parse(readFileSync(join(d, 'package.json'), 'utf8')).name, d); }
-  const ctx = { nativeRoot, repoRoot: resolve(nativeRoot, '../..'), files, npmDir: name => dirs.get(name) ?? null };
+  const dllSet = shippedDlls ? new Set([...shippedDlls].map(s => String(s).toLowerCase())) : null;
+  const ctx = {
+    nativeRoot,
+    repoRoot: resolve(nativeRoot, '../..'),
+    files,
+    npmDir: name => dirs.get(name) ?? null,
+    hasDll: dllSet ? name => dllSet.has(name.toLowerCase()) : null,
+    hasDllPrefix: dllSet ? prefix => [...dllSet].some(d => d.startsWith(prefix.toLowerCase())) : null,
+  };
   const problems = [], comps = [];
   for (const make of STATIC) {
     try {
@@ -158,19 +171,19 @@ export function collectLicenses({ files, nativeRoot }) {
 
 const slug = s => s.replace(/[^\w.@-]+/g, '_');
 
-// licenses/<component>/<file> plus THIRD-PARTY-LICENSES.txt; `write(relPath, text)` is the caller's file writer.
+// licenses/<component>@<version>/<file> plus THIRD-PARTY-LICENSES.txt; `write(relPath, text)` is the caller's file writer.
 export function renderLicenses(components, write) {
   const rule = '='.repeat(100);
   const out = ['THIRD-PARTY LICENSES', '',
     'This game contains the components below. Generated when the game was packed from the files that are actually in this folder;',
-    'the same texts are also stored one file each under licenses/<component>/.', '',
+    'the same texts are also stored one file each under licenses/<component>@<version>/.', '',
     'Components', '----------'];
   for (const c of components) out.push(`- ${c.name} ${c.version}  [${c.license}]  ${c.use}`);
   for (const c of components) {
     out.push('', rule, `${c.name} ${c.version}`, `License: ${c.license}`, `Used for: ${c.use}`, rule);
     for (const t of c.texts) {
       out.push('', `--- ${t.label} ---`, '', t.text.trimEnd());
-      write(`licenses/${slug(c.name)}/${slug(t.label)}`, t.text);
+      write(`licenses/${slug(c.name)}@${slug(String(c.version))}/${slug(t.label)}`, t.text);
     }
   }
   write('THIRD-PARTY-LICENSES.txt', out.join('\n') + '\n');

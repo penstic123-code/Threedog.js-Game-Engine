@@ -30,13 +30,12 @@ export function prepareShape(cfg) {
  * module itself (it reads engine.ground.voidY), so terrain does not reach into another module
  */
 export function voidWatcher(e, w) {
-  let fallen = false;
+  let fallen = null;
   return () => {
-    const p = e.players.local?.character?.position;
-    if (!p) return;
-    if (p.y >= w.voidY) { fallen = false; return; }   // back above (the game moved it): the next fall reports again
-    if (fallen) return;
-    fallen = true;
-    e.events.emit('terrain:void', { who: e.players.local.character, position: { x: p.x, y: p.y, z: p.z } });
+    const who = e.players?.local?.character, p = who?.position;
+    if (!p || p.y >= w.voidY) { fallen = null; return; }
+    if (fallen === who) return;
+    fallen = who;
+    e.events.emit('terrain:void', { who, position: { x: p.x, y: p.y, z: p.z } });
   };
 }

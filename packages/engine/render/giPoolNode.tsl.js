@@ -11,7 +11,7 @@
 // with auto placement off (only the game's volumes) outside the volumes it is three's own light (the roofless sky light), the same look as when no volume was placed, see GIPoolLight.dark.
 // Binding: the pool's 4; the layering maps (height from above / below, sky-visibility ratio) are the ring block after the offset pool slots (giPool.js writeCover, giCover.js coverNode) and take no extra binding; independent of the brick / volume count (budget in design §10-7, the test counts these 4).
 import { Light, AnalyticLightNode, NodeUpdateType, Vector2, Vector3 } from 'three/webgpu';
-import { If, INFINITY, float, vec3, ivec2, ivec3, int, floor, exp2, mix, positionWorld, normalWorld, cameraPosition, normalize, texture, texture3D, uniform, renderGroup, all, greaterThanEqual, lessThan } from 'three/tsl';
+import { If, INFINITY, float, vec3, ivec2, ivec3, int, floor, exp2, mix, reflect, positionWorld, normalWorld, cameraPosition, normalize, texture, texture3D, uniform, renderGroup, all, greaterThanEqual, lessThan } from 'three/tsl';
 import { probeGridIrradiance, biasedPoint, readPoint, BRICK_N } from './probeGridRead.tsl.js';
 import { RELOCATE_MIN_FRONTFACE } from './probeVisibility.js';
 import { coverShare, layerPoint } from './giCoverRead.js';
@@ -70,6 +70,8 @@ class GIPoolNode extends AnalyticLightNode {
     ctx.giCovKeep ||= float(0).toVar('giCovKeep');
     ctx.giCovCap ||= vec3(0).toVar('giCovCap');
     ctx.giCovHasCap ||= float(0).toVar('giCovHasCap');
+    ctx.giSpecRad ||= vec3(0).toVar('giSpecRad');
+    ctx.giCoverF ||= float(0).toVar('giCoverF');
     const V = normalize(cameraPosition.sub(positionWorld));
     // R selects the brick, the cell and the trilinear (the same point as inside the reader; the two sides of a wall on a brick face each look up their own block); P is for Chebyshev only
     const R = readPoint(positionWorld, normalWorld, this._spacing.mul(RELOCATE_MIN_FRONTFACE)).toConst();
@@ -86,6 +88,8 @@ class GIPoolNode extends AnalyticLightNode {
         ctx.giKeep.assign(0);
         ctx.giCovKeep.assign(0);
         ctx.giCovHasCap.assign(0);
+        ctx.giSpecRad.assign(vec3(0));
+        ctx.giCoverF.assign(float(1));
         ctx.lightProbePriority.assign(INFINITY);
       }).ElseIf(e.a.greaterThan(0.5), () => {
         const slot = int(e.r.add(e.g.mul(SLOT_SPLIT)).add(0.5)).toConst();
@@ -104,7 +108,9 @@ class GIPoolNode extends AnalyticLightNode {
         const hasBent = !!(builder.material?.transparent !== true && ctx.aoBentNormalWorld && ctx.aoScalarNode);
         const dirRatio = hasBent ? float(1).toVar() : null;
         const shDir = hasBent ? normalize(mix(normalWorld, ctx.aoBentNormalWorld, 0.5)).toConst() : normalWorld;
+        const reflDir = reflect(V.negate(), normalWorld).toConst();
         const outAmb = { covMiss: float(0).toVar(), covKeep: float(0).toVar(), amb: vec3(0).toVar(), hasAmb: float(0).toVar(),
+          reflDir, specIrr: vec3(0).toVar(),
           ...(hasBent && { bentNormal: ctx.aoBentNormalWorld, aoScalar: ctx.aoScalarNode, dirRatio }) };
         const r = probeGridIrradiance(g, R, P, positionWorld, normalWorld, shDir, share, outAmb).toConst();
         ctx.lightProbeIrradiance.assign(hasBent ? r.xyz.mul(e.b).mul(dirRatio) : r.xyz.mul(e.b));
@@ -112,6 +118,8 @@ class GIPoolNode extends AnalyticLightNode {
         ctx.giCovKeep.assign(outAmb.covKeep);
         ctx.giCovCap.assign(outAmb.amb.mul(e.b).mul(outAmb.covMiss).mul(0.35));
         ctx.giCovHasCap.assign(outAmb.hasAmb);
+        ctx.giSpecRad.assign(outAmb.specIrr.mul(e.b).div(Math.PI));
+        ctx.giCoverF.assign(cs.f);
         // a fragment with a brick belongs to the pool: three's own meshes (the game's, and helper meshes bake adds to the scene at capture) no longer overlay it, regardless of light order
         ctx.lightProbePriority.assign(INFINITY);
       }).Else(() => {
@@ -122,6 +130,8 @@ class GIPoolNode extends AnalyticLightNode {
         ctx.giKeep.assign(float(1).sub(this._dark.mul(float(1).sub(share.f.mul(share.sky).add(share.f.oneMinus().mul(share.open))))));   // = f·sky + (1 − f)·open, 1 when dark = 0
         ctx.giCovKeep.assign(0);
         ctx.giCovHasCap.assign(0);
+        ctx.giSpecRad.assign(vec3(0));
+        ctx.giCoverF.assign(float(0));
       });
     });
   }

@@ -15,7 +15,6 @@ import * as THREE from 'three/webgpu';
 import { shotRig } from '../../core/scene/shotRig.js';
 import { PRIORITY } from '../../core/scene/cameras.js';
 import { warnOnce } from '../../core/base/validate.js';
-import { builtInSounds } from '../../core/assets/assetManifest.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { toast } from '../../ui/UI.js';
 import { coded } from '../../core/base/errorHints.js';
@@ -23,17 +22,27 @@ import { reportError } from '../../core/base/errors.js';
 import { setShadowUpdate, shadowsOn } from '../../render/backend.js';
 import { borrowRatio, renderRatio } from '../../core/scene/pixelRatio.js';
 const GROUP = 'photo';   // attachment group in engine.saves
+let shotSequence = 0;   // page-wide: engines sharing an attachment store, including same-ms reinstalls, must not reuse photo IDs
+// Storage can give a burst of photos the same millisecond. Break ties by the sequence in our ids.
+const orderOf = id => Number(/^[0-9a-z]+-(\d+)$/.exec(id)?.[1] ?? 0);
+const newest = (a, b) => (b.at ?? Infinity) - (a.at ?? Infinity) || orderOf(b.id) - orderOf(a.id);
+const release = shot => { if (shot.url.startsWith('blob:')) URL.revokeObjectURL(shot.url); };
 const TAKE_KEYS = ['scale', 'shadowMapSize', 'bloom', 'quality', 'format'];
 // scale multiplies the drawing buffer's pixels for the shot: 0, a negative or NaN would make an empty canvas and a 0x0 depth texture (a WebGPU validation
 // error, a blank photo). A tenth is the smallest: below it a small canvas rounds to no pixels. Infinity is refused with the rest; the ratio is capped at 3 anyway
 const SCALE_SPEC = { scale: { type: 'number', min: 0.1, optional: true, desc: 'Resolution multiplier, default 1.6; at least 0.1' } };
 const TAKE_SCHEMA = keysSchema(TAKE_KEYS, {}, SCALE_SPEC);
+const PHOTO_PARAMS = { ...TAKE_SCHEMA, maxAlbum: { type: 'int', min: 0, default: 50 } };
 
 export class Photo {
-  constructor(engine, { scale = 1.6, shadowMapSize = 4096, bloom = null, quality = 0.92, format = 'image/jpeg', maxAlbum = 50 } = {}) {
-    Object.assign(this, { engine, scale, shadowMapSize, bloom, quality, format, maxAlbum });
+  constructor(engine, opts = {}, ctx = null) {
+    const { scale = 1.6, shadowMapSize = 4096, bloom = null, quality = 0.92, format = 'image/jpeg', maxAlbum } = readParams('photo', PHOTO_PARAMS, opts);
+    Object.assign(this, { engine, scale, shadowMapSize, bloom, quality, format });
+    Object.defineProperty(this, 'maxAlbum', { value: maxAlbum, enumerable: true });   // only the validated installation option can evict stored photos
+    this._ctx = ctx;
     this.album = [];
-    this._n = 0;                        // shots taken this run (photo id = shot time + sequence number)
+    this._stored = new Map();   // id -> { id, at } for confirmed writes only, null while erasing. No image bytes.
+    this._reads = new Set();    // attachment index at the start of each pending restore
     this._cam = null;                   // the photo camera's handle while photo mode holds the view
     this.canTake = () => true;          // the op's can: a game returns false or a reason string (e.g. 'noFilm') to refuse
   }
@@ -48,7 +57,12 @@ export class Photo {
     this._cam?.remove();
     position ??= c.position.toArray();
     lookAt ??= c.getWorldDirection(new THREE.Vector3()).add(c.position).toArray();
-    return this._cam = e.cameras.addOwn(shotRig({ position, lookAt, fov }), { priority: PRIORITY.photo, name: 'photo' });
+    const rig = shotRig({ position, lookAt, fov }), camOpts = { priority: PRIORITY.photo, name: 'photo' };
+    const h = this._ctx ? this._ctx.cameras.addOwn(rig, camOpts) : e.cameras.addOwn(rig, camOpts);
+    if (!h || h.active === false) return h;
+    const end = h.remove;
+    h.remove = () => { if (this._cam === h) this._cam = null; end.call(h); };
+    return this._cam = h;
   }
 
   /** Capture a photo now, without checks (the op photo.take checks canTake and calls this). Returns { url, time, position, subject } */
@@ -84,12 +98,15 @@ export class Photo {
   }
   _keep(url, extra = {}) {
     const e = this.engine;
-    const p = e.control.position() ?? e.view.focus;   // where whoever the user controls stands (the local player)
+    const p = e.control?.position() ?? e.view.focus;   // where whoever the user controls stands (the local player)
     const shot = { url, time: e.calendar?.clock ?? '', position: p ? { x: Math.round(p.x), z: Math.round(p.z) } : null, subject: this.subject(), ...extra };
-    this.album.unshift(shot); if (this.album.length > this.maxAlbum) this._drop(this.album.pop());
-    this._persist(shot);
+    if (this.maxAlbum > 0) {
+      this.album.unshift(shot);
+      if (this.album.length > this.maxAlbum) release(this.album.pop());
+      if (e.saves?.files && e.saves?.writeAttachment) this._persist(shot);
+    }
     e.events.emit('photo:taken', shot);
-    e.audio.playSfx('shutter');
+    e.audio?.playSfx('shutter');
     return shot;
   }
 
@@ -97,30 +114,59 @@ export class Photo {
   /** Store into IndexedDB: convert the data: URL to a Blob; failures must be reported, never dropped silently.
    *  Afterwards the album keeps a blob: URL instead of the data: string (a full-size JPEG string is megabytes of JS heap; 50 of them add up) */
   async _persist(shot) {
-    const id = shot.id = `${Date.now().toString(36)}-${this._n++}`;   // wall-clock: photo id
+    const id = shot.id = `${Date.now().toString(36)}-${shotSequence++}`;   // wall-clock: photo id
     const meta = { time: shot.time, position: shot.position, subject: shot.subject };
     try {
-      await this.engine.saves.writeAttachment(GROUP, id, async () => {   // a function, so saves.flush() also waits for the bytes of this photo
+      const written = await this.engine.saves.writeAttachment(GROUP, id, async () => {   // a function, so saves.flush() also waits for the bytes of this photo
         const blob = await (await this.engine.host.fetch(shot.url)).blob();
         if (this.album.includes(shot) && !this._signal?.aborted) shot.url = URL.createObjectURL(blob);   // still in the album: hold the bytes as a Blob from now on
         return blob;
       }, meta);
-      if (!this.album.includes(shot)) this.engine.saves.eraseAttachment(GROUP, id).catch(err => this._fail(err));
+      if (written === false || this._signal?.aborted) return;
+      this._stored.set(id, { id });
+      this._trimStored();
     } catch (err) { this._fail(err); }
   }
-  /** Photos pushed out of the album: delete from storage and release the blob: URLs created at load */
-  _drop(shot) {
-    if (shot.url.startsWith('blob:')) URL.revokeObjectURL(shot.url);
-    if (shot.id) this.engine.saves.eraseAttachment(GROUP, shot.id).catch(err => this._fail(err));
+  /** Only a successful write or a restore can evict a stored photo. A failed shot still shows in memory. */
+  _trimStored() {
+    const s = this.engine.saves;
+    if (this._stored.size <= this.maxAlbum || !s.eraseAttachment) return;
+    const kept = [...this._stored.values()].filter(Boolean).sort(newest);
+    for (const { id } of kept.slice(this.maxAlbum)) {
+      for (const before of this._reads) before.set(id, null);
+      this._stored.set(id, null);
+      s.eraseAttachment(GROUP, id).catch(err => this._fail(err)).finally(() => this._stored.delete(id));
+    }
   }
   /** At startup / after importing a save file, read the stored photos back into the album (newest first, merged with and de-duplicated against what is already there) */
   async restore() {
-    let rows; try { rows = await this.engine.saves.attachments(GROUP); } catch (err) { this._fail(err); return; }
+    if (!this.maxAlbum || !this.engine.saves?.files || !this.engine.saves.attachments) return;
+    const before = new Map(this._stored);
+    this._reads.add(before);
+    let rows;
+    try { rows = await this.engine.saves.attachments(GROUP); }
+    catch (err) { this._fail(err); return; }
+    finally { this._reads.delete(before); }
     if (this._signal?.aborted) return;   // removed while the rows were read: no Blob URLs from here on
+    const next = this.album.map(shot => ({ shot, id: shot.id, at: shot.at }));
     const have = new Set(this.album.map(s => s.id));
-    for (const r of rows) if (!have.has(r.id)) this.album.push({ ...r.meta, id: r.id, url: URL.createObjectURL(r.blob), at: r.at });   // meta first: an imported file's meta.url must not replace the photo
-    this.album.sort((a, b) => (b.at ?? Infinity) - (a.at ?? Infinity) || 0);   // a just-taken shot has no `at`: goes first
-    while (this.album.length > this.maxAlbum) this._drop(this.album.pop());
+    for (const r of rows) {
+      if (before.get(r.id) === null) continue;   // evicted during the read, even if the erase already completed
+      before.delete(r.id);
+      if (!this._stored.has(r.id)) this._stored.set(r.id, { id: r.id, at: r.at });
+      if (have.has(r.id)) continue;
+      have.add(r.id);
+      next.push({ row: r, id: r.id, at: r.at });
+    }
+    // A photo removed elsewhere may still be displayed, but cannot crowd an imported attachment off disk.
+    for (const [id, row] of before) if (row && this._stored.get(id) === row) this._stored.delete(id);
+    next.sort(newest);
+    this.album.length = 0;
+    for (const { shot, row: r } of next) {
+      if (this.album.length >= this.maxAlbum) { if (shot) release(shot); continue; }
+      this.album.push(shot ?? { ...r.meta, id: r.id, url: URL.createObjectURL(r.blob), at: r.at });
+    }
+    this._trimStored();
   }
   _fail(err) {
     warnOnce(coded('save-write', `[photo] failed to save photo: ${err?.message ?? err}`), 'photo-save-fail');   // fixed key: the message names the photo id, so it would never dedupe
@@ -131,8 +177,8 @@ export class Photo {
 
   /** What is in the middle of the frame: { name, kind, distance } or null (usable without taking a photo) */
   subject() {
-    const e = this.engine, skip = new Set([(e.has('sky') && e.gfx.sky)?.dome, e.players.local?.character?.root].filter(Boolean));
-    const hit = e.rays.pick(0, 0, { targets: [e.scene], filter: h => !h.object.isPoints && !h.object.isSprite && !under(h.object, skip) });
+    const e = this.engine, skip = new Set([(e.has('sky') && e.gfx.sky)?.dome, e.players?.local?.character?.root].filter(Boolean));
+    const hit = e.rays?.pick(0, 0, { targets: [e.scene], filter: h => !h.object.isPoints && !h.object.isSprite && !under(h.object, skip) });
     if (!hit) return null;
     const distance = Math.round(hit.distance * 10) / 10;
     if (hit.object.isInstancedMesh) {   // instanced things (vegetation): ask vegetation which kind it is; any other instanced mesh falls through to its name below
@@ -152,27 +198,24 @@ function under(o, set) { for (let p = o; p; p = p.parent) if (set.has(p)) return
 
 const STRINGS = { 'zh-CN': { 'module.photo': '拍照', 'photo.action': '拍照' }, en: { 'module.photo': 'photo', 'photo.action': 'Take photo' } };
 
-const PHOTO_PARAMS = keysSchema(['maxAlbum', ...TAKE_KEYS], {}, SCALE_SPEC);
-
 /** Photo module. Once installed: engine.ops.run('photo.take') takes a photo through photo.canTake; engine.photo.take() captures without checks */
 export function photo(all = {}) {
-  readParams('photo', PHOTO_PARAMS, all);
-  const opts = all;
+  const opts = readParams('photo', PHOTO_PARAMS, all);
   let ph = null;
   return {
-    name: 'photo', skipKind: 'none', type: 'tool', params: PHOTO_PARAMS, options: all, label: 'Photo mode', optional: ['sky', 'calendar', 'vegetation', 'characters'],
+    name: 'photo', requires: ['@actions', '@cameras'], skipKind: 'none', type: 'tool', params: PHOTO_PARAMS, options: opts, label: 'Photo mode', optional: ['sky', 'calendar', 'vegetation', 'characters'],
     install(e, ctx) {
       e.i18n.set(STRINGS);
       // declared only: the game binds the key (presets.bindings.photo or its own; [] = no key), so every key in a game comes from one bindings table
       ctx.input.define('photo', { label: 'photo.action' });
-      if (e.input.keysOf('photo').length) ctx.track(e.input.addTouchButton('photo', 'photo.action'));
-      builtInSounds(e.assets, { shutter: (audio, p, out) => {   // sound asset 'shutter', silent until audio.sounds names it
+      if (e.input.keysOf('photo').length) ctx.input.addTouchButton('photo', 'photo.action');   // released: ctx.input.addTouchButton auto-tracks into _modTracked
+      ctx.assets.builtInSounds({ shutter: (audio, p, out) => {   // sound asset 'shutter', silent until audio.sounds names it
         audio.playNoise({ dur: 0.03, type: 'highpass', freq: p.freq ?? 3000, vol: p.volume ?? 0.4, out });
         audio.playNoise({ dur: 0.05, type: 'bandpass', freq: 1800, vol: (p.volume ?? 0.4) * 0.75, delay: 0.07, out }); return 0.15;
       } });
-      ph = new Photo(e, opts);
+      ph = new Photo(e, opts, ctx);
       ph._signal = ctx.signal;   // aborts when the module is removed: async work that finishes later must not create Blob URLs nobody will revoke
-      ph.restore();                                  // read photos taken last time back from storage
+      if (e.saves?.attachments) ph.restore();                                  // read photos taken last time back from storage
       const allowed = () => { const r = ph.canTake(); return r === true ? true : typeof r === 'string' && r ? r : 'denied'; };
       ctx.ops.define('photo.take', {
         desc: 'Take a photo (refused when photo.canTake() returns false or a reason)',
@@ -181,12 +224,17 @@ export function photo(all = {}) {
         offers: () => [{}],
         reasons: { denied: 'photo.canTake() returned false' },
       });
-      ctx.track(e.events.on('save:imported', () => { ph.restore().catch(err => reportError(e, err, 'photo restore after save:imported', { soft: true })); }));   // fire and forget on purpose: returning the Promise would fail an unrelated load   // after restoring from a save file, the attachments in the file (photos) also go into the album
+      ctx.events.on('save:imported', () => { ph.restore().catch(err => reportError(e, err, 'photo restore after save:imported', { soft: true })); });   // fire and forget on purpose: returning the Promise would fail an unrelated load   // after restoring from a save file, the attachments in the file (photos) also go into the album
       return ph;
+    },
+    sessionEnd() {
+      ph._cam?.remove();
+      ph._cam = null;
     },
     dispose() {
       ph._cam?.remove();   // photo mode ends with the module: the view goes back
-      for (const s of ph.album) if (s.url.startsWith('blob:')) URL.revokeObjectURL(s.url);   // a blob: URL holds its bytes until revoked, past the engine's life
+      ph._cam = null;
+      for (const s of ph.album) release(s);
       ph.album.length = 0;   // the album goes with the module (the stored photos stay in storage)
     },
     frame(dt, e) {

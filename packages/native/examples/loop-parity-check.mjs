@@ -8,7 +8,7 @@ const { createEngine } = await import('../src/engine.js');
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = createEngine({ title: 'loop-parity', name: 'loop-parity', width: 64, height: 64, headless: true, warp: true, draw: (s, c) => engine.renderer.render(s, c) });
+const engine = createEngine({ title: 'loop-parity', name: 'loop-parity', width: 64, height: 64, headless: true, tools: true, warp: true, draw: (s, c) => engine.renderer.render(s, c) });
 try {
   await engine.start();
   let onRender = 0, afterRender = 0, frames = 0, polls = 0, presents = 0;

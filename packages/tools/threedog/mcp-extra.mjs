@@ -80,7 +80,7 @@ export const EXTRA_TOOLS = {
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** op arguments object → key=value strings; the page converts them back by the op's args shape. Numbers stay x,y,z for a position; other lists go as JSON, joined they read as one string */
 export const pairs = args => Object.entries(args
-  || {}).map(([k, v]) => `${k}=${Array.isArray(v) && v.every(x => typeof x === 'number') ? v.join(',') : v !== null && typeof v === 'object' ? JSON.stringify(v) : v}`);
+  || {}).map(([k, v]) => `${k}=${Array.isArray(v) && v.length >= 2 && v.every(x => typeof x === 'number') ? v.join(',') : v !== null && typeof v === 'object' ? JSON.stringify(v) : v}`);
 
 const isHint = i => i.code === 'R40' && i.level === 'warn';
 const place = i => `${i.code ? i.code + ' ' : ''}${i.file ? i.file + (i.line ? ':' + i.line : '') + '  ' : ''}`;
@@ -96,17 +96,17 @@ export const checkDigest = (r, max, hints = BUDGET.check) => {
 const CHECK_MS = 10 * 60000;
 export const STATIC_TOOLS = {
   how: {
-    description: 'What already exists, before building a system or a picture. task: one route, installed here or not. browse: categories, then one. card: a capability by id. No game needed.',
+    description: 'Check existing capabilities before building. Translate the task to English first. For Native start with data.native when present. Browse by category or request a card by id. No game needed.',
     schema: { type: 'object', properties: { task: str('Search: the task in English words, e.g. "tone mapping", "save game", "rain"'), browse: str('"categories" for the first screen, or a category id for its capabilities'), card: str('A capability id from browse: install, dependencies, time, saves, example'),
       read: str('One piece by where it is: a docs pointer (recipes/01-start.md#10-talk-press-e-a-counter) or an API name (interactions.add.once)'),
       full: { type: 'boolean', description: 'task: also the other routes; card: also the example code; read: the whole section' } }, required: [] },
     // the answers of `threedog how` (how-answer.mjs): one field each, the same as its flags
     run: async (dir, a) => {
       const how = await import('../how-answer.mjs'), full = !!a.full;
-      if (a.read) return how.readDoc(String(a.read).trim(), { full });
+      if (a.read) return how.readDoc(String(a.read).trim(), { dir, full });
       if (a.card) return how.card(dir, String(a.card).trim(), { full });
-      if (a.browse) return how.browse(a.browse === 'categories' ? '' : String(a.browse).trim());
-      return how.answer(dir, String(a.task ?? '').trim(), { full });
+      if (a.browse) return how.browse(a.browse === 'categories' ? '' : String(a.browse).trim(), dir);
+      return how.answer(dir, String(a.task ?? '').trim(), { full, reuseWorker: true });
     },
   },
   // read-only on purpose: adding and pulling write files and stay commands (threedog lib add / pull)

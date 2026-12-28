@@ -57,7 +57,7 @@ if (args[0] === '--child') {
   });
   const exited = new Promise(r => child.on('exit', code => { exit = { code }; r(); }));
   const wait = ms => new Promise(r => setTimeout(r, ms));
-  const ps = cmd => execFileSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8' }).trim();
+  const ps = cmd => execFileSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 15000 }).trim();
   // WM_SYSCOMMAND `sc` to the child's SDL windows; returns how many got it
   const sys = sc => +ps(`
 Add-Type @'
@@ -76,12 +76,28 @@ public static class Wid {
 '@
 [Wid]::Send(${child.pid}, ${sc})`);
   // the child's GPU busy share in % over 2 s (Running Time counts 100 ns units; engines summed, so a busy process can pass 100)
-  const gpu = () => +ps(`$c = "\\GPU Engine(pid_${child.pid}_*)\\Running Time"; $a = ((Get-Counter $c).CounterSamples | Measure-Object CookedValue -Sum).Sum; Start-Sleep -Milliseconds 2000; $b = ((Get-Counter $c).CounterSamples | Measure-Object CookedValue -Sum).Sum; [math]::Round(($b - $a) / 2e7 * 100, 1)`);
+  const gpu = () => {
+    const value = ps(`
+      $ErrorActionPreference = 'Stop'
+      function Read-GpuTime {
+        $samples = (Get-Counter "\\GPU Engine(pid_${child.pid}_*)\\Running Time").CounterSamples
+        if (!$samples -or ($samples | Where-Object { $_.Status -notin 0,1 -or $null -eq $_.CookedValue })) { throw 'Missing GPU samples' }
+        ($samples | Measure-Object CookedValue -Sum).Sum
+      }
+      $a = Read-GpuTime
+      Start-Sleep -Milliseconds 2000
+      [math]::Round(((Read-GpuTime) - $a) / 2e7 * 100, 1).ToString([cultureinfo]::InvariantCulture)
+    `);
+    if (!value || !Number.isFinite(+value) || +value < 0) throw new Error('Invalid GPU running time: ' + value);
+    return +value;
+  };
   // one phase: the GPU share and the child's lines over ~4 s (the first line after the change is skipped, it straddles it)
   const phase = async name => {
     const from = rows.length;
+    const deadline = performance.now() + 30000;
     const g = gpu();
-    while (rows.length < from + 4 && !exit) await wait(200);
+    while (rows.length < from + 4 && !exit && performance.now() < deadline) await wait(200);
+    if (rows.length < from + 4) throw new Error(name + ': incomplete frame samples');
     const part = rows.slice(from + 1);
     const avg = k => Math.round(part.reduce((s, r) => s + r[k], 0) / Math.max(1, part.length));
     const r = { draws: avg('draws'), frames: avg('frames'), gpu: g, visible: part.at(-1)?.visible, hidden: part.at(-1)?.hidden };
@@ -89,25 +105,32 @@ public static class Wid {
     return r;
   };
 
-  const t0 = performance.now();
-  while (rows.length < 3 && !exit && performance.now() - t0 < 120000) await wait(200);
-  if (rows.length < 3) check(false, `the game came up (${exit ? `exited with ${exit.code}` : 'no frames after 120 s'})`);
-  else {
-    const shown = await phase('shown');
-    check(shown.draws >= 20, `shown: the picture is drawn (${shown.draws}/s)`);
-    check(sys(0xF020) > 0, 'found the game window to minimise');
-    await wait(1000);
-    const min = await phase('minimised');
-    check(min.draws === 0, `minimised: nothing is drawn (${min.draws}/s)`);
-    check(min.gpu < Math.max(2, shown.gpu * 0.05), `minimised: the GPU is idle (${min.gpu} % vs ${shown.gpu} % shown)`);
-    check(min.frames >= 10, `minimised: the loop still ticks (${min.frames} frames/s)`);
-    check(min.visible === false && min.hidden === 1, `minimised: engine.page.visible is false and page:hidden went out once (visible ${min.visible}, x${min.hidden})`);
-    sys(0xF120);
-    await wait(1000);
-    const back = await phase('restored');
-    check(back.draws >= 20 && back.visible === true, `restored: drawing resumes (${back.draws}/s, visible ${back.visible})`);
+  try {
+    const t0 = performance.now();
+    while (rows.length < 3 && !exit && performance.now() - t0 < 120000) await wait(200);
+    if (rows.length < 3) check(false, `the game came up (${exit ? `exited with ${exit.code}` : 'no frames after 120 s'})`);
+    else {
+      const shown = await phase('shown');
+      check(shown.draws >= 20, `shown: the picture is drawn (${shown.draws}/s)`);
+      check(sys(0xF020) > 0, 'found the game window to minimise');
+      await wait(1000);
+      const min = await phase('minimised');
+      check(min.draws === 0, `minimised: nothing is drawn (${min.draws}/s)`);
+      check(min.gpu < Math.max(2, shown.gpu * 0.05), `minimised: the GPU is idle (${min.gpu} % vs ${shown.gpu} % shown)`);
+      check(min.frames >= 10, `minimised: the loop still ticks (${min.frames} frames/s)`);
+      check(min.visible === false && min.hidden === 1, `minimised: engine.page.visible is false and page:hidden went out once (visible ${min.visible}, x${min.hidden})`);
+      sys(0xF120);
+      await wait(1000);
+      const back = await phase('restored');
+      check(back.draws >= 20 && back.visible === true, `restored: drawing resumes (${back.draws}/s, visible ${back.visible})`);
+    }
+  } catch (error) {
+    check(false, error.message);
+  } finally {
+    if (!exit) {
+      try { sys(0xF060); } catch (error) { check(false, error.message); child.kill(); }
+    }
   }
-  if (!exit) sys(0xF060);
   await Promise.race([exited, wait(15000)]);
   if (!exit) { check(false, 'the child exits after its window closed'); child.kill(); await exited; }
   else check(exit.code === 0, `the child exits with code 0 (${exit.code})`);

@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import { vignette, bloom } from '@threedog/post-effects';
-import { createEngine, photo } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { photo } from '@threedog/kits/photo';
 
 const W = 160, H = 120;
 const base = { lights: true, autoExposure: false, pixelRatio: 1, adaptiveResolution: false, ui: { loading: false }, urlState: false };

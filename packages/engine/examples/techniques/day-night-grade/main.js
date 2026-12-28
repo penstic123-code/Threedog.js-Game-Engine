@@ -2,7 +2,8 @@
 // Demo page for the day-night-grade technique (page /day-night-grade.html). A neutral gray street corner: three houses with a lit window each,
 // two lamp posts with a point light, a figure-sized capsule. The day runs in 4 minutes; ?time=17:30 (the engine reads it) starts at a time.
 // Test page for tests/specs/day-night-grade.mjs: window.dayNightTest = { THREE, picture }. Shapes only here; the whole picture is picture/.
-import { createEngine, calendar, sky, fixedRig, THREE } from 'threedog';
+import { createEngine, fixedRig, THREE } from 'threedog';
+import { calendar, sky } from '@threedog/kits/open-world';
 import { createPicture } from './picture/index.js';
 
 const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false,

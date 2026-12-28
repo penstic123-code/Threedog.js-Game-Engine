@@ -41,9 +41,14 @@ export function writeRatio(e, p) {
   const top = ad?.base != null ? Math.max(ad.base, ad.max ?? 0) : null;
   const split = (how === 'easu' || how === 'taau') && top != null && p < top - 0.001;
   const B = split ? top : p;
-  if (Math.abs(e.renderer.getPixelRatio() - B) > 0.001) e.renderer.setPixelRatio(B);
+  const previous = e.renderer.getPixelRatio(), resize = Math.abs(previous - B) > 0.001;
+  if (resize) e.renderer.setPixelRatio(B);
   e._oPixelRatio.mark();
-  e.gfx.post.setSceneScale(split ? p / B : 1);
+  try { e.gfx.post.setSceneScale(split ? p / B : 1); }
+  catch (error) {
+    if (resize) { e.renderer.setPixelRatio(previous); e._oPixelRatio.mark(); }
+    throw error;
+  }
 }
 
 /** The ratio the scene is really drawn at, B x s: what every reader of "how many pixels does the picture have" reads, not renderer.getPixelRatio() @param {any} e */
@@ -70,8 +75,10 @@ export function unscale(e) {
 }
 
 /** The ceiling at its top again: adaptive resolution starts over from it (the ceiling moved, or the player turned adaptive off) @param {any} e */
-export function topRatio(e) {
+function topRatio(e) {
   if (e._pixelSize != null) return;
+  e._oPixelRatio.check();
+  if (!e._oPixelRatio.on) return;
   writeRatio(e, e.view.adaptive.max);
   Object.assign(e.view.adaptive, { lowered: false, from: null, good: 0 });
 }
@@ -153,9 +160,27 @@ function deviceBox(e, w, h, s) {
   return { w: Math.round(w * s), h: Math.round(h * s) };
 }
 
+// The canvas follows the ratio owner. A manual interval may introduce new inline styles.
+export function ratioOwnerChanged(e, on) {
+  if (!on) { e._releasePixelCss?.(); unscale(e); }
+  else if (e._pixelSize != null) { ownPixelCss(e, e.renderer.domElement.style); e._resize(); }
+  else if (e.view?.adaptive) topRatio(e);
+}
+
 const padCanvas = (st, right, bottom) => { st.paddingRight = right ? right + 'px' : ''; st.paddingBottom = bottom ? bottom + 'px' : ''; };
 /** Take off what pixelSize put on the canvas: setPixelSize(null), and dispose, because the page may hand the same canvas to the next engine @param {any} e @param {any} st */
-const plainCanvas = (e, st) => { padCanvas(st, 0, 0); Object.assign(st, e._pixelCss); };
+function ownPixelCss(e, st) {
+  if (e._releasePixelCss) return;
+  const { imageRendering, boxSizing, paddingRight, paddingBottom } = st;
+  const release = () => {
+    e.signal.removeEventListener('abort', release);
+    e._releasePixelCss = null;
+    Object.assign(st, { imageRendering, boxSizing, paddingRight, paddingBottom });
+  };
+  e.signal.addEventListener('abort', release, { once: true });
+  e._releasePixelCss = release;
+  Object.assign(st, { imageRendering: 'pixelated', boxSizing: 'border-box' });
+}
 
 /**
  * Resize under pixelSize. A whole number of art pixels rarely fills the canvas: stretching the buffer over the rest would make some art pixels wider, so the
@@ -167,7 +192,7 @@ export function fitPixelSize(e, w, h) {
   const k = e._pixelSize, r = e.renderer, c = r.domElement, o = e._oPixelRatio;
   if (k == null) return false;
   o.check();
-  if (!o.on) { padCanvas(c.style, 0, 0); return false; }   // the game took the ratio (core/ops/owned.js): the canvas is a plain one again
+  if (!o.on) return false;   // the game took the ratio (core/ops/owned.js): the canvas is a plain one again
   unscale(e);   // art pixels are hard edges: the scene is drawn at the buffer, never upscaled
   const s = dpr(e), dev = deviceBox(e, w, h, s), bw = Math.max(1, Math.floor(dev.w / k)), bh = Math.max(1, Math.floor(dev.h / k)), pr = s / k;
   padCanvas(c.style, (dev.w - bw * k) / s, (dev.h - bh * k) / s);
@@ -209,7 +234,7 @@ export function askPixelSize(e, k) {
   if (k === null) {
     if (was == null) return;
     e._pixelSize = null;
-    plainCanvas(e, st);
+    e._releasePixelCss?.();
     if (o.on) writeRatio(e, e.view.adaptive.max);   // a ratio the game took stays the game's, as in fitPixelSize
     e._resize();
     return;
@@ -217,9 +242,7 @@ export function askPixelSize(e, k) {
   if (o.mode === 'manual') throw codedError('pixel-conflict', `engine.view.setPixelSize(${k}): the game took the pixel ratio with engine.view.manual('pixelRatio'). Keep one: hand it back with engine.view.manual('pixelRatio', false), or drop this call`);
   if (o.mode === 'yielded') o.manual(false);
   if (was == null) {
-    if (!e._pixelCss) e.signal.addEventListener('abort', () => plainCanvas(e, st), { once: true });
-    e._pixelCss = { imageRendering: st.imageRendering, boxSizing: st.boxSizing };
-    Object.assign(st, { imageRendering: 'pixelated', boxSizing: 'border-box' });   // border-box: the padding comes out of the box the page gave the canvas
+    ownPixelCss(e, st);
     Object.assign(e.view.adaptive, { lowered: false, from: null, good: 0 });
   }
   e._pixelSize = k;

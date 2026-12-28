@@ -9,7 +9,7 @@ import { createModularKit, PROFILES } from './kit.js';
 import { createPicture } from './picture/index.js';
 
 const url = pageParams();
-const set = url.get('set') ?? 'gray', seed = Number(url.get('seed') ?? 1), count = Number(url.get('count') ?? 10);
+const set = url.get('set') ?? 'gray', seed = Number(url.get('seed') ?? 1), count = url.has('count') ? Number(url.get('count')) : undefined;
 const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, ui: { loading: false }, saveKey: 'threedog-modular-building',
   batching: url.get('batch') === '0' || url.get('batch') === 'merge' ? false : undefined });
 const { mat: { ground: groundMat, ...slots } } = createPicture(engine, { set });

@@ -24,10 +24,33 @@ export const specs = [
         const full = engine.ops.run('inventory.trade', { take: 'gem', give: 'key2', giveN: 2 });   // two keys cannot fit after removing one gem
         out.fullReason = full.code; out.afterFull = { key1: I.of().count('key1'), gem: I.of().count('gem'), key2: I.of().count('key2') };
         bag.capacity = cap0;
+        const actor = 'trade-guard', opts = { actor }, shop = I.of(actor, { capacity: 2 });
+        const trade = { take: 'key1', takeN: 2, give: 'key2' };
+        const change = (id, n, data) => engine.ops.allow(() => shop.change(id, n, { silent: true, data }));
+        change('key1', 1, { rust: 1 }); change('key1', 1, { rust: 2 });
+        const keys = shop.list().map(x => x.key);
+        const receipt = structuredClone(engine.ops.run('inventory.trade', trade, opts).value);
+        const undo = () => engine.ops.undo('inventory.trade', trade, receipt, opts);
+        change('gem', 1);
+        const rev = engine.ops.revision, removed = [];
+        const watch = shop.on('remove', x => { if (x.id === 'key2') removed.push(shop.count('key1')); });
+        out.refused = undo().code === 'full' && engine.ops.revision === rev && !removed.length && shop.count('key2') === 1 && !shop.count('key1');
+        change('gem', -1);
+        out.retry = undo().ok && keys.every((k, i) => shop.get(k)?.data.rust === i + 1) && removed.join() === '2';
+        receipt.took[0].data.rust = 7;
+        out.isolated = shop.get(keys[0])?.data.rust === 1 && Object.isFrozen(shop.get(keys[0]).data);
+        watch.remove();
+        const again = engine.ops.run('inventory.trade', trade, opts).value;
+        change('key2', -1); change('key2', 1, { rare: true });
+        out.missing = engine.ops.undo('inventory.trade', trade, again, opts).code === 'notEnough' && shop.count('key2') === 1 && !shop.count('key1');
         return out;
       });
       check('pauseGame: true freezes while open and unfreezes on close; false does not freeze', r.frozenOpen === true && r.frozenClosed === false && r.frozenOff === false, JSON.stringify(r));
       check('trade works in a full bag, and fails with notEnough when A is missing', r.fullAdd?.ok === false && r.fullAdd.code === 'full' && r.can.ok && r.trade.ok && r.trade.key1 === 0 && r.trade.key2 === 1 && r.trade.gem === 1 && r.badReason === 'notEnough', JSON.stringify(r));
+      check('undo with no space keeps payment, events and revision unchanged', r.refused, JSON.stringify(r));
+      check('retry restores both entry keys before observers run', r.retry, JSON.stringify(r));
+      check('restored data is frozen and independent of a cloned receipt', r.isolated, JSON.stringify(r));
+      check('another entry of the payment kind cannot fund undo', r.missing, JSON.stringify(r));
       check('trade undo gives A back with its data and takes B away', r.undo.ok && r.undo.key1 === 1 && r.undo.key2 === 0 && r.undo.data?.rust === 3, JSON.stringify(r.undo));
       check('failed trade (does not fit) changes nothing and says full', r.fullReason === 'full' && r.afterFull.gem === 1 && r.afterFull.key1 === 1 && r.afterFull.key2 === 0, JSON.stringify(r.afterFull));
     },

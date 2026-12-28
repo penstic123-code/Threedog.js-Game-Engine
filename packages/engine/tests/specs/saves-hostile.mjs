@@ -559,7 +559,18 @@ export const specs = [
           // an unseen row of another tab is protected even under an id this tab never touched
           await A.saves.writeAttachment('hs', 'y', blob('a'));
           out.unseen = await B.saves.writeAttachment('hs', 'y', blob('b')).then(() => 'stored', err => err.code);
-          // a row with no rev (an older build, a file import, the store used directly) claims nothing
+          // Import to a fresh slot still touches shared attachments. No part of a stale import may land.
+          const data = A.saves.collect();
+          const backup = new Blob([JSON.stringify({ threedog: 'save', format: 1, data,
+            files: ['extra', 'y'].map(id => ({ group: 'hs', id, url: 'data:,imported' })) })]);
+          out.imported = await B.saves.importFile(backup, 'hs-copy');
+          out.copy = !!(await B.saves.store.getSlot('hs-copy'));
+          const rows = await B.saves.attachments('hs');
+          out.survived = !(rows.some(x => x.id === 'extra')) && await rows.find(x => x.id === 'y').blob.text() === 'a';
+          out.retry = await B.saves.importFile(backup, 'hs-copy');
+          out.late = await A.saves.eraseAttachment('hs', 'y').then(() => 'erased', err => err.code);
+          await B.saves.erase('hs-copy'); await B.saves.eraseAttachment('hs', 'extra');
+          // a row with no rev (older build, or direct store access) claims nothing
           await A.saves.store.putBlob('hs', 'z', blob('plain'));
           out.plain = await B.saves.writeAttachment('hs', 'z', blob('b')).then(() => 'stored', err => err.code);
           await A.saves.attachments('hs');
@@ -587,6 +598,7 @@ export const specs = [
       check('a tab replaces its own attachment and one it has read', r.first === 'stored' && r.overOwn === 'stored' && r.bSaw === 'two' && r.bOver === 'stored', show);
       check('an attachment another tab replaced is neither overwritten nor deleted, by code', r.staleOver === 'save-stale' && r.staleDrop === 'save-stale' && r.kept === 'three', show);
       check('after reading it the tab may replace it; a page opened later too', r.afterLook === 'stored' && r.fresh === 'stored', show);
+      check('a stale import touches neither the new slot nor any attachments, a retry owns the new rev', r.imported === null && !r.copy && r.survived && r.retry === 'hs-copy' && r.late === 'save-stale', show);
       check('a tab behind stays refused, also under a new id', r.cross === 'save-stale' && r.unseen === 'save-stale', show);
       check('a row with no rev claims nothing; everything can be cleaned up; no such id is fine', r.plain === 'stored' && r.left === 0 && r.missing === 'gone', show);
       check('localStorage: the delete compares too', r.ls === 'stale' && r.lsKept === 'r1' && r.lsGone === null, show);

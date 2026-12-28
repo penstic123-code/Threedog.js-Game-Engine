@@ -62,14 +62,19 @@ export function shadowStage() {
 export function room() {
   const g = new THREE.Group();
   const { wall: WALL, trim: TRIM, floor: FLOOR, roof: ROOF } = ROOM;
+  const floorTop = 0.2, roofY = 3.3, roofHeight = 0.25, ceiling = roofY - roofHeight / 2;
+  const windowX = -1.5, windowWidth = 1.4, sill = 1, lintel = 2.2, doorTop = 2.4, front = 2.4;
+  const height = ceiling - floorTop, middle = (ceiling + floorTop) / 2;
+  const panel = (width, x, lo = floorTop, hi = ceiling) => box(width, hi - lo, 0.2, x, (hi + lo) / 2, front, WALL);
   const parts = [
-    box(6.4, 0.2, 5.4, 0, 0.1, 0, FLOOR),                                // floor slab
-    box(6, 3, 0.2, 0, 1.6, -2.4, WALL), box(0.2, 3, 5, -2.9, 1.6, 0, WALL), box(0.2, 3, 5, 2.9, 1.6, 0, WALL),   // back, left, right walls
-    // front wall (z = +2.4) with a window (x -2.2..-0.8, y 1..2.2) and a door (x 1.4..2.4)
-    box(0.8, 3, 0.2, -2.6, 1.6, 2.4, WALL), box(1.4, 0.8, 0.2, -1.5, 0.7 + 0.2, 2.4, WALL), box(1.4, 0.8, 0.2, -1.5, 2.6 + 0.2, 2.4, WALL),
-    box(2.2, 3, 0.2, 0.3, 1.6, 2.4, WALL), box(1, 0.8, 0.2, 1.9, 2.6 + 0.2, 2.4, WALL), box(0.6, 3, 0.2, 2.7, 1.6, 2.4, WALL),
-    box(1.6, 0.08, 0.3, -1.5, 1.04 + 0.2, 2.5, TRIM),                      // window sill
-    box(6.8, 0.25, 5.8, 0, 3.3, 0, ROOF),                              // flat roof
+    box(6.4, floorTop, 5.4, 0, floorTop / 2, 0, FLOOR),
+    box(6, height, 0.2, 0, middle, -front, WALL),
+    box(0.2, height, 5, -2.9, middle, 0, WALL), box(0.2, height, 5, 2.9, middle, 0, WALL),
+    // Front wall, with a glazed window and an open door.
+    panel(0.8, -2.6), panel(windowWidth, windowX, floorTop, sill), panel(windowWidth, windowX, lintel),
+    panel(2.2, 0.3), panel(1, 1.9, doorTop), panel(0.6, 2.7),
+    box(windowWidth + 0.2, 0.08, 0.3, windowX, sill - 0.04, front + 0.1, TRIM),
+    box(6.8, roofHeight, 5.8, 0, roofY, 0, ROOF),
   ];
   const shell = mesh(mergeColored(/** @type {any} */ (parts)), mat.shell);
   g.add(shell);
@@ -79,7 +84,7 @@ export function room() {
   g.add(mesh(new THREE.BoxGeometry(1.2, 0.4, 2).translate(-2, 0.5, -1.2), mat.bedFrame));
   g.add(mesh(new THREE.BoxGeometry(1.1, 0.15, 1.2).translate(-2, 0.78, -1.6), mat.linen));
   // window glass and the lamp
-  const glass = mesh(new THREE.BoxGeometry(1.4, 1.2, 0.04).translate(-1.5, 1.6, 2.4), mat.window);
+  const glass = mesh(new THREE.BoxGeometry(windowWidth, lintel - sill, 0.04).translate(windowX, (sill + lintel) / 2, front), mat.window);
   glass.castShadow = false;
   g.add(glass);
   g.add(mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3).translate(0, 2.8, 0), mat.lamp));

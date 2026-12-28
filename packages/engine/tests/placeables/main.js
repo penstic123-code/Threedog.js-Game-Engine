@@ -1,5 +1,8 @@
 // Test page: open world + content templates (saveable placeables, one with stages) + particles. Playwright inspects it through window.engine.
-import { createEngine, presets, openWorld, interactions, content, particles, THREE } from '../../index.js';
+import { createEngine, particles, THREE } from '../../index.js';
+import { interactions, content } from '@threedog/kits/rpg';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { models as M, assets } from '../world/art/index.js';
 import { terrainPreset } from '@threedog/terrain-noise';
 import { bloom } from '@threedog/post-effects';

@@ -3,7 +3,9 @@
 // The engine only gives time (calendar), signals (engine.gfx.uniforms, engine.weather) and a camera; its own lights, sky light / fog drivers are off.
 // This file is the "world": shapes and where things stand. Colors and lights come from picture/, so the picture lives in one folder.
 // URL: ?time=HH:MM (the engine reads it) &weather=rain
-import { createEngine, calendar, sky, weather, fixedRig, presets, THREE } from '../../index.js';
+import { createEngine, fixedRig, THREE } from '../../index.js';
+import { calendar, sky, weather } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';
 
 const engine = createEngine({ canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, ui: { loading: false },

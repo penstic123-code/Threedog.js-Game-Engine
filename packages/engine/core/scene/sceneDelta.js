@@ -29,11 +29,11 @@ function trackerOf(o) {
   return shared.trackers.get(r);
 }
 
-const ORIG = Symbol.for('threedog.sceneDelta.orig');   // three's own add / remove, for threePatches.off('scene-add-hook')
+const ORIG = Symbol.for('threedog.sceneDelta.orig');   // three's own add / remove / attach, for threePatches.off('scene-add-hook')
 if (!P[KEY]) {
-  const add = P.add, remove = P.remove;
+  const add = P.add, remove = P.remove, attach = P.attach;
   Object.defineProperty(P, KEY, { value: true, configurable: true });
-  Object.defineProperty(P, ORIG, { value: { add, remove }, configurable: true });
+  Object.defineProperty(P, ORIG, { value: { add, remove, attach }, configurable: true });
   P.add = function (...a) {
     // switched off, or multi-arg: three's add loops and calls single-arg this.add(arg) for each child, which runs this hook once per child
     if (!patchOn('scene-add-hook') || a.length > 1) return add.apply(this, a);
@@ -59,15 +59,30 @@ if (!P[KEY]) {
     if (roots) for (const c of roots) if (c.parent !== this) for (const f of t.rootLeaves) f(c);
     return out;
   };
-  P[ORIG].ours = { add: P.add, remove: P.remove };   // to tell at off() whether they are still the outermost
+  P.attach = function (c) {
+    // three r188 attach(child) calls child.removeFromParent() (which runs P.remove above), then pushes child directly without calling this.add()
+    if (!patchOn('scene-add-hook')) return attach.call(this, c);
+    const out = attach.call(this, c);
+    if (c?.parent === this) {
+      const t = trackerOf(this);
+      if (t) {
+        t.pending.add(c);
+        c.matrixWorldNeedsUpdate = true;
+        if (t.roots.size && this === t.scene) for (const f of t.roots) f(c);
+      }
+    }
+    return out;
+  };
+  P[ORIG].ours = { add: P.add, remove: P.remove, attach: P.attach };   // to tell at off() whether they are still the outermost
 }
-notePatch('scene-add-hook', 'Object3D.prototype.add / remove: wrapped once per page to see what enters and leaves a watched scene at any depth (three\'s childadded fires on the direct parent only)',
+notePatch('scene-add-hook', 'Object3D.prototype.add / remove / attach: wrapped once per page to see what enters and leaves a watched scene at any depth (three\'s childadded fires on the direct parent only)',
   () => {
     // a wrapper another library put on top of ours stays: taking it off would undo that library too. Ours then only passes calls through (patchOn above).
     const o = P[ORIG]; if (!o?.ours) return;
     if (P.add === o.ours.add) P.add = o.add;
     if (P.remove === o.ours.remove) P.remove = o.remove;
-    if (P.add === o.add && P.remove === o.remove) { delete P[KEY]; delete P[ORIG]; }
+    if (P.attach === o.ours.attach) P.attach = o.attach;
+    if (P.add === o.add && P.remove === o.remove && P.attach === o.attach) { delete P[KEY]; delete P[ORIG]; }
   },
   { lost: 'plain scene.add is no longer adopted like engine.add, and cascades, night glow and light counts miss objects added later; an added subtree whose matrices were set by hand (matrixAutoUpdate off) without matrixWorldNeedsUpdate keeps stale world matrices' });
 notePatch('mesh-material-accessor', 'mesh.material on each object with a material that enters a watched scene: an own get / set on that object (the class accessor still runs) so a material swap is seen',
@@ -104,8 +119,9 @@ function watchMaterial(o) {
       if (!acc && m === mat) return;
       const t = trackerOf(o), was = t?.seen.has(o);
       if (was) t.left(o, false);   // leave sees the old material, so a visitor can drop what it counted for it
-      if (acc) acc.set.call(this, m); else mat = m;
-      if (was) t.pending.add(o);
+      // A library setter can throw before or after changing its derived material. Re-read the actual value at flush.
+      try { if (acc) acc.set.call(this, m); else mat = m; }
+      finally { if (was) t.pending.add(o); }
     },
   });
 }

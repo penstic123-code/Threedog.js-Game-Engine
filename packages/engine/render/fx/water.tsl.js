@@ -46,7 +46,7 @@ const c3 = v => (v?.isNode ? v : color(v));
 /**
  * The built-in surface function as TSL: the parts given exist, the rest is left out.
  * Values may be numbers / colors (constants) or nodes (uniforms you change live); missing ones take the neutral fallbacks (fxNumbers.js DEPTH / FOAM).
- * @param {{ depth?: { shallow?: any, deep?: any, curve?: any, by?: 'view' | 'wave' }, foam?: { color?: any, start?: any, end?: any, opacity?: any }, waveMax?: number }} [spec]
+ * @param {{ depth?: { shallow?: any, deep?: any, curve?: any, by?: 'view' | 'wave' | 'scene', depthFactor?: any }, foam?: { color?: any, start?: any, end?: any, opacity?: any }, waveMax?: number }} [spec]
  * @returns {(base: any, wave: any, facing: any, worldPos: any, time: any) => any} vec4 (rgb, opacity)
  */
 export function waterSurface({ depth, foam, waveMax = WAVE_MAX } = {}) {
@@ -57,9 +57,9 @@ export function waterSurface({ depth, foam, waveMax = WAVE_MAX } = {}) {
     /** @type {N<'float'>} */ let a = b.a;
     if (depth) {
       const sh = c3(depth.shallow ?? DEPTH.shallow), dp = c3(depth.deep ?? DEPTH.deep), cu = f1(depth.curve ?? DEPTH.curve);
-      c = (depth.by ?? 'view') === 'view'
-        ? mix(sh, dp, pow(float(1).sub(facing), cu))
-        : mix(dp, sh, pow(clamp(float(wave).div(waveMax).mul(0.5).add(0.5), 0, 1), cu));
+      if (depth.by === 'scene') c = mix(sh, dp, pow(f1(depth.depthFactor ?? 1), cu));
+      else if (depth.by === 'wave') c = mix(dp, sh, pow(clamp(float(wave).div(waveMax).mul(0.5).add(0.5), 0, 1), cu));
+      else c = mix(sh, dp, pow(float(1).sub(facing), cu));
     }
     if (foam) {
       const fo = smoothstep(f1(foam.start ?? FOAM.start), f1(foam.end ?? FOAM.end), float(wave).div(waveMax)).mul(f1(foam.opacity ?? FOAM.opacity));

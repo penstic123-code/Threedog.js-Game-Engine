@@ -114,6 +114,12 @@ export const specs = [
         c.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await new Promise(r => setTimeout(r, 50));
         o.refused = engine.describe().camera.pointerLock;
+        o.afterFailure = engine.input.swallowLockClick();
+        fp.remove();
+        c.requestPointerLock = undefined;
+        const unsupported = engine.cameras.add(firstPersonRig({ pointerLock: true }), { priority: 50, blend: 0 });
+        engine.dev.step(0.1, { render: false });
+        o.noAPI = engine.input.swallowLockClick();
         c.requestPointerLock = saved;
         // an element above the canvas centre: describe names it
         const b = c.getBoundingClientRect(), cover = document.createElement('div');
@@ -122,10 +128,11 @@ export const specs = [
         o.covered = engine.describe().camera.pointerLock.covered;
         cover.remove();
         o.clear = engine.describe().camera.pointerLock.covered;
-        fp.remove();
+        unsupported.remove();
         return o;
       });
       const J = JSON.stringify(r);
+      check('refusal or an unsupported canvas leaves the next press usable', r.afterFailure === false && r.noAPI === false, J);
       check('configured and asked by a click, no answer yet: requesting, no failure recorded', r.before.state === 'requesting' && r.before.lastFailure === null, J);
       check('a refused lock: state refused, lastFailure carries the reason and an age in seconds', r.refused.state === 'refused' && /user gesture/.test(r.refused.lastFailure?.reason) && typeof r.refused.lastFailure.agoSec === 'number', J);
       check('an element over the canvas centre is named in covered (#id); nothing over it gives null', r.covered === '#test-cover' && r.clear === null, J);
@@ -152,6 +159,141 @@ export const specs = [
       check('the engine releasing the lock opens nothing', r.byEngine === false, J);
       check('the player ending the lock opens the menu, once', r.byPlayer === true && r.again === true, J);
       check('with the game frozen nothing opens', r.frozen === false, J);
+    },
+  },
+  {
+    name: 'cutscene with possessed vehicle: default actors blocks input during cutscene (skip and natural end), explicit actors: [] stays free',
+    url: '/tests/city/index.html',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const e = window.engine, me = e.players.local, origChar = me.character, baseCam = e.cameras.live();
+        const wait = n => __t.frames(n);
+        await __t.until(() => e.dev.runState.state !== 'loading' && !e.timeline.playing && e.input.enabled && !e.time.frozen, 5000);
+        e.dev.halt();
+        const step = n => { for (let i = 0; i < n; i++) e.dev.step(1 / 60, { render: false, describe: false }); };
+
+        const obj = new e.scene.constructor();
+        obj.position.set(origChar.position.x + 10, 0, origChar.position.z);
+        e.scene.add(obj);
+        e.ops.allow(() => e.world.add({ id: 'ic_boat', kind: 'boat', position: obj.position.clone() }));
+        const veh = e.characters.addVehicle({
+          id: 'ic_boat',
+          object: obj,
+          speed: 0,
+          camera: { distance: 12, height: 4 },
+          drive() {},
+          seatPosition: () => obj.position.clone(),
+          exitPosition: () => obj.position.clone(),
+        });
+
+        let driveCalls = 0, leakedSkip = 0, leakedFinish = 0, bubbleAxisY = 0, mode = 'idle';
+        const hold = me.possess('ic_boat', {
+          drive: (_v, inp) => {
+            driveCalls++;
+            if (mode === 'skip' && inp.axis.y !== 0) leakedSkip++;
+            if (mode === 'finish' && inp.axis.y !== 0) leakedFinish++;
+            if (mode === 'bubble' && inp.axis.y > bubbleAxisY) bubbleAxisY = inp.axis.y;
+            return { throttle: inp.axis.y, steer: inp.axis.x };
+          },
+        });
+        step(4);
+        const inVeh = { prio: e.cameras.live()?.priority ?? null, driveCalls };
+
+        // 1. Default actors omitted + skip(): 'cutscene' blocks KeyW and restores vehicle camera on skip.
+        const shot1 = e.timeline.play([{ camera: { to: { position: [25, 14, 25], lookAt: [0, 0, 0] }, duration: 4 } }], { skippable: true });
+        step(4);
+        mode = 'skip';
+        e.input._keyDown('KeyW', 'keyboard');
+        step(10);
+        const duringSkip = {
+          ctx: e.input.contexts.join(','),
+          enabled: e.input.enabled,
+          prio: e.cameras.live()?.priority ?? null,
+          leakedSkip,
+          axisY: e.input.axis.y,
+        };
+        e.input._keyUp('KeyW');
+        mode = 'idle';
+        e.timeline.skip();
+        const end1 = await shot1;
+        step(4);
+        const afterSkip = {
+          ending: end1.ending,
+          ctx: e.input.contexts.join(','),
+          enabled: e.input.enabled,
+          prio: e.cameras.live()?.priority ?? null,
+          isBaseCam: e.cameras.live() === baseCam,
+        };
+
+        // 2. Default actors omitted + natural finish: 'cutscene' blocks KeyW and releases cleanly when done.
+        const shot2 = e.timeline.play([{ camera: { to: { position: [25, 14, 25], lookAt: [0, 0, 0] }, duration: 0.2 } }], { skippable: true });
+        step(4);
+        mode = 'finish';
+        e.input._keyDown('KeyW', 'keyboard');
+        step(6);
+        const duringFinish = {
+          ctx: e.input.contexts.join(','),
+          enabled: e.input.enabled,
+          prio: e.cameras.live()?.priority ?? null,
+          leakedFinish,
+        };
+        for (let i = 0; i < 60 && e.timeline.playing; i++) step(2);
+        const end2 = await shot2;
+        e.input._keyUp('KeyW');
+        mode = 'idle';
+        step(4);
+        const afterFinish = {
+          ending: end2.ending,
+          ctx: e.input.contexts.join(','),
+          enabled: e.input.enabled,
+          prio: e.cameras.live()?.priority ?? null,
+          leakedFinish,
+        };
+
+        // 3. Explicit actors: [] leaves the possessed player free for bubble cutscenes.
+        const shot3 = e.timeline.play([{ camera: { to: { position: [25, 14, 25], lookAt: [0, 0, 0] }, duration: 2 } }], { actors: [], skippable: true });
+        step(4);
+        mode = 'bubble';
+        e.input._keyDown('KeyW', 'keyboard');
+        step(6);
+        const duringBubble = {
+          ctx: e.input.contexts.join(','),
+          enabled: e.input.enabled,
+          prio: e.cameras.live()?.priority ?? null,
+          bubbleAxisY,
+        };
+        e.input._keyUp('KeyW');
+        mode = 'idle';
+        e.timeline.skip();
+        await shot3;
+        step(4);
+
+        // 4. Exit vehicle: restore original camera and character hold with zero stale drive callbacks.
+        hold.remove();
+        step(4);
+        const callsAtExit = driveCalls;
+        step(10);
+        const afterExit = {
+          body: me.body,
+          prio: e.cameras.live()?.priority ?? null,
+          isBaseCam: e.cameras.live() === baseCam,
+          charHoldOwner: e.control.of(origChar)?.owner ?? null,
+          staleDriveCalls: driveCalls - callsAtExit,
+        };
+
+        veh.remove();
+        e.ops.allow(() => e.world.remove('ic_boat'));
+        obj.removeFromParent();
+        e.dev._unhalt();
+        await wait(1);
+        return { inVeh, duringSkip, afterSkip, duringFinish, afterFinish, duringBubble, afterExit };
+      });
+      const J = JSON.stringify(r);
+      check('possessing vehicle activates ride camera (prio 10) and drive callback', r.inVeh.prio === 10 && r.inVeh.driveCalls > 0, J);
+      check('default actors + skip: cutscene context blocks KeyW (zero leak) and restores ride camera', r.duringSkip.ctx.includes('cutscene') && !r.duringSkip.enabled && r.duringSkip.prio === 100 && r.duringSkip.leakedSkip === 0 && r.duringSkip.axisY === 0 && r.afterSkip.ending === 'skipped' && r.afterSkip.ctx === 'walk' && r.afterSkip.enabled && r.afterSkip.prio === 10 && !r.afterSkip.isBaseCam, J);
+      check('default actors + natural finish: cutscene context blocks KeyW (zero leak) and releases cleanly', r.duringFinish.ctx.includes('cutscene') && !r.duringFinish.enabled && r.duringFinish.prio === 100 && r.duringFinish.leakedFinish === 0 && r.afterFinish.ending === 'finished' && r.afterFinish.ctx === 'walk' && r.afterFinish.enabled && r.afterFinish.prio === 10 && r.afterFinish.leakedFinish === 0, J);
+      check('explicit actors: [] leaves possessed player input free', r.duringBubble.ctx === 'walk' && r.duringBubble.enabled && r.duringBubble.prio === 100 && r.duringBubble.bubbleAxisY > 0.5, J);
+      check('exiting vehicle restores base camera and player-input hold with zero stale callbacks', r.afterExit.body === 'player' && r.afterExit.prio === 0 && r.afterExit.isBaseCam && r.afterExit.charHoldOwner === 'player-input' && r.afterExit.staleDriveCalls === 0, J);
     },
   },
 ];

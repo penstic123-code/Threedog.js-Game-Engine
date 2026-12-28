@@ -16,7 +16,7 @@ let bad = null;
 try { createEngine({ headless: true, warp: true, quality: false }); } catch (e) { bad = e; }
 check(bad?.code === 'native-quality-option', `quality: false throws native-quality-option (got ${bad?.code ?? 'no error'})`);
 
-const engine = createEngine({ title: 'engine-draw', name: 'engine-draw', width: 128, height: 128, headless: true, warp: true, draw: (s, c) => engine.renderer.render(s, c) });
+const engine = createEngine({ tools: true, data: true, title: 'engine-draw', name: 'engine-draw', width: 128, height: 128, headless: true, warp: true, draw: (s, c) => engine.renderer.render(s, c) });
 await engine.start();
 try {
   check(engine.quality === null, 'draw given: no quality manager');
@@ -42,11 +42,11 @@ try {
 
   // swapping camera / scene tells the quality pipeline (a stand-in records the calls)
   const heard = [];
-  engine.quality = { setCamera: c => heard.push(['camera', c]), contentChanged: () => heard.push(['content']), describe: () => ({}) };
+  engine.quality = { setCamera: c => heard.push(['camera', c]), _changeContent: s => heard.push(['content', s]), describe: () => ({}) };
   const cam3 = new THREE.PerspectiveCamera(60, 1, 0.1, 50);
   engine.camera = cam3;
   engine.scene = new THREE.Scene();
-  check(heard[0]?.[0] === 'camera' && heard[0][1] === cam3 && heard[1]?.[0] === 'content', `camera / scene swap reach the quality pipeline (${heard.map(h => h[0]).join(',')})`);
+  check(heard[0]?.[0] === 'camera' && heard[0][1] === cam3 && heard[1]?.[0] === 'content' && heard[1][1] === engine.scene, `camera / scene swap reach the quality pipeline (${heard.map(h => h[0]).join(',')})`);
   engine.quality = null;
   engine.camera = cam2;
 

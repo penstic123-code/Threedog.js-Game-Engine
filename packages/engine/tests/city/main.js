@@ -2,7 +2,10 @@
 // The block is loaded with the level module: ground height, collision, spawn points and trigger zones are all read from the scene.
 // The block's builder is registered in the asset manifest (name city-block) and the level reads it by name: after npm run bake it reads the baked file, during development it caches automatically;
 // when switching to a Blender-exported glTF, change only this manifest line ('city-block': '/models/city.glb').
-import { createEngine, presets, world, calendar, sky, colliders, rigid, followRig, characters, interactions, dialogue, level, triggers, particles, timeline, settings, debug, content, flow, THREE, toast } from '../../index.js';
+import { createEngine, world, colliders, rigid, followRig, level, particles, timeline, flow, THREE, toast } from '../../index.js';
+import { characters, interactions, dialogue, triggers, content } from '@threedog/kits/rpg';
+import { calendar, sky, settings, debug } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { neutralMaterial } from '../../render/neutral.js';
 import { runSections } from '../../core/base/sections.js';
 import { writeDaylight } from '../../render/daylight.js';

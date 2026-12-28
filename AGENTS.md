@@ -1,50 +1,52 @@
-# AGENTS.md: entry point for agents that maintain the threedog engine
+# ThreeDog · Engine Maintainer Guide (Three.js r188)
 
-threedog.js is a web 3D game engine on top of three.js 0.187 (plain three.js, no React), built for AI coding agents. This file is for agents that DEVELOP the engine. Agents that use it to make games read `packages/engine/docs/AI.md` (shipped with the package) instead.
+**Making a game?**
 
-## Read in this order (stop when you have enough)
-1. `docs/design.md`: why the engine is built this way, and its principles. It wins over every other document.
-2. `docs/architecture.md`: how the engine is built now, each part with its files, its one rule, and the test that guards it.
-3. `docs/workflow.md`, only when it is present (maintainer copy; the public repository does not ship it): helpers and worktrees, merging, testing, commits, reporting.
-4. `HANDOFF.md`, only when it is present (it stays local; the public repository does not ship it): current status and what runs next.
-5. `.claude/rules/*.md`: path-scoped rules (read the matching file before editing):
-   | Rule file | Applies when touching |
-   |---|---|
-   | `.claude/rules/engine-core.md` | `packages/engine/core/**`, `packages/engine/modules/**` |
-   | `.claude/rules/api-design.md` | `packages/engine/**/*.js`, `packages/engine/**/*.d.ts`, `packages/engine/types/**` |
-   | `.claude/rules/docs-and-tests.md` | `packages/engine/docs/**`, `packages/engine/tests/**`, `**/*.md` |
-   | `.claude/rules/style-and-i18n.md` | `**/style/**`, `**/picture/**`, `packages/engine/render/**`, `packages/engine/ui/**`, `packages/engine/core/base/I18n.js` |
-   | `.claude/rules/performance.md` | `packages/engine/modules/**`, `packages/engine/render/**`, `packages/engine/core/**` |
-   | `.claude/rules/tools-and-rules.md` | `packages/tools/**` |
-6. `docs/plans/`: only the open plans (`done/README.md` lists the finished ones); `docs/testing/`: see its `README.md` for which records are public (the test log `runs.md`, reviews and usability runs stay in the maintainer copy).
+Use the game's own `AGENTS.md` and entry file. Keep local rules. Before planning a new system or writing reusable functionality, **look up the task in the installed engine** using English task words. For an existing project use its launcher. Use init only for a new game.
 
-## Hard rules (`npm run check` verifies them)
-1. **The engine provides mechanisms, never hard-coded art.** Colors, models, sky, lighting, particles and UI colors come from the game (its `picture/` code, names in `assets.js`, or plain three.js); without them the engine shows neutral gray. Engine modules build plain three.js through `render/neutral.js` and hand it out as `engine.<module>.material`.
-2. **Core never depends on modules.** `packages/engine/core` must not import `packages/engine/modules` or name one; module dependencies go in `requires` / `provides`, optional ones are used as `engine.xxx?.` and listed in `optional`.
-3. **Game content never enters the engine.** Dialogue, quests, items and map layout live in the game's `content/`; no game's name or data appears in the engine.
-4. **three.js stays fully writable.** Why and how far: `docs/design.md` sections 2.1 and 4. Every change the engine makes to three.js itself is listed in `core/scene/threePatches.js` (`describe().threePatches`).
+- **Native** · `node packages/native/bin/threedog-native.mjs --init ../my-game` → `main.mjs` → in the game, `node .threedog/run.mjs tools how "<task>"`. Check services with `npm run --silent schema -- services`.
+- **Web** · `npx threedog init --web` → `main.js` → `npx threedog how "<task>"`. Check active services in the entry file.
 
-## Repository layout
-```
-packages/engine/         threedog: core/ modules/ render/ ui/ examples/ docs/ tests/ types/ (no art)
-packages/terrain-noise/  optional terrain generator @threedog/terrain-noise
-packages/tools/          @threedog/tools: CLI `threedog`, paths.mjs, rules/ (R1...), generators, templates/
-docs/                    design.md, architecture.md, testing/ (part public); workflow.md, plans/ (maintainer copy only)
-games/<game>/            none in this repo (`threedog init <name>` creates one)
-```
+If the answer misses, use the same command with `how --browse` in place of the task query. Verify prerequisites. Prefer a suitable lower-cost mechanism. Choose custom code freely and explain any important gap. Reuse current findings for the same task. Skip lookup for simple local logic and art details. Game authors stop here.
+
+## Maintainer entry point
+Only the sections below apply to engine maintenance. Check the relevant local implementation and tests first. No routine web search or project-wide audit is required. For the specific reference checks below, use local upstream sources when sufficient.
+
+Reuse a matching dev session. Test logic and geometry directly. For visuals, use a few frames from the actual GPU pipeline. Flag software fallback and leave GPU results unverified. Start short checks from known state. Never script, drive or wait through a full game unless requested. Leave discovery, controls, difficulty, art/audio, pacing, fun and completion to the user. Separate measured results from human checks with a starting point, what to try and known risks. Keep formal gates independent.
+
+Start with the [engine overview](docs/ENGINE-OVERVIEW.md) and follow the Web or Native branch for the project being changed. In the maintainer checkout, check `HANDOFF.md` for current authorization and the active plan. See [design](docs/design.md) for governing principles, [architecture](docs/architecture.md) for owners/tests, [api-conventions](docs/api-conventions.md) for engine API & verb rules, and [CODEMAP](docs/CODEMAP.md) for the generated engine source map. Use `docs/workflow.md` for applicable maintenance procedures (`HANDOFF.md`, `docs/plans/` and `docs/workflow.md` stay private; public test records live in `docs/testing/README.md`).
+
+Read matching path rules before editing:
+
+| Rule file | Applies when touching |
+|---|---|
+| `.claude/rules/engine-core.md` | `packages/engine/core/**`, `packages/engine/modules/**` |
+| `.claude/rules/api-design.md` | `packages/engine/**/*.js`, `packages/engine/**/*.d.ts`, `packages/engine/types/**` |
+| `.claude/rules/docs-and-tests.md` | `packages/engine/docs/**`, `packages/engine/tests/**`, `**/*.md` |
+| `.claude/rules/style-and-i18n.md` | `**/style/**`, `**/picture/**`, `packages/engine/render/**`, `packages/engine/ui/**`, `packages/engine/core/base/I18n.js` |
+| `.claude/rules/performance.md` | `packages/engine/modules/**`, `packages/engine/render/**`, `packages/engine/core/**` |
+| `.claude/rules/tools-and-rules.md` | `packages/tools/**` |
+
+## Hard rules
+1. Provide mechanisms, keep art and sound in game code or assets. Native `runGame` supplies replaceable daylight by default. Check named profiles and low-level scenes separately. Modules use `render/neutral.js` and expose their materials.
+2. Core never imports or names modules. Declare `requires` / `provides`, list optional services in `optional` and use `engine.xxx?.`.
+3. `threedog` and `threedog/core` expose L1+L2, with no transitive L3 imports. Optional L3 lives in `@threedog/kits/{rpg,open-world,photo,presets}`. Use package imports across workspaces (R24).
+4. Use WebGPURenderer and TSL (`three/tsl`, `threedog/tsl`, `@threedog/shaders`). Browser fallback is WebGL2 via TSL. No classic WebGLRenderer, ShaderMaterial, RawShaderMaterial, onBeforeCompile or legacy post Pass objects.
+5. Game data and layout stay in the game project. Keep custom rules and UI in `game/`. Use `saves.define` and `ops.define` when useful.
+6. Keep Three.js writable. List patches in `core/scene/threePatches.js` (`describe().threePatches`). See design sections 2.1 and 4.
+
+## Where to edit
+- `packages/engine/` owns shared core, modules, render, UI, types, game-author docs (`packages/engine/docs/`) and tests. `packages/native/` owns the Windows runtime and D3D12 backend. `packages/tools/` owns CLI, checks, generators and templates.
+- Engine-maintainer docs (`docs/design.md`, `docs/architecture.md`, `docs/api-conventions.md`, `docs/CODEMAP.md`) stay under repo-root `docs/` and are not shipped inside the `threedog` npm package.
+- Before implementing a reusable block, check `threedog how` or the existing workspace packages and verify actual prerequisites. Use English task words only, translating the user's intent yourself. Prefer a fitting lower-cost path and give a concrete reason for bypassing one. Optional packages include kits, post-effects, terrain-noise, shaders, flora, arch, vfx, characters-ext and synth.
 
 ## Commands
-`npm run check` after every change (rules, type check, docs; it ends with one line, `✓ check passed` or `✗ check FAILED: <parts>`); `npm test -- "<test name>"` runs tests whose NAME contains the text, any case (a word with no match fails); prints failures + summary only, `-- --verbose` every check; a new `tests/specs/*.mjs` is found automatically; `npm run map` regenerates GAMEMAP / API.md / api/ / CODEMAP (never edit those by hand); `threedog check --only types`; `npm run dev [-- game]`. Full list: `packages/engine/docs/COMMANDS.md`.
+Run `npm run map` after changing public APIs, JSDoc or content. Never edit generated `GAMEMAP.md`, `docs/CODEMAP.md`, `API.md` or `api/` by hand. Run `npm run check` after changes, then relevant tests with `npm test -- "<test name>"` (case-insensitive substring, no match fails, `--verbose` shows all). New `tests/specs/*.mjs` tests are discovered automatically. See [commands](packages/engine/docs/COMMANDS.md) for targeted checks and development.
 
-## Working rules
-- What belongs in the engine: `docs/design.md` section 2.2. One entry per mechanism; customization follows the ladder in `packages/engine/docs/CONVENTIONS.md` "Customization ladder".
-- Before writing, list every place the change must reach (callers, games and examples, tests, types, docs, saves). Then take the first option that fully works: not needed at all (say so in one line) -> already in the engine (CODEMAP, `threedog catalog`) -> three.js or the platform -> an installed dependency -> the least new code.
-- No abstraction, option or "for later" code nobody asked for. Deleting beats adding: a replaced way, option, test or doc is deleted in the same change, no compat layer inside the engine; a rename removes the old name in the same change and the CHANGELOG lists it (docs/design.md 2.6).
-- Bug fix: grep every caller, find the root cause, fix it once in the layer that owns it.
-- New logic with weight gets one test that cannot be bypassed; a known-limit shortcut gets `// shortcut: <limit>, <when to upgrade>`; other comments say why in one line. Never cut save-data safety, option validation at public entries, or what was asked for.
-- A new public API adds its AI.md row and recipe section in the same commit (checked by R22); R18 checks names in hand-written docs.
-- Verify in this order, and report only after the commands really ran and passed: `npm run map` (only if you changed a public API, JSDoc or content) -> `npm run check` -> the related tests (`npm test -- name`). Attach before / after numbers (`describe().perf` or `npm run perf`) for performance changes.
-- A design trade-off that changes gameplay or a recorded decision: ask first.
-- Reply in the language the user writes in.
-
-<!-- Working rules adapt principles from the ponytail skill (github.com/DietrichGebert/ponytail, MIT). -->
+## Maintainer hard workflow rules
+- **Reference proven open-source/AAA designs when triggered**: before building a new subsystem, solving a rendering/visual/perf bottleneck, or retrying after two failed fixes, inspect mature reference implementations (Three.js TSL addons, Godot 4, Filament, FidelityFX, RTXGI/NVRHI, Bevy) for math, failure modes, and architecture. Vet licenses (runtime MIT/Apache-2.0 only; GPL tools strictly offline dev subprocesses), startup/bundle cost, and WebGPU/TSL compatibility; reject GLSL-only dependencies.
+- **One mechanism, one owner**: check `docs/CODEMAP.md`, `threedog catalog`, and Three.js before adding a mechanism. When two code paths duplicate the same responsibility, merge them into one shared owner before fixing. Delete replaced paths in the same change and record public renames in `packages/engine/CHANGELOG.md` (design 2.6). After two unsuccessful fixes, stop and reassess ownership and root cause from scratch.
+- **Red -> Green + cross-path counterexample**: reproduce every bug with a failing regression before changing production code, and pair fixes with an unrelated caller or cross-style counterexample (lit PBR, stylized, unlit) to block scene-specific patches (R39).
+- **Native GPU verification gate**: any `packages/native/addon/` or render-graph change must be verified with `THREEDOG_NATIVE_DEBUG=1` and `THREEDOG_NATIVE_GBV=1` (zero D3D12 validation errors, zero alias violations, zero handle leaks), run serially.
+- **Full-surface impact & docs**: scope each change across callers, examples, tests, types, docs and saves. Apply `docs/design.md` §2.2, `docs/api-conventions.md`, and the game-facing customization ladder in `packages/engine/docs/CONVENTIONS.md`. Update `AI.md` and recipes with every public API (R22); verify hand-written doc names (R18). When an entry, default, owner or verification command changes, review the affected product map in the same change. For shared contracts check both hosts and update the owning test.
+- **Limits, perf, and decisions**: mark intentional shortcuts `// shortcut: <limit>, <when to upgrade>`. Measure perf before and after (`describe().perf` or `npm run perf`) for hot-path changes. Ask before trade-offs that alter gameplay contracts or recorded ADRs; never push, publish, reset, or overwrite user game works.

@@ -42,7 +42,7 @@
 // material compiles. Materials with their own outputNode, and MRT channels other than colour, are not fogged (as with three's fog); bloom shines through fog.
 import * as THREE from 'three/webgpu';
 import { readParams } from '../../core/base/params.js';
-import { coded } from '../../core/base/errorHints.js';
+import { coded, codedError } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { fogNodes } from '../../render/fx/fog.tsl.js';
 import { sunVisibility, sunShape } from '../../render/fx/sunVisibility.tsl.js';
@@ -51,18 +51,23 @@ import { froxelVolume, jitterOf, CELL, MAX_W, MAX_H, Z, VOLUMES, KNEE, LAMPS, SP
 import { pointSpotLights } from '../../core/scene/gameLights.js';
 import { isShown } from '../../core/base/util.js';
 import { valueNode } from '../../render/fx/uniforms.tsl.js';
-import { backendName, sceneLights } from '../../render/backend.js';
+import { sceneLights } from '../../render/backend.js';
 import { drawnShadowMap } from '../../render/threeCompat.js';
 import { renderSize } from '../../core/scene/pixelRatio.js';
 /** @import { ModuleDef } from '../../types/core' */
 
 const PARAMS = {
+  bandWidth: { type: 'number', optional: true, min: 0.01, desc: 'confine the medium to a vertical band this many metres wide (opt in at install)' },
+  bandCenter: { type: 'number', default: 0, desc: 'signed metres along the horizontal band normal' },
+  bandAngle: { type: 'number', default: 0, desc: 'band normal in radians from +Z toward +X' },
   density: { type: 'number', default: 0.02, min: 0, desc: 'extinction per metre at `height` before the weather (0.02: 5% of the light left after 150 m)' },
   height: { type: 'number', default: 0, desc: 'metres: the fog thins above this height' },
   falloff: { type: 'number', default: 0.1, min: 0, desc: 'how fast it thins above `height` per metre (0 = the same density at every height)' },
   albedo: { type: 'any', default: 0xffffff, desc: 'the share of the extinction that scatters, as a colour' },
   anisotropy: { type: 'number', default: 0.6, min: -0.95, max: 0.95, desc: 'Henyey-Greenstein g: how much the fog glows looking into the sun (0.6 and more shows it)' },
   ambient: { type: 'number', default: 1, min: 0, desc: 'multiplier on the sky light scattered by the fog' },
+  aerialPerspective: { type: 'number', optional: true, min: 0, max: 1, desc: 'blend distance fog in-scatter toward directional sky colors (0..1; default 0.55 when sky() is mounted, 0 without sky)' },
+  lampScatter: { type: 'number', default: 1, min: 0, desc: 'multiplier on local point/spot light volumetric fog in-scattering (1 = full physical scatter; lower to tame unshadowed fill lights, or set light.userData.volumetricFogEnergy per light)' },
   distance: { type: 'number', default: 96, min: 1, desc: 'metres the volume covers from the camera; the analytic fog goes on from there' },
   end: { type: 'number', optional: true, min: 1, desc: 'metres: where the fog ends for the sky and the far tail; left out it follows camera.far (the view range), so the sky fades as far as the world is drawn' },
 };
@@ -112,12 +117,21 @@ export class Fog {
     /** @internal */ this._searchAt = { _sun: 0, _hemi: 0 };
     // what the shader reads (render/fx/fog.tsl.js): live { value } objects, density straight from the shared point so every writer is in it
     /** @internal */ this._S = {
+      ...(o.bandWidth == null ? {} : {
+        bandWidth: { value: o.bandWidth }, bandCenter: { value: o.bandCenter }, bandAngle: { value: o.bandAngle },
+      }),
       density: { get value() { return points.density.value(); } },
       height: { value: o.height }, falloff: { value: o.falloff }, anisotropy: { value: o.anisotropy }, end: { value: o.end ?? e.camera.far },
       albedo: { value: new THREE.Color(o.albedo) },
       ambient: { value: new THREE.Color() }, sunRadiance: { value: new THREE.Color() }, sunDirection: { value: new THREE.Vector3(0, 1, 0) },
+      aerialPerspective: { value: o.aerialPerspective ?? (e.has('sky') ? 0.55 : 0) },
+      ambientScale: { value: o.ambient },
+      skyTop: { value: new THREE.Color() }, skyMid: { value: new THREE.Color() }, skyHorizon: { value: new THREE.Color() },
+      skyGlow: { value: new THREE.Color() }, skyMie: { value: 0 }, skyAmbient: { value: 1 }, skyStylized: { value: 0 }, skyNight: { value: 0 },
     };
     /** @internal */ this._ambientScale = o.ambient;
+    /** @internal */ this._lampScatter = o.lampScatter;
+    /** @internal */ this._ownAerial = o.aerialPerspective;
     /** @internal the end the game gave (option or set()); undefined: S.end follows camera.far each frame */ this._ownEnd = o.end;
     /** @internal seconds of frames since the volume's last update: the history weight decays over them */ this._sinceSeconds = 0;
     // the volume's values (render/fx/froxel.tsl.js): the main camera this frame, the grid in use, the on switch, jitter and the visibility switch (tests turn those two off)
@@ -155,7 +169,7 @@ export class Fog {
   /** @internal What the fogNode is built as now: volumetric on WebGPU (every tier), except on the software WARP adapter */
   _wanted() {
     const e = this.engine, b = e.renderer?.backend;
-    return e.renderer.initialized && backendName(e.renderer) === 'webgpu' && !b?.parameters?.warp ? 'volumetric' : 'analytic';
+    return e.renderer.initialized && b?.isWebGPUBackend && !b?.parameters?.warp ? 'volumetric' : 'analytic';
   }
 
   /** @internal Build the fogNode (and the volume for 'volumetric') and put it on the scene: every material recompiles once, so only at install, init, when the
@@ -169,7 +183,7 @@ export class Fog {
     if (mode === 'volumetric') {
       this._cover = skyCover(e);
       this._vol = froxelVolume(e, this._S, this._P, this._L, valueNode, (p, turn) => this._cover.node(p, turn));
-      this._timers = { inject: e.dev.timeCompute(this._vol.inject), integrate: e.dev.timeCompute(this._vol.integrate), tailCopy: e.dev.timeCompute(this._vol.tailCopy) };
+      this._timers = { inject: e.dev?.timeCompute(this._vol.inject), integrate: e.dev?.timeCompute(this._vol.integrate), tailCopy: e.dev?.timeCompute(this._vol.tailCopy) };
     }
     // the analytic path always reads a source, the stand-in until the sun's maps are there: its program then fits the common case (one map, three's compare
     // mode), so the first real map swaps in without a recompile, and steps stay 0 while there is none
@@ -180,6 +194,8 @@ export class Fog {
     const { fogNode, toEnd } = fogNodes(e, this._S, this._vol, sun);
     // fogLook (render/fogLook.js) reads a fog node's colour from .fogColor: the picture parts that match something to the fog follow this one
     fogNode.fogColor = this.color;
+    // Expose live fog mode via userData so core describe('picture') stays free of module names (R25)
+    fogNode.userData = { ...fogNode.userData, fogMode: () => (this.volumetric ? 'volumetric' : 'analytic') };
     /** @internal */ this.node = fogNode;
     /** TSL: (scattered radiance, transmittance) along the unit direction `dir` from the camera to `end`; the sky multiplies its colour by the transmittance and adds the radiance */
     this.toEnd = toEnd;
@@ -207,6 +223,7 @@ export class Fog {
     for (const t of Object.values(this._timers)) t?.remove();
     this._timers = {};
     this._vol?.dispose(); this._vol = null; this._P.on.value = 0;
+    this._last.ran = false; this._sinceRun = 0; this._sinceSeconds = 0;
     this._cover?.dispose(); this._cover = null;
   }
 
@@ -316,21 +333,22 @@ export class Fog {
     P.grid.value.set(Math.min(MAX_W, Math.ceil(size.x / cell)), Math.min(MAX_H, Math.ceil(size.y / cell)));
     const ray = e.renderer?.fogRayVisibility;
     const rgOn = !!ray;
-    P.history.value = !this._hadRayGate && rgOn ? 0 : this._historyWeight(cam);   // the first frame on the ray path has no history of its visibility
+    this._lampFrame(cam);
+    const weight = this._historyWeight(cam);
+    P.history.value = !this._hadRayGate && rgOn ? 0 : weight;   // the first frame on the ray path has no history of its visibility
     this._sinceSeconds = 0;
     this._hadRayGate = rgOn;
     const jf = this._jitterFrame++;
     P.frame.value = jf & 3;
     jitterOf(jf, P.seq.value);
     jitterOf(jf >> 2, P.raySeq.value);
-    this._lampFrame(cam);
     // how far the tail's visibility samples reach
     P.tailFar.value = src?.ray ? this._S.end.value : this._shadowReach(src, cam);
-    if (v.visibility(src, this._spots)) { this._timers.inject?.remove(); this._timers.inject = e.dev.timeCompute(v.inject); }
+    if (v.visibility(src, this._spots)) { this._timers.inject?.remove(); this._timers.inject = e.dev?.timeCompute(v.inject); }
     // the sky's cover over the volume's reach (skyCover.js): the farthest cell plus the farthest horizon tap
     this._cover.draw(P.camPos.value, P.distance.value + 12);
     // the shadow map is drawn inside renderer.render, after this: the passes read last frame's map, whose matrix moved with it (one frame late, unseen on a still scene)
-    v.run(e.renderer, P.grid.value.x, P.grid.value.y);
+    v.run(e.renderer, P.grid.value.x, P.grid.value.y, this._timers);
   }
 
   /** @internal The lamps this frame into _L: the LAMPS point and spot lights nearest the camera (the gap from the camera to their reach; no reach =
@@ -353,10 +371,12 @@ export class Fog {
     this._spots = []; this._lampSum = 0;
     for (let i = 0; i < n; i++) {
       const { l, x, y, z } = _lamps[i];
-      L.pos[i].set(x, y, z, l.distance);
-      L.col[i].set(l.color.r * l.intensity, l.color.g * l.intensity, l.color.b * l.intensity, l.decay);
-      this._lampSum += L.col[i].x + L.col[i].y + L.col[i].z;
       const raySlot = rayLamps && i < RAY_LAMP_SLOTS ? i : -1;
+      // Full physical lamp scattering by default (lampScatter = 1); games/AI can dial fog({ lampScatter }) globally or light.userData.volumetricFogEnergy per light.
+      const volGain = typeof l.userData?.volumetricFogEnergy === 'number' ? Math.max(0, l.userData.volumetricFogEnergy) : this._lampScatter;
+      L.pos[i].set(x, y, z, l.distance);
+      L.col[i].set(l.color.r * l.intensity * volGain, l.color.g * l.intensity * volGain, l.color.b * l.intensity * volGain, l.decay);
+      this._lampSum += L.col[i].x + L.col[i].y + L.col[i].z;
       if (l.isSpotLight) {
         l.target.getWorldPosition(_b);
         L.dir[i].set(_b.x - x, _b.y - y, _b.z - z, 0).normalize();
@@ -402,20 +422,37 @@ export class Fog {
   set(o) {
     const given = Object.keys(o ?? {}), v = readParams('fog.set', Object.fromEntries(given.filter(k => k in PARAMS).map(k => [k, PARAMS[k]])), o ?? {});
     const S = this._S;
+    if (given.some(k => k.startsWith('band'))) {
+      if (!S.bandWidth || given.some(k => k.startsWith('band') && !Number.isFinite(v[k])))
+        throw codedError('module-params', 'fog.set needs a finite band and fog({ bandWidth }) at install');
+      if (given.some(k => k.startsWith('band') && S[k].value !== v[k])) this._cut = true;
+    }
     for (const k of given) {
       if (k === 'density') this.density = v.density;
       else if (k === 'albedo') S.albedo.value.set(v.albedo);
-      else if (k === 'ambient') this._ambientScale = v.ambient;
+      else if (k === 'ambient') { this._ambientScale = v.ambient; S.ambientScale.value = v.ambient; }
+      else if (k === 'lampScatter') { this._lampScatter = v.lampScatter; }
+      else if (k === 'aerialPerspective') { this._ownAerial = v.aerialPerspective; S.aerialPerspective.value = v.aerialPerspective ?? (this.engine.has('sky') ? 0.55 : 0); }
       else if (k === 'distance') { this._P.distance.value = v.distance }
       else if (k === 'end') { this._ownEnd = v.end; S.end.value = v.end ?? this.engine.camera.far; }
       else S[k].value = v[k];
     }
   }
 
-  /** The sky dome's last layer (engine.gfx.sky.layer('fog', fog.skyLayer)): the sky so far times the transmittance to the fog's end, plus the scattered light @internal */
-  get skyLayer() { return this._skyLayer ??= { order: 1e9, tsl: ({ dir, color, tsl }) => { const air = this.toEnd(dir); return tsl.vec4(color.mul(air.a).add(air.rgb), 1); } }; }
+  /** The sky dome's last layer (engine.gfx.sky.layer('fog', fog.skyLayer)): blends horizon seamlessly while attenuating on high dome elevation so zenith sky and volumetric clouds remain crisp @internal */
+  get skyLayer() {
+    return this._skyLayer ??= {
+      order: 1e9,
+      tsl: ({ dir, color, tsl }) => {
+        const air = this.toEnd(dir);
+        const horizonWeight = tsl.smoothstep(0.0, 0.32, dir.y).oneMinus();
+        const fogged = color.mul(air.a).add(air.rgb);
+        return tsl.vec4(tsl.mix(color, fogged, horizonWeight), 1);
+      },
+    };
+  }
 
-  /** Whether the picture is drawn with volumetric fog now (light shafts where the sun's shadow map is read); reasons when not: describe().fog.why */
+  /** Whether the picture is drawn with volumetric fog shafts now (`fog.enabled` toggles volumetric shafts only; analytic height fog stays active); reasons when off: describe().fog.why */
   get volumetric() { return this._why().length === 0; }
 
   /** @internal what keeps the volumetric fog off, in words */
@@ -423,7 +460,7 @@ export class Fog {
     const e = this.engine, b = e.renderer?.backend, why = [];
     if (!this._points.volumetric.value()) why.push('fog.enabled is held off (the switch of the fog row, a cutscene or the game: describe().shared says who)');
     if (b?.parameters?.warp) why.push('the renderer is on the software WARP adapter');
-    if (backendName(e.renderer) !== 'webgpu') why.push('the renderer is on WebGL2, which cannot write the 3D storage textures the volume needs');
+    if (!e.renderer.backend?.isWebGPUBackend) why.push('the renderer is on WebGL2, which cannot write the 3D storage textures the volume needs');
     if (!e.gfx.shadows.enabled) why.push('shadows are off, so the sun has no visibility to read');
     if (!why.length && !this._vol) why.push(STRINGS.notBuilt);
     return why;
@@ -444,8 +481,22 @@ export class Fog {
     // the sky light: the sky module's drawn colours (they follow the time of day), else what the scene's ambient gives as the radiance of an isotropic sky:
     // a game's hemisphere light by its colours, plus an environment map that states its mean radiance (the engine's default map, render/lights.js)
     const amb = S.ambient.value;
-    if (e.has('sky')) { const u = e.gfx.uniforms; amb.copy(u.uSkyTop.value).add(u.uSkyHorizon.value).multiplyScalar(0.5); }
-    else {
+    if (e.has('sky')) {
+      const u = e.gfx.uniforms, su = e.gfx.sky?.uniforms;
+      amb.copy(u.uSkyTop.value).add(u.uSkyHorizon.value).multiplyScalar(0.5);
+      S.aerialPerspective.value = this._ownAerial ?? 0.55;
+      S.skyTop.value.copy(u.uSkyTop.value);
+      S.skyHorizon.value.copy(u.uSkyHorizon.value);
+      if (su?.uMid?.value) S.skyMid.value.copy(su.uMid.value);
+      else S.skyMid.value.copy(u.uSkyHorizon.value).lerp(u.uSkyTop.value, 0.45);
+      if (su?.uGlow?.value) S.skyGlow.value.copy(su.uGlow.value);
+      else S.skyGlow.value.copy(u.uSkyHorizon.value);
+      S.skyMie.value = su?.uMie?.value ?? 0.35;
+      S.skyAmbient.value = su?.uSkyAmbient?.value ?? 1;
+      S.skyStylized.value = su?.uSkyStylized?.value ?? 0;
+      S.skyNight.value = su?.uNight?.value ?? 0;
+    } else {
+      S.aerialPerspective.value = this._ownAerial ?? 0;
       const h = this._find('_hemi', null, o => o.isHemisphereLight), mean = e.scene.environment?.userData.meanRadiance;
       if (h && h.visible) amb.copy(h.color).add(h.groundColor).multiplyScalar(0.5 * h.intensity / Math.PI); else amb.setRGB(0, 0, 0);
       if (mean) amb.add(_env.copy(mean).multiplyScalar(e.scene.environmentIntensity));
@@ -472,12 +523,15 @@ export class Fog {
 export const handRolled = 'none: a fog of your own is plain three.js (scene.fog or a scene.fogNode), used on purpose';
 
 /**
- * Fog: exponential height fog with the sun's glow, the scene's one fogNode -> engine.gfx.fog
- * @param {Partial<{ density: number, height: number, falloff: number, albedo: import('three').ColorRepresentation, anisotropy: number, ambient: number, distance: number, end: number }>} [opts]
+ * Fog: exponential height fog with the sun's glow, the scene's one fogNode -> engine.gfx.fog.
+ * Note: shared point `fog.enabled` toggles volumetric fog shafts only (analytic height fog stays active); set `density = 0` or `engine.unuse('fog')` to disable fog completely.
+ * @param {Partial<{ density: number, bandWidth: number, bandCenter: number, bandAngle: number, height: number, falloff: number, albedo: import('three').ColorRepresentation, anisotropy: number, ambient: number, aerialPerspective: number, lampScatter: number, distance: number, end: number }>} [opts]
  * @returns {ModuleDef<Fog>}
  */
 export function fog(opts = {}) {
   const o = /** @type {Record<string, any>} */ (readParams('fog', PARAMS, opts));
+  if (o.bandWidth == null && (opts.bandAngle !== undefined || opts.bandCenter !== undefined))
+    throw codedError('module-params', 'fog bandCenter and bandAngle require bandWidth');
   /** @type {Fog | null} */ let f = null;
   return {
     name: 'fog', skipKind: 'none', type: 'picture', mount: 'gfx.fog', label: 'Fog', params: PARAMS, options: opts, stage: 'environment',
@@ -487,13 +541,14 @@ export function fog(opts = {}) {
     optional: ['sky', 'settings'],
     install(e, ctx) {
       e.i18n.set({ 'zh-CN': { 'module.fog': '雾' }, en: { 'module.fog': 'fog' } });
-      if (e.scene.fogNode) warnOnce(coded('picture-held', STRINGS.hadNode), 'fog-had-node');
+      const previous = e.scene.fogNode;
+      if (previous) warnOnce(coded('picture-held', STRINGS.hadNode), 'fog-had-node');
       const points = definePoints(e, o.density);   // the switch before the level: the level's coming tells the settings menu, which reads the row's switch then
       ctx.track(e.mod.define('gfx.fog', { levels: ['low', 'medium', 'high'], switch: 'fog.enabled' }));   // before Fog: its first volume reads the level; leaves with the module
       f = new Fog(e, o, points);   // puts its node on scene.fogNode
       // auto quality moves only how often the passes run (a frame skip), never the grid: nothing to rebuild, so a step back costs nothing
-      f._rate = ctx.track(e.gfx.quality.autoStep('gfx.fog', { name: 'fog.rate', at: 'lighting', apply: () => {} }));
-      ctx.track({ remove: () => { if (e.scene.fogNode === f?.node) e.scene.fogNode = null; f?._dropVolume(); f?._sunVis?.dispose(); f?._dropStandIn(); } });
+      f._rate = ctx.track(e.gfx.quality.addAutoStep('gfx.fog', { name: 'fog.rate', at: 'lighting', apply: () => {} }));
+      ctx.track({ remove: () => { if (e.scene.fogNode === f?.node) e.scene.fogNode = previous; f?._dropVolume(); f?._sunVis?.dispose(); f?._dropStandIn(); } });
       ctx.track(e.onBeforeDraw(c => { if (!f) return; f._sinceSeconds += c.dt; f._update(); f._volumeFrame(); }));
       // a cut: last frame's cells show another place, the next frame starts the history again
       ctx.track(e.events.on('camera:shot', () => { if (f) f._cut = true; }));
@@ -514,11 +569,12 @@ export function fog(opts = {}) {
       if (!f) return;
       const w = Math.max(e.gfx.uniforms.uWeatherFog.value, 0.1), S = f._S;
       const ray = e.renderer?.fogRayVisibility, ultraLamps = !!ray;   // the ray path ray-shadows the nearest local lights
-      const coreMs = Object.entries(e.dev.computeMs).filter(([k]) => k.startsWith('fog.'));
+      const coreMs = Object.entries(e.dev?.computeMs ?? {}).filter(([k]) => k.startsWith('fog.'));
       const nativeMs = !coreMs.length ? (e.renderer?.frame?.describe?.()?.passes ?? e.renderer?.frame?.describe?.()?.nodes ?? []).filter(p => p.name?.startsWith('fog.') && p.gpuMs != null).map(p => [p.name, +p.gpuMs.toFixed(3)]) : [];
       ctx.out.fog = {
         mode: f.volumetric ? 'volumetric' : 'analytic', volumetric: f.volumetric, why: f._why(),
         density: { base: f.density, weather: +(1 / w).toFixed(3), effective: +(f.density / w).toFixed(5) },
+        ...(S.bandWidth && { bandWidth: S.bandWidth.value, bandCenter: S.bandCenter.value, bandAngle: S.bandAngle.value }),
         height: S.height.value, falloff: S.falloff.value, anisotropy: S.anisotropy.value, ambient: f._ambientScale, distance: f._P.distance.value, end: S.end.value,
         volume: f._vol ? { grid: [f._P.grid.value.x, f._P.grid.value.y, Z], computing: f._P.on.value === 1, visibility: f._visWhy, skyCover: f._cover?.info() ?? null, history: f._P.history.value,
           lamps: { lit: f._L.count.value, shadowedSpots: ultraLamps ? 0 : f._spots.length, rayShadowed: ultraLamps ? Math.min(RAY_LAMP_SLOTS, f._L.count.value) : 0,

@@ -10,7 +10,7 @@ import { ROOT } from '../paths.mjs';
 export const name = 'types guard: threedog types catches three.js and engine-option mistakes';
 
 const PROBE = `// @ts-check
-import { createEngine, sky, THREE } from 'threedog';
+import { createEngine, THREE } from 'threedog'; import { sky } from '@threedog/kits/open-world';
 const v = new THREE.Vector3();
 v.addd(1);
 v.set('1', 2, 3);

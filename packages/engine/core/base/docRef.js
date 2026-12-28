@@ -19,7 +19,7 @@ export function docRef(file, heading) {
 }
 
 // the whole input or nothing: a path, then at most one selector that parses completely (§number, §"heading" with \" \\ escapes, #anchor, or the
-// older bare "heading"); `§1.2`, `§不存在` or a stray tail is no pointer, so a typo is reported instead of reading as the whole page
+// older bare "heading"); `§1.2`, `§missing` or a stray tail is no pointer, so a typo is reported instead of reading as the whole page
 const REF = /^\s*([^\s#§"]+\.md)\s*(?:§(\d+[a-z]?)|§"((?:\\.|[^"\\])+)"|#([\p{L}\p{N}_-]+)|"((?:\\.|[^"\\])+)")?\s*$/u;
 const unescape = s => s.replace(/\\(.)/g, '$1');
 

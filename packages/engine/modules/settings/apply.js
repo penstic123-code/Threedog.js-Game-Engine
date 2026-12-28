@@ -36,7 +36,7 @@ export const methodRows = e => e.mod.list().map(n => e.mod.get(n)).filter(p => p
 export const levelRows = e => gfxRows(e).filter(r => r.point);
 // the audio sliders are rows like shadows: the player's value is a limit on the shared value, the game's own writes stay below it (a slider is a factor 0-1 on the game's volume).
 const builtinLimits = e => ({ ...Object.fromEntries(gfxRows(e).filter(r => r.switchKey).map(r => [r.switchKey, [r.switchPoint]])),
-  ...Object.fromEntries(Object.keys(e.audio.levels).map(b => [`vol.${b}`, [`audio.volume.${b}`]])) });
+  ...Object.fromEntries(Object.keys(e.audio?.levels ?? {}).map(b => [`vol.${b}`, [`audio.volume.${b}`]])) });
 
 /**
  * The settings layer only restricts (core/ops/sharedPoint.js). A row's value on one shared point: true (or 1) drops the settings entry, so the scene's
@@ -75,7 +75,7 @@ export function releaseLimits(s) {
   e.mod.get('post.antialias').release('settings');
   for (const r of methodRows(e)) r.point.release('settings');
   e.mod.get('render.adaptive').release('settings');   // the game's own auto quality again (Settings _autoMode held it off outside 'auto')
-  lift(e, 'view.fov.base'); chooseRatio(e, null);
+  chooseRatio(e, null);
   e.gfx.quality.rebase({ table: PRESETS });
 }
 /** @internal the row's value fits the points it limits: a switch row (boolean) limits switches or numbers, a number row (a factor) only numbers */

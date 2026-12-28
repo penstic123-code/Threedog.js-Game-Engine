@@ -2,4 +2,5 @@
 export function blobKey(group: any, id: any): string;
 /** The storage layer of engine.saves; SaveWriter extends it and Saves extends that */
 export class SaveSlots {
+    files: boolean;
 }

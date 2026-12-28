@@ -38,7 +38,10 @@ const FILES = {
     { model: 'm', x: 0, z: 0, rot: 1, collide: { layer: 'gate' } },
     { template: 'gate', id: 'g2', x: 1, z: 1, rot: [0, 0, 0.3] },
   ];\n`,
-  'content/pickups.js': "export default [{ item: 'x', x: 0, z: 0, cuont: 2 }];\n",
+  'content/items.js': "export default { x: {name:'x'} };",
+  'content/startItems.js': "export default { x: Infinity };",
+  'content/dialogues.js': "export default { talk: {nodes:{start:{text:'hi', next:'constructor', do:{constructor:true}}}} };",
+  'content/pickups.js': "export default [{ item: 'x', x: 0, z: 0, cuont: 2 }, {item:'constructor', x:NaN, z:Infinity}, {item:'x', place:'constructor', y:Infinity}];\n",
 };
 
 export async function run({ check }) {
@@ -64,6 +67,8 @@ export async function run({ check }) {
       has(/template lamp: fields\.lite names no state field \(did you mean 'lit'\?\)/) && has(/template tag: state\.kind is a world record field/), all);
     check('kind entries: misspelled key and out of range and missing required key, each pointing at the kind file',
       has(/recipes\.js: recipes toast: unknown field 'tme' \(did you mean 'time'\?\)/) && has(/recipes burnt: time must be >= 0/) && has(/recipes burnt: makes is required/), all);
+    check('prototype names do not satisfy references', has(/names item constructor/) && has(/uses place constructor/) && has(/goes to node constructor/) && has(/unknown word "constructor"/), all);
+    check('nonfinite positions and quantities fail', has(/starting item x must be positive/) && has(/must have numeric x and z/), all);
     check('valid entries pass (no message for prop #1, prop #4, recipe loaf)', none(/prop #1\b/) && none(/prop #4\b/) && none(/recipes loaf/), all);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

@@ -4,9 +4,9 @@
 // Cache: <outDir>/<hash16>/ (model.glb, model.lodN.glb, tex/<hash>.ktx2, report.json) + <outDir>/index.json; the key is the source content plus the rule/tool versions.
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 import { readModel } from '../../../tools/assets-check/read.mjs';
@@ -14,10 +14,11 @@ import { modelStats, MB } from '../../../tools/assets-check/stats.mjs';
 import { textureSlots } from '../../../tools/assets-ktx.mjs';
 import { buildLevels, lodSkipReason, triangleCount } from '../../../tools/assets-lod.mjs';
 import { geometryFlags, sourceHash, sourceProblems } from '../../../tools/assets-optimize.mjs';
-import { indexKey, readJson } from './bakedIndex.mjs';
+import { writeAtomic } from '../../../tools/lib/atomic.mjs';
+import { indexKey, readJson, bakedGeneration } from './bakedIndex.mjs';
 
 /** Bumped by hand whenever a rule below changes: every cached bake is then rebuilt (part of the cache key) */
-const BAKE_VERSION = 3;   // 2: geometry no longer meshopt-quantized (see NO_QUANTIZE); 3: unwelded before MikkTSpace so indexed primitives get tangents
+const BAKE_VERSION = 5;   // 5: derive BC formats from all material texture uses, including extensions
 const req = createRequire(import.meta.url);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_TEX = 4096;                 // 1080p on a 1060-class card: texels above this are not visible
@@ -26,7 +27,6 @@ const SCENE_DIAGONAL = 30;            // m; a file this big is a room: the camer
 const UNIT_MIN_LONGEST = 1000, UNIT_FIT = [0.05, 200];   // centimeters exported as meters: > 1000 m long, and /100 is a believable size
 const FLIP_SHARE = 0.7;               // area share of triangles whose stored normal opposes the face
 const TRIANGLES = 4;
-const COLOR_SLOTS = new Set(['baseColorTexture', 'emissiveTexture']);
 
 let bcPlugin;
 /** The BC encoder plugin (built by npm run build); a missing build is said once, with the command */
@@ -113,23 +113,39 @@ async function fixModel(doc, core, fns, ov, did, problems) {
   }
   // 2. winding of closed meshes with negative volume, then normals that oppose the faces (winding first: a flipped mesh often has normals that were right for the original winding)
   if (ov?.flipNormals !== false) {
-    const reversed = [], flipped = [];
+    const reversed = [], flipped = [], winding = new Map(), normals = new Map();
+    // Decide from the source. Only primitives needing the same repair share the edited accessor.
     for (const { mesh, p } of triPrims(doc)) {
-      const nor = p.getAttribute('NORMAL'), ind = p.getIndices(), pos = vec3(p.getAttribute('POSITION'));
-      if (!nor || !ind) continue;
-      const idx = ind.getArray();
-      if (ov?.flipNormals === true) {   // forced: flip stored normals only, no guessing
-        for (let i = 0, t = [0, 0, 0]; i < nor.getCount(); i++) { nor.getElement(i, t); nor.setElement(i, t.map(v => -v)); }
-        flipped.push(meshName(mesh)); continue;
+      const nor = p.getAttribute('NORMAL');
+      if (!nor) continue;
+      if (ov?.flipNormals !== true) {
+        const ind = p.getIndices();
+        if (!ind) continue;
+        const pos = vec3(p.getAttribute('POSITION'));
+        let idx = ind.getArray();
+        if (idx.length / 3 <= 300000 && volumeIfClosed(pos, idx) < 0) {
+          if (!winding.has(ind)) {
+            const copy = ind.clone(), dst = copy.getArray();
+            for (let t = 0; t < dst.length; t += 3) { const x = dst[t + 1]; dst[t + 1] = dst[t + 2]; dst[t + 2] = x; }
+            winding.set(ind, copy);
+          }
+          p.setIndices(winding.get(ind));
+          idx = p.getIndices().getArray();
+          reversed.push(meshName(mesh));
+        }
+        if (!(opposedShare(pos, vec3(nor), idx) > FLIP_SHARE)) continue;
       }
-      if (idx.length / 3 <= 300000) {   // shortcut: closed-mesh check skipped above 300k triangles (string-keyed vertex join is slow), raise with a numeric hash join
-        const vol = volumeIfClosed(pos, idx);
-        if (vol != null && vol < 0) { for (let t = 0; t < idx.length; t += 3) { const x = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = x; } ind.setArray(idx); reversed.push(meshName(mesh)); }
+      if (!normals.has(nor)) {
+        const copy = nor.clone(), v = [0, 0, 0];
+        for (let i = 0; i < nor.getCount(); i++) {
+          nor.getElement(i, v);
+          v[0] *= -1; v[1] *= -1; v[2] *= -1;
+          copy.setElement(i, v);
+        }
+        normals.set(nor, copy);
       }
-      if (opposedShare(pos, vec3(nor), ind.getArray()) > FLIP_SHARE) {
-        for (let i = 0, t = [0, 0, 0]; i < nor.getCount(); i++) { nor.getElement(i, t); nor.setElement(i, t.map(v => -v)); }
-        flipped.push(meshName(mesh));
-      }
+      p.setAttribute('NORMAL', normals.get(nor));
+      flipped.push(meshName(mesh));
     }
     const list = a => [...new Set(a)].slice(0, 6).join(', ') + (new Set(a).size > 6 ? ', ...' : '');
     if (reversed.length) did.push({ code: 'winding', what: `reversed triangle winding of ${reversed.length} closed mesh primitive(s): ${list(reversed)}`, why: 'signed volume was negative: the faces pointed inward' });
@@ -171,11 +187,11 @@ async function dropUnreadable(doc, problems) {
   }
 }
 
-/** The BC format and flags for the slots a texture is used in; null = no slot (kept as data) */
-function chooseFormat(slots, gray) {
-  if (slots.some(s => COLOR_SLOTS.has(s))) return { format: 'bc7', srgb: true, normal: false };
-  if (slots.includes('normalTexture')) return { format: 'bc5', srgb: false, normal: true };
-  if (slots.length === 1 && slots[0] === 'occlusionTexture' && gray) return { format: 'bc4', srgb: false, normal: false };
+/** The BC format and flags for the slots a texture is used in; unused textures stay linear */
+function chooseFormat(uses, gray) {
+  if (uses.some(u => u.color)) return { format: 'bc7', srgb: true, normal: false };
+  if (uses.length && uses.every(u => u.normal)) return { format: 'bc5', srgb: false, normal: true };
+  if (gray && uses.length && uses.every(u => u.name === 'occlusionTexture')) return { format: 'bc4', srgb: false, normal: false };
   return { format: 'bc7', srgb: false, normal: false };
 }
 const FORMAT_CODE = { bc7: [145, 146, 134], bc5: [141, 141, 132], bc4: [139, 139, 131] };   // VkFormat unorm / srgb, DFD color model
@@ -204,8 +220,11 @@ function targetSize(w, h) {
 async function encodeTextures(doc, did, problems) {
   const sharp = req('sharp'), ktx = req('ktx-parse'), bc = loadBc();
   const counts = {}, resized = [], bytes = { after: 0 }, list = [];
+  const byTexture = textureSlots(doc);
   for (const t of doc.getRoot().listTextures()) {
-    const label = t.getName() || t.getURI() || '(unnamed texture)', slots = textureSlots(doc, t), mime = t.getMimeType();
+    const uses = byTexture.get(t) ?? [];
+    const slots = [...new Set(uses.map(u => u.name))];
+    const label = t.getName() || t.getURI() || '(unnamed texture)', mime = t.getMimeType();
     if (!/^image\/(png|jpeg|webp)$/.test(mime)) { problems.push({ code: 'texture-not-encoded', msg: `${label}: format ${mime} is not decoded here, kept as it is` }); continue; }
     let raw, info;
     try {
@@ -219,8 +238,8 @@ async function encodeTextures(doc, did, problems) {
     }
     let gray = true;   // for BC4: red == green == blue everywhere
     for (let i = 0; i < px.length; i += 4) if (px[i] !== px[i + 1] || px[i] !== px[i + 2]) { gray = false; break; }
-    const fmt = chooseFormat(slots, gray);
-    if (slots.some(s => COLOR_SLOTS.has(s)) && slots.some(s => !COLOR_SLOTS.has(s))) problems.push({ code: 'shared-color-and-data', msg: `${label} is used as color and as data (${slots.join(', ')}): encoded as color, so the data slot reads it as sRGB-decoded` });
+    const fmt = chooseFormat(uses, gray);
+    if (fmt.srgb && uses.some(u => !u.color)) problems.push({ code: 'shared-color-and-data', msg: `${label} is used as color and as data (${slots.join(', ')}): encoded as color, so the data slot reads it as sRGB-decoded` });
     const { levels } = bc.encodeTexture(new Uint8Array(px.buffer, px.byteOffset, px.length), w, h, fmt);
     const file = ktx2File(ktx, levels, fmt);
     t.setImage(file).setMimeType('image/ktx2');
@@ -247,7 +266,7 @@ function repointImages(glb, uris) {
 }
 
 /** The bake itself, into `dir` (empty, will be renamed to the hash by the caller) */
-async function bakeInto(file, dir, ov) {
+async function bakeInto(file, dir, ov, converted) {
   const t0 = Date.now(), did = [], problems = [];
   const fns = req('@gltf-transform/functions'), core = req('@gltf-transform/core'), gx = req('@gltf-transform/extensions');
   const { MeshoptEncoder, MeshoptDecoder } = req('meshoptimizer');
@@ -255,11 +274,9 @@ async function bakeInto(file, dir, ov) {
   if (!/\.(glb|gltf|fbx|obj)$/i.test(file)) throw codedError('asset-format-unsupported', `${file}: baked formats are .glb .gltf .fbx .obj`);
   // fbx / obj: three's loader + GLTFExporter make a glb first (legacy.js), then it is the same bake as any glb; what the import assumed (unit, orientation) leads the report
   let readFrom = file;
-  if (/\.(fbx|obj)$/i.test(file)) {
-    await import('../register.js');   // `three` resolves to the engine's src build, plus the Node stand-ins the loaders need
-    const conv = await (await import('./legacy.js')).fileToGlb(file);
-    readFrom = resolve(dir, 'tmp-src.glb'); writeFileSync(readFrom, conv.glb);
-    did.push(...conv.did); problems.push(...conv.problems);
+  if (converted) {
+    readFrom = resolve(dir, 'tmp-src.glb'); writeFileSync(readFrom, converted.glb);
+    did.push(...converted.did); problems.push(...converted.problems);
   }
   const src = await readModel(readFrom), doc = src.doc;
   doc.setLogger(new core.Logger(core.Logger.Verbosity.WARN));
@@ -311,7 +328,7 @@ async function bakeInto(file, dir, ov) {
   const report = {
     did, problems, lods,
     vram: { before: before.gpuBytes, after: enc.bytes },
-    textures: enc.list, stats: { before: { triangles: before.triangles, textures: before.count }, after: { triangles: after.triangles } },
+    textureFiles: uris, textures: enc.list, stats: { before: { triangles: before.triangles, textures: before.count }, after: { triangles: after.triangles } },
     override: ov ?? null, ms: Date.now() - t0,
   };
   writeFileSync(resolve(dir, 'report.json'), JSON.stringify(report, null, 1));
@@ -326,17 +343,28 @@ function cacheKeys(file, root, override) {
   return { key, toolKey, toolHash: sha(toolKey).slice(0, 16) };
 }
 
-/** The baked folder for `file` when the index says it is current (same size, mtime and tool versions), else null. Never bakes: the runtime asks this first. */
+// Warm lookup compares file metadata only. Hashing and conversion stay on the worker.
+function stamp(path) {
+  const st = statSync(path, { throwIfNoEntry: false });
+  return st?.isFile() ? [st.size, st.mtimeMs, st.ctimeMs].join('/') : null;
+}
+function unchanged(file, inputs) {
+  return Array.isArray(inputs) && inputs[0]?.path === '' && inputs[0].stamp &&
+    inputs.every(item => typeof item?.path === 'string' && item.stamp === stamp(item.path ? resolve(dirname(file), item.path) : file));
+}
+
 export function lookupBaked(file, { outDir, root = dirname(file), override = null }) {
   file = resolve(file); outDir = resolve(outDir);
-  const { key, toolHash } = cacheKeys(file, root, override), e = readJson(resolve(outDir, 'index.json'), { entries: {} }).entries[key], st = statSync(file);
-  if (!(e && e.toolHash === toolHash && e.size === st.size && e.mtimeMs === st.mtimeMs && existsSync(resolve(outDir, e.hash, 'report.json')))) return null;
-  return { hash: e.hash, dir: resolve(outDir, e.hash), key, report: readJson(resolve(outDir, e.hash, 'report.json')) };
+  const { key, toolHash } = cacheKeys(file, root, override);
+  const e = readJson(resolve(outDir, 'index.json'))?.entries?.[key];
+  if (e?.toolHash !== toolHash || !unchanged(file, e.inputs)) return null;
+  const result = bakedGeneration(outDir, key, e.hash);
+  return result && { ...result, inputs: e.inputs };
 }
 
 /**
  * Bake `file` into the cache `outDir` unless it is there already.
- * @param {string} file        source .glb / .gltf / .fbx / .obj (fbx and obj: external textures beside the file are not part of the cache key, pass force to rebake after one changes)
+ * @param {string} file        source .glb / .gltf / .fbx / .obj
  * @param {{ outDir: string, root?: string, override?: { scale?: number, flipNormals?: boolean } | null, force?: boolean }} o
  *   root: the game folder the index key is relative to (default: the file's folder)
  * @returns {Promise<{ hit: boolean, hash: string, dir: string, key: string, report: any, ms: number }>}
@@ -348,21 +376,45 @@ export async function bakeAsset(file, { outDir, root = dirname(file), override =
   if (!force) { const q = lookupBaked(file, { outDir, root, override }); if (q) return { hit: true, ...q, ms: Date.now() - t0 }; }
   const { key, toolKey, toolHash } = cacheKeys(file, root, override);
   mkdirSync(outDir, { recursive: true });
-  const indexPath = resolve(outDir, 'index.json'), index = readJson(indexPath, { version: 1, entries: {} }), e = index.entries[key], st = statSync(file);
-  const hash = sourceHash(file, toolKey).slice(0, 16), dir = resolve(outDir, hash);
-  let report, hit = !force && existsSync(resolve(dir, 'report.json'));
-  if (hit) report = readJson(resolve(dir, 'report.json'));
-  else {
-    const tmp = resolve(outDir, `.tmp-${hash}`);
-    rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
-    try { report = await bakeInto(file, tmp, override); }
-    catch (err) { rmSync(tmp, { recursive: true, force: true }); throw err.code?.startsWith('asset-') ? err : codedError('asset-bake-failed', `${key}: ${process.env.BAKE_STACK ? err.stack : err.message}`); }
-    rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
+  const indexPath = resolve(outDir, 'index.json');
+  const inputs = [{ path: '', stamp: stamp(file) }];
+  const record = p => inputs.push({ path: relative(dirname(file), p), stamp: stamp(p) });
+  let converted;
+  try {
+    if (/\.(fbx|obj)$/i.test(file)) {
+      await import('../register.js');
+      converted = await (await import('./legacy.js')).fileToGlb(file, record);
+    }
+    const digest = sourceHash(file, toolKey, record);
+    const source = (converted ? sha(digest, converted.glb) : digest).slice(0, 16);
+    const prior = readJson(indexPath)?.entries?.[key];
+    const cached = !force && (bakedGeneration(outDir, key, prior?.source === source ? prior.hash : source));
+    let hash = cached ? cached.hash : source;
+    let report = cached && cached.report;
+    if (!cached) {
+      // Private staging and immutable generations. Older files can be serving
+      // other models, a live texture stream or a pack in another process.
+      const tmp = mkdtempSync(resolve(outDir, '.tmp-'));
+      try {
+        report = await bakeInto(file, tmp, override, converted);
+        if (!unchanged(file, inputs)) throw Error('Source changed during bake. Retry with the latest files.');
+        if (existsSync(resolve(outDir, hash))) hash = sha(source, tmp).slice(0, 16);
+        renameSync(tmp, resolve(outDir, hash));
+      } catch (err) {
+        rmSync(tmp, { recursive: true, force: true });
+        throw err;
+      }
+    }
+    // Read the newest index after the asynchronous work, never publish a
+    // snapshot taken before another model finished baking.
+    const prev = readJson(indexPath)?.entries;
+    const entries = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {};
+    entries[key] = { hash, source, toolHash, inputs };
+    writeAtomic(indexPath, JSON.stringify({ version: 1, entries }, null, 1) + '\n');
+    return { hit: !!cached, hash, dir: resolve(outDir, hash), key, report, inputs, ms: Date.now() - t0 };
+  } catch (err) {
+    throw err.code?.startsWith('asset-') ? err : codedError('asset-bake-failed', `${key}: ${process.env.BAKE_STACK ? err.stack : err.message}`);
   }
-  if (e && e.hash !== hash) rmSync(resolve(outDir, e.hash), { recursive: true, force: true });   // one folder per source: the newest
-  index.entries[key] = { hash, size: st.size, mtimeMs: st.mtimeMs, toolHash };
-  writeFileSync(indexPath, JSON.stringify(index, null, 1) + '\n');
-  return { hit, hash, dir, key, report, ms: Date.now() - t0 };
 }
 
 export { MB };

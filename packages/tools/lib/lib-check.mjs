@@ -6,10 +6,14 @@
 // What it cannot see: a value set through a helper, a module named differently from its factory, what a composite such as openWorld() installs.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { nativeProject, project } from '../project.mjs';
+import { findNativeDir } from '../paths.mjs';
 import { backendsOf, cardOf, sizeNotes } from './lib-card.mjs';
 import { noComments } from './text.mjs';
 import { readRecords } from './lib-records.mjs';
 import { gameCodeFiles } from './text.mjs';
+import { classifyEngineSymbol } from './engine-symbols.mjs';
 
 /** A composite module installs others under its own call, so a static read cannot say what is missing */
 const COMPOSITE = /\bopenWorld\s*\(/;
@@ -32,6 +36,9 @@ function topCode(game) {
  */
 export function rendererOf(game) {
   const code = noComments(topCode(game));
+  // Native uses the Three WebGPU/TSL material path. Its normal entry uses
+  // runGame(), so the browser createEngine options check alone misses it.
+  if (/\bfrom\s*['"]threedog-native(?:\/core)?['"]/.test(code)) return 'webgpu';
   if (/\brenderer\s*:\s*['"]webgpu['"]|\bnew\s+(?:\w+\.)?WebGPURenderer\b/.test(code)) return 'webgpu';
   if (/\brenderer\s*:\s*['"]webgl['"]|\bnew\s+(?:\w+\.)?WebGLRenderer\b/.test(code)) return 'webgl';
   // only a call whose options are all in sight can mean "no renderer option": createEngine(cfg) or { ...cfg } may name one in another file
@@ -59,12 +66,24 @@ export function misfit(name, backends, renderer) {
   return `${name} draws only on ${backends.map(b => SAY[b] ?? b).join(', ')} and this game runs on ${SAY[renderer]}, so it would stop the game at start: ${fix}, or use an entry that fits (threedog lib list ${renderer})`;
 }
 
-/** Names the game's package.json lists */
+/** A checkout starter can also import packages supplied by its Native launcher. */
 function packagesOf(game) {
   const f = join(game, 'package.json');
   if (!existsSync(f)) return new Set();
   const p = JSON.parse(readFileSync(f, 'utf8'));
-  return new Set(Object.keys({ ...p.dependencies, ...p.devDependencies, ...p.peerDependencies }));
+  const declared = new Set(Object.keys({ ...p.dependencies, ...p.devDependencies, ...p.peerDependencies }));
+  if (!nativeProject(game, p)) return declared;
+  // Resolve with the same code as the loader and packer, only from this tool's
+  // own checkout. Never evaluate a game's dispatcher, modules or build scripts.
+  const native = findNativeDir(undefined, game);
+  if (!native) return declared;
+  declared.add('threedog-native');
+  const { root, assetToolsRoot } = project(game);
+  if (root === assetToolsRoot || native !== join(assetToolsRoot, 'packages/native')) return declared;
+  const hooks = join(native, 'src/three-src-hooks.mjs');
+  if (!existsSync(hooks)) return declared;
+  const { resolveWorkspace } = createRequire(import.meta.url)(hooks);
+  return { has: name => declared.has(name) || !!resolveWorkspace(name) };
 }
 
 /**
@@ -75,7 +94,7 @@ export function checkGame(game) {
     const files = Object.keys(r.files).map(f => join(game, f)).filter(existsSync);
     return { name: r.entry, backends: backendsOf(files), ...cardOf(files, { tags: r.style, entries: r.needs ?? [], packages: r.packages ?? [] }) };
   });
-  const problems = [], notes = [], code = gameCode(game), packages = packagesOf(game), composite = COMPOSITE.test(code), renderer = rendererOf(game);
+  const problems = [], notes = [], code = noComments(gameCode(game)), packages = packagesOf(game), composite = COMPOSITE.test(code), renderer = rendererOf(game);
   const given = new Set(cards.flatMap(c => c.provides.modules));
 
   if (!renderer && cards.length) notes.push("this game's renderer could not be read from its code, so entries were not checked against it: say renderer: 'webgpu' or 'webgl' in createEngine in a top-level file");
@@ -85,7 +104,11 @@ export function checkGame(game) {
     for (const m of c.needs.modules) {
       if (given.has(m) || new RegExp(`\\b${m}\\s*\\(`).test(code)) continue;
       if (composite) notes.push(`${c.name} needs module "${m}": openWorld() may install it; describe().modules in the running game tells`);
-      else problems.push(`${c.name} needs module "${m}", which this game does not install: add engine.use(${m}()) in main.js (import { ${m} } from 'threedog'), or pull the entry that provides it`);
+      else {
+        const pkg = classifyEngineSymbol(m);
+        const from = pkg === 'threedog/core' ? 'threedog' : pkg;
+        problems.push(`${c.name} needs module "${m}", which this game does not install: add engine.use(${m}()) in ${nativeProject(game) ? 'main.mjs' : 'main.js'} (import { ${m} } from '${from}'), or pull the entry that provides it`);
+      }
     }
     for (const e of c.needs.entries) if (!cards.some(x => x.name === e)) problems.push(`${c.name} needs library entry "${e}": threedog lib pull ${e}`);
     for (const p of c.needs.packages) if (!packages.has(p)) problems.push(`${c.name} imports package "${p}", which package.json does not list: npm install ${p}`);

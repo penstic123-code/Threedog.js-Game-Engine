@@ -7,11 +7,12 @@
 // It returns a plain THREE.Mesh: the game adds, moves and removes it (engine.remove frees its geometry and material; no textures are made).
 import * as THREE from 'three/webgpu';   // three/webgpu, not three: threedog/tsl stays WebGL-free (both share three.core.js)
 import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { Fn, If, float, vec2, vec3, vec4, abs, dot, normalize, normalView, positionView, positionWorld, positionGeometry, cameraNear, cameraFar,
+import { Fn, If, float, vec2, vec3, vec4, abs, dot, normalize, normalView, positionView, positionWorld, uv, cameraNear, cameraFar,
   mx_noise_float } from 'three/tsl';
 import { sceneLinearDepth } from './sceneDepth.tsl.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { readParams } from '../../core/base/params.js';
+import { drawOnly } from '../../core/scene/drawOnly.js';
 import { valueNode } from './uniforms.tsl.js';
 
 const PARAMS = {
@@ -43,7 +44,9 @@ export function lightShaft(engine, opts = {}) {
   const o = /** @type {any} */ (readParams('lightShaft', PARAMS, opts));   // values checked against PARAMS, defaults filled
   const light = o.light ?? null;
   if (light && !light.isSpotLight && !light.isDirectionalLight) throw codedError('tsl-misuse', `threedog/tsl lightShaft({ light }): a SpotLight or DirectionalLight (got ${light.type ?? typeof light})`);
-  const length = o.length ?? (light?.isSpotLight && light.distance > 0 ? light.distance : 4);
+  if (o.length !== undefined && !(o.length > 0)) throw codedError('tsl-misuse', 'lightShaft: length must be positive');
+  const beamLength = () => o.length ?? (light?.isSpotLight && light.distance > 0 ? light.distance : 4);
+  const length = beamLength();
   const radiusBottom = o.radiusBottom ?? (light?.isSpotLight ? Math.tan(light.angle) * length : o.radiusTop);
 
   // the game's numbers, as { value } objects it writes later (beam.shaft.intensity.value = 2); valueNode reads them every render in the render group (uniforms.tsl.js says why)
@@ -65,7 +68,7 @@ export function lightShaft(engine, opts = {}) {
     // sides: |n . v| is 1 face-on and 0 at the silhouette; curved (smoothstep shape) because the straight value looks solid face-on (research note)
     const facing = abs(dot(normalize(normalView), normalize(positionView.negate())));
     const e = facing.div(U.softness.max(0.001)).clamp(), edge = e.mul(e).mul(e.mul(-2).add(3));
-    const along = positionGeometry.y.negate().div(length).clamp();   // 0 at the opening, 1 at the far end
+    const along = uv().y.oneMinus();   // 0 at the opening, 1 at the far end
     // the first 5% of the length fades in: a beam hanging free (a stage light) shows no hard ring at its opening (seen in the first shot); at a ceiling hole the ceiling's depth fade does the same
     const a = edge.mul(float(1).sub(U.fallOff.mul(along))).mul(along.div(0.05).clamp()).mul(U.intensity).toVar();
     const dist = positionView.z.negate();
@@ -89,6 +92,7 @@ export function lightShaft(engine, opts = {}) {
   mesh.name = 'lightShaft';
   mesh.shaft = S;
   mesh.castShadow = mesh.receiveShadow = false;
+  drawOnly(mesh);
   if (!light) return mesh;
   mesh.frustumCulled = false;   // it moves in onBeforeRender, after culling: a stale box must not cull it for good
   mesh.onBeforeRender = () => {
@@ -96,7 +100,23 @@ export function lightShaft(engine, opts = {}) {
     light.updateMatrixWorld(); light.target.updateMatrixWorld();
     light.getWorldPosition(_p); light.target.getWorldPosition(_t);
     _q.setFromUnitVectors(DOWN, _t.sub(_p).normalize());
-    if (light.isSpotLight) { mesh.position.copy(_p); mesh.parent?.worldToLocal(mesh.position); }
+    if (light.isSpotLight) {
+      mesh.position.copy(_p); mesh.parent?.worldToLocal(mesh.position);
+      const h = beamLength(), bottom = o.radiusBottom ?? Math.tan(light.angle) * h;
+      if (h !== geometry.parameters.height || bottom !== geometry.parameters.radiusBottom) {
+        // Update the existing open cylinder's two rings. No new GPU buffers when the cone animates.
+        const { position, normal, uv: coords } = geometry.attributes;
+        const slope = (bottom - o.radiusTop) / h, inv = 1 / Math.hypot(1, slope);
+        for (let i = 0; i < position.count; i++) {
+          const angle = coords.getX(i) * 2 * Math.PI, x = Math.sin(angle), z = Math.cos(angle);
+          if (coords.getY(i) === 0) position.setXYZ(i, x * bottom, -h, z * bottom);
+          normal.setXYZ(i, x * inv, slope * inv, z * inv);
+        }
+        position.needsUpdate = normal.needsUpdate = true;
+        geometry.parameters.height = h; geometry.parameters.radiusBottom = bottom;
+        geometry.boundingBox = geometry.boundingSphere = null;
+      }
+    }
     if (mesh.parent) _q.premultiply(mesh.parent.getWorldQuaternion(_pq).invert());
     mesh.quaternion.copy(_q);
     mesh.updateMatrixWorld();

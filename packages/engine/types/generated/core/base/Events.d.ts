@@ -84,6 +84,6 @@ export class Events {
     */
     emit<K extends EventName>(name: K, ...args: EventArgs<K & string>): void;
 }
-import type { EventName } from '../../../core';
-import type { EventArgs } from '../../../core';
-import type { Handle } from '../../../common';
+import type { EventName } from '../../../core.js';
+import type { EventArgs } from '../../../core.js';
+import type { Handle } from '../../../common.js';

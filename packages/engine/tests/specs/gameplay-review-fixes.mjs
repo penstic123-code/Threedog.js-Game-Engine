@@ -88,12 +88,12 @@ export const specs = [
             { position: [0.8, -0.3, -1.2], radius: 0.35, drive: true },
           ],
         });
-        p2.enter(car);
+        E.ops.allow(() => p2.enter(car));
         const duringEnabled = p2.mover.collider?.isEnabled();
         E.input._keyDown('KeyM', 'keyboard');
         E.dev.step(1 / 60, { render: false, describe: false });
         const p2BrakeDown = seat2.down('brake');
-        p2.exit({ force: true });
+        E.ops.allow(() => p2.exit({ force: true }));
         for (let i = 0; i < 6; i++) E.dev.step(1 / 60, { render: false, describe: false });
         const p2BrakeAfterExit = seat2.down('brake');
         E.input._keyUp('KeyM');
@@ -290,7 +290,7 @@ export const specs = [
         skin.updateMatrixWorld(true);
         const gMod = E.mod('ragdoll.graph', { owner: 'gf', set: { root: { bone: 'Root', mass: 10 }, top: { bone: 'Top', parent: 'root', mass: 5 } } });
         let bombOnce = false;
-        E.saves.define('gf-bomb', { save: () => 1, load: () => { if (bombOnce) { bombOnce = false; throw Object.assign(new Error('gf-bomb'), { code: 'save-bad-record' }); } } });
+        E.saves.define('gf-bomb', { initial: 1, save: () => 1, load: () => { if (bombOnce) { bombOnce = false; throw Object.assign(new Error('gf-bomb'), { code: 'save-bad-record' }); } } });
         await E.saves.save('gf-rd');
         const rd = E.rigid.ragdoll(skin);
         const ragdollStarted = !!rd?.active;

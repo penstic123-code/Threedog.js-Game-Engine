@@ -3,7 +3,8 @@
 // color 1. Why this page: wind and the near-only fade each read the instance origin, and once read the whole matrix again as 4 more inputs per call,
 // so grass with both and temporalAA needed 21 and its pipeline failed to build (a game had to fall back to MSAA).
 import * as THREE from 'three';
-import { createEngine, vegetation, mergeColored } from '../../index.js';
+import { createEngine, mergeColored } from '../../index.js';
+import { vegetation } from '@threedog/kits/open-world';
 import { temporalAA } from '@threedog/post-effects';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { attribute, instancedBufferAttribute, vec4, texture } from 'three/tsl';

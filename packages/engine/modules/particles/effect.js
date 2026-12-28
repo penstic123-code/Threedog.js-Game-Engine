@@ -1,12 +1,13 @@
-// One particle effect (helper of Particles.js): a ring buffer of particles drawn as one THREE.Points, updated on the CPU every frame.
+// One particle effect (helper of Particles.js): a ring buffer of particles drawn as instanced sprites, updated on the CPU every frame.
 import * as THREE from 'three/webgpu';
 import { needMaterial, warnOnce } from '../../core/base/validate.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
+import { drawOnly } from '../../core/scene/drawOnly.js';
 import * as gpu from '../../render/fx/particles.tsl.js';
 
 export const NEUTRAL = {
   max: 120, lifetime: [1, 2], rate: 10, speed: [0.5, 1.5], direction: [0, 1, 0], spread: 0.5, area: 0,
-  gravity: -2, drag: 0.5, wind: 0, windDir: [1, 0, 0.3], size: [0.3, 0.3], color: [0xcccccc, 0xcccccc], opacity: [0.8, 0],
+  gravity: -2, drag: 0.5, wind: 0, windDir: null, size: [0.3, 0.3], color: [0xcccccc, 0xcccccc], opacity: [0.8, 0],
   texture: null, blending: 'normal', spin: 0, worldSpace: true, fog: true, maxPixels: 512, ratePerMeter: 0, soft: 0, lit: false,
 };
 export const KEYS = Object.keys(NEUTRAL);
@@ -99,6 +100,7 @@ export class Effect {
     // a lit effect receives shadows at every 'gfx.particles' level: a level lowers the count, it does not take the shadow out of the picture
     this.points.receiveShadow = !!this.o.lit;
     this.points.matrixAutoUpdate = false;
+    drawOnly(this.points);
     sys.engine.add(this.points, { owner: 'engine:particles' });
   }
 
@@ -130,11 +132,18 @@ export class Effect {
     const up = Math.abs(dir.y) < 0.99 ? this.sys._up.set(0, 1, 0) : this.sys._up.set(1, 0, 0);
     const t1 = this.sys._t1.crossVectors(dir, up).normalize(), t2 = this.sys._t2.crossVectors(dir, t1);
     const area = o.area, ax = Array.isArray(area) ? area[0] : area, ay = Array.isArray(area) ? area[1] : area, az = Array.isArray(area) ? area[2] : area;
-    for (let n = path ? Math.max(0, count - N) : 0; n < count; n++) {
+    // Skip slots overwritten by this burst. Bound the loop by capacity even beyond safe integer precision.
+    const total = Math.ceil(count), keep = Math.min(total, N), skipped = total - keep;
+    if (skipped > 0) this.head = (this.head + total % N) % N;
+    const w = o.windDir;
+    if (w) this.fixedWind ??= new Float32Array(this.cap * 2);
+    const strength = w ? o.wind / (Math.hypot(w[0], w[2]) || 1) : 0;
+    const wx = w ? w[0] * strength : 0, wz = w ? w[2] * strength : 0;
+    for (let n = 0; n < keep; n++) {
       const i = this.head; this.head = (this.head + 1) % N;
       if (this.life[i] === 0) this.alive++;
       const i3 = i * 3;
-      const at = path ? this.sys._e.lerpVectors(path.from, origin, path.first + n * path.step) : origin;
+      const at = path ? this.sys._e.lerpVectors(path.from, origin, path.first + (skipped + n) * path.step) : origin;
       this.pos[i3] = at.x + (rnd() * 2 - 1) * ax; this.pos[i3 + 1] = at.y + (rnd() * 2 - 1) * ay; this.pos[i3 + 2] = at.z + (rnd() * 2 - 1) * az;
       // random direction in a cone: off-axis angle theta in [0, spread] (cos theta uniform = uniform on the sphere)
       const cosT = 1 - rnd() * (1 - Math.cos(Math.min(Math.PI, o.spread))), sinT = Math.sqrt(1 - cosT * cosT), ph = rnd() * Math.PI * 2;
@@ -146,7 +155,8 @@ export class Effect {
       this.spinV[i] = o.spin ? (rnd() * 2 - 1) * o.spin : 0;
       this.aAngle.array[i] = rnd() * Math.PI * 2;
       this.overLife.size[i] = size; this.overLife.opacity[i] = opacity; this.overLife.color[i] = color;
-      this.extra[i3] = o.gravity; this.extra[i3 + 1] = o.drag; this.extra[i3 + 2] = o.wind;
+      this.extra[i3] = o.gravity; this.extra[i3 + 1] = o.drag; this.extra[i3 + 2] = w ? 0 : o.wind;
+      if (this.fixedWind) { this.fixedWind[i * 2] = wx; this.fixedWind[i * 2 + 1] = wz; }
     }
     this.points.visible = true;
   }
@@ -155,7 +165,9 @@ export class Effect {
   update(dt) {
     if (!this.alive) { this.points.visible = false; return; }
     const N = this.max, P = this.pos, V = this.vel, ap = this.aPos.array, as = this.aSize.array, aa = this.aAlpha.array, ag = this.aAngle.array, al = this.aLife.array, { size, opacity } = this.overLife;
-    const w = this.o.windDir, wl = Math.hypot(w[0], w[2]) || 1, wind = this.sys.engine.gfx.uniforms.uWind.value, wx = w[0] / wl * wind, wz = w[2] / wl * wind;
+    const u = this.sys.engine.gfx.uniforms, fixed = this.fixedWind, wind = u.uWind.value * dt;
+    const x = u.uWindDir?.value.x ?? 1, z = u.uWindDir?.value.y ?? 0.3;
+    const scale = wind / (Math.hypot(x, z) || 1), wx = x * scale, wz = z * scale;
     let alive = 0, hi = -1;
     for (let i = 0; i < N; i++) {
       const L = this.life[i];
@@ -165,7 +177,9 @@ export class Effect {
       if (age >= L) { this.life[i] = 0; aa[i] = 0; continue; }
       alive++;
       const i3 = i * 3, k = age / L, g = this.extra[i3], dr = Math.exp(-this.extra[i3 + 1] * dt), wd = this.extra[i3 + 2];
-      V[i3] = V[i3] * dr + wx * wd * dt; V[i3 + 1] = V[i3 + 1] * dr + g * dt; V[i3 + 2] = V[i3 + 2] * dr + wz * wd * dt;
+      V[i3] = V[i3] * dr + (fixed && !wd ? fixed[i * 2] * wind : wx * wd);
+      V[i3 + 1] = V[i3 + 1] * dr + g * dt;
+      V[i3 + 2] = V[i3 + 2] * dr + (fixed && !wd ? fixed[i * 2 + 1] * wind : wz * wd);
       ap[i3] = P[i3] += V[i3] * dt; ap[i3 + 1] = P[i3 + 1] += V[i3 + 1] * dt; ap[i3 + 2] = P[i3 + 2] += V[i3 + 2] * dt;
       al[i] = k; as[i] = sample(size[i], k); aa[i] = sample(opacity[i], k);
       sample3(this.overLife.color[i], k, this.aColor.array, i3);

@@ -2,7 +2,9 @@
 // Procedural animation demo (page /procanim.html): the player is a code-built four-legged body animated without a skeleton. WASD walks,
 // Shift runs, Space jumps (landing squashes); stand still for 4 s and the game's own 'sit' state (the character `states` hook) takes over.
 // Test page for tests/specs/procedural-animation.mjs: window.procAnimTest = { animator, parts, player }. Shapes and motion only here; the whole picture is picture/.
-import { createEngine, pageParams, openWorld, followRig, presets, THREE } from 'threedog';
+import { createEngine, pageParams, followRig, THREE } from 'threedog';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { buildCreature } from './creature.js';
 import { createProceduralAnimator } from './proceduralAnim.js';
 import { createPicture } from './picture/index.js';

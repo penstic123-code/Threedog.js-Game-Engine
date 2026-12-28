@@ -23,3 +23,20 @@ export function fogLook(scene) {
   warnOnce(coded('fog-fallback', 'scene.fogNode: its color is not a THREE.Color, color(..) or uniform(Color) (as in fog(color(0xaabbcc), factor)), so the sky dome\'s fog band, the water\'s grazing colour and the horizon check cannot match your fog and leave it out'), 'fog-node-unread');
   return { color: null, isNode: true };
 }
+
+// A range-only Fog follows the sky writer in the same frame as its uniforms.
+// A new fog is independent. Changing the linked color hands ownership to the author.
+const followers = new WeakMap();
+export function followHorizon(fog) {
+  followers.set(fog, { color: fog.color, last: fog.color.clone() });
+}
+export function publishHorizon(scene, color) {
+  const fog = scene.fog, state = followers.get(fog);
+  if (!state || scene.fogNode) return;
+  if (fog.color !== state.color || !fog.color.equals(state.last)) {
+    followers.delete(fog);
+    return;
+  }
+  fog.color.copy(color);
+  state.last.copy(color);
+}

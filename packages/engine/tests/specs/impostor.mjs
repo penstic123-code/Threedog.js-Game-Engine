@@ -8,6 +8,8 @@ export const specs = [
     async run({ page, check, ev }) {
       await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
       const r = await ev(() => window.impostorCards());
+      const single = await ev(() => window.singleView());
+      check('a one-view card draws with 2D textures', single.views === 1 && !single.array && single.count > 50 && single.trees > 0, JSON.stringify(single));
       console.log('  impostor numbers:', JSON.stringify(r));
       check('no frame error on either engine', r.errors.length === 0, JSON.stringify(r.errors));
       check(`the camera looks over far chunks (${r.far} past the switch distance) and the card mesh holds their trees (${r.cardMesh.count}, ${r.cardMesh.layers} baked views)`,
@@ -33,6 +35,7 @@ export const specs = [
       const r = await ev(() => window.impostorMeasure());
       console.log('  impostor measure:', JSON.stringify(r));
       check('no frame error on either engine', r.errors.length === 0, JSON.stringify(r.errors));
+      check('the startup bake already has unit diffuse gain', Math.abs(r.startupRed - r.A.expected[0]) < 0.01, JSON.stringify(r));
       const a = r.A.perLayerRatio.flat();
       check(`the baked albedo holds the material colour (every layer and channel 0.97 to 1.03 of it): ${JSON.stringify(r.A.perLayerRatio[0])}`, a.length === 24 && a.every(v => v >= 0.97 && v <= 1.03), JSON.stringify(r.A));
       for (const k of ['ambientPI', 'sunOnly', 'skyOnly', 'all'])

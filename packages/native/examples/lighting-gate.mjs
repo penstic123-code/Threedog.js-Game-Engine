@@ -14,12 +14,12 @@
 //   stdout: the path table (which GI path each column really ran), one table (camera x metric, columns reference | low | medium | high | low-noRT), the failed checks, the analytic table, the HDR / irradiance / glass tables; <dir>/results.json; <dir>/<camera>.png = reference | low | medium | high | low-noRT | regions.
 //   low-noRT = the low tier with ray tracing off (Quality rt: false), three's plain lighting (environment, sun shadow, GTAO) a GPU without ray tracing gets; low / medium / high are the ray path, one algorithm (per-pixel GI) at three precisions.
 //   Analytic table (no reference picture, a formula each: white furnace, sun on an open plane, sky irradiance and its ratio to the sun; examples/lighting-analytic.mjs, one process per case x column): measured / expected, pass within ANALYTIC_TOL.
-//   kitchen_island also gets the frame as linear HDR (tools/lib/hdrFile.mjs, <dir>/hdr/), the indirect irradiance alone (E, albedo 1), and the glass test (the see-through meshes removed; glass materials in <dir>/glass.json).
+//   room also gets the frame as linear HDR (tools/lib/hdrFile.mjs, <dir>/hdr/), the indirect irradiance alone (E, albedo 1), and the glass test (the see-through meshes removed; glass materials in <dir>/glass.json).
 //   Exit code 1 if any structural check fails. Every lighting task attaches this table to its report. It is slow (minutes): a merge gate for lighting work, not part of npm test.
 //
-// How regions are named (never a hand-placed pixel box, so the same code reads the villa and the apartment): packages/tools/lib/lightRegions.mjs defines them (window, interior, ceiling, floor,
+// How regions are named: packages/tools/lib/lightRegions.mjs defines them (window, interior, ceiling, floor,
 //   floorIn, sunFloor, under, open) and is shared with the browser inn gate; here the geometry per cell comes from the reference run (pathtrace.js aov: hit position, normal, sun shadow ray, distance
-//   straight up, plus the see-through panes lucent-view --aov raycasts). The regions come from the reference run and are used for every tier: the same cells are measured in every picture.
+//   straight up, plus the see-through panes room-view --aov raycasts). The regions come from the reference run and are used for every tier: the same cells are measured in every picture.
 //
 // Metrics (reference value next to each tier): mean luminance of every region; interior / window; ceiling / floor; 
 //   contact shadow = under / open floor at the same window distance (openAtUnder); falloff = open-floor luminance near the windows vs far from them (distance to the nearest big pane, near third / far third, and per metre);
@@ -32,30 +32,25 @@
 // are squashed differently per column, so neither absolute nor tone-mapped numbers could be compared across columns. The pngs (side by side) are for the eye only: they are drawn from the linear frames at one display exposure per camera (displayImage).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import { optionReader } from '../src/cliOpt.js';
 import { writePng } from '../src/png.js';
 import { decodeImage } from '../../tools/lib/image.mjs';
 import { readHdr, assertSoundReference } from '../../tools/lib/hdrFile.mjs';
-import { GRID, COVERED, UNDER, OPEN, PANE_AREA, MIN_CELLS, FLOOR_SHARE, classifyRegions, cellsFromAov } from '../../tools/lib/lightRegions.mjs';
-import { lucentModelPath } from './lucent-view/lucentScene.js';
+import { checkRegionSize, GRID, COVERED, UNDER, OPEN, PANE_AREA, MIN_CELLS, FLOOR_SHARE, classifyRegions, cellsFromAov } from '../../tools/lib/lightRegions.mjs';
+
 import { exposureToEv100 } from '../../engine/render/units.js';
 
-// ---- the camera set (one place). cam: a name from the model's shots file (villa_cams.json), an inline { pos, target, fov } (added with --cams-add), or 'auto' (lucent-view's
-// automatic indoor points: auto1, auto2, ... the apartment has no shots file). Exposure is fixed (EV100 below) for every tier and the reference.
 const EV100 = exposureToEv100(1);   // one fixed exposure for the reference and every tier: the linear frame is radiance (see the header)
 const CAMERAS = [
-  { id: 'kitchen_island', scene: 'villa-day', cam: 'kitchen_island' },
-  { id: 'living_window', scene: 'villa-day', cam: 'living_window' },
-  // Lucent's floor_look has no shot of ours; this low view of the sofa on its rug, the floor and the big window is the nearest
-  { id: 'sofa_floor', scene: 'villa-day', cam: { pos: [-4.5, 1.0, 10.8], target: [-8.5, 0.3, 6.0], fov: 70 } },
-  { id: 'pool_exterior', scene: 'villa-dusk', cam: 'pool_exterior' },
-  { id: 'auto1', scene: 'apartment-day', cam: 'auto' },
-  { id: 'auto2', scene: 'apartment-day', cam: 'auto' },
+  { id: 'room', scene: 'room', cam: 'room' },
+  { id: 'feet', scene: 'room', cam: 'feet' },
+  { id: 'window', scene: 'room', cam: 'window' },
+  { id: 'raised', scene: 'raised', cam: 'feet' },
 ];
 const TIERS = ['low', 'medium', 'high', 'low-noRT'];
-const HDR_CAM = 'kitchen_island';   // the camera that also gets the linear HDR frame, the E-only frame and the glass test (the villa day view: the 30-40 % dark interior)
+const HDR_CAM = 'room';
 // Analytic checks pass within this of the formula (the path tracer is the standard: its own error is noise, 10 %; the real-time tiers are approximations: 25 %). Reported, never tuned.
 const ANALYTIC_TOL = { pt: 0.10, rt: 0.25 };
 const ANALYTIC_CASES = ['furnace1', 'furnace05', 'sun', 'sky'];
@@ -70,20 +65,85 @@ const BLOTCH_TOL = 0.15;
 const SUN_MIN_SHARE = 0.01;   // the reference "has a sun patch" when this share of its covered floor is in direct sun (geometry), and then it must be brighter than the shade
 
 const args = process.argv.slice(2), opt = optionReader(args);
+const explicitRunId = opt('--run-id');
+const offline = args.includes('--no-render');
+if (offline && args.includes('--no-cache')) throw Error('lighting-gate: --no-render requires cached references');
+const freshId = explicitRunId ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+// Validate per-camera artifacts (.png, .hdr.f32, .path.json) and requested-vs-actual path contracts without silently dropping columns.
+function validateAndCollectPaths(camsList, tierList, outDir, { expectedRunId, modelNameFn, camNameFn }) {
+  const paths = {}, scenePaths = {}, failures = [], downgrades = [], validTiers = [];
+  const tierHasBadSample = new Set();
+  for (const t of tierList) {
+    for (const c of camsList) {
+      const model = modelNameFn(c.scene), cam = camNameFn(c), base = resolve(outDir, 'raw', t, `${model}-${cam}`);
+      const png = base + '.png', hdr = base + '.hdr.f32', pf = base + '.path.json';
+      let missing = false;
+      for (const [label, file] of [['.png', png], ['.hdr.f32', hdr], ['.path.json', pf]]) {
+        if (!existsSync(file)) { failures.push(`${c.id} ${t}: missing ${label} (${file})`); missing = true; }
+      }
+      if (missing) { tierHasBadSample.add(t); continue; }
+      let pathObj;
+      try { pathObj = JSON.parse(readFileSync(pf, 'utf8')); }
+      catch (e) { failures.push(`${c.id} ${t}: corrupt .path.json (${e.message})`); tierHasBadSample.add(t); continue; }
+      if (!pathObj || typeof pathObj !== 'object' || Array.isArray(pathObj)) {
+        failures.push(`${c.id} ${t}: invalid .path.json root`); tierHasBadSample.add(t); continue;
+      }
+      if (pathObj.cameraId !== undefined && pathObj.cameraId !== cam) {
+        failures.push(`${c.id} ${t}: cameraId mismatch (expected ${cam}, got ${pathObj.cameraId})`); tierHasBadSample.add(t); continue;
+      }
+      if (expectedRunId !== null && pathObj.runId !== expectedRunId) {
+        failures.push(`${c.id} ${t}: runId mismatch or missing (expected ${expectedRunId}, got ${pathObj.runId ?? 'none'})`); tierHasBadSample.add(t); continue;
+      }
+      if (typeof pathObj.path !== 'string' || !pathObj.path.length) {
+        failures.push(`${c.id} ${t}: missing path field in .path.json`); tierHasBadSample.add(t); continue;
+      }
+      if (t.endsWith('-noRT') && pathObj.path === 'rays') {
+        failures.push(`${c.id} ${t}: requested raster (noRT) but ran rays`); tierHasBadSample.add(t); continue;
+      }
+      if (!t.endsWith('-noRT') && pathObj.path !== 'rays') {
+        if (pathObj.requested?.rt === false) {
+          failures.push(`${c.id} ${t}: RT tier did not request RT`); tierHasBadSample.add(t); continue;
+        }
+        downgrades.push({ cameraId: c.id, tier: t, actual: pathObj.path, rayHardware: !!pathObj.rayHardware });
+      }
+      (paths[c.id] ??= {})[t] = pathObj;
+      ((scenePaths[c.scene] ??= {})[c.id] ??= {})[t] = pathObj;
+    }
+    if (!tierHasBadSample.has(t)) validTiers.push(t);
+  }
+  return { paths, scenePaths, failures, downgrades, validTiers };
+}
+
+const checkFixture = opt('--check-paths-fixture');
+if (checkFixture) {
+  const fx = JSON.parse(readFileSync(resolve(checkFixture), 'utf8'));
+  const res = validateAndCollectPaths(fx.cams, fx.tiers, resolve(fx.outDir), {
+    expectedRunId: fx.expectedRunId ?? null,
+    modelNameFn: scene => fx.models?.[scene] ?? scene,
+    camNameFn: c => (typeof c.cam === 'string' && c.cam !== 'auto' ? c.cam : c.id),
+  });
+  console.log(JSON.stringify(res, null, 2));
+  process.exit(res.failures.length ? 1 : 0);
+}
+
 const [W, H] = (opt('--size') ?? '960x540').split('x').map(Number);
 // 1024 spp: the same camera at 256 and 1024 spp gave region means within 1.5 % (smallest region, under furniture); the mean of a region is what is measured, so per-pixel noise averages out
 const SPP = Number(opt('--spp') ?? 1024);
 const REF_BOUNCES = opt('--ref-bounces') ?? null;   // the reference cut at N indirect bounces (1 = the ray tiers' own traced bounce, without the radiance cache); default: the path tracer's full depth
-const TILES = Number(opt('--tiles') ?? 8);   // dispatches per reference sample: the apartment in one full-picture dispatch hangs the GPU (DXGI_ERROR_DEVICE_HUNG)
+const TILES = Number(opt('--tiles') ?? 8);   // dispatches per reference sample: keep reference work bounded per dispatch
 const FRAMES = Number(opt('--frames') ?? 400);   // the viewer's default settle: probes / temporal passes converge in frames, never in wall time (the auto exposure adapts on the picture's clock too), so the result does not depend on frame rate
 const HERE = import.meta.dirname, NATIVE = resolve(HERE, '..');
 const OUT = resolve(opt('--out') ?? resolve(NATIVE, 'out/lighting-gate'));
 const CACHE = resolve(NATIVE, 'out/lighting-gate-cache');
+const previousFile = resolve(OUT, 'results.json');
+const previous = offline && existsSync(previousFile) ? JSON.parse(readFileSync(previousFile, 'utf8')) : null;
+const RUN_ID = offline ? explicitRunId ?? previous?.runId : freshId;
 const only = opt('--only');
 let tiers = opt('--tier') ? [opt('--tier')] : TIERS;   // narrowed below to the columns that rendered
-const renderFailures = [];   // a column whose process died (the no-ray-tracing path does on the villa): reported, the other columns carry on
-const MAIN = resolve(HERE, 'lucent-view/main.js'), ANALYTIC = resolve(HERE, 'lighting-analytic.mjs');
-if (W % GRID || H % GRID) throw new Error(`lighting-gate: --size ${W}x${H} must be a multiple of ${GRID}`);
+const renderFailures = [];   // a column whose process died: reported, the other columns carry on
+const MAIN = resolve(HERE, 'room-view/main.js'), ANALYTIC = resolve(HERE, 'lighting-analytic.mjs');
+checkRegionSize(W, H);
 if (only && !CAMERAS.some(c => c.id === only)) throw new Error(`lighting-gate: no camera "${only}" (has ${CAMERAS.map(c => c.id).join(', ')})`);
 if (!tiers.every(t => TIERS.includes(t))) throw new Error(`lighting-gate: --tier ${tiers} (has ${TIERS.join(', ')})`);
 const cams = CAMERAS.filter(c => !only || c.id === only);
@@ -94,9 +154,13 @@ function viewer(scene, extra, outDir) {
   mkdirSync(outDir, { recursive: true });
   const r = spawnSync(process.execPath, [MAIN, '--model', scene, '--headless', '--out', outDir, '--size', `${W}x${H}`, ...extra],
     { encoding: 'utf8', maxBuffer: 1 << 28, timeout: 3 * 3600e3 });
-  if (r.status !== 0) { const err = (r.stderr || r.stdout).split('\n').filter(l => l.trim()); throw new Error(`lighting-gate: viewer failed (${scene} ${extra.join(' ')}): ${err.find(l => /Error:/.test(l)) ?? ''} ${err.slice(-3).join(' | ')}`); }
+  if (r.status !== 0) {
+    const lines = [r.stdout, r.stderr].flatMap(text => (text || '').split('\n')).filter(line => line.trim());
+    const reason = r.error?.message ?? lines.find(line => /Error:/.test(line)) ?? '';
+    throw new Error(`lighting-gate: viewer failed (${scene} ${extra.join(' ')}, exit ${r.status ?? r.signal}): ${reason} ${lines.slice(-4).join(' | ')}`);
+  }
 }
-const modelName = scene => basename(lucentModelPath(scene), '.glb');
+const modelName = scene => scene;
 /** The cameras of one scene as viewer arguments: --cams list (or auto:N) and, for inline cameras, a --cams-add file */
 function camArgs(scene, list, dir) {
   const inline = Object.fromEntries(list.filter(c => typeof c.cam === 'object').map(c => [c.id, c.cam]));
@@ -110,11 +174,12 @@ function camArgs(scene, list, dir) {
 
 // ---- the reference cache: keyed by scene, camera, spp, size and the sources that make the reference picture (so a change to the path tracer or the sky renews it)
 const sha = s => createHash('sha1').update(s).digest('hex').slice(0, 12);
-const SOURCES = ['../src/pathtrace.js', '../src/rtNodes.js', '../src/raytracing.js', '../src/raySceneRules.js', '../src/sky.js', 'lucent-view/lucentScene.js', 'lucent-view/main.js']
+const SOURCES = ['../src/pathtrace.js', '../src/rtNodes.js', '../src/raytracing.js', '../src/raySceneRules.js', '../src/sky.js', '../src/rtHlsl.js',
+  '../../engine/render/fx/cloudShadow.tsl.js', '../../engine/modules/sky/light.js', '../../engine/modules/sky/atmosphere.js',
+  '../../engine/modules/sky/shader.js', 'room-view/daylight.js', '../scene/room.js', 'room-view/main.js']
   .map(f => sha(readFileSync(resolve(HERE, f)))).join('');
 function refBase(c) {
-  const glb = lucentModelPath(c.scene), st = statSync(glb), camsFile = resolve(dirname(glb), 'villa_cams.json');
-  const key = sha([c.scene, c.id, JSON.stringify(c.cam), st.size, st.mtimeMs, existsSync(camsFile) && c.cam !== 'auto' ? sha(readFileSync(camsFile)) : '', SPP, W, H, EV100, REF_BOUNCES ?? '', SOURCES].join('|'));
+  const key = sha([c.scene, c.id, JSON.stringify(c.cam), SPP, W, H, EV100, REF_BOUNCES ?? '', SOURCES].join('|'));
   return resolve(CACHE, `${c.scene}__${c.id}__${key}`);
 }
 function renderReferences() {
@@ -122,6 +187,7 @@ function renderReferences() {
     const exts = () => ['.png', '.aov.bin', '.aov.json', '.hdr.f32'];
     const missing = cams.filter(c => c.scene === scene && (args.includes('--no-cache') || !exts(c).every(e => existsSync(refBase(c) + e))));
     if (!missing.length) continue;
+    if (offline) throw Error('lighting-gate: missing cached reference for ' + missing.map(c => c.id).join(', '));
     const tmp = resolve(CACHE, `tmp-${scene}`);
     console.error(`reference ${scene}: ${missing.map(c => c.id).join(', ')} at ${SPP} spp`);
     viewer(scene, [...camArgs(scene, missing, tmp), '--reference', String(SPP), ...(REF_BOUNCES ? ['--bounces', REF_BOUNCES] : []), '--tiles', String(TILES), '--aov', '--frames', '4', '--ev100', String(EV100), ...hdrArgs(missing)], tmp);
@@ -137,7 +203,7 @@ function renderTiers() {
   for (const tier of tiers) for (const scene of [...new Set(cams.map(c => c.scene))]) {
     const dir = resolve(OUT, 'raw', tier), list = cams.filter(c => c.scene === scene);
     console.error(`${tier} ${scene}: ${list.map(c => c.id).join(', ')}`);
-    try { viewer(scene, [...camArgs(scene, list, dir), '--quality', tier.replace('-noRT', ''), ...(tier.endsWith('-noRT') ? ['--no-rt'] : []), '--frames', String(FRAMES), '--ev100', String(EV100), '--no-timing', ...hdrArgs(list), ...(scene === 'villa-day' && tier === 'low' ? ['--glass-report'] : [])], dir); }
+    try { viewer(scene, [...camArgs(scene, list, dir), '--quality', tier.replace('-noRT', ''), ...(tier.endsWith('-noRT') ? ['--no-rt'] : ['--rt']), '--run-id', RUN_ID, '--frames', String(FRAMES), '--ev100', String(EV100), '--no-timing', ...hdrArgs(list), ...(scene === 'room' && tier === 'low' ? ['--glass-report'] : [])], dir); }
     catch (e) { renderFailures.push(`${tier} ${scene}: ${e.message.slice(0, 300)}`); }
   }
 }
@@ -146,6 +212,12 @@ function renderTiers() {
 const LIN = new Float32Array(256); for (let i = 0; i < 256; i++) { const c = i / 255; LIN[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }
 const lumOf = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 const gw = W / GRID, gh = H / GRID, N = gw * gh;
+
+async function shotPixels(file) {
+  const img = await decodeImage(readFileSync(file));
+  if (img.width !== W || img.height !== H) throw Error('lighting-gate: PNG size mismatch for ' + file);
+  return img.data;
+}
 
 /** Linear rgb mean of every GRID x GRID cell of an 8-bit sRGB picture (display-referred, the same for reference and tiers): Float32Array N*3 */
 function cellColours(rgba) {
@@ -161,7 +233,12 @@ function cellColours(rgba) {
 /** Region masks (Uint8Array per name over the cell grid) from the reference run's geometry; the same masks measure every tier. The definition is tools/lib/lightRegions.mjs (shared with the browser inn gate); this reads the AOV buffer. */
 function regionsOf(base) {
   const meta = JSON.parse(readFileSync(base + '.aov.json', 'utf8'));
-  const bin = readFileSync(base + '.aov.bin'), f = new Float32Array(bin.buffer, bin.byteOffset, bin.byteLength / 4);
+  const bin = readFileSync(base + '.aov.bin');
+  // room-view stores three vec4s per pixel and one pane distance per grid cell.
+  const floats = W * H * 12 + N;
+  if (meta.width !== W || meta.height !== H || meta.glassStride !== GRID || bin.byteLength !== floats * Float32Array.BYTES_PER_ELEMENT)
+    throw Error('lighting-gate: AOV size or grid mismatch for ' + base);
+  const f = new Float32Array(bin.buffer, bin.byteOffset, floats);
   return classifyRegions(cellsFromAov(meta, f, W, H), meta.panes);
 }
 
@@ -299,10 +376,11 @@ function regionPicture(R) {
   return px;
 }
 
-// ---- HDR, irradiance-only and glass (kitchen_island)
+// ---- HDR, irradiance-only and glass (room)
 const HDR_DIR = resolve(OUT, 'hdr');
 /** Linear rgb mean of every GRID x GRID cell of a float RGBA frame (already linear: the pipeline's frame before the tone curve, exposed) */
 function cellColoursFloat(img) {
+  if (img.width !== W || img.height !== H) throw Error('lighting-gate: HDR size mismatch');
   const out = new Float32Array(N * 3);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4, o = ((y / GRID | 0) * gw + (x / GRID | 0)) * 3; for (let c = 0; c < 3; c++) out[o + c] += img.data[i + c]; }
   for (let i = 0; i < out.length; i++) out[i] /= GRID * GRID;
@@ -328,7 +406,7 @@ function blotch(lum, mask) {
 }
 const fmtPct = v => v === null || v === undefined ? '   n/a' : (v * 100).toFixed(1) + '%';
 const fmtRatio = v => v === null || v === undefined ? '   n/a' : v.toFixed(3);
-/** The kitchen_island frame three ways: tone-mapped (png: what the player sees), linear before the tone curve (hdr), and the indirect irradiance alone (irr, an albedo-1 surface lit by E) */
+/** The room frame three ways: tone-mapped (png: what the player sees), linear before the tone curve (hdr), and the indirect irradiance alone (irr, an albedo-1 surface lit by E) */
 async function hdrReport(c, R, ref, tierImgs) {
   const model = modelName(c.scene), cam = camNameOf(c), cols = ['reference', ...tiers], rows = [], irrRows = [];
   const files = col => col === 'reference' ? refBase(c) + '.hdr.f32' : resolve(OUT, 'raw', col, `${model}-${cam}.hdr.f32`);
@@ -372,22 +450,33 @@ async function hdrReport(c, R, ref, tierImgs) {
   return { rows, irrRows, irrCols, tables: { lin: meas, tone, irr: irrMeas } };
 }
 
-/** Glass: the see-through materials of the villa (lucent-view --glass-report), and the same frame with them removed, per column, against the frame as it is */
+/** Glass: the see-through materials of the room (room-view --glass-report), and the same frame with them removed, per column, against the frame as it is */
 function renderNoGlass(c) {
-  const list = [c];
-  for (const col of tiers) { const dir = resolve(OUT, 'raw-noglass', col); try { viewer(c.scene, [...camArgs(c.scene, list, dir), '--quality', col.replace('-noRT', ''), ...(col.endsWith('-noRT') ? ['--no-rt'] : []), '--frames', String(FRAMES), '--no-timing', '--no-glass'], dir); } catch (e) { renderFailures.push(`${col} no-glass: ${e.message.slice(0, 200)}`); } }
+  const list = [c], common = ['--run-id', RUN_ID, '--no-glass', '--ev100', String(EV100), ...hdrArgs(list)];
+  for (const col of tiers) { const dir = resolve(OUT, 'raw-noglass', col); try { viewer(c.scene, [...camArgs(c.scene, list, dir), '--quality', col.replace('-noRT', ''), ...(col.endsWith('-noRT') ? ['--no-rt'] : ['--rt']), '--frames', String(FRAMES), '--no-timing', ...common], dir); } catch (e) { renderFailures.push(`${col} no-glass: ${e.message.slice(0, 200)}`); } }
   const dir = resolve(OUT, 'raw-noglass', 'reference');
-  viewer(c.scene, [...camArgs(c.scene, list, dir), '--reference', String(Math.min(SPP, 256)), '--tiles', String(TILES), '--frames', '4', '--no-glass'], dir);
+  viewer(c.scene, [...camArgs(c.scene, list, dir), '--reference', String(SPP), ...(REF_BOUNCES ? ['--bounces', REF_BOUNCES] : []), '--tiles', String(TILES), '--frames', '4', ...common], dir);
 }
-async function glassReport(c, R, ref, tierRes) {
+function sameShot(meta, c, glass) {
+  return meta.runId === RUN_ID && meta.scene === c.scene && meta.cameraId === camNameOf(c) && meta.glass === glass &&
+    meta.width === W && meta.height === H && meta.ev100 === EV100;
+}
+function glassReport(c, R, ref, tierRes) {
   const model = modelName(c.scene), cam = camNameOf(c), g = resolve(OUT, 'raw', 'low', `${model}-glass.json`);
   const rows = [], list = [];
-  if (existsSync(g)) { copyFileSync(g, resolve(OUT, 'glass.json'));
+  if (tiers.includes('low') && existsSync(g)) { copyFileSync(g, resolve(OUT, 'glass.json'));
     for (const m of JSON.parse(readFileSync(g, 'utf8')).materials) list.push([m.name, m.type, `transmission ${m.transmission}`, `${m.meshes} mesh, ${m.areaM2} m2`, `rays/probes/rtGI/path tracer: ${m.inRayScene ? 'yes' : 'NO (not in the ray scene)'}`, `raster: ${m.drawnByRaster ? 'drawn' : 'no'}`, `castShadow ${m.castShadow}`]); }
   const noGlass = {};
   for (const col of ['reference', ...tiers]) {
-    const f = resolve(OUT, 'raw-noglass', col, `${model}-${cam}.png`); if (!existsSync(f)) continue;
-    noGlass[col] = measure(cellColours((await decodeImage(readFileSync(f))).data), R);
+    const base = resolve(OUT, 'raw-noglass', col, `${model}-${cam}`);
+    const meta = JSON.parse(readFileSync(base + '.path.json', 'utf8'));
+    const match = col === 'reference'
+      ? meta.path === 'reference' && meta.spp === SPP && meta.bounces === Number(REF_BOUNCES ?? 64)
+      : meta.path === collected.paths[c.id][col].path && meta.frames === FRAMES;
+    if (!match || !sameShot(meta, c, false)) throw Error('lighting-gate: mismatched no-glass run or path for ' + col);
+    const file = base + '.hdr.f32';
+    if (col === 'reference') assertSoundReference(file);
+    noGlass[col] = measure(cellColoursFloat(readHdr(file)), R);
   }
   const cols = ['reference', ...tiers].filter(col => noGlass[col]), as = col => col === 'reference' ? ref : tierRes[col];
   const add = (label, f, fmt = f3) => rows.push([c.id, label, ...cols.map(col => fmt(f(col)))]);
@@ -403,7 +492,8 @@ async function glassReport(c, R, ref, tierRes) {
 // ---- analytic checks: a formula each, no reference picture
 function runAnalytic() {
   const file = resolve(OUT, 'analytic.json');
-  if (args.includes('--no-render') || args.includes('--no-analytic')) return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+  if (args.includes('--no-analytic')) return null;
+  if (offline) return previous?.analytic?.filter(row => row.column === 'pt' || tiers.includes(row.column)) ?? null;
   const res = [];
   for (const column of [...tiers, 'pt']) for (const cs of ANALYTIC_CASES) {
     console.error(`analytic ${cs} ${column}`);
@@ -422,7 +512,7 @@ function analyticTable(res) {
     if (r.error) { fails.push(`${NAME[r.case]} ${r.column}`); rows.push([NAME[r.case], r.column, 'ERROR', '', '', '', 'FAIL', r.error]); continue; }
     const m = meanOf(r.measured), ratio = m / r.expected, tol = r.column === 'pt' ? ANALYTIC_TOL.pt : ANALYTIC_TOL.rt, ok = Math.abs(ratio - 1) <= tol;
     if (!ok) fails.push(`${NAME[r.case]} ${r.column}`);
-    rows.push([NAME[r.case], r.column, r.measured[0].toPrecision(4), r.expected.toPrecision(4), ratio.toFixed(3), `+-${tol * 100}%`, ok ? 'pass' : 'FAIL', `${r.formula}; R/G/B measured / expected ${r.measured.slice(0, 3).map((v, i) => (v / r.expectedRgb[i]).toFixed(2)).join('/')}`]);
+    rows.push([NAME[r.case], r.column, m.toPrecision(4), r.expected.toPrecision(4), ratio.toFixed(3), `+-${tol * 100}%`, ok ? 'pass' : 'FAIL', `${r.formula}; R/G/B measured / expected ${r.measured.slice(0, 3).map((v, i) => (v / r.expectedRgb[i]).toFixed(2)).join('/')}`]);
   }
   // sky / sun irradiance ratios, each column's own sky against the analytic sun (E_sun on a horizontal plane = E_sun * sin(elevation); E = PI * radiance of an albedo-1 plane)
   const any = res.find(r => r.case === 'sun' && !r.error), ratioRows = [];
@@ -437,44 +527,53 @@ function analyticTable(res) {
 // ---- main
 renderReferences();
 for (const c of cams) assertSoundReference(refBase(c) + '.hdr.f32');   // cached references too: a file from an older renderer or a cut-off run must not become the standard
-if (!args.includes('--no-render')) renderTiers();   // --no-render: analyse the pictures of the last run again (after a change to the gate itself)
-if (!args.includes('--no-render') && !args.includes('--skip-glass')) { const c = cams.find(x => x.id === HDR_CAM); if (c) renderNoGlass(c); }
-tiers = tiers.filter(t => cams.every(c => existsSync(resolve(OUT, 'raw', t, `${modelName(c.scene)}-${camNameOf(c)}.png`))));
-const results = { size: [W, H], spp: SPP, constants: { GRID, COVERED, UNDER, OPEN, PANE_AREA, MIN_CELLS, FLOOR_SHARE, RATIO_TOL, BLOTCH_TOL, EV100, ANALYTIC_TOL, BLOTCH_R }, cameras: {}, checks: [], paths: {} };
+const references = Object.fromEntries(cams.map(c => [c.id, basename(refBase(c))]));
+if (offline && (!RUN_ID || RUN_ID !== previous?.runId || previous.frames !== FRAMES ||
+  previous.size?.[0] !== W || previous.size?.[1] !== H ||
+  cams.some(c => previous.references?.[c.id] !== references[c.id]))) throw Error('lighting-gate: incompatible or missing previous run');
+if (!offline) renderTiers();   // --no-render: analyse the pictures of the last run again (after a change to the gate itself)
+const glassCamera = !args.includes('--skip-glass') && cams.find(x => x.id === HDR_CAM);
+if (!offline && glassCamera) renderNoGlass(glassCamera);
+const collected = validateAndCollectPaths(cams, tiers, OUT, { expectedRunId: RUN_ID, modelNameFn: modelName, camNameFn: camNameOf });
+renderFailures.push(...collected.failures);
+tiers = collected.validTiers;
+const results = { schemaVersion: 3, references, frames: FRAMES, runId: RUN_ID, size: [W, H], spp: SPP, constants: { GRID, COVERED, UNDER, OPEN, PANE_AREA, MIN_CELLS, FLOOR_SHARE, RATIO_TOL, BLOTCH_TOL, EV100, ANALYTIC_TOL, BLOTCH_R }, cameras: {}, checks: [], paths: collected.paths, scenePaths: collected.scenePaths, downgrades: collected.downgrades, renderFailures };
 const table = [], extra = {};
 for (const c of cams) {
   const base = refBase(c), R = regionsOf(base);
-  const refImg = (await decodeImage(readFileSync(base + '.png'))).data;
+  const refImg = await shotPixels(base + '.png');
   const tierImgs = {}, tierRes = {};
   const ref = measure(cellColoursFloat(readHdr(base + '.hdr.f32')), R);
   for (const t of tiers) {
-    tierImgs[t] = (await decodeImage(readFileSync(resolve(OUT, 'raw', t, `${modelName(c.scene)}-${camNameOf(c)}.png`)))).data;
+    const meta = collected.paths[c.id][t];
+    if (!sameShot(meta, c, true) || meta.frames !== FRAMES) throw Error('lighting-gate: mismatched shot for ' + c.id + ' ' + t);
+    tierImgs[t] = await shotPixels(resolve(OUT, 'raw', t, `${modelName(c.scene)}-${camNameOf(c)}.png`));
     tierRes[t] = measure(cellColoursFloat(readHdr(resolve(OUT, 'raw', t, `${modelName(c.scene)}-${camNameOf(c)}.hdr.f32`))), R);
     results.checks.push(...check(c.id, t, ref, tierRes[t]));
-    const pf = resolve(OUT, 'raw', t, `${modelName(c.scene)}-${camNameOf(c)}.path.json`);
-    if (existsSync(pf)) (results.paths[c.scene] ??= {})[t] = JSON.parse(readFileSync(pf, 'utf8'));
   }
-  results.cameras[c.id] = { scene: c.scene, regionCells: R.count, floorY: R.floorY, panes: R.panes, reference: ref, tiers: tierRes };
+  results.cameras[c.id] = { scene: c.scene, regionCells: R.count, floorY: R.floorY, panes: R.panes, paths: collected.paths[c.id] ?? {}, reference: ref, tiers: tierRes };
   table.push(...rows(c.id, ref, tierRes));
   const k = 0.18 / (ref.lum.interior || 0.18);   // display exposure of this camera's pngs
   sideBySide(c.id, [displayImage(base + '.hdr.f32', k), ...tiers.map(t => displayImage(resolve(OUT, 'raw', t, `${modelName(c.scene)}-${camNameOf(c)}.hdr.f32`), k))], R);
   if (c.id === HDR_CAM) {
     const imgs = { reference: refImg, ...tierImgs };
     extra.hdr = await hdrReport(c, R, ref, imgs);
-    extra.glass = await glassReport(c, R, ref, tierRes);
+    if (glassCamera && (!offline || previous.glass)) extra.glass = glassReport(c, R, ref, tierRes);
   }
 }
 const analytic = runAnalytic();
 if (analytic) results.analytic = analytic;
-writeFileSync(resolve(OUT, 'results.json'), JSON.stringify(results, null, 1));
+results.glass = !!extra.glass;
+writeFileSync(resolve(OUT, offline ? 'analysis.json' : 'results.json'), JSON.stringify(results, null, 1));
 
-// the path table first: which light each column really got (read from Quality.describe().path, not from the tier table)
-console.log('GI path that ran, per column (Quality.describe().path):');
-for (const [scene, cols] of Object.entries(results.paths)) {
-  console.log(`  ${scene}:`);
+// the path table first: which light each column really got per camera (read from Quality.describe().path, not from the tier table)
+console.log('GI path that ran, per camera and column (Quality.describe().path):');
+for (const [camId, cols] of Object.entries(results.paths)) {
+  console.log(`  ${camId}:`);
   printGrid(['column', 'GI path', 'ray hw', 'SSGI', 'GTAO', 'rtSpecular', 'rtShadow', 'sun shadow'],
     Object.entries(cols).map(([t, p]) => [t, p.gi, p.rayHardware ? 'yes' : 'no', p.ssgi ? 'on' : 'off', p.gtao ? 'on' : 'off', p.rtSpecular ? 'on' : 'off', p.rtShadow ? 'on' : 'off', p.sunShadow]), 2, false);
 }
+for (const d of collected.downgrades) console.log(`  DOWNGRADE     ${d.cameraId} ${d.tier}: ran ${d.actual} (rayHardware=${d.rayHardware})`);
 console.log('  reference: path tracer (src/pathtrace.js), no probes, no screen-space terms');
 for (const f of renderFailures) console.log(`  NOT RENDERED  ${f}`);
 console.log('');
@@ -494,9 +593,9 @@ if (extra.hdr) {
   if (extra.hdr.irrRows.length) { console.log(`\n${HDR_CAM}: indirect irradiance alone (E / PI: an albedo-1 surface lit by the engine's indirect light; the picture ${HDR_CAM}.E.png is scaled to interior 0.18 per column):`); printGrid(['camera', 'metric', ...extra.hdr.irrCols], extra.hdr.irrRows); }
 }
 if (extra.glass) {
-  console.log(`\nSee-through materials in the villa (glass.json):`);
+  console.log(`\nSee-through materials in the room (glass.json):`);
   for (const l of extra.glass.list) console.log('  ' + l.join(' | '));
   if (extra.glass.cols.length) { console.log(`${HDR_CAM}: the same frame with the glass removed:`); printGrid(['camera', 'metric', ...extra.glass.cols], extra.glass.rows); }
 }
-console.log(`\npictures and results.json in ${OUT}`);
+console.log(`\npictures and ${offline ? 'analysis.json' : 'results.json'} in ${OUT}`);
 process.exit(failed.length || renderFailures.length ? 1 : 0);

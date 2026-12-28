@@ -11,14 +11,14 @@
 // 用法：node examples/cppscene-verify.mjs [--quality rt,low,high] [--frames 120] [--every 20] [--same]
 import { spawnSync } from 'node:child_process';
 import { exposureToEv100 } from '../../engine/render/units.js';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
 const flag = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
 const frames = +flag('--frames', 120), every = +flag('--every', 20);
-const here = dirname(fileURLToPath(import.meta.url));
 
 if (argv.includes('--child')) {
   // 子进程：画一份，把检查帧的 RGBA 依次写进 --out，打印一行 VERIFY 摘要。
@@ -74,8 +74,8 @@ if (argv.includes('--child')) {
 
 const tiers = flag('--quality', 'rt,low,high').split(',');
 const same = argv.includes('--same');
-const dir = join(here, '..', 'out', 'cppscene-verify');
-mkdirSync(dir, { recursive: true });
+const dir = mkdtempSync(join(tmpdir(), '3dog-cppscene-'));
+console.log('cppscene-verify readbacks (kept on failure)', dir);
 
 const run = (tier, records, file) => {
   const args = [fileURLToPath(import.meta.url), '--child', '--tier', tier, '--frames', String(frames), '--every', String(every), '--out', file];
@@ -89,8 +89,8 @@ const run = (tier, records, file) => {
 };
 
 let failed = false;
-for (const tier of tiers) {
-  const fa = join(dir, `${tier}-a.rgba`), fb = join(dir, `${tier}-b.rgba`);
+for (const [index, tier] of tiers.entries()) {
+  const fa = join(dir, `${index}-a.rgba`), fb = join(dir, `${index}-b.rgba`);
   const A = run(tier, !same, fa);
   if (A.skip) { console.log(`skip cppscene-verify ${tier}: ${A.skip}`); continue; }
   run(tier, false, fb);

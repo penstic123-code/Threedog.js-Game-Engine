@@ -5,6 +5,15 @@ import { detach } from './movers/support.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { coded } from '../../core/base/errorHints.js';
 
+/** A driver can lose possession while still seated. Exit and unbinding release the same controls.
+ * @param {any} character the seat's occupant
+ */
+export function releaseRideControls(character) {
+  const keys = character._driveCtx, camera = character._rideCam;
+  character._driveCtx = character._rideCam = null;
+  try { keys?.remove(); } finally { camera?.remove(); }
+}
+
 export const characterRide = {
   /**
    * Enter a vehicle: rigid.addWheeled's car or any object with the vehicle contract (vehicle.contract.js: seatPosition / exitPosition / speed / drive /
@@ -99,6 +108,24 @@ export const characterRide = {
     return null;
   },
 
+  /** @internal Detach the live body. Only a gameplay exit changes the record and places the rider outside. */
+  _leaveSeat() {
+    const { vehicle: v, seat } = this._ride;
+    if (seat === 0) {
+      v.drive(0, 0, 1);
+      v.driver = null;
+    } else {
+      v.passengers.splice(v.passengers.indexOf(this), 1);
+    }
+    seatsOf(this.engine).rides.delete(this._ride);
+    this._ride = null;
+    releaseRideControls(this);
+    this.root.quaternion.identity();
+    this.root.rotation.y = this.facing;
+    this.root.visible = true;
+    this.state = this.stateMark = 'idle';
+  },
+
   /**
    * Exit: step out at the first exit the vehicle offers that is walkable, camera returns to the character. With none it refuses and the rider stays seated.
    * force: true gets out anyway, at the first exit: the vehicle is going, or the rider is being placed elsewhere.
@@ -112,24 +139,10 @@ export const characterRide = {
     const seat = this.seat;
     const at = this._exitSpot(v, seat) ?? (force ? v.exitPosition(seat) : null);
     if (!at) return false;
-    if (seat === 0) {
-      v.drive(0, 0, 1);
-      v.driver = null;
-    } else {
-      v.passengers.splice(v.passengers.indexOf(this), 1);
-    }
-    seatsOf(e).rides.delete(this._ride);
-    this._ride = null;
+    this._leaveSeat();
     this._writeSeat(null, null);
-    this._driveCtx?.remove();
-    this._driveCtx = null;
-    this.root.quaternion.identity();
-    this.root.rotation.y = this.facing;
     this._place(at);
-    this.root.visible = true;
     this.grounded = true;
-    this.state = this.stateMark = 'idle';
-    this._rideCam?.remove(); this._rideCam = null;
     e.events.emit('vehicle:exit', { character: this, vehicle: v });
     return true;
   },

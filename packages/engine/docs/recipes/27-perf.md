@@ -5,24 +5,15 @@
 > **Shortest:** `createEngine({ budget: { drawCalls: 250, fps: 55 } })`, then `engine.dev.budget.report()`.
 > **Sections:** 1 Where things stand · 2 Counts and `snap` do not change · 3 Paint a procedural texture (an async · 4 Set a budget (so going over · 5 Slower than before (a baseline on · 6 Whose CPU is slow · 7 Common fixes · 8 Less detail far away: which tool · 9 Render scale and effects are never · 10 Verify (once before and once after, · Parts you can use alone
 
-Order: numbers first (which category is over: fps, draw calls, CPU, startup?), then who takes the most; after a change compare the same way (section 5).
-Which renderer measures: `threedog shot`, `perf`, `stress` and `gallery --shots` use the hardware GPU when headless can reach it (`threedog doctor` says; `--gpu`). On a machine without one, ask the user to press F3 in the browser (bound by `createEngine({ bindings: { ...presets.bindings.debug } })`; the open-world template does).
-What this machine can carry: `threedog perf --stress` (COMMANDS.md) prints where 16.7 / 33 ms are crossed for each kind of load. Turn the row for your target machine into `engine.dev.budget` limits (section 2).
+Use the same camera, device and workload before and after a change. Check the headless GPU with `threedog doctor`. For a device budget, `threedog perf --stress` reports where each workload crosses 16.7 or 33 ms. Set limits in section 4.
 
 ## 1. Where things stand
-- **One report with verdicts**: `engine.dev.inspect.perf()` / `threedog inspect perf`: draw calls (shadow and post passes included), triangles, programs,
-  texture memory (estimate), JS ms per phase, the three dearest modules, compile stalls during play (`startup.compileMs`; a startup compile that missed programs or a light set says so), the three costliest programs (`{ top }` for more), one line per budget
-  (`✗` with the next call; your `engine.dev.budget` limits, else a desktop 60 fps reference, not enforced). Plain three.js: `renderer.info`. Textures: `engine.dev.inspect.materials()`.
-- **Which materials cost**: `engine.dev.viewMode('shaderCost')` colors materials green -> red by compiled program cost (gray = not compiled yet);
-  `engine.dev.viewMode('overdraw')` shows pixels drawn many times over. `'off'` restores. Real GPU timings: `threedog perf --frame` (Spector.js) or the browser's GPU profiler.
+- Start with `engine.dev.inspect.perf()` or `threedog inspect perf`. Look for draw calls including shadows and post, costly modules and programs, CPU phases, compile stalls and memory estimates. For plain Three.js use `renderer.info`. Check textures with `engine.dev.inspect.materials()`.
+- `engine.dev.viewMode('shaderCost')` shows compiled cost from green to red (gray if uncompiled). Try `'overdraw'` for repeated pixels, `'off'` to restore. `threedog perf --frame` lists draws and passes. Spector.js capture requires WebGL. Measure GPU times separately.
 - **F3 panel** (`engine.dev.panel`; `debug()` module, dev builds, null without it; action `debugPanel`).
 - **Other view modes**: `dev.viewMode('triggers')` shows hidden zones; modules add their own with `engine.dev.defineViewMode(name, { what, apply })`.
-- **Text**: `engine.describe().perf` =
-  `{ fps, cpuMs, cpuFrames, cpu, apply, drawCalls, triangles, pixelRatio, compute, gpuMemory, budget, notice, startup, compiles, stream, batching, jobs, commits, chunks?, vegetation?, standInScanMs? }`
-  (`cpuMs`: median of `cpuFrames` frames, as in `inspect.perf()` and F3; `cpu`: last frame by phase; `compute`: GPU ms per compute pass; `compiles`: program counts around the startup compile and the light sets programs were built for, recipe 23 §2);
-  also the Perf line of `threedog shot --describe-only` (headless: fps and cpu are `-`).
-- **One line when something is off**: `engine.dev.budget.notice()` (`describe().perf.notice`, printed by `describe.text`, `shot`, `verify`), null when all is fine:
-  `Perf: over budget drawCalls 312 (limit 250, +25%); slower than baseline: ...; spiky: ...; lowered automatically: fog.rate, resolution 1.5 -> 1.2 (...)`, against your own limits and baseline (2, 2a).
+- Read `engine.describe().perf` for the last CPU phases, GPU compute passes, stream, batching and jobs. See recipe 23 §2 for `compiles`. Headless shots omit FPS and CPU timing.
+- `engine.dev.budget.notice()` summarizes overruns, regressions, spikes and automatic adjustments, or returns null. Also in `describe().perf.notice`, `shot` and `verify`.
 - **CPU time of a frame**: `engine.dev.inspect.perf().cpuMs`, main thread from input to the afterRender hooks (no GPU time); `cpuPhases` splits it:
   `fixed` (input + fixed steps), `frame` (frame hooks, stream, jobs), `render` (draw submission, uploads, shader compiles), `afterRender`.
   `npm run perf -- --only=stream` measures the stream-in numbers below.
@@ -40,7 +31,7 @@ What this machine can carry: `threedog perf --stress` (COMMANDS.md) prints where
 A halted loop (pause, `threedog step`, a test) keeps the counts and picture of the last frame drawn; `engine.dev.step(1 / 60)` draws a new one.
 
 ## 3. Paint a procedural texture (an async canvas texture helper) without blocking the main thread: slice it with `engine.jobs`
-`engine.jobs.add(function* () { for (let y = 0; y < h; y++) { paintRow(y); yield; } })`: `yield` once per row; the queue packs as many steps into a frame as its time budget allows (`jobs.budgetShare` of the measured frame interval, capped by the `targetFps` frame: 1.2 ms at 144 Hz, 3 ms at 55), so no row count to guess. Work that frees something (an unload) passes `{ release: true }`: it runs behind the builds, but one release runs every frame. A step whose real work lands later in the same frame, outside the queue (the sky's environment prefilter runs in a draw hook), passes `{ cost: ms }` (a number or a function read at the step): the budget counts it, so the steps behind it wait for the next frame.
+`engine.jobs.add(function* () { for (let y = 0; y < h; y++) { paintRow(y); yield; } })` yields after each row. The queue spends `jobs.budgetShare` of the measured frame interval, capped by `targetFps`. A slow row still blocks the frame. Pass `{ release: true }` for cleanup. One release runs each frame and the rest follow builds. Charge deferred work in the same frame with `{ cost: ms }` or a cost function.
 
 ## 4. Set a budget (so going over reports itself)
 Off by default and costs nothing. Only the categories given are checked; `gpuMemoryMB` is three's own byte count (WebGPU only, not driver VRAM):
@@ -92,9 +83,10 @@ engine.add(props);                     // its first draw has no compile in it
 `engine.stream` already does this for what it builds; it is for meshes your own code adds. It is not hooked into `scene.add` (that is three's). Not
 needed for objects that share materials with what is already on screen. Switching quality presets rebuilds shadows and post effects, not materials: this does not help there.
 
-**Main thread busy with simulation or pure computation: use workers.** `createEngine({ threads: 'auto' | n | false })`, default 'auto' (cores - 1, at most 4);
-false = all on the main thread, same results. The number is ONE budget for the whole engine: lanes borrow workers from it as tasks need them, and the Draco / KTX2 decoders
-take theirs from it too, so a 4-core machine runs at most 3 workers. `engine.describe().threads` shows the budget, who holds it, and each lane (workers, `where: 'main-thread'`, restarts).
+**Main thread busy with simulation or pure computation: use workers.** Set `threads: 'auto'` (cores minus one, up to four) or a count. On Native, select threads explicitly or enable streaming to install the task service.
+With the service installed, `threads: false` runs lane tasks locally. Draco and KTX2 share the lane budget but each active decoder needs one worker even when the budget is full.
+`engine.describe().threads` shows the budget, holders and lane state. On Native, `engine.describe('workerPools').workerPools` also reports asset and PNG workers and the Data pool outside this budget. The Data capacity includes the calling thread. Worker counts include idle workers. A null pool has no report.
+On Native, `cores` reports process parallelism. Data reports `lastWorkers` for the last dispatch in this Node environment. The device-wide `pipelines` counts compiled pipeline requests waiting for delivery (`completedWaiting`), those in progress (`inFlight`), queued requests and workers. Pools share the same CPU sizing input at startup, not a single hard limit. Driver threads are outside this view.
 A worker that goes silent (no reply and no heartbeat for the lane `timeout`) is restarted alone; only 3 failures in a row move its lane to the main thread. A long task must `await` between slices
 (the worker then sends a heartbeat); a synchronous loop longer than the timeout looks stuck.
 - Many far records: `world.define(kind, { simulate: { far, worker: true } })` (recipe 16 section 7).
@@ -111,7 +103,7 @@ Four tools lower the cost of distant things, and each owns a different case. Pic
 | You have | Use | Saves | Costs |
 |---|---|---|---|
 | A few heavy models (a statue, a vehicle, a tower) | `engine.assets.lod` or `lod: true` | Triangles | Each copy stays its own draw calls |
-| Many copies of a light model (crates, fences) | `engine.gfx.batching`, on by default | Draw calls | Every copy keeps full triangles |
+| Repeated geometry and material | Three.js `InstancedMesh` or automatic batching of static stream/level copies | Draw calls | Every copy keeps full triangles |
 | A static level seen from far off | `engine.gfx.hlod` | Draw calls, by merging per cell | Same triangles unless a node `xxx_LOD1` exists |
 | Plants by the thousand | `engine.vegetation` with `lodGeometry` | Both, per plant by distance (`lodDistance`) | Plants only |
 
@@ -126,6 +118,8 @@ tower.levels[1].object;  // a plain THREE.LOD: read, replace, tower.addLevel(...
 ```
 
 - **Distance means size on screen:** levels switch by distance from the render camera scaled by its lens, so the meters you give hold on the default 50° lens, and a zoomed-in camera (a scope, a photo zoom) keeps the finer level farther out. engine.gfx.hlod, vegetation levels and the animation update rate use the same measure.
+- Ordinary `scene.add` objects stay editable. Opt a static group in with `root.userData.batch = true` before adding it. Keep animated parts out with `part.userData.static = false`. The engine checks nested parts in slices. Call `engine.gfx.batching.refresh(root)` after a static edit for the next update. Check `engine.gfx.batching.stats` and compare with `batching: false`.
+- For long jumps use `await engine.stream.teleport([x, 0, z], { move: () => movePlayer() })` to wait for nearby builds. Moving a camera alone does not wait. Reuse a small palette of project-owned geometries and materials across frequent visits. If you supply `dispose(root)`, detach the root, remove listeners and registrations and release per-visit resources. Dispose the palette once at shutdown. Leave the default cleanup in place for engine-managed assets.
 - **Batching:** instances share one geometry, so a copy cannot change level alone. A LOD object is never batched, which means `lod` on a model placed many times can
   cost more than it saves. Compare `describe().perf` with and without it; dev warns at 32 copies.
 - **What stays on the full model:** `engine.rays.cast`, `engine.rays`, your own `THREE.Raycaster`, `collision` and saves. A level draws with the full mesh's material, so swap
@@ -145,8 +139,14 @@ tower.levels[1].object;  // a plain THREE.LOD: read, replace, tower.addLevel(...
 - Adaptive quality (`createEngine({ adaptiveResolution, targetFps })`, default on) lowers one step a second while frames cost more than the target allows
   (CPU + GPU time where timed, else fps unless locked to the display); the first 1.5 s, compile frames and a 30 Hz lock are not judged.
   Dev warns once; the perf notice (section 1) names what stays lowered; 4 s of cheap frames raise the last one back.
+To inspect each installed quality setting before changing a preset:
+
+```js
+for (const name of engine.gfx.quality.list()) console.log(name, engine.gfx.quality.get(name));
+```
+
 - Precision is a point per effect, `engine.gfx.quality` (`'gfx.<name>'`: `shadows`, `fog`, `gi`, `weather`, `ao`, ...), moved only by the player and the presets (settings layer) and by the device's own preset at start (`low` on a weak device). At `low` every effect draws the same picture with less precision (smaller maps, fewer samples, fewer updates); a weak device's antialiasing method is FXAA instead of MSAA. Each effect's on / off is its own enabled point (`fog.enabled`, `gi.enabled`, `post.<name>.enabled`), declared with the point (`engine.mod.define('gfx.x', { levels, switch })`; `switch: null` for what cannot be turned off).
-- Auto quality never writes a point: the module that owns an effect registers a cheap step with `engine.gfx.quality.autoStep('gfx.fog', { name: 'fog.rate', at: 'lighting', apply, can })` that moves only parameters taken back at no cost (a redraw interval, a bake budget, a draw count, a post effect's live uniforms), never under the lowest level the preset table gives that effect. A step is named `<module>.<name>` and sits in a group; the default ladder is the groups in order `post`, `effects`, `lighting`, then the resolution (0.1 a step, floor 0.6), then `shadows` (most seen, last); inside a group in registration order. It runs only in the settings' `auto` quality mode: a fixed preset or a custom pick holds `render.adaptive` off, the resolution step too.
+- Auto quality never writes a point: the module that owns an effect registers a cheap step with `engine.gfx.quality.addAutoStep('gfx.fog', { name: 'fog.rate', at: 'lighting', apply, can })` that moves only parameters taken back at no cost (a redraw interval, a bake budget, a draw count, a post effect's live uniforms), never under the lowest level the preset table gives that effect. A step is named `<module>.<name>` and sits in a group; the default ladder is the groups in order `post`, `effects`, `lighting`, then the resolution (0.1 a step, floor 0.6), then `shadows` (most seen, last); inside a group in registration order. It runs only in the settings' `auto` quality mode: a fixed preset or a custom pick holds `render.adaptive` off, the resolution step too.
 - `engine.view.adaptive.steps`, first lowered first, replaces the default order: `null` (default), names of registered steps (`'gi.bake'`), `'resolution'`, or your own knob `{ name, down, up }` (down: false at its floor). `['resolution']` = scale only, `[]` = nothing. `engine.view.adaptive.register(step, { at })` is what `autoStep` calls; its handle's `remove()` puts back what the step holds. Only downward: what the game or player has off is no step, `adaptive.on = false` puts every effect back. `adaptive.on` is the shared value `render.adaptive`, the game's word; the player's side is the quality row's `auto`.
 - The resolution's top is the render scale: the device default times the player's `renderScale` share (`settings.reset('renderScale')` hands it back); `engine.view.setPixelRatio(p)` = the top it climbs back to; a direct `renderer.setPixelRatio` drops the resolution step; `pixelSize` stops it all (recipe 21 4b).
 - `describe().render.scale`: `{ current, devicePixelRatio, upscaled, pixelSize, autoLowered, adaptive, floor, max }`. `upscaled: true` means current < devicePixelRatio, the picture

@@ -8,6 +8,6 @@
  * for (const t of torchMeshes) engine.gfx.lightPool.add(t, { color: 0xffa040, intensity: 4, distance: 8, flicker: (time, i) => 0.85 + 0.15 * Math.sin(time * 13 + i) });
  */
 export function lightPool(opts?: LightPoolOptions): ModuleDef<LightPool>;
-import type { LightPoolOptions } from '../../../world';
-import type { LightPool } from '../../../world';
-import type { ModuleDef } from '../../../core';
+import type { LightPoolOptions } from '../../../world.js';
+import type { LightPool } from '../../../world.js';
+import type { ModuleDef } from '../../../core.js';

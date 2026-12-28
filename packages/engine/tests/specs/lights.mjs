@@ -110,26 +110,32 @@ export const specs = [
     },
   },
   {
-    // A game light next to the still-lit placeholder lights adds up: one dev warning that names the fix; none with lights:false
-    name: '[guard] a game light beside the placeholder lights warns once and names lights: false; no warning with lights: false',
+    name: '[guard] a fill beside the engine environment names the map once, local lights alone stay quiet',
     url: '/tests/threads/',
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk, THREE } = threedogThreads, T = threedogThreads.all, warns = [];
         const w = console.warn; console.warn = (...a) => { warns.push(String(a[0])); w.apply(console, a); };
-        const hit = () => warns.filter(m => /placeholder lights/.test(m)).length;
+        const hit = () => warns.filter(m => /The game added/.test(m));
         const out = {};
         try {
           const A = mk(T.createEngine, 'adds-up-a', { lights: false });
-          A.scene.add(new THREE.PointLight(0xffffff, 1)); await A.start(); A.dev.step(1 / 30); out.off = hit(); A.dispose();
+          A.scene.add(new THREE.HemisphereLight()); await A.start(); A.dev.step(1 / 30); out.off = hit().length; A.dispose();
           const B = mk(T.createEngine, 'adds-up-b');
-          B.scene.add(new THREE.PointLight(0xffffff, 1)); B.scene.add(new THREE.PointLight(0xffffff, 1)); await B.start(); B.dev.step(1 / 30); B.dev.step(1 / 30);
-          out.on = hit(); out.text = warns.find(m => /placeholder lights/.test(m)) ?? ''; B.dispose();
+          await B.start();
+          const other = new THREE.DirectionalLight();
+          other.layers.set(4);
+          B.scene.add(new THREE.PointLight(), new THREE.SpotLight(), other, new THREE.HemisphereLight(0xffffff, 0, 0));
+          B.dev.step(1 / 30); out.local = hit().length;
+          B.scene.add(new THREE.HemisphereLight()); B.dev.step(1 / 30);
+          B.scene.add(new THREE.AmbientLight()); B.dev.step(1 / 30);
+          out.on = hit(); B.dispose();
         } finally { console.warn = w; }
         return out;
       });
       check('lights: false -> no warning', r.off === 0, JSON.stringify(r));
-      check('placeholders on -> exactly one warning that names lights: false', r.on === 1 && /lights: false/.test(r.text), JSON.stringify(r));
+      check('point, spot, invisible and zero intensity -> no warning', r.local === 0, JSON.stringify(r));
+      check('one warning names the fill and the environment map', r.on.length === 1 && /HemisphereLight.*scene\.environment/.test(r.on[0]) && !/same kind/.test(r.on[0]), JSON.stringify(r));
     },
   },
 ];

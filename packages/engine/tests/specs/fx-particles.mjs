@@ -57,6 +57,9 @@ export const specs = [
       check('frozen: nothing born, none moved, no line after it thaws', r.frozen.during === 0 && r.frozen.after === 0, JSON.stringify(r.frozen));
       check('wind still pushes particles born on the path', r.wind > 0.01, String(r.wind));
       check('over max: the newest stay, up to the emitter, in one draw', r.cap.n === 8 && Math.abs(r.cap.last - 100) < 0.01 && Math.abs(r.cap.first - 96.5) < 0.01, JSON.stringify(r.cap));
+      check('zero rate does not accumulate travel for a later emitter', r.resume.join() === '1,2,21,22', JSON.stringify(r.resume));
+      check('batches retain their own horizontal wind direction', r.directions.join() === '2,0,0,0,0,2', JSON.stringify(r.directions));
+      check('a burst larger than capacity advances the ring and keeps the newest slots', r.overflow.join() === '3,0,1,1,1', JSON.stringify(r.overflow));
       check('a negative ratePerMeter is refused', /\[module-params\]/.test(r.refused.define) && /\[module-params\]/.test(r.refused.attach), JSON.stringify(r.refused));
     },
   },

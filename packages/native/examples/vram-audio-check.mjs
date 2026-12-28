@@ -18,7 +18,7 @@ const quiet = [console.error, console.warn], hush = () => { console.error = cons
 
 async function make(o = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vram-audio-'));
-  const engine = createEngine({ title: 'vram-audio', name: 'vram-audio', width: 64, height: 64, headless: true, warp: true, quality: 'low', saveDir: dir, ...o });
+  const engine = createEngine({ tools: true, title: 'vram-audio', name: 'vram-audio', width: 64, height: 64, headless: true, warp: true, quality: 'low', saveDir: dir, ...o });
   await engine.start();
   const shown = [], getUi = engine.ui.get.bind(engine.ui);
   engine.ui.get = name => (name === 'toast' ? { show: t => shown.push(t) } : getUi(name));

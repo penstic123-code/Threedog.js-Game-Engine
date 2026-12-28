@@ -17,11 +17,9 @@ export class ScoreboardWebGPURenderer extends NativeRenderer {
     // stands in for three's WebGPURenderer, whose default curve is none: the examples are written against that, not the engine's Neutral default
     this.toneMapping = NoToneMapping;
     this._scoreboardInitialized = false;
+    this.screenPasses = 0;
     if (!globalThis.__scoreboardRenderers) globalThis.__scoreboardRenderers = [];
     globalThis.__scoreboardRenderers.push(this);
-    if (this._animation && globalThis.__scoreboardFrameClock) {
-      this._animation.setContext(globalThis.__scoreboardFrameClock);
-    }
   }
 
   setSize(w, h, _updateStyle) {
@@ -39,13 +37,21 @@ export class ScoreboardWebGPURenderer extends NativeRenderer {
     await super.init();
     this._scoreboardInitialized = true;
     if (globalThis.__scoreboardFrameClock) {
-      this._animation.setContext(globalThis.__scoreboardFrameClock);
+      const clock = globalThis.__scoreboardFrameClock;
+      this._animation.setContext({
+        requestAnimationFrame: tick => clock.requestAnimationFrame((...args) => { this.updateFrame(); tick(...args); }),
+        cancelAnimationFrame: id => clock.cancelAnimationFrame(id)
+      });
+      this.updateFrame();
     }
     return this;
   }
 
   render(scene, camera) {
     globalThis.__scoreboardRenderCount = (globalThis.__scoreboardRenderCount || 0) + 1;
-    return super.render(scene, camera);
+    const screen = this.getRenderTarget() === null;
+    const result = super.render(scene, camera);
+    if (screen && this.backend._frame) this.screenPasses++;
+    return result;
   }
 }

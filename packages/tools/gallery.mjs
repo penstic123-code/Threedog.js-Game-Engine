@@ -43,24 +43,33 @@ if (!opt.shots) {
     await page.waitForFunction(() => !!globalThis.threedogGallery, null, { timeout: 30000 });
     const size = intOption(opt, 'size') ?? 256, only = typeof opt.only === 'string' ? opt.only.split(',') : null;
     const list = await page.evaluate(o => globalThis.threedogGallery.shots(o), { size, only, ...look });
-    const typo = only?.filter(n => !list.some(s => s.name === n)) ?? [];
+    const typo = only?.filter(n => !list.some(s => s.type !== 'material' && s.name === n)) ?? [];
     if (typo.length) throw new Error(`--only: no asset named ${typo.join(', ')}`);
     mkdirSync(out, { recursive: true });
-    const rows = [], stems = fileStems(list.map(s => s.name));
+    const rows = [], assets = new Map(), key = s => JSON.stringify([s.type, s.name]);
     for (const s of list) {
-      const file = `${stems.get(s.name)}-${s.light}.png`;
+      const id = key(s);
+      if (!assets.has(id)) assets.set(id, { name: s.name, type: s.type, cells: new Map() });
+    }
+    const ids = [...assets.keys()];
+    // Preserve ordinary asset filenames even when a material preview shares a name.
+    const stems = fileStems(ids.slice().sort((a, b) => Number(assets.get(a).type === 'material') - Number(assets.get(b).type === 'material')), id => assets.get(id).name);
+    for (const s of list) {
+      const file = `${stems.get(key(s))}-${s.light}.png`;
       if (s.png) writeFileSync(join(out, file), Buffer.from(s.png.split(',')[1], 'base64'));
-      rows.push({ name: s.name, type: s.type, light: s.light, ...(s.png ? { file } : { error: s.error }), ...(s.facts ? { facts: s.facts } : {}) });
+      const row = { name: s.name, type: s.type, light: s.light, ...(s.png ? { file } : { error: s.error }), ...(s.facts ? { facts: s.facts } : {}) };
+      rows.push(row);
+      assets.get(key(s)).cells.set(s.light, row);
     }
     writeFileSync(join(out, 'index.json'), JSON.stringify(rows, null, 1));
-    const lights = [...new Set(rows.map(r => r.light))], names = [...new Set(rows.map(r => r.name))];
+    const lights = [...new Set(rows.map(r => r.light))];
     const factText = f => f ? Object.entries(f).map(([k, v]) => `${k} ${v}`).join(' · ') : '';
     const cell = r => r?.file ? `<td><img src="${esc(r.file)}" width="${size}" height="${size}">${r.facts ? `<br>${esc(factText(r.facts))}` : ''}</td>` : `<td>${esc(r?.error ?? '')}</td>`;
     writeFileSync(join(out, 'index.html'), `<!doctype html><meta charset="utf-8"><title>Asset gallery</title><style>body{font:12px sans-serif;background:#222;color:#ddd}td{padding:2px;vertical-align:middle;text-align:center}</style>
 <table><tr><th></th>${lights.map(l => `<th>${esc(l)}</th>`).join('')}</tr>
-${names.map(n => `<tr><td>${esc(n)}</td>${lights.map(l => cell(rows.find(r => r.name === n && r.light === l))).join('')}</tr>`).join('\n')}</table>`);
+${ids.map(id => `<tr><td>${esc(assets.get(id).name)} (${esc(assets.get(id).type)})</td>${lights.map(l => cell(assets.get(id).cells.get(l))).join('')}</tr>`).join('\n')}</table>`);
     const bad = rows.filter(r => r.error);
-    console.log(`Gallery shots: ${rows.length - bad.length} PNG(s), ${names.length} asset(s), columns ${lights.join(' / ')} -> ${rel(out)}/ (index.html shows them all)`);
+    console.log(`Gallery shots: ${rows.length - bad.length} PNG(s), ${ids.length} asset(s), columns ${lights.join(' / ')} -> ${rel(out)}/ (index.html shows them all)`);
     // facts only: fill = share of the frame the outline covers, boxFill = share of its own bounding box, aspect = width/height;
     // p5 / p50 / p95 = luminance percentiles (0..1) inside the outline. What reads well depends on the game, so no threshold is applied.
     for (const r of list.filter(x => x.note)) console.log(`  ${r.light}: ${r.note}`);
@@ -72,5 +81,5 @@ ${names.map(n => `<tr><td>${esc(n)}</td>${lights.map(l => cell(rows.find(r => r.
   } catch (e) { console.error(String(e?.message ?? e)); code = 1; }
   }, { exitOnFail: true, prefer: 'gpu', server: async () => ({ base, close }) });
   if (errors.length) console.log('\nPage errors:\n  ' + errors.slice(0, 5).join('\n  '));
-  process.exit(code);
+  process.exit(errors.length ? 1 : code);
 }

@@ -27,16 +27,22 @@ const C_TYPES = {
   u32: 'uint32_t',
   u8: 'uint8_t',
 };
+// ABI type codes verified by data_core_native addon before invoking run().
+const ABI_COL_CODE = { f32: 1, f64: 2, i32: 3, u32: 4, u8: 5 };
 
 const CPP_MATH = {
   sqrt: 'std::sqrt', abs: 'std::fabs', sin: 'std::sin', cos: 'std::cos', tan: 'std::tan',
   asin: 'std::asin', acos: 'std::acos', atan: 'std::atan', floor: 'std::floor', ceil: 'std::ceil',
-  round: 'std::round', trunc: 'std::trunc', exp: 'std::exp', log: 'std::log',
+  round: 'td_round', trunc: 'std::trunc', exp: 'std::exp', log: 'std::log',
   atan2: 'std::atan2', pow: 'std::pow', hypot: 'std::hypot',
 };
 
 // Helpers every generated kernel carries: JS ToInt32 for doubles, JS (a/b)|0, and the rand hash.
-const CPP_PRELUDE = `static inline int32_t td_i32(double v) {
+const CPP_PRELUDE = `static inline double td_round(double v) {
+  const double lo = std::floor(v);
+  return v - lo >= 0.5 ? std::ceil(v) : lo;
+}
+static inline int32_t td_i32(double v) {
   if (v >= -2147483648.0 && v <= 2147483647.0) return static_cast<int32_t>(v);
   if (!(v == v) || std::isinf(v)) return 0;
   double m = std::fmod(std::trunc(v), 4294967296.0);
@@ -86,6 +92,13 @@ function generateCpp(stmts, colSpecs, paramNames, highWords = 0) {
     mathConst: n => (hasF64 ? MATH_CONSTS[n] : `${MATH_CONSTS[n]}f`),
     mod: (l, r) => `std::fmod(${l}, ${r})`,
     eqOp: op => (op === '===' ? '==' : op === '!==' ? '!=' : op),
+    logical(op, left, right, type) {
+      if (type === 'b') return '(' + left + ' ' + op + ' ' + right + ')';
+      // Logical expressions return an operand. Evaluate the left exactly once.
+      const test = type === 'f' ? 'std::fabs(td_left) > 0' : 'td_left != 0';
+      const result = op === '&&' ? right + ' : td_left' : 'td_left : ' + right;
+      return '([&](){ const auto td_left = ' + left + '; return ' + test + ' ? ' + result + '; }())';
+    },
     cast: (c, from, to) => (from === to ? c : CAST[from + to](c)),
     bitop(op, l, r) {
       if (op === '<<') return `static_cast<int32_t>(static_cast<uint32_t>(${l}) << ${SHIFT(r)})`;
@@ -126,11 +139,22 @@ function generateCpp(stmts, colSpecs, paramNames, highWords = 0) {
   }
   const highTests = Array.from({ length: highWords }, (_, k) => `    if ((_hm${k}[_i] & _hr${k}) != _hr${k}) continue;`);
 
+  const abiCodes = [
+    ...colSpecs.map(c => ABI_COL_CODE[c.type] ?? 0),
+    ...Array.from({ length: highWords }, () => ABI_COL_CODE.i32),
+  ];
+  const totalCols = abiCodes.length;
+  const totalParams = paramNames.length + highWords;
+
   return [
     '#include <cmath>',
     '#include <cstdint>',
     '',
     CPP_PRELUDE,
+    '',
+    `extern "C" __declspec(dllexport) int32_t td_abi_ncol() { return ${totalCols}; }`,
+    `extern "C" __declspec(dllexport) int32_t td_abi_nparams() { return ${totalParams}; }`,
+    `extern "C" __declspec(dllexport) int32_t td_abi_col_type(int32_t idx) { static const int32_t t[] = { ${abiCodes.length ? abiCodes.join(', ') : '0'} }; return (idx >= 0 && idx < ${totalCols}) ? t[idx] : 0; }`,
     '',
     'extern "C" __declspec(dllexport) void run(void** cols, const int32_t* __restrict mask, int32_t req, int start, int end, float dt, const double* params, uint32_t seed, uint32_t tick) {',
     ...colDecls,
@@ -190,12 +214,14 @@ function cleanupTemps(tmpDll, tmpObj) {
   }
 }
 
+const published = file => fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+
 function prepareCompile(cpp) {
   const cacheDir = getCacheDir();
   const hash = crypto.createHash('sha256').update(cpp).digest('hex').slice(0, 16);
   const cppPath = path.join(cacheDir, `${hash}.cpp`);
   const dllPath = path.join(cacheDir, `${hash}.dll`);
-  if (fs.existsSync(dllPath)) return { cached: true, dllPath, cppPath, hash };
+  if (published(dllPath)) return { cached: true, dllPath, cppPath, hash };
   if (isPackedBuild()) throw artifactMissing(hash, cacheDir);
 
   if (!fs.existsSync(cppPath)) fs.writeFileSync(cppPath, cpp, 'utf8');
@@ -217,9 +243,10 @@ function finalizeDll(tmpDll, tmpObj, dllPath) {
   cleanupTemps(tmpDll, tmpObj);
   try {
     fs.renameSync(tmpDll, dllPath);
-  } catch {
-    // Another process may have finished the same hash concurrently.
+  } catch (err) {
     try { fs.unlinkSync(tmpDll); } catch {}
+    // Only a published DLL can turn a concurrent rename failure into success.
+    if (!published(dllPath)) throw err;
   }
 }
 
@@ -249,15 +276,12 @@ export function compileNativeSync(cpp) {
 export function compileNativeAsync(cpp, onDone) {
   const prep = prepareCompile(cpp);
   let cancelled = false;
-  let child = null;
-  const done = (err, dllPath) => { if (!cancelled) onDone?.(err, dllPath); };
-
   if (prep.cached) {
-    done(null, prep.dllPath);
-    return { dllPath: prep.dllPath, cancel() { cancelled = true; } };
+    onDone?.(null, prep.dllPath);
+    return { dllPath: prep.dllPath, cancel() {} };
   }
 
-  child = spawn('cmd.exe', ['/d', '/s', '/c', `"${prep.cmdLine}"`], {
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${prep.cmdLine}"`], {
     env: prep.env,
     cwd: prep.cacheDir,
     windowsHide: true,
@@ -266,32 +290,33 @@ export function compileNativeAsync(cpp, onDone) {
   let output = '';
   child.stdout.on('data', d => { output += d; });
   child.stderr.on('data', d => { output += d; });
-  child.on('error', err => {
-    cleanupTemps(prep.tmpDll, prep.tmpObj);
-    done(err, null);
-  });
-  child.on('close', code => {
-    if (cancelled || code !== 0) {
+  // close follows both exit and a failed spawn. Publish and notify only there.
+  let failure;
+  child.on('error', err => { failure ??= err; });
+  child.once('close', code => {
+    if (cancelled || failure || code !== 0) {
       cleanupTemps(prep.tmpDll, prep.tmpObj);
       try { fs.unlinkSync(prep.tmpDll); } catch {}
+      if (cancelled) return;
+      failure ??= codedError('native-msvc-compile-failed', `MSVC compile failed (exit ${code}): ${output}`);
+    } else {
+      try { finalizeDll(prep.tmpDll, prep.tmpObj, prep.dllPath); } catch (err) { failure = err; }
     }
-    if (cancelled) return;
-    if (code !== 0) { done(codedError('native-msvc-compile-failed', `MSVC compile failed (exit ${code}): ${output}`), null); return; }
-    finalizeDll(prep.tmpDll, prep.tmpObj, prep.dllPath);
-    done(null, prep.dllPath);
+    onDone?.(failure ?? null, failure ? null : prep.dllPath);
   });
 
   return {
     dllPath: prep.dllPath,
     cancel() {
       cancelled = true;
-      try { child?.kill(); } catch {}
+      try { child.kill(); } catch {}
     },
   };
 }
 
 /** The object createWorld({ native }) takes: what the world needs from a native target, nothing else */
 export const nativeTarget = {
+  poolStats: () => cachedAddon ? { capacity: cachedAddon.threadCount(), workers: cachedAddon.workerCount?.() ?? null, lastWorkers: cachedAddon.lastWorkers?.() ?? null } : null,
   print: (ir, colSpecs, paramNames, highWords) => generateCpp(ir, colSpecs, paramNames, highWords),
   compileAsync: compileNativeAsync,
   compileSync: compileNativeSync,

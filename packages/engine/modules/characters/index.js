@@ -17,12 +17,12 @@ import { findSpawn, moveInput } from './moveHelpers.js';
 import { AsyncPaths } from './pathAsync.js';
 import { alongRoute } from './routeWalk.js';
 import { needMaterial } from '../../core/base/validate.js';
-import { builtInSounds } from '../../core/assets/assetManifest.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { addSupport, clearSupports, carryRiders, beginMove, endMove, groundAt } from './movers/support.js';
 import { moveStacks, ownState } from './movers/common.js';
 import { STRINGS } from './playerStrings.js';
+import { bindRides } from './vehicleSeats.js';
 import { addVehicle, stepSeats, vehicleById } from './seat.js';
 import { footstepSynth, stepSound } from './footsteps.js';
 import { isEngineMade } from '../../render/patches.js';
@@ -236,14 +236,14 @@ export function characters(opts = {}) {
   return {
     // before rigid: the player's move this step is in the physics step that follows (as when control was an onFixed)
     content: { npcs: NPC_CONTENT },
-    name: 'characters', skipKind: 'none', type: 'actor', provides: ['characters'], params: CHARACTERS_PARAMS, options: opts, label: 'Characters', before: ['rigid'], noSkip: 'fixed steps paths, control holders and riders, none of which a time jump moves; schedules read the calendar clock', requires: ['world'], optional: ['calendar', 'interactions', 'dialogue', 'nav', 'colliders', 'rigid'],
+    name: 'characters', skipKind: 'none', type: 'actor', provides: ['characters'], params: CHARACTERS_PARAMS, options: opts, label: 'Characters', before: ['rigid'], noSkip: 'fixed steps paths, control holders and riders, none of which a time jump moves; schedules read the calendar clock', requires: ['world', '@gameplay'], optional: ['calendar', 'interactions', 'dialogue', 'nav', 'colliders', 'rigid'],
     install(e, ctx) {
       e.i18n.set(STRINGS); e.i18n.set({ 'zh-CN': { 'module.characters': '角色' }, en: { 'module.characters': 'characters' } });
       // move.* are defined at module install: doc examples call engine.mod('move.speed', …) in setup before creating a character, and relying on the first Character's definition would give unknown-name
       moveStacks(e);
       if (fall) ctx.mod('fall', { set: fall, layer: 'engine' });   // characters({ fall: 'rescue' }): the game's choice for everyone; engine.mod('fall', ...) from the game sits above it
       declareActions(ctx);
-      builtInSounds(e.assets, { footstep: footstepSynth });   // sound asset 'footstep', silent until audio.sounds names it (step.grass: { src: 'footstep', params })
+      ctx.assets.builtInSounds({ footstep: footstepSynth });   // sound asset 'footstep', silent until audio.sounds names it (step.grass: { src: 'footstep', params })
       if (npcs) { st.mgr = new NPCManager(e, ctx, st.bodies); if (npcTiers) st.mgr.tiers(npcTiers); }
       else if (npcTiers) throw codedError('module-params', 'characters({ npcTiers }) needs NPCs: drop npcs: false, or drop npcTiers');
       st.path = ctx.rule('characters.path', 'walk');
@@ -253,13 +253,9 @@ export function characters(opts = {}) {
       listen(e, ctx, st);
       const api = charactersApi(e, st, animation), walk = walkDrive(e, api);
       // players.add({ body: { ... } }) makes a character, and the keys drive a character body through its control slot (player.js)
-      e.players.makeWith({ check: checkBody, make: (who, opts, id) => makeBody(e, api, st, who, opts, id), hold: (who, p) => {
-          const held = holdBody(e, who, p, walk);
-          // a body that was seated when this player took it (a record that names a vehicle) entered before it was the local player: its vehicle's camera starts here
-          if (p.vehicle && !p._rideCam && e.players.local === who) p._rideCam = rideCamera(e, who, p.vehicle);
-          return held;
-        }, drive: walk,
-        vehicle: id => vehicleById(e, id), follow: (who, v) => rideCamera(e, who, v), dispose: id => st.bodies.get(id)?.dispose() });
+      e.players.makeWith({ check: checkBody, make: (who, opts, id, previous) => makeBody(e, api, st, who, opts, id, previous), hold: (who, p) => holdBody(e, who, p, walk), drive: walk,
+        vehicle: id => vehicleById(e, id), follow: (who, v) => rideCamera(e, who, v) });
+      bindRides(e, ctx);
       return api;
     },
     // NPC simulation and animation are driven by world (simulate / present update); here we only register with world at start

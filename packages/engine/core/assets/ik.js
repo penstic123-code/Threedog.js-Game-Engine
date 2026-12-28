@@ -16,7 +16,8 @@ import { findBone } from './maskLayer.js';
 const AIM_KEYS = ['bones', 'target', 'limit', 'speed', 'weight', 'fade', 'forward', 'weights'];
 const FEET_KEYS = ['legs', 'hips', 'reach', 'far', 'speed', 'weight', 'fade', 'ground', 'alignSlope', 'maxTilt', 'footOffset'];
 const LIMB_KEYS = ['bones', 'limb', 'target', 'pole', 'alignRotation', 'weight', 'fade', 'speed'];
-const UP = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), DEG = Math.PI / 180, EPS = 1e-6;
+export const UP = new THREE.Vector3(0, 1, 0), DEG = Math.PI / 180, EPS = 1e-6;
+const Z = new THREE.Vector3(0, 0, 1);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _t = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3();
 const _ax0 = new THREE.Vector3(), _ax1 = new THREE.Vector3(), _p = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion();
@@ -24,13 +25,13 @@ const _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _s = new THREE.Vector
 const clamp1 = v => Math.max(-1, Math.min(1, v));
 const angle = (u, v) => Math.acos(clamp1(u.dot(v)));
 
-/** World rotation of an object from its matrixWorld (the caller keeps it current) */
-function wq(o, out) { o.matrixWorld.decompose(_p, out, _s); return out; }
-/** Give o the world rotation q (its parent's matrixWorld is current) */
-function setWq(o, q) { o.quaternion.copy(o.parent ? wq(o.parent, _q4).invert().multiply(q) : q); }
+/** @internal World rotation of an object from its matrixWorld (the caller keeps it current) */
+export function wq(o, out) { o.matrixWorld.decompose(_p, out, _s); return out; }
+/** @internal Give o the world rotation q (its parent's matrixWorld is current) */
+export function setWq(o, q) { o.quaternion.copy(o.parent ? wq(o.parent, _q4).invert().multiply(q) : q); }
 
-/** A bone (any Object3D) by name; the name as written in Blender ('Foot.L') also finds the glTF one ('FootL', three drops the dots) */
-function boneOf(root, name, where) {
+/** @internal A bone (any Object3D) by name; the name as written in Blender ('Foot.L') also finds the glTF one ('FootL', three drops the dots) */
+export function boneOf(root, name, where) {
   const b = findBone(root, name);
   if (b) return b;
   const names = []; root.traverse(o => { if (o.isBone) names.push(o.name); });
@@ -67,8 +68,8 @@ export function twoBone(a, b, c, t, pole, rUpper, rMid) {
   return rUpper;
 }
 
-/** Rotate unit vector v toward unit vector to by at most max radians (in place) */
-function turnToward(v, to, max) {
+/** @internal Rotate unit vector v toward unit vector to by at most max radians (in place) */
+export function turnToward(v, to, max) {
   const ang = angle(v, to);
   if (ang <= max || ang < EPS) return v.copy(to);
   const axis = _ax1.crossVectors(v, to);
@@ -76,18 +77,18 @@ function turnToward(v, to, max) {
   return v.applyQuaternion(_q3.setFromAxisAngle(axis.normalize(), max));
 }
 
-/** Where a target is (Object3D, Vector3, [x, y, z] or { x, y, z }) into out; null when there is none */
-function targetAt(tg, out) {
+/** @internal Where a target is (Object3D, Vector3, [x, y, z] or { x, y, z }) into out; null when there is none */
+export function targetAt(tg, out) {
   if (tg == null) return null;
   if (tg.isObject3D) return tg.getWorldPosition(out);
   if (Array.isArray(tg)) return out.set(tg[0], tg[1], tg[2]);
   return out.set(tg.x, tg.y ?? 0, tg.z);
 }
-function checkTarget(where, tg) {
+export function checkTarget(where, tg) {
   const ok = tg == null || tg.isObject3D || (Array.isArray(tg) && tg.length === 3 && tg.every(Number.isFinite)) || (Number.isFinite(tg.x) && Number.isFinite(tg.z));
   if (!ok) throw codedError('engine-misuse', `${where}: target is an Object3D, a Vector3, [x, y, z] or null (look ahead again), got ${JSON.stringify(tg) ?? typeof tg}`);
 }
-const nonNeg = (where, k, v) => { if (v !== undefined && !(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `${where}: ${k} is a number >= 0, got ${JSON.stringify(v)}`); };
+export const nonNeg = (where, k, v) => { if (v !== undefined && !(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `${where}: ${k} is a number >= 0, got ${JSON.stringify(v)}`); };
 
 /** The model's forward (+Z of the animated root) in the bone's bind frame: the bind pose is the model standing as built, facing forward */
 function bindForward(root, bone) {
@@ -104,8 +105,8 @@ function bindForward(root, bone) {
   return fwd.applyQuaternion(_q1.invert()).normalize();
 }
 
-/** Ease a shown weight toward its goal over fade seconds */
-function fadeWeight(l, goal, dt) {
+/** @internal Ease a shown weight toward its goal over fade seconds */
+export function fadeWeight(l, goal, dt) {
   const r = l.fade > 0 ? dt / l.fade : 1;
   l.w = l.w < goal ? Math.min(goal, l.w + r) : Math.max(goal, l.w - r);
 }
@@ -400,7 +401,7 @@ function limbLayer(anim, opts) {
 }
 
 /** @internal Add a layer to the Animator: remember the bones it writes (the pose put back every frame), start the frame hook a clip-less model lacks */
-function addLayer(anim, l) {
+export function addIkLayer(anim, l) {
   anim._ik.push(l);
   for (const b of l.writes) { const s = anim._ikPose.get(b); if (s) s.n++; else anim._ikPose.set(b, { q: b.quaternion.clone(), p: b.position.clone(), n: 1 }); }
   anim._join();
@@ -414,16 +415,16 @@ function addLayer(anim, l) {
       if (!anim.held) ikRestore(anim);
       for (const b of l.writes) { const s = anim._ikPose.get(b); if (--s.n <= 0) anim._ikPose.delete(b); }
       if (!anim.held && anim._ik.length) solve(anim, 0);
-      if (!anim._ik.length && !anim._maskLayers?.length && !anim.hasClips) anim._leave();   // a clip-less model needed the frame hook only for IK
+      if (!anim._ik.length && !anim._maskLayers?.length && !anim._morphs?.size && !anim.hasClips) anim._leave();   // a clip-less model needed the frame hook only for IK
     },
     describe() { return { kind: l.kind, bones: l.names, weight: Math.round(l.w * 1000) / 1000 }; },
   };
 }
 
 /** @internal anim.addAim / anim.addFeet / anim.addLimb */
-export const addAim = (anim, opts) => addLayer(anim, aimLayer(anim, opts));
-export const addFeet = (anim, opts) => addLayer(anim, feetLayer(anim, opts));
-export const addLimb = (anim, opts) => addLayer(anim, limbLayer(anim, opts));
+export const addAim = (anim, opts) => addIkLayer(anim, aimLayer(anim, opts));
+export const addFeet = (anim, opts) => addIkLayer(anim, feetLayer(anim, opts));
+export const addLimb = (anim, opts) => addIkLayer(anim, limbLayer(anim, opts));
 /** @internal Before the mixer: the pose before last frame's IK (a bone no clip keys keeps its own pose, not last frame's turn) */
 export function ikRestore(anim) { for (const [b, s] of anim._ikPose) { b.quaternion.copy(s.q); b.position.copy(s.p); } }
 /** @internal After the mixer: remember this pose, then run each layer in the order added */

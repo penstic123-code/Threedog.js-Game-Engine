@@ -25,9 +25,9 @@ export async function run({ check }) {
     execFileSync('git', ['-C', repo, 'add', 'docs/plans/设计.md']);
     let caughtUnicode = false;
     try {
-      execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-public-export.mjs'), repo], { encoding: 'utf8', stdio: 'pipe' });
+      execFileSync(process.execPath, [join(ROOT, 'scripts', 'check-public-export.mjs'), repo, '--index'], { encoding: 'utf8', stdio: 'pipe' });
     } catch (err) {
-      caughtUnicode = err.status === 1;
+      caughtUnicode = err.status === 1 && String(err.stderr).includes('docs/plans/设计.md');
     }
     check('check-public-export catches non-ASCII private paths under core.quotepath=true', caughtUnicode);
 
@@ -51,13 +51,13 @@ export async function run({ check }) {
     const gdir = join(tmp, 'r51game');
     mkdirSync(join(gdir, 'content'), { recursive: true });
     const mainF = join(gdir, 'main.js'), actF = join(gdir, 'content', 'actions.js');
-    writeFileSync(mainF, "import { createEngine, interactions } from 'threedog';\nconst e = createEngine();\ne.use(interactions());\n");
+    writeFileSync(mainF, "import { createEngine } from 'threedog';\nimport { interactions } from '@threedog/kits/rpg';\nconst e = createEngine();\ne.use(interactions());\n");
     writeFileSync(actF, "export default { interact: { keys: ['KeyE'] } };\n");
-    const r51Src = readFileSync(join(ROOT, 'packages/tools/rules/R51-module-keys.mjs'), 'utf8');
-    const keepsActions = /content\\\/actions\\\.js|content\/actions\.js/.test(r51Src.slice(r51Src.lastIndexOf('export default')));
     const parseAbs = f => ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-    const scan = scanGame([mainF, actF], {}, parseAbs);
-    check('R51 filter keeps content/actions.js and recognizes its bound actions', keepsActions && scan.bound.has('interact'), JSON.stringify({ keepsActions, bound: [...scan.bound] }));
+    const worldF = join(gdir, 'world.js');
+    writeFileSync(worldF, "e.world.define('lever', { parts: { interact: { action: 'pull' } } });");
+    const scan = scanGame([mainF, actF, worldF], {}, parseAbs);
+    check('R51 filter keeps content/actions.js and recognizes its bound actions', scan.needs.some(n => n.action === 'pull') && scan.bound.has('interact'), JSON.stringify({ needs: scan.needs, bound: [...scan.bound] }));
 
     // 6. R14 catches WebGPU *NodeMaterial
     const r14Src = readFileSync(join(ROOT, 'packages/tools/rules/R14-source-line-rules.mjs'), 'utf8');

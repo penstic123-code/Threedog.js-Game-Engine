@@ -239,6 +239,7 @@ export class GIPool {
   }
 
   dispose() {
+    this.cover.dispose();
     this.sh.show.dispose(); this.sh.bake.dispose(); this.depth.dispose(); this.offset.dispose();
     this.index.show.dispose(); this.index.bake.dispose(); this.staging.dispose(); this.offsetStage.dispose(); this.coverStage.wide.dispose(); this.coverStage.tall.dispose();
   }

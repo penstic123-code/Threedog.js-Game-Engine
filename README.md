@@ -39,7 +39,7 @@ The two images above came from these trials. In *Last Tram*, the brief called fo
 | [![Workshop tools and machinery lit by pendant lamps](docs/brand/trials/workshop.png)](docs/brand/trials/workshop.png) | [![Harbor crane and reflections on a rainy night](docs/brand/trials/harbor-night.png)](docs/brand/trials/harbor-night.png) |
 | **Workshop After Rain** | **Tidal Shift · night** |
 
-[More briefs and original screenshots](docs/brand/trials/README.md) · [Native lighting and rendering examples](NATIVE.md)
+[More briefs and original screenshots](docs/brand/trials/README.md) · [Native lighting and rendering examples](docs/brand/native/GALLERY.md)
 
 ## Quick start
 
@@ -60,24 +60,26 @@ npm run dev
 
 Open the URL printed in the terminal. The starter includes a camera, lighting, a title screen, autosave and a settings menu. Start writing gameplay in `main.js` and put the visual code in `picture/`. To take screenshots or run browser tests from the command line, install Chromium once with `npx playwright install chromium`.
 
-### Native on Windows
+### Native 1.0.0 on Windows
 
-Threedog Native renders a Three.js scene on Windows through Direct3D 12. Build the plugin once from source with Node.js 22.x (22.17 or later), Visual Studio C++ tools, the Windows SDK and CMake. See the [build guide](packages/native/README.md) for prerequisites. Run these commands from the repository root in PowerShell.
+Threedog Native renders a Three.js scene on Windows through Direct3D 12. Build the plugin once from source with Node.js 22.x (22.17 or later), Visual Studio C++ tools and CMake. See the [build guide](packages/native/README.md) for prerequisites. Run these commands from the repository root in PowerShell.
 
 ```powershell
 git submodule update --init packages/native/thirdparty/nvrhi
-Set-Location packages/native
-npm.cmd run build
-node bin/shot.mjs classroom out/classroom.png --quality high --frames 48
+npm.cmd --prefix packages/native run build
+node packages/native/bin/threedog-native.mjs --init ../my-game
+Set-Location ../my-game
+npm.cmd run shot
+npm.cmd start
 ```
 
-The last command renders a sunlit classroom and saves the image to `packages/native/out/classroom.png`. Follow the [Native guide](NATIVE.md#render-your-first-frame) to take a second shot from the same camera and compare the shadows and reflections under two lighting configurations.
+`npm.cmd run shot` writes `frame.png`. `npm.cmd start` opens the game. The starter keeps input and player state in [main.mjs](packages/native/templates/main.mjs) and the scenery in [stage.mjs](packages/native/templates/stage.mjs). You can rearrange furniture, change materials and adjust lighting in a [live session](NATIVE.md) while the player stays in place.
 
 ## Design philosophy
 
 **Three.js first.** Early versions of Threedog had their own interfaces for fog, lighting and materials. AI agents already knew how to do those things in Three.js. Wrapping each one gave them another API to learn and made it harder to go beyond the effects we had anticipated. Today a game can create and change Three.js objects directly and write its own shaders in TSL.
 
-To add a spinning cube in the Web starter, include `THREE` in the imports from `threedog`. Add the following code after creating the engine and setting up the lights.
+To add a spinning cube to a lit scene, put this code inside the Native starter's `runGame` callback or after creating the engine in a Web project. In the Web starter, add `THREE` to the imports from `threedog`.
 
 ```js
 const marker = new THREE.Mesh(
@@ -103,13 +105,15 @@ When an AI doesn't know what a feature is called, it often writes a second imple
 
 Take a town-building game where players can move a well to another plot. Moving the Three.js mesh is easy. The building system also needs to free the old plot and check whether another building occupies the new one.
 
-In the Web project created above, the agent can start by looking up grid placement.
+In a Native project, the agent can describe the task in English and look up the arguments and dependencies of the suggested operation.
 
-```sh
-npx threedog how "placement grid"
+```powershell
+node .threedog/run.mjs tools how "move a building on a grid"
+node .threedog/run.mjs native --schema grid.move
+npm.cmd run --silent schema -- services
 ```
 
-The search leads to the [world and grid recipes](packages/engine/docs/recipes/16-world.md). Section 13 shows how to place an object with `grid.place` and move it with `grid.move`. The game passes the ID of the placed well and the destination cell to the grid, then updates the mesh when the move succeeds. To test it, move the well to an empty plot and then try an occupied one. After the second move is rejected, both the well and its footprint should remain on the plot chosen in the first move.
+The search leads to `grid.move`. The game passes the ID of the placed well and the destination cell to the grid, then updates the mesh when the move succeeds. To test it, move the well to an empty plot and then try an occupied one. After the second move is rejected, both the well and its footprint should remain on the plot chosen in the first move.
 
 Web projects use `npx threedog how "<task>"` to search and `npx threedog how --browse` to explore topics. In a new 4.0 project, `AGENTS.md` asks agents to check existing capabilities before designing a reusable system. The choice of implementation stays with the author. A game that lets players rotate furniture freely might use its own placement rules.
 
@@ -131,19 +135,19 @@ Simulation has its own costs. To see how much the choice of execution path matte
 
 The GPU could reuse the previous tick's results directly. A game that needs every position back on the CPU every tick also pays for that transfer. Where the data goes next matters as much as how much work each update does.
 
-[Benchmark source](packages/native/examples/gpu-bench.mjs) · [Draw submission and simulation measurements](NATIVE.md#two-performance-measurements)
+[Benchmark source](packages/native/examples/gpu-bench.mjs) · [Draw submission and simulation measurements](docs/brand/native/GALLERY.md#two-performance-measurements)
 
-## 4.0 development version
+## Threedog 4.0.0 and Native 1.0.0 source
 
-As the collection of gameplay modules grew, we moved features such as inventory, quests, open worlds, photo mode and presets to `@threedog/kits`. In the 4.0 source tree, built on Three.js r188, `threedog` and `threedog/core` expose the same core and general-purpose modules. The new Native starter separates player state from scenery so you can rearrange furniture, change materials and adjust lighting in a live session while the player stays in place.
+As the collection of gameplay modules grew, we moved features such as inventory, quests, open worlds, photo mode and presets to `@threedog/kits`. In the 4.0 source tree, built on Three.js r188, `threedog` and `threedog/core` expose the same core and general-purpose modules. For existing projects, the [migration guide](packages/engine/MIGRATING-4.0.md) lists the imports that have moved.
 
-In 4.0, Native uses DDGI for indirect lighting by default. Per-pixel ray tracing and path tracing are opt-in. The classroom example below links to a side-by-side comparison of two lighting configurations from the same camera.
+Native uses DDGI for indirect lighting by default. Per-pixel ray tracing and path tracing are opt-in. The classroom example below links to a side-by-side comparison of two lighting configurations from the same camera.
 
 ## More scenes and examples
 
-| [![Sunlight across classroom desks](docs/brand/native/classroom.jpg)](NATIVE.md) | [![Rider at a castle gate at dusk](docs/brand/native/miniature.jpg)](NATIVE.md) |
+| [![Sunlight across classroom desks](docs/brand/native/classroom.jpg)](docs/brand/native/GALLERY.md) | [![Rider at a castle gate at dusk](docs/brand/native/miniature.jpg)](docs/brand/native/GALLERY.md) |
 |:---:|:---:|
-| [Afternoon classroom · lighting comparison](NATIVE.md#afternoon-classroom) | [Miniature landscape](NATIVE.md) |
+| [Afternoon classroom · lighting comparison](docs/brand/native/GALLERY.md#afternoon-classroom) | [Miniature landscape](docs/brand/native/GALLERY.md) |
 
 <details>
 <summary>More historical game tests and the in-browser editor</summary>

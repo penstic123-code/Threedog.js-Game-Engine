@@ -46,9 +46,9 @@ export class Colliders {
     /** @internal */ this.blockedVersion = 0;   // +1 on addBlocked / remove: async paths re-sample their cached ground rasters
     /** @internal */ this.version = 0;   // +1 on every static collider add/remove; the physics module syncs on it
     this._onGroundCircle = (cx, cz, r) => this._pushCircle(this._rPos, cx, cz, r, this._rRad);   // built once: ground.forEachCollider callback
-    this._camS = { from: null, to: null, ux: 0, uz: 0, len: 0, pad: 0, want: 0, best: 0 };   // cameraDistance scratch for its callbacks
+    this._camS = { from: null, to: null, ux: 0, uz: 0, len: 0, len3: 0, pad: 0, want: 0, best: 0 };   // cameraDistance scratch for its callbacks
     this._onCamCircle = (a, b, c) => this._camCircle(a, b, c);
-    this._camFloor = (x, z) => this.engine.ground.height(x, z, this._camS.from.y);   // the ground a box without its own y stands on, seen from the head's floor
+    this._camFloor = (x, z) => this.engine.ground.height(x, z, this._camS.from.y);   // the ground a collider without its own y stands on, seen from the head's floor
     this._gb = { x: 0, z: 0, radius: 0, hit: false };   // _groundBlocks scratch: it runs in the inner loop of A*
     this._onBlockCircle = (cx, cz, r) => { const G = this._gb; if (Math.hypot(G.x - cx, G.z - cz) < G.radius + r) G.hit = true; };
   }
@@ -116,7 +116,9 @@ export class Colliders {
   addSolid(o, where) {
     if (!this.solids) throw codedError('collision-misuse', `${where}: a tilted box or a ball is held by the physics module, which is not installed. Fix: engine.use(colliders(), rigid()), or give the box a rotation number (about Y) to keep it upright`);
     if (o.layer !== undefined) layerOf(where, o.layer);
-    return this.solids.addSolid(o);
+    const solid = this.solids.addSolid(o, () => { this.version++; });
+    this.version++;
+    return solid;
   }
   _addCircle(o) {
     const [x, z] = xzOf(o.position), c = { x, z, r: o.radius ?? 0.5, h: o.height ?? 6, occ: o.occluder !== false, ly: layerOf('colliders.add()', o.layer) };
@@ -140,7 +142,7 @@ export class Colliders {
     return { remove: () => { if (!this._blocked.includes(f)) return; this._blocked = this._blocked.filter(x => x !== f); this.version++; this.blockedVersion++; } };
   }
   /** @internal Is a character of `radius` standing at (x, z) touching blocked ground (centre and four points on its rim). Free when addBlocked was never used */
-  blockedAt(x, z, radius = this.engine.control.movement.radius) {
+  blockedAt(x, z, radius = this.engine.movement.radius) {
     const L = this._blocked; if (!L.length) return false;
     for (let i = 0; i < L.length; i++) {
       const { fn, bounds: bd } = L[i];
@@ -164,7 +166,7 @@ export class Colliders {
     const lx = lx0 * bx.c - lz0 * bx.s, lz = lx0 * bx.s + lz0 * bx.c;   // to box-local coordinates
     const qx = Math.max(-bx.hw, Math.min(bx.hw, lx)), qz = Math.max(-bx.hd, Math.min(bx.hd, lz));
     const dx = lx - qx, dz = lz - qz, d = Math.hypot(dx, dz);
-    if (d >= radius) return;
+    if (d >= radius && !(Math.abs(lx) < bx.hw && Math.abs(lz) < bx.hd)) return;
     let nx, nz;
     if (d > 1e-5) { nx = dx / d; nz = dz / d; nx = lx + nx * (radius - d); nz = lz + nz * (radius - d); }
     else { // centre is inside the box: push out along the nearest edge
@@ -180,10 +182,10 @@ export class Colliders {
    * A box without `y` is a footprint, as is every box when pos has no y: those stop at any height. walkableAt and A* read boxes the same way (bodyHits).
    * passes: the mover's layer list (passesOf); a collider whose layer it names does not push it
    */
-  resolve(pos, radius = this.engine.control.movement.radius, passes) {
+  resolve(pos, radius = this.engine.movement.radius, passes) {
     const sPos = this._rPos, sRad = this._rRad;
     this._rPos = pos; this._rRad = radius; this._rHit = false;
-    const g = this.engine.ground, y = pos.y, body = this.engine.control.movement.height;
+    const g = this.engine.ground, y = pos.y, body = this.engine.movement.height;
     for (let iter = 0; iter < 2; iter++) {
       g.forEachCollider?.(pos.x, pos.z, radius + 2, this._onGroundCircle);
       const list = this._grid.query(pos.x, pos.z, radius + 2);
@@ -201,7 +203,7 @@ export class Colliders {
   }
 
   /** Can anyone stand here (for pathfinding): not in water, not too steep, not inside an obstacle. radius is the character radius (m, default engine.control.movement.radius), passes its layer list (addBox { layer }). A position with y asks about the floor that height picks */
-  walkable(position, { radius = this.engine.control.movement.radius, passes } = {}) { const [x, z] = xzOf(position); return this.walkableAt(x, z, radius, yOf(position), passesOf('collision.walkable()', passes)); }
+  walkable(position, { radius = this.engine.movement.radius, passes } = {}) { const [x, z] = xzOf(position); return this.walkableAt(x, z, radius, yOf(position), passesOf('collision.walkable()', passes)); }
   /**
    * Is a ball of `radius` (default 0.01) at `position` inside something solid: an upright collider (circle, box, segment, terrain trunk) or a tilted one / the physics world. Answers from the grid and Rapier together.
    * Layers: movers with `passes` are not stopped by a collider whose layer they name, and the answer skips it too.
@@ -235,21 +237,21 @@ export class Colliders {
   _sweepGrid(A, B, rad, passes, asRay = false) {
     const dx = B.x - A.x, dz = B.z - A.z, dy = B.y - A.y, len3 = Math.hypot(dx, dy, dz), lenXZ = Math.hypot(dx, dz);
     const mx = A.x + dx / 2, mz = A.z + dz / 2, reach = lenXZ / 2 + rad + 1, floorAt = (x, z) => this.engine.ground.height(x, z, A.y);
-    let bestT = Infinity, bx = 0, bz = 0, nx = 0, nz = 0;
-    const take = (t, cx, cz, ux, uz) => { if (t < bestT) { bestT = t; bx = cx; bz = cz; nx = ux; nz = uz; } };
-    const circleHit = (cx, cz) => { const t = SPAN.t0, px = A.x + dx * t - cx, pz = A.z + dz * t - cz, d = Math.hypot(px, pz) || 1; take(t, cx, cz, px / d, pz / d); };
+    let bestT = Infinity, nx = 0, ny = 0, nz = 0;
+    const take = (t, ux, uz) => { if (t < bestT) { bestT = t; ny = SPAN.ny; nx = ny ? 0 : ux; nz = ny ? 0 : uz; } };
+    const circleHit = (cx, cz) => { const t = SPAN.t0, px = A.x + dx * t - cx, pz = A.z + dz * t - cz, d = Math.hypot(px, pz); take(t, d ? px / d : 1, d ? pz / d : 0); };
     this.engine.ground.forEachCollider?.(mx, mz, reach, (cx, cz, r) => { const g = this.engine.ground.height(cx, cz); if (segHitsCylinder(A.x, A.y, A.z, B.x, B.y, B.z, cx, cz, r, g, g + this.canopyHeight, rad)) circleHit(cx, cz); });
     for (const it of this._grid.query(mx, mz, reach)) {
       if (passesThrough(it, passes) || (asRay && it.noRay)) continue;
       if (!segHitsCollider(it, !!it._b, A.x, A.y, A.z, dx, dy, dz, rad, floorAt)) continue;
       if (!it._b) { circleHit(it.x, it.z); continue; }
-      // the normal is the box-local axis the segment enters through (the side it is deepest past), turned back to the world
+      // the normal is the closest box face at entry (also for starts inside), turned back to the world
       const t = SPAN.t0, ox = A.x + dx * t - it.x, oz = A.z + dz * t - it.z, lx = ox * it.c - oz * it.s, lz = ox * it.s + oz * it.c;
-      const ex = Math.abs(lx) / (it.hw + rad), ez = Math.abs(lz) / (it.hd + rad), ax = ex >= ez ? Math.sign(lx) || 1 : 0, az = ex >= ez ? 0 : Math.sign(lz) || 1;
-      take(t, it.x, it.z, ax * it.c + az * it.s, -ax * it.s + az * it.c);
+      const ex = it.hw + rad - Math.abs(lx), ez = it.hd + rad - Math.abs(lz), ax = ex <= ez ? Math.sign(lx) || 1 : 0, az = ex <= ez ? 0 : Math.sign(lz) || 1;
+      take(t, ax * it.c + az * it.s, -ax * it.s + az * it.c);
     }
     if (bestT === Infinity) return null;
-    return { point: new Vector3(A.x + dx * bestT, A.y + dy * bestT, A.z + dz * bestT), normal: new Vector3(nx, 0, nz), distance: bestT * len3 };
+    return { point: new Vector3(A.x + dx * bestT, A.y + dy * bestT, A.z + dz * bestT), normal: new Vector3(nx, ny, nz), distance: bestT * len3 };
   }
   /**
    * Line of sight with height: is the 3D segment a -> b free of colliders (boxes, circles, terrain trees)? Positions like addBox ([x, y, z] / Vector3 / Object3D).
@@ -292,13 +294,14 @@ export class Colliders {
   /** @internal The collider grid (boxes and circles added through this module), read by async pathfinding on the main thread */
   get grid() { return this._grid; }
   /**
-   * @internal Same as walkable but takes plain numbers (inner loop of A* pathfinding and spawn search, allocates nothing; like engine.ground.height(x, z)). radius defaults to engine.control.movement.radius.
+   * @internal Same as walkable but takes plain numbers (inner loop of A* pathfinding and spawn search, allocation-free without tilted solids; like engine.ground.height(x, z)). radius defaults to engine.control.movement.radius.
    * y picks the floor as in surface(), and only the floor it picks counts, so [x, 0, z] on raised ground asks about that ground. Left out: the top ground, and every box blocks at any height.
    * passes: the mover's layer list as passesOf returns it (the inner loop of A* does not read it again)
    */
-  walkableAt(x, z, radius = this.engine.control.movement.radius, y, passes) {
+  walkableAt(x, z, radius = this.engine.movement.radius, y, passes) {
     const f = y === undefined ? y : surfaceOr(this.engine, x, z, y, y);
-    return this.groundWalkable(x, z, f) && !this.blockedAt(x, z, radius) && !this._groundBlocks(x, z, radius) && !gridBlocks(this._grid, x, z, radius, f, this.engine.control.movement.height, passes);
+    return this.groundWalkable(x, z, f) && !this.blockedAt(x, z, radius) && !this._groundBlocks(x, z, radius) && !gridBlocks(this._grid, x, z, radius, f, this.engine.movement.height, passes)
+      && !this.solids?.solidBlocksWalker(x, z, f, radius, this.engine.movement.height, passes);
   }
   /** @internal Ground shape half of walkableAt (water, slope): a smooth field, so async pathfinding samples it on a raster; colliders are tested exactly there */
   groundWalkable(x, z, y) {
@@ -325,39 +328,39 @@ export class Colliders {
     if (this._yAbove(a, b, tc)) return;
     S.best = Math.min(S.best, S.want * t / S.len);
   }
-  /** Box: the same segment test as sweep and lineClear (segHitsCollider), so a box with its own y (a wall upstairs) is only in the way when the line of sight is at its height, not under or over it */
-  _camBox(bx) {
+  /** Manual shapes use the same height test as lineClear. Only terrain trees use canopyHeight. */
+  _camCollider(it) {
     const S = this._camS, from = S.from, to = S.to;
-    if (!segHitsCollider(bx, true, from.x, from.y, from.z, to.x - from.x, to.y - from.y, to.z - from.z, S.pad, this._camFloor)) return;
-    const d = SPAN.t0 * S.len;
-    if (d <= 0.3) return;   // the box is around the head: not an obstacle between head and camera
-    S.best = Math.min(S.best, S.want * d / S.len);
+    if (!segHitsCollider(it, !!it._b, from.x, from.y, from.z, to.x - from.x, to.y - from.y, to.z - from.z, S.pad, this._camFloor)) return;
+    const d = SPAN.t0 * S.len3;
+    if (d <= 0.3) return;   // the collider is around the head: not an obstacle between head and camera
+    S.best = Math.min(S.best, S.want * SPAN.t0);
   }
 
   /** @internal Camera occlusion: if the line from the character's head to the camera passes through a trunk or house, pull the camera closer. Returns the max allowed distance */
   cameraDistance(from, to, want, pad = this.cameraPad) {
     const mode = this.cameraOcclusion;
     let best = want;
+    const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z, len3 = Math.hypot(dx, dy, dz);
+    if (len3 < 1e-3) return want;
     if (mode !== 'colliders') {   // meshes: cast a ray from the head toward the camera, pull closer if it hits a camera-blocking mesh
-      const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z, len3 = Math.hypot(dx, dy, dz);
-      const hit = len3 > 1e-3 && this.engine.rays.cast(from, { x: dx, y: dy, z: dz }, { far: len3, occluders: true });
+      const hit = this.engine.rays?.cast(from, { x: dx, y: dy, z: dz }, { far: len3, occluders: true });
       if (hit) best = Math.min(best, want * Math.max(0, hit.distance - pad) / len3);
-      if (mode === 'meshes') return Math.max(this.cameraMin, best);
+      if (mode === 'meshes') return Math.min(want, Math.max(this.cameraMin, best));
     }
-    const sx = to.x - from.x, sz = to.z - from.z, len = Math.hypot(sx, sz);
-    if (len < 1e-3) return mode === 'colliders' ? want : Math.max(this.cameraMin, best);
+    const sx = dx, sz = dz, len = Math.hypot(sx, sz);
     const S = this._camS;
-    S.from = from; S.to = to; S.ux = sx / len; S.uz = sz / len; S.len = len; S.pad = pad; S.want = want; S.best = best;
-    this.engine.ground.forEachCollider?.(from.x + sx / 2, from.z + sz / 2, len / 2 + 1, this._onCamCircle);
-    const list = this._grid.query(from.x + sx / 2, from.z + sz / 2, len / 2 + 1);
+    S.from = from; S.to = to; S.ux = sx / (len || 1); S.uz = sz / (len || 1); S.len = len; S.len3 = len3; S.pad = pad; S.want = want; S.best = best;
+    this.engine.ground.forEachCollider?.(from.x + sx / 2, from.z + sz / 2, len / 2 + pad, this._onCamCircle);
+    const list = this._grid.query(from.x + sx / 2, from.z + sz / 2, len / 2 + pad);
     for (let i = 0; i < list.length; i++) {
       const it = list[i];
       if (!it.occ) continue;   // occluder: false (addCircle / addBox)
-      if (it._b) this._camBox(it); else this._camCircle(it.x, it.z, it.r);
+      this._camCollider(it);
     }
     best = S.best;
     S.from = S.to = null;   // do not keep the caller's vectors alive
-    return Math.max(this.cameraMin, best);
+    return Math.min(want, Math.max(this.cameraMin, best));
   }
 }
 
@@ -371,7 +374,7 @@ export function colliders(opts = {}) {
       e.i18n.set({ 'zh-CN': { 'module.colliders': '碰撞' }, en: { 'module.colliders': 'colliders' } });
       c = new Colliders(e, opts);
       // engine.rays.cast(..., { targets: 'all' }) also hits colliders: a ray is a sweep of radius 0 (grid and Rapier together)
-      ctx.track(e.rays.addProvider((o, d, far) => {
+      if (e.rays) ctx.track(e.rays.addProvider((o, d, far) => {
         const f = Number.isFinite(far) ? far : 5000, h = c._rayHit(c._vec(o), c._vec({ x: o.x + d.x * f, y: o.y + d.y * f, z: o.z + d.z * f }));
         return h && { point: h.point, distance: h.distance, normal: h.normal, object: null, face: null, kind: 'collider' };
       }));
@@ -379,7 +382,7 @@ export function colliders(opts = {}) {
     },
     // counts of what blocks walking, and whether the player's own spot is walkable: answers "why can the player not go there" without stepping
     describe(e) {
-      const p = e.players.local?.character?.position;
+      const p = e.players?.local?.character?.position;
       return { circles: c._circles.size, boxes: c._boxes.size, fields: c._blocked.length, tilted: !!c.solids, cameraOcclusion: c.cameraOcclusion,
         ...(p ? { atPlayer: { walkable: c.groundWalkable(p.x, p.z), blocked: c.blockedAt(p.x, p.z) } } : {}) };
     } };

@@ -5,6 +5,18 @@
 
 Content: none (no content/ folder)
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: characters(), grids(), settings(), world()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -40,7 +52,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | File | Lines | Description |
 |---|---|---|
 | game/platformer.js | 56 | @ts-check The platformer's feel: gravity, jump height, coyote time, jump buffer, variable jump heig… |
-| main.js | 35 | @ts-check side2d: a side-scroller example (--example side2d): a tile map made in Tiled (public/leve… |
+| main.js | 38 | @ts-check side2d: a side-scroller example (--example side2d): a tile map made in Tiled (public/leve… |
 | picture/hero.js | 23 | @ts-check The hero: a pixel sprite from the sheet public/art/hero.png (picture/tileArt.mjs draws it… |
 | picture/tileArt.mjs | 93 | The gray placeholder art of this game, drawn in code (no third-party art): `node picture/tileArt.mj… |
 | picture/tiles.js | 10 | @ts-check How the tiles look on screen: an unlit material, the atlas is shown exactly as drawn (pic… |
@@ -71,7 +83,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

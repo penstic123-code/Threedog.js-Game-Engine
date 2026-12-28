@@ -47,10 +47,31 @@ export class CollisionGrid {
     const out = this.out; out.length = 0;
     const st = ++this.stamp;
     for (const it of this.big) take(out, it, x, z, range, st);
-    const x0 = Math.floor((x - range) / CELL), x1 = Math.floor((x + range) / CELL), z0 = Math.floor((z - range) / CELL), z1 = Math.floor((z + range) / CELL);
-    for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
-      const c = this.cells.at(i * CELL, j * CELL);   // i * CELL is exactly the cell's west edge, so at() picks cell (i, j)
-      if (c) for (const it of c) take(out, it, x, z, range, st);
+    const nCells = this.cells.map.size;
+    if (nCells > 0) {
+      const x0 = Math.floor((x - range) / CELL), x1 = Math.floor((x + range) / CELL), z0 = Math.floor((z - range) / CELL), z1 = Math.floor((z + range) / CELL);
+      if (Number.isSafeInteger(x0) && Number.isSafeInteger(x1) && Number.isSafeInteger(z0) && Number.isSafeInteger(z1)
+        && (x1 - x0 + 1) * (z1 - z0 + 1) <= nCells) {
+        for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
+          const c = this.cells.at(i * CELL, j * CELL);   // i * CELL is exactly the cell's west edge, so at() picks cell (i, j)
+          if (c) for (const it of c) take(out, it, x, z, range, st);
+        }
+      } else {
+        for (const c of this.cells.map.values()) for (const it of c) take(out, it, x, z, range, st);
+      }
+    }
+    if (out.length > 1) out.sort(byOrder);
+    return out;
+  }
+  /** Candidate colliders along segment (ax, az) -> (bx, bz) padded by `pad` meters, reusing Cells.along() (0 loops on empty grid). Reused array, do not keep. */
+  querySegment(ax, az, bx, bz, pad) {
+    const out = this.out; out.length = 0;
+    const st = ++this.stamp;
+    const push = it => { if (it._q !== st) { it._q = st; out.push(it); } };
+    for (const it of this.big) push(it);
+    if (this.cells.map.size > 0) {
+      const padCells = Number.isFinite(pad) && pad > 0 ? Math.ceil(pad / CELL) : 0;
+      this.cells.along(ax, az, bx, bz, c => { for (const it of c) push(it); }, padCells);
     }
     if (out.length > 1) out.sort(byOrder);
     return out;
@@ -81,7 +102,7 @@ export function gridBlocks(grid, x, z, radius, y, body, passes) {
 export function gridSegBlocks(grid, ax, az, bx, bz, radius, ya, yb, body, passes) {
   const dx = bx - ax, dz = bz - az;
   radius -= 1e-6;   // touching is not blocking, as gridBlocks' strict < says: a leg along the edge of a fattened box stays open
-  for (const it of grid.query(ax + dx / 2, az + dz / 2, Math.hypot(dx, dz) / 2 + radius + 1)) {
+  for (const it of grid.querySegment(ax, az, bx, bz, radius + 1)) {
     if (passesThrough(it, passes)) continue;
     if (!it._b) { if (circleSpan(ax, az, dx, dz, it.x, it.z, it.r + radius)) return true; continue; }
     if (!bodyHits(it, ya, body) && !bodyHits(it, yb, body)) continue;

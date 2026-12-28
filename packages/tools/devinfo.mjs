@@ -32,11 +32,27 @@ export function localOrigin({ address, port }) {
   return `http://${host}:${port}`;
 }
 
-/** Is a page attached right now? Asked before a command that only wants to read one: a bridge call would make the dev server open a headless Chromium */
+/** Check the bridge without opening a page. A reused port may return an ordinary web page with HTTP 200. */
+export async function bridgePing(dev) {
+  const res = await fetch(`${dev.origin}/__threedog/cmd`, {
+    method: 'POST', headers: { 'x-threedog-token': dev.token ?? '' }, body: '{"op":"ping"}',
+    signal: AbortSignal.timeout(1500), redirect: 'manual',
+  });
+  if (res.status !== 200) {
+    await res.body?.cancel();
+    return { status: res.status, bridge: false, attached: false };
+  }
+  const data = await res.json().catch(e => { if (e instanceof SyntaxError) return null; throw e; });
+  const v = data?.value;
+  const bridge = data?.ok === true && (typeof v === 'boolean' ||   // older bridge
+    typeof v?.live === 'boolean' && typeof v?.headless === 'boolean');
+  return { status: res.status, bridge, attached: bridge && (v === true || v.live === true || v.headless === true) };
+}
+
+/** Is a page attached right now? Asked before a command that only wants to read one. */
 export async function pageAttached(dir) {
   const dev = devServerInfo(dir);
-  return dev.state === 'live' && await fetch(`${dev.origin}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': dev.token }, body: '{"op":"ping"}',
-    signal: AbortSignal.timeout(1500) }).then(r => r.json()).then(j => j.value?.live || j.value?.headless, () => false);
+  return dev.state === 'live' && await bridgePing(dev).then(r => r.attached, () => false);
 }
 
 /** Is a process with this pid running (EPERM counts: it exists, it is just not ours) */

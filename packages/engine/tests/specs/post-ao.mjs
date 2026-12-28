@@ -43,6 +43,28 @@ export const specs = [
         const on = shot();
         out.cornerDarken = band(off, corner) - band(on, corner);
         out.openDarken = band(off, open) - band(on, open);
+        // An entirely clipped card draws no pixels and must not leave an AO silhouette.
+        // Keep a real solid control and change the same material back in-place.
+        const empty = new THREE.DataTexture(new Uint8Array([255, 255, 255, 0]), 1, 1);
+        const full = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+        empty.needsUpdate = full.needsUpdate = true;
+        const surface = new THREE.MeshBasicMaterial({ map: empty, side: THREE.DoubleSide, alphaTest: 0.5 });
+        const card = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 1.8), surface, 1);
+        card.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 0.9, -0.5));
+        g.add(card);
+        const changed = px => { let n = 0; for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - on[i]) > 2) n++; return n; };
+        out.clipped = changed(shot());
+        surface.map = full; surface.needsUpdate = true;
+        out.filled = changed(shot());
+        surface.opacity = 0.2;
+        out.faded = changed(shot());
+        surface.opacity = 1; surface.map = empty; surface.needsUpdate = true;
+        out.swappedBack = changed(shot());
+        surface.alphaTest = 0;
+        out.solid = changed(shot());
+        surface.alphaTest = 0.5;
+        out.clippedAgain = changed(shot());
+        card.removeFromParent(); card.dispose(); card.geometry.dispose(); surface.dispose(); empty.dispose(); full.dispose();
         out.err1 = 0;
         out.describe = engine.describe().render.post.find(x => x.name === 'ao');
         out.text = engine.describe().render.text;
@@ -95,6 +117,8 @@ export const specs = [
       const j = JSON.stringify(r);
       check('开 ao：墙角那一行明显变暗（> 3 级）', r.cornerDarken > 3, j);
       check('开阔地面几乎不变（< 2 级）', Math.abs(r.openDarken) < 2, j);
+      check('AO ignores fully clipped cutouts, keeps solid cards and recovers in place', r.clipped === 0 && r.solid > 100 && r.clippedAgain === 0, j);
+      check('AO follows in-place texture and opacity changes', r.filled > 100 && r.faded === 0 && r.swappedBack === 0, j);
       check('describe().render.post 显示 ao 开着和它的参数', r.describe?.on === true && r.describe.params.radius === 1 && r.describe.params.intensity === 1 && /ao\{/.test(r.text), j);
       check('ao.radius 变大：墙角上方更远处也变暗', r.wideDarkenAbove > r.narrowDarkenAbove + 2, j);
       check('ao.intensity 0：和没开一样', r.zeroDiff < 0.5, j);

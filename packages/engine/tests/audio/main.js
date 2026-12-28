@@ -1,6 +1,8 @@
 // Test scene for the audio system (tests/specs/audio.mjs): buses, sounds by name (variants, cooldown, voice limit, 3D), the ambience
 // rule table, music rules and stems, ducking, the settings sliders. No real listening: the spec reads gains and counters.
-import { createEngine, world, calendar, sky, weather, triggers, ambience, music, settings, flow, followRig, topDownRig, shotRig, content, THREE } from '../../index.js';
+import { createEngine, world, music, flow, followRig, topDownRig, shotRig, THREE } from '../../index.js';
+import { triggers, content } from '@threedog/kits/rpg';
+import { calendar, sky, weather, ambience, settings } from '@threedog/kits/open-world';
 import { runParityScenario } from './parity-scenario.js';
 
 // sound files made in the page (a built test page has no static files to fetch): a mono 16-bit sine WAV as a blob: URL

@@ -14,12 +14,12 @@ let failed = false;
 const check = (ok, what, detail) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) { failed = true; if (detail) console.log(detail); } };
 
 function run(threads) {
-  const r = spawnSync(process.execPath, ['bin/run.mjs', 'examples/nav-game', '--headless', '--frames', '0'], { cwd: root, encoding: 'utf8', env: { ...process.env, ...(threads === undefined ? {} : { NAV_THREADS: String(threads) }) } });
+  const r = spawnSync(process.execPath, ['bin/run.mjs', 'examples/nav-game', '--headless', '--frames', '0'], { cwd: root, encoding: 'utf8', env: { ...process.env, NAV_THREADS: String(threads) } });
   const out = (r.stdout || '') + (r.stderr || ''), m = /^nav-game (\{.*\})$/m.exec(out);
   if (r.status !== 0 || !m) { console.error(out); process.exit(1); }
   return JSON.parse(m[1]);
 }
-const w = run(), z = run(0), J = JSON.stringify({ w, z });
+const w = run(2), z = run(0), J = JSON.stringify({ w, z });
 console.log(`navbuild: new size gap ${w.size.gapMs} ms (worker) vs ${z.size.gapMs} ms (main thread); pool doubling gap ${w.grow.gapMs} ms vs ${z.grow.gapMs} ms; path in ${w.size.frames} frames; workers ${w.workers}`);
 
 check(w.workers >= 1, 'the navbuild lane has a worker thread on native', J);

@@ -24,7 +24,6 @@ import {
   atomicAdd, atomicStore, uint, vec4, dot, length, max,
 } from 'three/tsl';
 import { codedError } from '../core/base/errorHints.js';
-import { backendName } from './backend.js';
 import { cameraFrustum } from '../core/base/math.js';
 
 const SHADOW_LIGHT_FIX = 'A castShadow InstancedMesh under gpuCull needs the lights whose shadow passes draw it: ' +
@@ -33,6 +32,8 @@ const SHADOW_LIGHT_FIX = 'A castShadow InstancedMesh under gpuCull needs the lig
 /**
  * Cull an InstancedMesh's instances against `camera`'s frustum on the GPU and draw only the visible ones (indirect draw).
  * A castShadow mesh also keeps the instances whose shadow can fall into the view from `shadowLights` (required then, [] allowed).
+ * For static instance matrices only. Parent and mesh transforms may move. Per-instance colors, attributes and morphs are refused.
+ * dispose() restores the original geometry, matrices and culling mode.
  * Call update(renderer) once per frame before rendering. Needs the WebGPU backend (throws [gpu-cull-webgpu] on WebGL2).
  * @param {import('three').InstancedMesh} instancedMesh
  * @param {import('three').Camera} camera
@@ -50,7 +51,14 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
   for (const l of lights) {
     if (!l?.isDirectionalLight && !l?.isPointLight && !l?.isSpotLight) throw codedError('gpu-cull-shadow-lights', `gpuCull: shadowLights holds ${l?.type ?? l}, not a DirectionalLight, PointLight or SpotLight. ${SHADOW_LIGHT_FIX}`);
   }
-  const geometry = instancedMesh.geometry;
+  const { geometry: original, instanceMatrix, frustumCulled } = instancedMesh;
+  if (instancedMesh.cullSourceMatrix || original.indirect) throw codedError('gpu-cull-input', 'gpuCull: the mesh already has an indirect draw. Dispose its current owner before installing another.');
+  // Compaction changes instance order. A parallel stream would otherwise silently follow the wrong instance.
+  if (instancedMesh.instanceColor || instancedMesh.morphTexture || Object.values(original.attributes).some(a => a.isInstancedBufferAttribute || a.data?.isInstancedInterleavedBuffer)) {
+    throw codedError('gpu-cull-input', 'gpuCull compacts matrices only. Keep meshes with instance colors, morphs or other instance attributes on the ordinary instanced draw path.');
+  }
+  // Indirect arguments belong to the geometry in three. A private copy keeps its bindings and disposal local to this mesh.
+  const geometry = original.clone();
   const count = instancedMesh.count;
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   const bs = geometry.boundingSphere;
@@ -60,6 +68,7 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
   // built-in InstanceNode reads compacted visible matrices directly from GPU storage.
   const srcMatrices = instancedArray(new Float32Array(instancedMesh.instanceMatrix.array), 'mat4');
   const visibleMatrices = instancedArray(count, 'mat4');
+  instancedMesh.geometry = geometry;
   instancedMesh.instanceMatrix = visibleMatrices.value;
   // @internal The full instance matrices are kept for ray tracing: native's TLAS needs off-screen instances and must not read the compacted buffer above (all 0 on the CPU side)
   instancedMesh.cullSourceMatrix = srcMatrices.value;
@@ -74,6 +83,7 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
 
   const indirectStorage = storage(indirectAttr, 'uint', indirectAttr.count).toAtomic();
   const planes = Array.from({ length: 6 }, () => uniform(new THREE.Vector4()));
+  const world = uniform(new THREE.Matrix4());
   const sphere = uniform(new THREE.Vector4(bs.center.x, bs.center.y, bs.center.z, bs.radius));
   // One vec4 per shadow light, refreshed each update: w < 0 off; w = 0 directional, xyz = travel direction; w > 0 point/spot, xyz = position, w = range.
   const lightU = lights.map(() => uniform(new THREE.Vector4(0, 0, 0, -1)));
@@ -84,7 +94,8 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
   })().compute(1, [1]);
 
   const cullNode = Fn(() => {
-    const m = srcMatrices.element(instanceIndex);
+    const local = srcMatrices.element(instanceIndex);
+    const m = world.mul(local);
     const center = m.mul(vec4(sphere.xyz, 1.0)).xyz;
     const sx = length(m.mul(vec4(1.0, 0.0, 0.0, 0.0)).xyz);
     const sy = length(m.mul(vec4(0.0, 1.0, 0.0, 0.0)).xyz);
@@ -105,7 +116,7 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
 
     If(visible, () => {
       const slot = atomicAdd(indirectStorage.element(1), uint(1));
-      visibleMatrices.element(slot).assign(m);
+      visibleMatrices.element(slot).assign(local);
     });
   })().compute(count, [256]);
 
@@ -138,7 +149,10 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
 
   // Why checked here and not at creation: the renderer is only known once it is drawing; WebGL2 has no storage atomics or indirect draw.
   function update(renderer) {
-    if (backendName(renderer) !== 'webgpu') throw codedError('gpu-cull-webgpu', 'gpuCull needs the WebGPU backend (storage atomics and indirect draw); this renderer runs on WebGL2. Do not use gpuCull there: three.js own per-mesh frustum culling still works there, so leave the InstancedMesh as it is.');
+    if (disposed) return;
+    if (!renderer?.backend?.isWebGPUBackend) throw codedError('gpu-cull-webgpu', 'gpuCull needs the WebGPU backend (storage atomics and indirect draw); this renderer runs on WebGL2. Do not use gpuCull there: three.js own per-mesh frustum culling still works there, so leave the InstancedMesh as it is.');
+    instancedMesh.updateWorldMatrix(true, false);
+    world.value.copy(instancedMesh.matrixWorld);
     cameraFrustum(camera, frustum);   // with the camera's own depth convention: the engine's renderer draws with reversed depth
     for (let i = 0; i < 6; i++) {
       const p = frustum.planes[i];
@@ -151,13 +165,25 @@ export function gpuCull(instancedMesh, camera, { shadowLights } = {}) {
   }
 
   async function readVisibleCount(renderer) {
-    if (backendName(renderer) !== 'webgpu') throw codedError('gpu-cull-webgpu', 'gpuCull.readVisibleCount needs the WebGPU backend; this renderer runs on WebGL2.');
+    if (disposed) throw codedError('gpu-cull-input', 'gpuCull: this draw was disposed. Read the count from a live handle.');
+    if (!renderer?.backend?.isWebGPUBackend) throw codedError('gpu-cull-webgpu', 'gpuCull.readVisibleCount needs the WebGPU backend; this renderer runs on WebGL2.');
     const ab = await renderer.getArrayBufferAsync(indirectAttr);
     return new Uint32Array(ab)[1];
   }
 
+  let disposed = false;
+  instancedMesh.addEventListener('dispose', dispose);
   function dispose() {
+    if (disposed) return;
+    disposed = true;
+    instancedMesh.removeEventListener('dispose', dispose);
+    if (instancedMesh.geometry === geometry) instancedMesh.geometry = original;
+    if (instancedMesh.instanceMatrix === visibleMatrices.value) instancedMesh.instanceMatrix = instanceMatrix;
+    instancedMesh.frustumCulled = frustumCulled;
     delete instancedMesh.cullSourceMatrix;
+    geometry.dispose();
+    resetNode.dispose();
+    cullNode.dispose();
     srcMatrices.value.dispose();
     visibleMatrices.value.dispose();
     indirectAttr.dispose();

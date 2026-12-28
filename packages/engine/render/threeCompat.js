@@ -1,5 +1,5 @@
-// Three.js 0.187 compatibility layer: centralizes internal/private Three.js field access and shadow autoUpdate coordination.
-// Upgrading three.js should only require adjusting this file (alongside render/backend.js for WebGL/WebGPU counters).
+// Three.js 0.188 compatibility layer: centralizes internal/private Three.js field access and shadow autoUpdate coordination.
+// See docs/workflow.md for the remaining version-sensitive hooks and Native code.
 // Imports nothing from three so both WebGL and threedog/tsl bundles can share it without pulling WebGLRenderer into TSL.
 import { codedError } from '../core/base/errorHints.js';
 
@@ -15,22 +15,6 @@ export function setLightShadowAutoUpdate(light, enabled, { redraw = enabled } = 
   if (!s) return;
   s.autoUpdate = !!enabled;
   if (redraw) s.needsUpdate = true;
-}
-
-/**
- * @internal WebGPURenderer internal node frame (available after init()).
- * @param {any} renderer
- */
-export function nodeFrameOf(renderer) {
-  return renderer?._nodes?.nodeFrame ?? null;
-}
-
-/**
- * @internal Start WebGPURenderer's internal animation tick so frameId advances before the first manual draw.
- * @param {any} renderer
- */
-export function startRendererAnimation(renderer) {
-  renderer?._animation?.start?.();
 }
 
 /**

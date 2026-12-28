@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseAst } from 'vite';
 import { contentSrcCode, exportedLiteral } from '../vite/vite-threedog-content-src.js';
-import { planIds } from '../content-ids.mjs';
+import { applyIds, planIds } from '../content-ids.mjs';
+import { readIndex } from '../content-check/index-ids.mjs';
+import { dupKeys } from '../content-check/load.mjs';
 import { checkGame } from '../content-check.mjs';
 
 export const name = 'content source walker: line tables per index / key, spreads, const exports; content ids writes the dev-warning ids; renames are checked';
@@ -17,6 +19,9 @@ const tableOf = code => {
 };
 
 export async function run({ check }) {
+  const duplicates = dupKeys("const coin = 0; export default { pattern: /[/*]/, get x() {}, set x(v) {}, coin,\n ['coin']: 2, nested: { coin: 1 } };");
+  check('regex slashes and getter pairs are legal, duplicate shorthand and literal keys name both lines',
+    duplicates.length === 1 && duplicates[0].key === 'coin' && duplicates[0].line === 2 && duplicates[0].first === 1, JSON.stringify(duplicates));
   // export default <array>: the plugin wraps it (defaultExpr); lines come from the same table() at transform time
   const arr = "// head\nexport default [\n  { model: 'a' },\n\n  { model: 'b' },\n  ...more,\n  { model: 'c' },\n];\nconst more = [];\n";
   const a = tableOf(arr), node = exportedLiteral(parseAst(arr));
@@ -51,8 +56,18 @@ export async function run({ check }) {
     check('an entry after a spread is listed for hand editing, not written', plan.manual.length === 1 && /props\.js\[2\]/.test(plan.manual[0]) && /chest:2/.test(plan.manual[0]), JSON.stringify(plan.manual));
     check('a dry run writes nothing', !readFileSync(join(dir, 'content/props.js'), 'utf8').includes("id: 'chest:1'"));
     const orig = readFileSync(join(dir, 'content/pickups.js'), 'utf8'), norm = x => x.replace(/ id: '[^']+',/g, '').replace(/\{ /g, '{');
-    for (const f of plan.files) writeFileSync(f.path, f.after);   // what --write does
+    const last = plan.files.at(-1), newer = last.before + '// a hand save\n';
+    writeFileSync(last.path, newer);
+    const refused = await applyIds(dir, plan);
+    check('a hand save since planning survives, earlier writes roll back and the index is discarded',
+      !refused.ok && readFileSync(last.path, 'utf8') === newer && readFileSync(plan.files[0].path, 'utf8') === plan.files[0].before && !readIndex(dir), refused.error);
+    const retry = await applyIds(dir, await planIds(dir)), cached = readIndex(dir);
+    check('a fresh plan succeeds and indexes the written ids', retry.ok && cached?.files['content/pickups.js'].indexIds === 0
+      && cached?.ids['chest:1']?.[0].file === 'content/props.js' && readFileSync(last.path, 'utf8').endsWith('// a hand save\n'), retry.error);
     const p2 = readFileSync(join(dir, 'content/pickups.js'), 'utf8');
     check('written files still parse and keep every other byte', !!parseAst(p2) && p2 !== orig && norm(p2) === norm(orig), p2);
+    writeFileSync(join(dir, 'content/pickups.js'), "export default [{ item: 'a' }, { item: 'b' }, { item: 'c', id: null }, { ...{}, item: 'd' }, { ['id']: null, item: 'e' }];\n");
+    const mixed = await planIds(dir);
+    check('same-line ids count by entry, keys that could overwrite an id require manual edits', mixed.files[0]?.entries.length === 2 && mixed.manual.length === 4, JSON.stringify(mixed));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

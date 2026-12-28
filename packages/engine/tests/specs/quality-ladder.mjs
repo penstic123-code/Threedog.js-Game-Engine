@@ -16,9 +16,9 @@ export const specs = [
           PRESETS0 = engine.gfx.quality._table;   // put back in finally
           engine.gfx.post.get('ao')?.remove();   // the engine's default ao effect is one more step of its own; this check is about the game's two effects
           // 8 frames of 125 ms = exactly one 1 s decision window; GPU time known, so cost alone decides (60 ms over a 16.7 ms budget, 3 ms well under)
-          const win = cost => { for (let i = 0; i < 8; i++) engine._adapt(0.125, cost, false, true); };
+          const win = cost => { for (let i = 0; i < 8; i++) engine._adapt(0.125, cost, false, cost); };
           const state = () => [...a.held.keys()].join(',') + '|' + pr();
-          const fresh = () => { a.on = false; win(3); Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {}, steps: null }); engine.view.setPixelRatio(a.max); };
+          const fresh = () => { a.on = false; win(3); Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gpuCosts: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {}, steps: null }); engine.view.setPixelRatio(a.max); };
           // fxA has a level (its point gfx.fxA: low / high), fxB has none: no point, so no step, and nothing in the ladder ever switches it off
           const fake = (name, order, more) => ({ name, slot: 'ldr', order, params: { q: 1 }, ...more,
             node: (color, { tsl: T, p }) => T.vec4(color.rgb.mul(p.q), color.a) });
@@ -120,9 +120,9 @@ export const specs = [
         const a = engine.view.adaptive;
         try {
           engine.dev.halt();
-          const win = cost => { for (let i = 0; i < 8; i++) engine._adapt(0.125, cost, false, true); };
+          const win = cost => { for (let i = 0; i < 8; i++) engine._adapt(0.125, cost, false, cost); };
           a.on = false; win(3);
-          Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {} });
+          Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gpuCosts: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {} });
           const knob = () => { const k = { v: 1, step: { name: 'grass', down: () => { if (k.v <= 0.5) return false; k.v -= 0.25; }, up: () => { k.v += 0.25; } } }; return k; };
           const old = knob(), neu = knob();
           a.steps = [old.step];
@@ -150,18 +150,18 @@ export const specs = [
         const a = engine.view.adaptive, pr = () => engine.renderer.getPixelRatio() * engine.gfx.post.sceneScale, can = engine.host.canAdaptResolution;
         try {
           engine.dev.halt();
-          a.on = true; Object.assign(a, { target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gaps: [], refresh: Infinity });
+          a.on = true; Object.assign(a, { target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gpuCosts: [], gaps: [], refresh: Infinity });
           const start = pr(), out = { start };
           engine.host.canAdaptResolution = () => false;
-          for (let i = 0; i < 80; i++) engine._adapt(0.125, 60, false, true);
+          for (let i = 0; i < 80; i++) engine._adapt(0.125, 60, false, 60);
           out.cannot = { ratio: pr(), lowered: a.lowered, held: a.held.size, notice: engine.dev.budget.notice(), scale: engine.describe().render.scale };
           // control: the resolution alone as the ladder, on a host that can adapt it
           engine.host.canAdaptResolution = can;
           a.steps = ['resolution'];
-          for (let i = 0; i < 80; i++) engine._adapt(0.125, 60, false, true);
+          for (let i = 0; i < 80; i++) engine._adapt(0.125, 60, false, 60);
           out.can = { lowered: a.lowered, ratio: pr() };
           return out;
-        } finally { engine.host.canAdaptResolution = can; a.steps = null; a.on = false; engine._adapt(0.125, 0, false, true); engine.view.setPixelRatio(a.max); console.warn = w0; }   // the call lets the controller put back the other steps it lowered while the host could not move the resolution
+        } finally { engine.host.canAdaptResolution = can; a.steps = null; a.on = false; engine._adapt(0.125, 0, false, 0); engine.view.setPixelRatio(a.max); console.warn = w0; }   // the call lets the controller put back the other steps it lowered while the host could not move the resolution
       });
       const J = JSON.stringify(r);
       check('a host that cannot adapt: 10 s of heavy frames leave the render scale where it is (the host sizes it), the other steps lower and the notice names them', r.cannot.ratio === r.start && !r.cannot.lowered && r.cannot.held > 0 && /lowered automatically/.test(r.cannot.notice ?? ''), J);

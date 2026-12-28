@@ -21,7 +21,9 @@ export function outline(o?: { color?: ColorLike; thickness?: number; strength?: 
 /** Layer number (29) for outline({ offLayer }): mesh.layers.enable(OUTLINE_OFF_LAYER) exempts that object from the lines */
 export const OUTLINE_OFF_LAYER: number;
 
-/** Screen-space reflections (three's SSRNode, mirror mode; hdr): in proportion to metalness, only what is on screen. Held off on low tier; blurQuality and binaryRefine rebuild the chain. setup gets the SSRNode @experimental */
+/** Opaque metallic reflections through Three SSRNode and history reprojection. Adds one guide pass. Low tier reduces resolution and quality. setup receives the SSRNode. @experimental */
 export function reflections(o?: { intensity?: number; maxDistance?: number; thickness?: number; quality?: number; resolutionScale?: number; blurQuality?: number; binaryRefine?: boolean; setup?: (ssr: any) => void; enabled?: boolean; order?: number; name?: string }): PostEffect;
 /** Temporal antialiasing (three's TRAANode; last in hdr): clears the dots of stochastic effects before it and replaces MSAA while on. WebGPURenderer only @experimental */
 export function temporalAA(o?: { enabled?: boolean; order?: number; name?: string }): PostEffect;
+/** Optional velocity-based motion blur (three's MotionBlur node; hdr): disabled by default so it allocates no velocity buffer until enabled. WebGPURenderer only @experimental */
+export function motionBlur(o?: { intensity?: number; samples?: number; maxBlur?: number; enabled?: boolean; order?: number; name?: string }): PostEffect;

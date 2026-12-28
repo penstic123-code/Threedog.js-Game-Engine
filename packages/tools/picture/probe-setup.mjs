@@ -38,12 +38,15 @@ export function probeSettings(c) {
   // the key and fill lights: the engine's sun when it is in the scene, else the game's own strongest DirectionalLight; the game's strongest HemisphereLight
   // (the engine's own fill is its ambient map, params.env). Why: with createEngine({ lights: false }) the engine sun still exists outside the scene, and the hints
   // named its values for a picture the game lights itself
-  const inScene = o => { for (let p = o; p; p = p.parent) if (p === scene) return true; return false; };
   // the engine's extra cascade lights copy the light they serve: never a key of their own (csm.light is that light, csm.lights holds it and the copies)
   const copies = new Set((e.gfx.shadows?.csm?.lights ?? []).filter(l => l !== e.gfx.shadows.csm.light));
   const pickLight = (eng, is) => {
-    if (eng && eng.visible && inScene(eng)) return { light: eng, engine: true };
-    let best = null; scene.traverse(o => { if (is(o) && o.visible && !copies.has(o) && (!best || o.intensity > best.intensity)) best = o; });
+    let best = null, engine = false;
+    scene.traverseVisible(o => {
+      if (o === eng) engine = true;
+      if (is(o) && !copies.has(o) && (!best || o.intensity > best.intensity)) best = o;
+    });
+    if (engine) return { light: eng, engine };
     return best && { light: best, engine: false };
   };
   const key = pickLight(e.gfx.lights?.sun, o => o.isDirectionalLight), fill = pickLight(null, o => o.isHemisphereLight);
@@ -53,7 +56,7 @@ export function probeSettings(c) {
   const cascadeLights = csm?.light && csm.light === sun && Array.isArray(csm.lights) ? csm.lights : [];
   const lightName = k => (k.engine ? 'engine.gfx.lights.sun' : `${k.light.type} '${k.light.name || k.light.uuid.slice(0, 8)}'`);
   const lightParam = k => ({ name: `${lightName(k)} intensity`, value: k.light.intensity });
-  let ambient = 0; scene.traverse(o => { if (o.isAmbientLight && o.visible) ambient += o.intensity; });
+  let ambient = 0; scene.traverseVisible(o => { if (o.isAmbientLight) ambient += o.intensity; });
   const shadowParam = (what, value) => (sun ? { name: `${lightName(key)} shadow.${what}`, value } : null);
   const params = {
     exposure: { name: 'renderer.toneMappingExposure', value: pic.exposure ?? R.toneMappingExposure }, toneMapping: pic.toneMapping ? { name: 'renderer.toneMapping', value: pic.toneMapping } : null,

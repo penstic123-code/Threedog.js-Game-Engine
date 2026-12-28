@@ -8,6 +8,7 @@
 // The ray tier must cast each shadow where the shadow map casts it (same centroid within 2 px), and moved / skinned must sit well away from rest.
 // Then stationary frames: the deform pass must not run while the influences stay the same.
 import '../src/register.js';
+import { startRays } from './ray-path.mjs';
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 
@@ -46,9 +47,14 @@ function card(kind) {
 
 // the shadow of one card: dark pixel count, centroid (px), and the pass names of the last frames when `stationary` is asked
 async function shadowOf(tier, kind, stationary = false) {
-  const engine = createEngine({ title: 'morph-ray', name: 'morph-ray', width: W, height: W, headless: true, lights: false, quality: tier });
-  await engine.start();
+  const engine = createEngine({ tools: true, title: 'morph-ray', name: 'morph-ray', width: W, height: W, headless: true, lights: false, quality: { preset: tier, rt: tier === 'high' } });
   try {
+    if (tier === 'high') {
+      if (!await startRays(engine)) return null;
+    } else {
+      await engine.start();
+      if (engine.quality.caps.path !== 'raster') throw Error('expected raster control');
+    }
     const scene = engine.scene;
     scene.background = new THREE.Color(0x203040);
     const sun = new THREE.DirectionalLight(0xffffff, 3);
@@ -87,10 +93,13 @@ const fmt = s => `${s.dark} px at (${s.x.toFixed(1)}, ${s.y.toFixed(1)})`;
 const KINDS = ['rest', 'moved', 'absolute', 'skinned'];
 const got = {};
 for (const tier of ['low', 'high']) {
-  try {
-    got[tier] = {};
-    for (const kind of KINDS) got[tier][kind] = await shadowOf(tier, kind, tier === 'high' && kind === 'moved');
-  } catch (e) { if (/not available/.test(e.message)) { console.log(`${tier}: skipped (${e.message.split('\n')[0].slice(0, 90)})`); delete got[tier]; continue; } throw e; }
+  got[tier] = {};
+  for (const kind of KINDS) {
+    const result = await shadowOf(tier, kind, tier === 'high' && kind === 'moved');
+    if (!result && kind === 'rest') process.exit(77);
+    if (!result) throw Error('lost ray support during comparison');
+    got[tier][kind] = result;
+  }
   for (const kind of KINDS) console.log(`${tier} ${kind}: ${fmt(got[tier][kind])}`);
 }
 if (got.low && got.high) {

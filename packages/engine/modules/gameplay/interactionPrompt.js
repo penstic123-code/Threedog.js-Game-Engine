@@ -6,17 +6,41 @@ import { injectUICSS, placeAt } from '../../ui/browserUI.js';
 
 /**
  * @param {Engine} engine
+ * @param {(down: () => boolean) => void} hold
  * @returns {UIPart}
  * @internal
  */
-export function promptPart(engine) {
+export function promptPart(engine, hold) {
   injectUICSS();
   let el = null;
   /** @type {PromptView | null} */ let cur = null;
+  let press = null;
+  let heldClick = false;
+  function release(event) {
+    if (press?.pointerId === event.pointerId) press = null;
+  }
   return {
     /** @param {PromptView} d */
     update(d) {
-      if (!el) { el = document.createElement('div'); el.className = 'threedog-prompt'; el.addEventListener('click', () => cur?.use()); engine.ui.root.appendChild(el); }
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'threedog-prompt';
+        el.addEventListener('pointerdown', event => {
+          if (event.button !== 0 || !event.isPrimary || press) return;
+          heldClick = cur?.progress != null;
+          if (!heldClick) return;
+          el.setPointerCapture(event.pointerId);
+          press = event;
+          hold(() => press === event);
+        });
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(type, release);
+        el.addEventListener('click', () => {
+          if (!heldClick && cur?.progress == null) cur?.use();
+          heldClick = false;
+        });
+        engine.ui.root.appendChild(el);
+      }
+      if (cur?.id !== d.id || d.onScreen === false) press = null;
       cur = d;
       el.hidden = d.onScreen === false;
       if (el.textContent !== d.text) el.textContent = d.text;
@@ -25,7 +49,7 @@ export function promptPart(engine) {
       el.classList.toggle('threedog-prompt-hold', d.progress != null);
       placeAt(el, d.x, d.y);
     },
-    hide() { if (el) el.hidden = true; cur = null; },
-    dispose() { el?.remove(); el = null; },
+    hide() { if (el) el.hidden = true; cur = press = null; },
+    dispose() { cur = press = null; el?.remove(); el = null; },
   };
 }

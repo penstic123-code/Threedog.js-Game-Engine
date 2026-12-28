@@ -1,17 +1,19 @@
 // [guard] Phase 3 rendering & default-picture upgrades:
 // 1. decals() module: mesh DecalGeometry clipping, moving-object attach, sloped ground grid conformity, ring-buffer eviction, fade-out & presets.decals
 // 2. engine.gfx.probes.addReflection(): real GPU PMREM capture, nested zone priority, moving addTarget() zone handoff, debug view & zero-leak removal
-// 3. engine.gfx.water.ripple(): 8-slot wave packet ring buffer, automatic player wading wakes & raindrop rings (deterministic: gameplay random untouched), GLSL + TSL patches
-import * as THREE from 'three';
+// 3. engine.gfx.water.ripple(): 8-slot wave packet ring buffer, automatic wading wakes and rain, TSL patch composition
+import * as THREE from 'three/webgpu';
 import { decals } from '../../modules/decals/index.js';
 import { water } from '../../modules/water/Water.js';
 import { presets } from '../../presets.js';
 import { createUniforms, createPhases } from '../../render/effects.js';
 import { Stacks } from '../../core/ops/stacks.js';
+import { patchMaterial, materialPatchSlots } from '../../render/patches.js';
+import { World } from '../../modules/world/World.js';
 
 export const specs = [
   {
-    name: '[guard] phase3 decals & water ripples: mesh clipping, sloped ground conformity, pool eviction, fade, wading wakes and TSL/GLSL patches',
+    name: '[guard] phase3 decals & water ripples: mesh clipping, sloped ground conformity, pool eviction, fade, wading wakes and TSL patches',
     notRealWebGPU: 'Node geometry, shader-patch and simulation checks',
     url: '/tests/threads/',
     async run({ check }) {
@@ -21,7 +23,7 @@ export const specs = [
       const mockEngine = {
         scene, tier: 'high', time: { frozen: false },
         i18n: { set() {} },
-        session: { adopt: () => false, release() {} },
+        _runtime: { adopt: () => false, release() {} },
         assets: { useTexture() {} },
         rays: { statics: new Set(), cast: () => null },
         ground: { height: (x, z) => x * 0.5 + z * 0.25 },
@@ -77,7 +79,7 @@ export const specs = [
       mod.dispose();
       check('decals: dispose clears remaining live decals cleanly', api._count() === 0);
 
-      // ---- 2. Water ripples: manual ripple, wading wakes, rain rings & GLSL/TSL patch parity
+      // ---- 2. Water ripples: manual ripple, wading wakes, rain rings and the TSL graphs
       let randomReads = 0;
       const uniforms = createUniforms();
       const player = { position: new THREE.Vector3(0, 5, 0) };
@@ -90,7 +92,7 @@ export const specs = [
         _phases: createPhases(uniforms),   // water registers its wave clock here (trackPhase)
         players: { local: { character: player } },
         i18n: { set() {} },
-        session: { adopt: () => false },
+        has: () => false,
         events: { on: () => ({ remove() {} }) },
         rays: { forget() {} },
         add: obj => waterEngine.scene.add(obj),
@@ -99,11 +101,11 @@ export const specs = [
       const wMod = water({ size: 60, segments: 10 });
       const wApi = wMod.install(waterEngine, { track() {} });
       wMod.frame(1 / 60, waterEngine);
-      const patchNames = wApi.patches.map(p => p.name);
-      const hasTsl = wApi.patches.every(p => typeof p.tsl === 'function');
-      check('water: patches include waves, waterRipples and fresnel, all carrying both GLSL and TSL implementations',
-        patchNames.join(',') === 'waves,waterRipples,fresnel' && hasTsl,
-        patchNames.join(','));
+      const node = patchMaterial(new THREE.MeshPhysicalNodeMaterial(), wApi.patches);
+      const slots = materialPatchSlots(node).map(p => [p.name, ...p.slots].join('/'));
+      check('water composes wave position and normal nodes with both output patches', node.positionNode?.isNode &&
+        slots.join(',') === 'waves/position/normal,waterRipples/output,fresnel/output', slots.join(','));
+      node.dispose();
 
       // Player enters water -> entry splash; walks 1m -> movement wake; rain on -> raindrop rings; gameplay random never touched
       player.position.set(2, -0.2, 3);
@@ -122,6 +124,42 @@ export const specs = [
       player.position.set(3.2, 5, 3);   // out of water
       wMod.frame(1.5, waterEngine);
       const afterDecay = wApi.activeRipples;
+
+      // A non-default local body, a built NPC and one that still lives only in the world table.
+      const world = waterEngine.world = new World(waterEngine);
+      world.zone = 'lake';
+      const put = (kind, id, zone = 'lake') => {
+        const rec = { kind, id, zone, position: { x: 2, y: 0, z: 3 } };
+        world._cells.put(rec);
+        return rec;
+      };
+      waterEngine.players.local.body = 'hero';
+      put('player', 'hero'); put('npc', 'guide'); put('npc', 'away', 'inside'); put('prop', 'stone');
+      const walker = put('npc', 'walker'), guide = { position: new THREE.Vector3(2, 0, 3) };
+      waterEngine.control = { characterOf: id => id === 'guide' ? guide : id === 'hero' ? player : null };
+      player.position.y = 0;
+      wMod.frame(0.1, waterEngine);
+      const entered = wApi.activeRipples;
+      guide.position.x++; walker.position.x++;
+      wMod.frame(0.1, waterEngine);
+      check('wakes follow bodies and records in the active zone, counting the local body once',
+        entered === 2 && wApi.activeRipples === 4, JSON.stringify([entered, wApi.activeRipples]));
+
+      // The guard turns a non-advancing rain loop into a bounded test failure.
+      let samples = 0;
+      waterEngine.ground.water = (_x, _z, y) => {
+        if (y === undefined && ++samples > 8) throw Error('rain exceeded its per-frame pool');
+        return 0;
+      };
+      uniforms.uRain.value = 1e20;
+      wMod.frame(Number.MAX_VALUE, waterEngine);
+      check('even an overflowing rain product takes at most one sample per slot', samples === 8 && wApi.activeRipples === 8);
+      samples = 0; uniforms.uRain.value = 0.5;
+      wMod.frame(0.2, waterEngine); wMod.frame(0.2, waterEngine);
+      check('normal rain resumes at its fractional rate with no backlog', samples === 1 && randomReads === 0);
+      samples = 0; uniforms.uRain.value = 1; guide.position.x++;
+      wMod.frame(2, waterEngine);
+      check('one wake and seven rain samples share the eight slots', samples === 7 && wApi.activeRipples === 8);
       wMod.dispose();
 
       check('water: wading entry + walk + rain spawn expanding ripples, ring buffer caps at 8 and decays to 0, without touching gameplay engine.random',
@@ -151,6 +189,9 @@ export const specs = [
         engine.scene.updateMatrixWorld(true);
 
         const tex0 = info.memory.textures;
+        try {
+          engine.gfx.probes.addReflection({ bounds: { min: [-1, 0, -1], max: [1, 2, 1] }, include() { throw Error('exclude'); } });
+        } catch (err) { out.rollback = err.message === 'exclude' && !engine.mod.has('gfx.reflectionProbes') && !engine._reflectionProbes.size; }
         const outer = engine.gfx.probes.addReflection({ bounds: { min: [-6, 0, -4], max: [6, 4, 4] }, resolution: 64, owner: 'outer' });
         const inner = engine.gfx.probes.addReflection({ bounds: { min: [1, 0, -2], max: [3.8, 3, 2] }, resolution: 64, intensity: 1.25, owner: 'inner' });
 
@@ -176,7 +217,12 @@ export const specs = [
         out.menuOn = engine.dev.catalog('picture').rows.find(x => x.id === 'reflection probes')?.on === true;
 
         // Removing inner hands insideOrb and walker back to enclosing outer; removing outer restores null and frees textures
+        const a = new THREE.MeshStandardMaterial(), b = a.clone();
+        inner.addTarget(a); inner.addTarget(b);
+        a.envMapIntensity = 0.7; b.envMap = outer.texture;
         inner.remove();
+        out.owned = a.envMap === null && a.envMapIntensity === 0.7 && b.envMap === outer.texture && b.envMapIntensity === 1;
+        a.dispose(); b.dispose();
         out.handedToOuter = insideOrb.material.envMap === outer.texture && walker.material.envMap === outer.texture;
         th.remove();
         outer.remove();
@@ -191,6 +237,8 @@ export const specs = [
         return out;
       });
       const J = JSON.stringify(r);
+      check('initial capture failure releases the row and registry', r.rollback, J);
+      check('probe removal restores only properties still owned', r.owned, J);
       check('reflectionProbe captures PMREM textures, assigns tightest nested volume to indoor metal, and leaves outdoor metal untouched',
         r.hasTex && r.insideUsesInner && r.outsideUntouched, J);
       check('a material shared across two zones stays on every mesh (never swapped for an engine copy) and takes the zone holding most of them', r.sharedKept, J);

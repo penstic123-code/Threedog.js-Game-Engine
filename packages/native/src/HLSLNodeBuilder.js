@@ -1,4 +1,4 @@
-// Direct HLSL (SM 6.6, bindless) NodeBuilder for three.js 0.187.0.
+// Direct HLSL (SM 6.6, bindless) NodeBuilder for three.js 0.188.0.
 // Modeled on three/src/renderers/webgpu/nodes/WGSLNodeBuilder.js, targeting DXC (-T vs_6_6 / ps_6_6 -HV 2021).
 import NodeUniformsGroup from 'three/src/renderers/common/nodes/NodeUniformsGroup.js';
 import NodeSampler from 'three/src/renderers/common/nodes/NodeSampler.js';
@@ -6,6 +6,7 @@ import { NodeSampledTexture } from 'three/src/renderers/common/nodes/NodeSampled
 import NodeUniformBuffer from 'three/src/renderers/common/nodes/NodeUniformBuffer.js';
 import NodeStorageBuffer from 'three/src/renderers/common/nodes/NodeStorageBuffer.js';
 import { NodeBuilder, CodeNode } from 'three/src/nodes/Nodes.js';
+import { getCurrentStack, setCurrentStack } from 'three/src/nodes/tsl/TSLBase.js';
 import { getAlignmentFromType, getMemoryLengthFromType } from 'three/src/nodes/core/NodeUtils.js';
 import ParameterNode from 'three/src/nodes/core/ParameterNode.js';
 import ArrayElementNode from 'three/src/nodes/utils/ArrayElementNode.js';
@@ -15,6 +16,7 @@ import { NodeAccess } from 'three/src/nodes/core/constants.js';
 import { FloatType, NearestFilter, Compatibility, ShortType, UnsignedShortType } from 'three/src/constants.js';
 import { GPUShaderStage } from 'three/src/renderers/webgpu/utils/WebGPUConstants.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
+import { assertSingleThreeMaterial, assertSingleThreeNode, assertSingleThreeObject } from './singleThreeGuard.js';
 
 const STAGE_FLAGS = { vertex: GPUShaderStage.VERTEX, fragment: GPUShaderStage.FRAGMENT, compute: GPUShaderStage.COMPUTE };
 
@@ -70,7 +72,8 @@ const HLSL_METHODS = {
   inversesqrt: 'rsqrt',
   bitfieldReverse: 'reversebits',
   countOneBits: 'countbits',
-  countTrailingZeros: 'firstbitlow',
+  countTrailingZeros: 'tsl_ctz',
+  countLeadingZeros: 'tsl_clz',
   dFdx: 'ddx',
   dFdy: '-ddy',
   workgroupBarrier: 'GroupMemoryBarrierWithGroupSync',
@@ -114,6 +117,9 @@ const HLSL_METHODS = {
 };
 
 const HLSL_POLYFILL_SRC = {
+  // firstbit* returns UINT_MAX for zero. Count all 32 bits, including a signed input's sign bit.
+  countTrailingZeros: '#define tsl_ctz(x) min(32u, firstbitlow(asuint(x)))',
+  countLeadingZeros: '#define tsl_clz(x) (31u - firstbithigh(asuint(x)))',
   // WGSL pack/unpack*：HLSL 只有 f16tof32 / f32tof16，其余手写（snorm 取符号扩展，pack 四舍五入同 WGSL）
   floatpack_unorm_2x16: 'uint tsl_pack2x16unorm( float2 v ) { uint2 u = (uint2) round( saturate( v ) * 65535.0 ); return u.x | ( u.y << 16 ); }',
   floatpack_snorm_2x16: 'uint tsl_pack2x16snorm( float2 v ) { int2 i = (int2) round( clamp( v, -1.0, 1.0 ) * 32767.0 ); return ( (uint) i.x & 0xFFFFu ) | ( ( (uint) i.y & 0xFFFFu ) << 16 ); }',
@@ -187,6 +193,8 @@ const bidx = slot => `_bidx(${slot}u)`;
 const HLSL_PREAMBLE = `#pragma pack_matrix(row_major)
 struct _SB_float2x2 { float2x2 v; };
 struct _SB_float3x3 { float3x4 v; };
+// Select the three data lanes explicitly. DXC can index the padded source after an inline matrix cast.
+float3x3 _sbUnpack3x3(float3x4 m) { return float3x3(m[0].xyz, m[1].xyz, m[2].xyz); }
 float3x4 _sbPack3x3(float3x3 m) { return float3x4(float4(m[0], 0.0), float4(m[1], 0.0), float4(m[2], 0.0)); }
 struct _SB_float4x4 { float4x4 v; };
 cbuffer _Bindless : register(b0) { uint4 _args0; uint4 _args1; };
@@ -195,18 +203,16 @@ uint _bidx(uint s) { StructuredBuffer<uint> _ab = ResourceDescriptorHeap[_args0.
 #define workgroupBarrier() GroupMemoryBarrierWithGroupSync()
 #define storageBarrier() DeviceMemoryBarrierWithGroupSync()
 #define textureBarrier() DeviceMemoryBarrierWithGroupSync()
-uint2 tsl_texSize2D(Texture2D<float4> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
+${['float4', 'uint4', 'int4'].map(type => `uint2 tsl_texSize2D(Texture2D<${type}> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
+uint2 tsl_texSize2DArray(Texture2DArray<${type}> t, uint lvl) { uint w, h, e, m; t.GetDimensions(lvl, w, h, e, m); return uint2(w, h); }
+uint2 tsl_texSizeCube(TextureCube<${type}> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
+uint3 tsl_texSize3D(Texture3D<${type}> t, uint lvl) { uint w, h, d, m; t.GetDimensions(lvl, w, h, d, m); return uint3(w, h, d); }
+uint2 tsl_texSizeRW2D(RWTexture2D<${type}> t) { uint w, h; t.GetDimensions(w, h); return uint2(w, h); }
+uint3 tsl_texSizeRW3D(RWTexture3D<${type}> t) { uint w, h, d; t.GetDimensions(w, h, d); return uint3(w, h, d); }
+uint2 tsl_texSizeRW2DArray(RWTexture2DArray<${type}> t) { uint w, h, e; t.GetDimensions(w, h, e); return uint2(w, h); }`).join('\n')}
 uint2 tsl_texSize2D(Texture2D<float> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
-uint2 tsl_texSize2D(Texture2D<uint4> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
-uint2 tsl_texSize2D(Texture2D<int4> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
-uint2 tsl_texSize2DArray(Texture2DArray<float4> t, uint lvl) { uint w, h, e, m; t.GetDimensions(lvl, w, h, e, m); return uint2(w, h); }
 uint2 tsl_texSize2DArray(Texture2DArray<float> t, uint lvl) { uint w, h, e, m; t.GetDimensions(lvl, w, h, e, m); return uint2(w, h); }
-uint2 tsl_texSizeCube(TextureCube<float4> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
 uint2 tsl_texSizeCube(TextureCube<float> t, uint lvl) { uint w, h, m; t.GetDimensions(lvl, w, h, m); return uint2(w, h); }
-uint3 tsl_texSize3D(Texture3D<float4> t, uint lvl) { uint w, h, d, m; t.GetDimensions(lvl, w, h, d, m); return uint3(w, h, d); }
-uint2 tsl_texSizeRW2D(RWTexture2D<float4> t) { uint w, h; t.GetDimensions(w, h); return uint2(w, h); }
-uint3 tsl_texSizeRW3D(RWTexture3D<float4> t) { uint w, h, d; t.GetDimensions(w, h, d); return uint3(w, h, d); }
-uint2 tsl_texSizeRW2DArray(RWTexture2DArray<float4> t) { uint w, h, e; t.GetDimensions(w, h, e); return uint2(w, h); }
 `;
 
 const HLSL_RESERVED = new Set([
@@ -224,15 +230,22 @@ const HLSL_RESERVED = new Set([
 // 缓冲节点（类型是元素类型，如 vec4 缓冲）、数组（getArrayCount 非 null）。
 // 另一件同处的事：存储缓冲的三分量元素存成四分量（STORAGE_ELEM），取元素时一律接 .xyz，读、整写、分量写、下标写都落在前三个分量上
 // （赋值目标走 assign 上下文、不经 format，所以只能在这里接）。
-// three 的 ArrayElementNode 没有给后端留钩子，只能包它的 generate（StorageArrayElementNode 经 super.generate 也走这里）；非 HLSL 构建器原样走。
-const baseArrayElementGenerate = ArrayElementNode.prototype.generate;
-ArrayElementNode.prototype.generate = function (builder) {
+// Since r188 storage and ordinary element access share ArrayElementNode. Adapt only the
+// indexed expression, leaving redirects, assignment context and output conversions to three.
+const storageElement = node => node?.isArrayElementNode && node.node.isStorageBufferNode;
+const baseArrayElementGenerate = ArrayElementNode.prototype.generateAccess;
+ArrayElementNode.prototype.generateAccess = function (builder) {
   if (builder.isHLSLNodeBuilder !== true) return baseArrayElementGenerate.call(this, builder);
-  if (this.isStorageArrayElementNode) {
+  if (storageElement(this)) {
     const snippet = baseArrayElementGenerate.call(this, builder), type = this.getNodeType(builder);
-    return builder.isVector(type) && builder.getTypeLength(type) === 3 ? `${snippet}.xyz` : snippet;
+    if (builder.isVector(type) && builder.getTypeLength(type) === 3) return `${snippet}.xyz`;
+    if (!builder.isMatrix(type)) return snippet;
+    // Both reads and lvalues address the matrix inside the storage wrapper.
+    return type === 'mat3' && !builder.isContextAssign() ? `_sbUnpack3x3(${snippet}.v)` : `${snippet}.v`;
   }
-  if (this.constructor !== ArrayElementNode || this.indexNode.isConstNode || this.node.isBufferNode) return baseArrayElementGenerate.call(this, builder);
+  if (this.constructor !== ArrayElementNode || this.node.isBufferNode) return baseArrayElementGenerate.call(this, builder);
+  const column = storageElement(this.node) && builder.isContextAssign() && this.node.getNodeType(builder) === 'mat3' ? '.xyz' : '';
+  if (this.indexNode.isConstNode) return baseArrayElementGenerate.call(this, builder) + column;
   const type = this.node.getNodeType(builder);
   const isValueVector = (builder.isVector(type) || builder.isMatrix(type)) && this.node.getArrayCount(builder) === null
     && this.node.getElementType(builder) !== type;
@@ -240,25 +253,26 @@ ArrayElementNode.prototype.generate = function (builder) {
   const n = builder.isMatrix(type) ? Number(type.slice(-1)) : builder.getTypeLength(type);
   let base = this.node.build(builder);
   // 存储三分量元素的 .xyz 取下标不是左值（DXC 把写落到临时量上），下标改落在四分量本体上；已夹到 2，不会碰补位
-  if (this.node.isStorageArrayElementNode && n === 3 && base.endsWith('.xyz')) base = base.slice(0, -4);
-  return `${base}[ min( ${this.indexNode.build(builder, 'uint')}, ${n - 1}u ) ]`;
+  if (storageElement(this.node) && n === 3 && base.endsWith('.xyz')) base = base.slice(0, -4);
+  return `${base}[ min( ${this.indexNode.build(builder, 'uint')}, ${n - 1}u ) ]${column}`;
 };
 
 // A mat3 member of a struct that lives in a storage buffer is stored as three float4 columns (float3x4, 48 B), the WGSL layout the CPU data follows;
 // a plain float3x3 is 36 B and every member after it, and every element after the first, would read shifted data. A read gives the left 3x3 back
-// (the same cast as a whole-matrix storage element, _storageRead). Writing one member after the struct is built is not supported: DXC refuses the
+// (the same unpacking as a whole-matrix storage element). Writing one member after the struct is built is not supported: DXC refuses the
 // assignment, which is loud; build the struct with the new matrix instead.
 const baseMemberGenerate = MemberNode.prototype.generate;
 MemberNode.prototype.generate = function (builder) {
   const snippet = baseMemberGenerate.call(this, builder);
   if (builder.isHLSLNodeBuilder !== true || this.hasMember(builder) === false || this.getNodeType(builder) !== 'mat3') return snippet;
-  return `((float3x3)(${snippet}))`;
+  return `_sbUnpack3x3(${snippet})`;
 };
 
 export default class HLSLNodeBuilder extends NodeBuilder {
   constructor(object, renderer) {
     super(object, renderer, new HLSLNodeParser());
     this.isHLSLNodeBuilder = true;
+    this.samplerNodes = new Set();
     this.uniformGroups = {};
     this.builtins = {};
     this.scopedArrays = new Map();
@@ -266,6 +280,44 @@ export default class HLSLNodeBuilder extends NodeBuilder {
     this._uniformLoads = [];   // the current stage's uniform loads for the top of main(): getUniforms writes them, _getMainPrelude puts them first
     this.allowEarlyReturns = true;
     this.allowGlobalVariables = true;
+  }
+
+  addNode(node) {
+    try {
+      assertSingleThreeNode(node, 'TSL shader node');
+    } catch (err) {
+      if (!this._dualThreeError) this._dualThreeError = err;
+      throw err;
+    }
+    return super.addNode(node);
+  }
+
+  build() {
+    this._dualThreeError = null;
+    assertSingleThreeObject(this.object);
+    assertSingleThreeMaterial(this.material);
+    const prevStack = getCurrentStack();
+    try {
+      const out = super.build();
+      if (this._dualThreeError) throw this._dualThreeError;
+      return out;
+    } finally {
+      if (getCurrentStack() !== prevStack) setCurrentStack(prevStack);
+    }
+  }
+
+  async buildAsync() {
+    this._dualThreeError = null;
+    assertSingleThreeObject(this.object);
+    assertSingleThreeMaterial(this.material);
+    const prevStack = getCurrentStack();
+    try {
+      const out = await super.buildAsync();
+      if (this._dualThreeError) throw this._dualThreeError;
+      return out;
+    } finally {
+      if (getCurrentStack() !== prevStack) setCurrentStack(prevStack);
+    }
   }
 
   // ---- types & constants
@@ -308,9 +360,6 @@ export default class HLSLNodeBuilder extends NodeBuilder {
   }
 
   format(snippet, fromType, toType) {
-    // 存储缓冲矩阵元素的读：按 STORAGE_ELEM 的存法拆回 three 的类型
-    const cur = this.chaining[this.chaining.length - 1];
-    if (cur?.isStorageArrayElementNode) snippet = this._storageRead(snippet, fromType);
     const f = this.getVectorType(fromType), t = this.getVectorType(toType);
     if (f === t || t === null || this.isReference(t)) return snippet;
     const fl = this.getTypeLength(f), tl = this.getTypeLength(t);
@@ -410,10 +459,11 @@ export default class HLSLNodeBuilder extends NodeBuilder {
     };
     layout.inputs.forEach((input, i) => { inputs[input.name] = params[i]; });
     shaderNode.layout = null;
-    const callNode = shaderNode.call(inputs);
-    const flowData = this.flowStagesNode(callNode, layout.type);
-    shaderNode.layout = layout;
-    return flowData;
+    try {
+      return this.flowStagesNode(shaderNode.call(inputs), layout.type);
+    } finally {
+      shaderNode.layout = layout;
+    }
   }
 
   buildFunctionCode(shaderNode) {
@@ -453,7 +503,11 @@ export default class HLSLNodeBuilder extends NodeBuilder {
     } else if (node?.isAssignNode) {
       const tgt = this.getNodeProperties(node).targetNode;
       const inner = tgt?.isContextNode ? tgt.node : tgt;
-      if (inner?.isStorageArrayElementNode) code = this._storageWrite(code, inner.getNodeType(this));
+      if (storageElement(inner) && inner.getNodeType(this) === 'mat3') {
+        // A whole mat3 store fills the padding lane of each column.
+        const eq = code.indexOf(' = ');
+        if (eq !== -1) code = `${code.slice(0, eq)} = _sbPack3x3(${code.slice(eq + 3).replace(/;\s*$/, '')})`;
+      }
     }
     if (code && /\(\s*\)/.test(code)) {
       code = code.replace(/\b(float[234]|int[234]|uint[234]|bool[234]|float[234]x[234])\(\s*\)/g, '(($1)0)');
@@ -686,6 +740,9 @@ export default class HLSLNodeBuilder extends NodeBuilder {
     return `_rw_${textureProperty}[ ${coord} ]`;
   }
 
+  // A texture may be shared by a load and a gather. Register sampling demand by shared identity.
+  addSamplerNode(node) { this.samplerNodes.add(node.getSharedNode(this)); }
+
   // ---- uniform registration (reuses three's NodeUniformsGroup / NodeSampler / NodeSampledTexture)
   getUniformFromNode(node, type, shaderStage, name = null) {
     const uniformNode = super.getUniformFromNode(node, type, shaderStage, name);
@@ -703,7 +760,7 @@ export default class HLSLNodeBuilder extends NodeBuilder {
         texture.store = isStore;
         texture.mipLevel = isStore ? (node.mipLevel || 0) : 0;
         texture.setVisibility(STAGE_FLAGS[shaderStage]);
-        const needsSampler = !isStore && (node.value.isCubeTexture === true || !this.isUnfilterable(node.value) || node.gatherNode !== null);
+        const needsSampler = !isStore && (node.value.isCubeTexture === true || !this.isUnfilterable(node.value) || this.samplerNodes.has(node));
         if (needsSampler) {
           const sampler = new NodeSampler(`${uniformNode.name}_sampler`, uniformNode.node, group);
           sampler.setVisibility(STAGE_FLAGS[shaderStage]);
@@ -975,19 +1032,6 @@ export default class HLSLNodeBuilder extends NodeBuilder {
       return bytes;
     }
     uncov(`storage element type '${hlslType}'`);
-  }
-
-  // 存储缓冲里矩阵元素整个读与写：包在结构体里取 .v，mat3 存成 float3x4（读取左上 3×3，写时补第 4 列）。
-  // 赋值目标在 assign 上下文里不走 format，所以写在 addLineFlowCode 里改；三分量向量在 ArrayElementNode 的包装里处理
-  _storageRead(snippet, type) {
-    if (type === 'mat3') return `((float3x3)(${snippet}.v))`;
-    return this.isMatrix(type) ? `${snippet}.v` : snippet;
-  }
-  _storageWrite(code, type) {
-    const eq = code.indexOf(' = ');
-    if (eq === -1 || !this.isMatrix(type)) return code;
-    const lhs = code.slice(0, eq), rhs = code.slice(eq + 3).replace(/;\s*$/, '');
-    return type === 'mat3' ? `${lhs}.v = _sbPack3x3(${rhs})` : `${lhs}.v = ${rhs}`;
   }
 
   /** The first lines of main(): the uniform loads (getUniforms says why) and the storage buffers and textures as locals */

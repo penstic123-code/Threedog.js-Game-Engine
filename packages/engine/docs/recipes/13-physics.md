@@ -7,12 +7,13 @@
 
 Any physics body (crates, balls, hinged doors, ropes): §3, first when the game has no car. Cars and boarding: §1–2.
 
-Modules: `colliders()`, `rigid()` (Rapier + vehicle controller), `world()`, `characters()`. With `interactions(...)` a board/exit prompt appears near a vehicle.
+Basic rigid bodies need `colliders()`, `rigid()` (Rapier + vehicle controller) and the engine's streaming service (enable `streaming: true` when using the minimal Native entry). `world()` and `characters()` are optional for rigid bodies; add them for the character boarding example below. With `interactions(...)` a board/exit prompt appears near a vehicle.
 **The car's front faces the model's +Z**; a wheel's `position` is relative to the body origin (m). Build the car after `engine:ready` (Rapier loads first).
 
 ## 1. Build a car (main.js)
 ```js
-import { presets, THREE } from 'threedog';
+import { THREE } from 'threedog';
+import { presets } from '@threedog/kits/presets';
 
 function makeCar() {
   const car = new THREE.Group();
@@ -30,7 +31,7 @@ engine.events.on('engine:ready', () => {
   const { car, wheels } = makeCar();
   car.position.set(10, engine.ground.height(10, 0) + 1.5, 0);  // place it slightly above the ground and let it drop
   const v = engine.rigid.addWheeled(car, { wheels, mass: 600, engineForce: 3000, camera: { distance: 14, height: 2 } });
-  window.car = v;  // handy for tests and the console
+  // Optional browser debugging: window.car = v;
 });
 ```
 Options: `../api/rigid.md` (VehicleOptions). `id` is the stable id saves use (default `vehicle1`, `vehicle2`... in creation order; give one when that order varies).

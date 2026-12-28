@@ -8,15 +8,15 @@
 // Drawing is the UI parts 'dialogue' (default: dialogueBox.js) and 'dialogue.bubble'; a game replaces them or turns them off with engine.ui.set (recipes/11-ui.md).
 // What a replacement dialogue module must provide: dialogue.contract.js.
 //
-// dialogue.define('老渔夫', {
-//   start: { text: '今天的鱼不太咬钩。', next: 'ask', data: { portrait: 'fisher', mood: 'tired' } },   // data: the game's own fields, handed to the UI part and 'dialogue:line'
-//   ask:   { text: '你是来拍照的吧？', choices: [
-//            { text: '对，想拍日落', next: 'sunset', if: (state, engine) => true },
-//            { text: '随便走走', next: 'end' } ] },
-//   sunset:{ text: '去东边的山脊。', do: (state, engine) => engine.vars.set('knowsSunset') },
+// dialogue.define('Old Fisher', {
+//   start: { text: 'The fish are quiet today.', next: 'ask', data: { portrait: 'fisher', mood: 'tired' } },   // data: the game's own fields, handed to the UI part and 'dialogue:line'
+//   ask:   { text: 'Here to take photos?', choices: [
+//            { text: 'Yes, the sunset', next: 'sunset', if: (state, engine) => true },
+//            { text: 'Just walking', next: 'end' } ] },
+//   sunset:{ text: 'Head to the eastern ridge.', do: (state, engine) => engine.vars.set('knowsSunset') },
 // });
-// dialogue.start('老渔夫');
-// The speaker defaults to the script name; set speaker: '另一个人' on a node to switch speakers.
+// dialogue.start('Old Fisher');
+// The speaker defaults to the script name; set speaker: 'Another speaker' on a node to switch speakers.
 // Advancing and picking a choice are the ops dialogue.advance and dialogue.choose { index } (recipes/03-shared-ops.md): keys, the cursor, clicks, the dev bridge and
 // tests all run them, so a choice's do (which may change gameplay state) always runs inside a logged op.
 import { keepTable } from '../../core/base/sections.js';
@@ -71,7 +71,7 @@ export class Dialogue {
   get speaking() { return this.active?.speaker ?? null; }
   /**
    * Say a one-off line (no define needed); the returned Promise resolves when it ends; .remove() ends it now (it resolves too, the cancel convention); .id names a main-channel line.
-   * say('天快黑了。', { speaker: '老渔夫' }), or pass a node table: say({ start: {...}, ... }).
+   * say('It is getting dark.', { speaker: 'Old Fisher' }), or pass a node table: say({ start: {...}, ... }).
    * channel: 'bubble' = over at (an Object3D, a position, an actor id; none = a screen line) while the player keeps playing; seconds / queue: dialogueBubbles.js.
    * Ending the playthrough (engine.session) drops the line and leaves the Promise pending: code awaiting it belonged to the old playthrough and never runs.
    */
@@ -116,11 +116,14 @@ export class Dialogue {
         if (labels === FAIL) { finish(); return; }
         const run = asking = ++this._askSeq;
         cur = this._bubbles.say(at, text, { speaker, seconds: Infinity, queue, run, choices: labels });
+        cur.then(() => { if (asking === run) finish(); });   // replaced without picking
+        if (cur.replaced) return;   // replaced by a synchronous bubble listener
         this._asks.set(run, { opts, actor, pick: i => { const c = opts[i]; this._asks.delete(run); asking = 0; cur.remove(); step(this._do(c) ? c.next || 'end' : 'end'); } });
         return;
       }
       cur = this._bubbles.say(at, text, { speaker, seconds, queue });
-      cur.then(() => step(node.next || 'end'));
+      const line = cur;
+      line.then(() => line.replaced ? finish() : step(node.next || 'end'));
     };
     step(nodeId);
     return { remove: () => { this._asks.delete(asking); stopped || cur?.remove(); finish(); } };
@@ -139,11 +142,12 @@ export class Dialogue {
     if (channel === 'bubble') { this._playBubbles(speaker, nodeId, onEnd, { at }); return; }
     while (this.active) this.end();   // end a running dialogue normally first (runs its onEnd so NPCs don't hang); an onEnd may open the next one, which ends too
     // join the UI focus stack (Esc swallowed unless onCancel; the choice cursor lives on this entry) and lock game input with an opaque context
-    this.active = { speaker, nodes, onEnd, actor: this.engine.ops.actor, focus: uiFocus(this.engine).push('dialogue', { cancel: onCancel }), ctx: this.engine.input.pushOwn('dialog', { owner: 'dialogue' }), loadTurn: this.engine.saves.loadTurn };
+    const a = this.active = { speaker, nodes, onEnd, actor: this.engine.ops.actor, focus: uiFocus(this.engine).push('dialogue', { cancel: onCancel }), ctx: this.engine.input.pushOwn('dialog', { owner: 'dialogue' }), loadTurn: this.engine.saves?.loadTurn };
     this.part = this.engine.ui.get('dialogue');
     this.part?.show();
+    if (this.active !== a) return;
     this.engine.events.emit('dialogue:start', speaker);
-    this._show(nodeId);
+    if (this.active === a) this._show(nodeId);
   }
 
   end() {
@@ -181,9 +185,14 @@ export class Dialogue {
     a.node = node; a.id = id;
     a.focus.setNav(null);   // no choices while the new line types
     const text = this._try('dialogue text', () => this._line(node));
-    if (text === FAIL || !this._do(node)) { this.end(); return; }   // a throwing line ends like a throwing do: a half-open line would keep the focus and the old line   // read the line before running effects, so it doesn't see flags just changed
-    if (this.active !== a) return;        // do ended the dialogue or started another
+    if (this.active !== a) return;
+    const ok = text !== FAIL && this._do(node);
+    if (this.active !== a) return;
+    if (!ok) { this.end(); return; }
     a.who = node.speaker || a.speaker;
+    const by = this._by;
+    a.advance = () => this.engine.ops.run('dialogue.advance', {}, by);
+    a.choose = index => this.engine.ops.run('dialogue.choose', { index }, by);
     this.full = String(text ?? ''); this.shown = 0; this.typing = true; this._opts = null;
     this.engine.events.emit('dialogue:line', { script: a.speaker, node: id, speaker: a.who, text: this.full, data: node.data ?? {} });
     if (this.active !== a) return;        // a dialogue:line listener ended it (a skip key)
@@ -195,9 +204,11 @@ export class Dialogue {
     this.typing = false;
     this.shown = this.full.length;
     const a = this.active, e = this.engine;
-    const opts = this._choicesOf(a.node);
+    const opts = this._choicesOf(a.node, a);
+    if (this.active !== a) return;
     // key: the first bound key only ('1', not '1/Numpad1'), so a rebound choice key shows its new name
-    const choices = opts === FAIL ? FAIL : this._try('dialogue choice', () => opts.map((c, i) => ({ text: this._line(c), key: i < 9 ? e.input.label('choice' + (i + 1)).split('/')[0] || null : null, data: c.data ?? {} })));
+    const choices = opts === FAIL ? FAIL : this._try('dialogue choice', () => opts.map((c, i) => ({ text: this.active === a ? this._line(c) : '', key: i < 9 ? e.input.label('choice' + (i + 1)).split('/')[0] || null : null, data: c.data ?? {} })));
+    if (this.active !== a) return;
     if (choices === FAIL) { this.end(); return; }   // a choice that throws ends the dialogue like a line that throws
     this._opts = opts.length ? opts : null; this._choices = choices;
     // the choice cursor: the menu keys / d-pad / stick move it, confirm picks (the same op as a click or a number key); the part draws view.selected
@@ -209,12 +220,12 @@ export class Dialogue {
   get _by() { return { source: 'player', actor: this.active?.actor }; }
   /** @internal hand the current line to the UI part: plain data plus advance() / choose(i), which run the ops */
   _draw() {
-    const a = this.active, e = this.engine, P = this._by;
+    const a = this.active, e = this.engine;
     const hint = !this.typing && !this._opts ? e.i18n.t('dialogue.continue', { key: e.input.label(this.advanceActions[0]) }) : '';
     this.part?.update({
       script: a.speaker, node: a.id, speaker: a.who, text: this.full.slice(0, Math.floor(this.shown)), full: this.full, typing: this.typing,
       choices: this.typing ? NONE : this._choices, selected: this.typing || !this._opts ? -1 : a.focus.index ?? 0, hint, data: a.node.data ?? {},
-      advance: () => e.ops.run('dialogue.advance', {}, P), choose: index => e.ops.run('dialogue.choose', { index }, P),
+      advance: a.advance, choose: a.choose,
     });
   }
 
@@ -229,20 +240,21 @@ export class Dialogue {
   /** Choices shown for the current line (typing or not). @internal */
   _visible() {
     if (this._opts) return this._opts;
-    const opts = this._choicesOf(this.active?.node);
+    const a = this.active, opts = this._choicesOf(a?.node, a);
+    if (this.active !== a) return [];
     if (opts === FAIL) { this.end(); return []; }   // a condition that throws while a line is typing (a number key, an availability check) ends the dialogue like it does when the line is done
     return opts;
   }
   /** @internal The choices of a node whose condition holds; FAIL when a condition threw (the one place choice conditions run) */
-  _choicesOf(node) { return this._try('dialogue choice', () => (node?.choices || []).filter(c => !c.if || c.if(this.state, this.engine))); }
+  _choicesOf(node, owner = null) { return this._try('dialogue choice', () => (node?.choices || []).filter(c => (!owner || owner === this.active) && (!c.if || c.if(this.state, this.engine)))); }
   /** @internal run through the op dialogue.choose */
   _choose(i) {
-    if (!this.active) return;
+    const a = this.active;
+    if (!a) return;
     if (this.typing) this._finishTyping();   // mid-typing: finish the sentence (choices appear) before picking
-    if (!this._opts?.[i]) return;
-    const c = this._opts[i], a = this.active;
-    if (!this._do(c)) { this.end(); return; }
-    if (this.active === a) this._show(c.next || 'end');   // do ended the dialogue or started another: its next belongs to the old one
+    if (this.active !== a || !this._opts?.[i]) return;
+    const c = this._opts[i], ok = this._do(c);
+    if (this.active === a) this._show(ok && c.next || 'end');
   }
 
   /** Per frame: bubbles count down, the main line types, keys are read (the main dialogue locks game input, hence pressedRaw). */
@@ -261,7 +273,7 @@ export class Dialogue {
     if (a.focus.fresh || a.focus.consumed || !a.focus.onTop) return;
     const input = this.engine.input, P = this._by;
     if (this.advanceActions.some(x => input.pressedRaw(x))) ops.run('dialogue.advance', {}, P);
-    for (let i = 1; i <= 9; i++) if (input.pressedRaw('choice' + i) && this.active && this._visible()[i - 1]) ops.run('dialogue.choose', { index: i - 1 }, P);
+    for (let i = 1; i <= 9; i++) if (input.pressedRaw('choice' + i) && this.active === a && this._visible()[i - 1]) ops.run('dialogue.choose', { index: i - 1 }, P);
   }
 }
 
@@ -307,7 +319,7 @@ export function dialogue(opts = {}) {
   let d = null;
   return {
     content: { dialogues: DIALOGUE_CONTENT },
-    name: 'dialogue', skipKind: 'none', type: 'rules', provides: ['dialogue'], params: DIALOGUE_PARAMS, options: opts, label: 'Dialogue', optional: ['characters'], stage: 'gameplay', after: ['interactions'],
+    name: 'dialogue', requires: ['@gameplay'], skipKind: 'none', type: 'rules', provides: ['dialogue'], params: DIALOGUE_PARAMS, options: opts, label: 'Dialogue', optional: ['characters'], stage: 'gameplay', after: ['interactions'],
     install(e, ctx) {
       e.i18n.set(STRINGS);
       d = new Dialogue(e, opts);

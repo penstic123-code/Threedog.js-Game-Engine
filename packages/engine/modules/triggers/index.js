@@ -101,7 +101,7 @@ export class Triggers {
     /** @internal the wireframe group while the debug view 'triggers' is on (null otherwise) */ this._view = null;
     engine.i18n.set(STRINGS);
     track(engine.input.define(action, { label: 'triggers.debug', optional: true, owner: 'triggers' }));   // a dev tool: silent while unbound
-    /** @internal */ this._viewDef = engine.dev.defineViewMode('triggers', { what: 'every trigger zone drawn as a wireframe over the real picture (triggers({ debugColor }))', apply: scene => this._drawView(scene) });
+    /** @internal */ this._viewDef = engine.dev?.defineViewMode('triggers', { what: 'every trigger zone drawn as a wireframe over the real picture (triggers({ debugColor }))', apply: scene => this._drawView(scene) });
     const w = engine.world;
     // the zones are read from the records that carry the part: the world keeps who carries it and calls attach / detach (a load replaces every record, so every zone exits and is read again)
     track(w.definePart('trigger', { check: (rec, d) => checkPart(engine, rec, d), attach: (rec, old) => this._read(rec, old), detach: (id, z) => this._drop(z) }));
@@ -388,21 +388,21 @@ export function triggers(opts = {}) {
   const tagEffects = {};   // the content section's per-tag effects, shared with the Triggers instance made at install
   return {
     content: { triggers: triggerContent(tagEffects) },
-    name: 'triggers', skipKind: 'none', type: 'rules', label: 'Triggers', params: TRIGGER_PARAMS, options: o, noSkip: 'zone enter/exit is re-evaluated on the next fixed step; a cooldown is a saved timer, so a skip covers it', requires: ['world'], optional: ['content'], stage: 'gameplay', after: ['interactions'],
+    name: 'triggers', skipKind: 'none', type: 'rules', label: 'Triggers', params: TRIGGER_PARAMS, options: o, noSkip: 'zone enter/exit is re-evaluated on the next fixed step; a cooldown is a saved timer, so a skip covers it', requires: ['world', '@gameplay'], optional: ['content'], stage: 'gameplay', after: ['interactions'],
     install(e, ctx) {
       tr = new Triggers(e, o, ctx, tagEffects);
       // audio rule condition { zone: 'cave' | ['cave', 'mine'] }: some trigger zone with that tag is occupied
-      ctx.track(e.audio.condition('zone', v => [].concat(v).some(tag => tr._occupied(tag))));
+      if (e.audio) ctx.track(e.audio.condition('zone', v => [].concat(v).some(tag => tr._occupied(tag))));
       return tr;
     },
     fixed(dt) { tr.update(dt); },
     // the key toggles the same debug view an AI calls: no second display path to keep in step
     frame(dt, e) {
-      if (e.input.pressed(tr.action)) e.dev.viewMode(e.dev.viewMode().mode === 'triggers' ? 'off' : 'triggers');
+      if (e.dev && e.input.pressed(tr.action)) e.dev.viewMode(e.dev.viewMode().mode === 'triggers' ? 'off' : 'triggers');
       if (tr._view) tr._syncView();
     },
     // turns the view off when it is the triggers one and drops the mode; the part's removal sends exit for every occupied zone as a record's removal does
-    dispose() { tr._viewDef.remove(); },
+    dispose() { tr._viewDef?.remove(); },
     describe(e, ctx) {
       const zs = [...tr._zones()];
       for (const z of zs) if (z.d.enabled !== false && !z.d.used) ctx.near({ x: z.x, y: z.y, z: z.z }, { name: z.d.tag || z.id, kind: 'trigger', inside: z.inside });

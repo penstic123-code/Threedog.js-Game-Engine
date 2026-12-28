@@ -126,7 +126,7 @@ export const specs = [
         F.view.focus.set(8000, 0, 8000); step();   // chunks wanted, collision booked, nothing generated yet
         for (const n of ['vegetationDraw', 'vegetation', 'terrainDraw', 'terrain']) F._unuse(n);
         out.released = [held > 0, T.chunks.size];
-        out.live = F._commits.queue.filter(t => !t.canceled).length;
+        out.live = F._commits.pending;
         F.dispose();
         return out;
       });

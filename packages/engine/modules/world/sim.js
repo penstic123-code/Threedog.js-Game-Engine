@@ -37,6 +37,14 @@ const byId = (a, b) => a.rec.id < b.rec.id ? -1 : 1;
 /** Simple hash of id: far simulation uses it to pick a bucket (computed once per record, stored on ent) */
 const hashOf = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h >>> 0; };
 
+// A long period can span millions of steps. Allocate only the residues the current records actually use.
+function addToBucket(K, e) {
+  const i = e.h % K.P;
+  let bucket = K.buckets.get(i);
+  if (!bucket) K.buckets.set(i, bucket = new Set());
+  bucket.add(e);
+}
+
 /** @internal */
 export class Sim {
   /** @param {import('./World.js').World} w */
@@ -44,11 +52,11 @@ export class Sim {
     this.w = w;
     this.sims = new Map();    // kind → { near, far, farEvery, radius }
     this.ents = new Map();    // id → { rec, h, last, near, queued, dead, ch, mark }: last = time of the last simulation, near = step number of the last near simulation, ch / mark = the channel debt (top of the file)
-    this.kinds = new Map();   // kind → { set: Set<ent>, P, buckets }: P is the far period (steps), buckets[step % P] is this step's turn
+    this.kinds = new Map();   // kind → { set: Set<ent>, P, buckets }: P is the far period (steps), buckets.get(step % P) is this step's turn (active residues only)
     this.owed = new Map();    // from a save, content not added yet: id → { last, mark } of the last simulation (used when added)
     this.backlog = [];        // far simulations left undone by the previous step's cap (FIFO, done first next step)
     this.time = 0;            // accumulated simulation seconds (saved)
-    this._pauses = 0;         // pauseSimulation() holds in force: fixed() does nothing while above 0
+    this._pauses = 0;         // pauseSimulation() holds in force: fixed() and skip() do nothing while above 0
     this.n = 0;               // simulation step count (saved: buckets follow it, so after loading the same batch is up as in a live run)
     this.dt = 0;
     this.ahead = 0;           // seconds this.time moved that the channels have not: they move at the end of a step or skip segment, after our hook (see moved)
@@ -120,12 +128,18 @@ export class Sim {
     // a save without marks opens at its first settlement: the channels of that save may not be back yet
     if (s && (!o || o.mark !== undefined)) this.open(e, s);
     let K = this.kinds.get(rec.kind); if (!K) this.kinds.set(rec.kind, K = { set: new Set(), P: 0, buckets: null });
-    K.set.add(e); if (K.P) K.buckets[e.h % K.P].add(e);
+    K.set.add(e);
+    if (K.P) addToBucket(K, e);
   }
   removed(id) {
     const e = this.ents.get(id); if (!e) return;
     this.ents.delete(id); e.dead = true;   // queued entries are skipped when seen dead
-    const K = this.kinds.get(e.rec.kind); K.set.delete(e); if (K.P) K.buckets[e.h % K.P].delete(e);
+    const K = this.kinds.get(e.rec.kind); K.set.delete(e);
+    if (K.P) {
+      const i = e.h % K.P, bucket = K.buckets.get(i);
+      bucket.delete(e);
+      if (!bucket.size) K.buckets.delete(i);
+    }
   }
   /** This record was simulated near in the latest step (the presentation layer uses it to keep positionFrom 'view' models) */
   isNear(id) { return this.ents.get(id)?.near === this.n; }
@@ -175,14 +189,16 @@ export class Sim {
     for (; i < q.length && done < max; i++) {
       const e = q[i]; e.queued = false;
       const s = !e.dead && this.sims.get(e.rec.kind);
-      if (s?.far && !e.flight) done += this.farOne(e, s, now);
+      if (s?.far && e.near !== n && !e.flight) done += this.farOne(e, s, now);
     }
     if (i) q.splice(0, i);
     for (const [kind, s] of this.sims) {
       const K = s.far && this.kinds.get(kind); if (!K?.set.size) continue;
       const P = Math.max(1, Math.round((s.farEvery ?? W.farEvery) / dt));
       if (K.P !== P) this.rebucket(K, P);
-      for (const e of K.buckets[n % P]) {
+      const b = K.buckets.get(n % P);
+      if (!b) continue;
+      for (const e of b) {
         if (e.near === n || e.queued || e.flight) continue;
         if (done >= max) { e.queued = true; q.push(e); continue; }
         done += this.farOne(e, s, now);
@@ -222,6 +238,7 @@ export class Sim {
   /** engine.time.skip: move simulation time without stepping; on the last segment (done) every record with far catches up what it owes in one far(rec, dt), in id order.
    *  Same rule as a far turn: kinds with only near are not made up. Worker kinds run here synchronously (the skip result must exist when skip returns) */
   skip(dt, done) {
+    if (this._pauses) return;
     const now = this.time += dt;
     this.ahead = dt; this.accrue(dt);
     if (!done) return;
@@ -237,14 +254,14 @@ export class Sim {
     }
   }
   rebucket(K, P) {
-    K.P = P; K.buckets = Array.from({ length: P }, () => new Set());
-    for (const e of K.set) K.buckets[e.h % P].add(e);
+    K.P = P; K.buckets = new Map();
+    for (const e of K.set) addToBucket(K, e);
   }
 
   /** Save: step count, accumulated seconds, and how many seconds each far-simulated record still owes (near ones simulate every step, owe nothing, are not written).
    *  Step count and seconds are saved too: after loading buckets take turns in the same batch and dt has the same float error, so one save advances the same way every time */
   toJSON() {
-    const owed = {}, marks = {}, W = this.w, t = this.time;
+    const owed = Object.create(null), marks = Object.create(null), W = this.w, t = this.time;
     // in flight (worker far not landed): the record does not have that stretch yet, so it is still owed
     // only kinds simulated with far owe time: a prop, pickup or near-only kind never makes it up, so it writes nothing (saves stay small);
     // a tiered near record waiting for its turn does owe its gap (near pays it on the turn), so a loaded save hands it the same dt as a live run
@@ -265,6 +282,6 @@ export class Sim {
     for (const e of this.ents.values()) e.dead = true;   // results still in flight belong to the old records: dropped
     this.ents.clear(); this.kinds.clear(); this.backlog.length = 0; this.order.length = 0;
     this.n = d?.step ?? 0; this.time = d?.time ?? 0;
-    this.owed = new Map(Object.entries(d?.owed || {}).map(([id, s]) => [id, { last: this.time - s, mark: d?.marks?.[id] }]));
+    this.owed = new Map(Object.entries(d?.owed || {}).map(([id, s]) => [id, { last: this.time - s, mark: d?.marks && Object.hasOwn(d.marks, id) ? d.marks[id] : undefined }]));
   }
 }

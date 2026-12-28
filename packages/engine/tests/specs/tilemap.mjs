@@ -15,6 +15,123 @@ const FX = 0x80000000, FY = 0x40000000, FD = 0x20000000;
 
 export const specs = [
   {
+    name: '[guard] tilemap: rectangular grid placement, preview and nested visibility',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node grid and Tiled parser',
+    async run({ check }) {
+      const { Grid } = await import('../../modules/grid/Grid.js');
+      const { makePreview } = await import('../../modules/grid/preview.js');
+      const { parseTiledMap } = await import('../../modules/grid/tiled.js');
+      const engine = { ground: { height: (x, z) => z > 3 ? 2 : 0 }, control: { position: () => ({ x: 0.5, z: 2 }) } };
+      const grids = { _rule: () => ({ size: [1, 1] }), _must: () => grid, _previews: new Set() };
+      const grid = new Grid(engine, grids, 'floor', { cell: [1, 4] });
+      check('a cliff at the deep edge blocks placement', grid.check('item', [0, 0]).code === 'notFlat');
+      engine.ground.height = () => -Infinity;
+      check('no floor blocks placement but leaves a finite preview', grid.check('item', [0, 0]).code === 'wrongGround' && Number.isFinite(grid.toWorld([0, 0]).y));
+      const { placed } = await import('../../modules/grid/ops.js');
+      let code;
+      try { placed(grid, { size: [1, 1] }, 'item', [0, 0], 0); } catch (error) { code = error.code; }
+      check('preplaced and upstairs records need a real anchor', code === 'grids-misuse' && grid.check('item', [0, 0], { level: 1 }).code === 'wrongGround');
+      engine.ground.height = x => x === 1 ? -Infinity : 0;
+      grids._rule = () => ({ size: [2, 1], flat: Infinity });
+      check('a hole at the center of a wide item cannot be bridged by preview fallback', grid.check('item', [0, 0]).code === 'wrongGround');
+      grids._rule = () => ({ size: [1, 1] });
+      engine.ground.height = () => -Infinity;
+      for (const opts of [{ y: 3 }, { plane: 'xy' }]) {
+        const fixed = new Grid(engine, grids, 'fixed', opts);
+        check('fixed and wall grids ignore terrain', !fixed.check('item', [0, 0]).code);
+      }
+      engine.ground.height = () => 0;
+      let view;
+      const h = makePreview(engine, grids, { grid: 'floor', item: 'item', from: 'front', rotate: false, draw: () => ({ update(v) { view = v; } }) });
+      h.frame();
+      check('front advances a whole row with the same dimensions as the box', view.cell.join() === '0,1' && view.size.join() === '1,4' && h.ok);
+      h.remove();
+      const tile = { name: 'floor', type: 'tilelayer', width: 1, height: 1, data: [0] };
+      const group = { name: 'hidden', type: 'group', visible: false, parallaxx: 0.5, layers: [
+        { name: 'child', type: 'group', visible: true, parallaxx: 0.5, layers: [tile, { type: 'imagelayer', image: 'a.png', name: 'sky' }] },
+      ] };
+      const map = await parseTiledMap({ width: 1, height: 1, tilewidth: 16, layers: [group, tile] }, { url: 'file:///level.tmj', origin: [0, 0], cell: 1 });
+      check('ancestry hides tiles and images, retains parallax and leaves siblings visible', map.layers[0].hidden && map.images[0].hidden
+        && map.images[0].parallax[0] === 0.25 && !map.layers[1].hidden);
+    },
+  },
+  {
+    name: '[guard] tilemap: zone changes, late solid flags and rollback release walls, rays and delayed atlases',
+    url: '/tests/threads/',
+    notRealWebGPU: 'CPU grid ownership, with a delayed texture callback',
+    async run({ check }) {
+      const { grids } = await import('../../modules/grid/index.js');
+      const { World } = await import('../../modules/world/World.js');
+      const { Rays } = await import('../../core/scene/Rays.js');
+      const { Colliders } = await import('../../modules/collision/Collision.js');
+      const T = await import('three/webgpu');
+      let deliver;
+      const e = { assets: { useTexture(name, use) { deliver = use; } }, scene: new T.Scene(), time: { tick: 0 },
+        ground: { height: () => 0 }, movement: { radius: 0.1, height: 1.8 }, i18n: { set() {} }, events: { on: () => ({ remove() {} }), emit() {} } };
+      e.world = new World(e); e.rays = new Rays(e); e.colliders = new Colliders(e);
+      const mod = grids(), G = mod.install(e, { track: h => h, ops: { define() {} } });
+      e.grids = G;
+      const hit = () => e.rays.cast([0.5, 2, 0.5], [0, -1, 0], { targets: 'all', far: 5 })?.grid;
+      const walls = () => { let n = 0; e.colliders.forEachStatic(() => n++); return n; };
+      e.world.zone = 'one';
+      const undo = G.undoPoint();
+      const g = G.add('room', { zone: 'one', y: 0, layers: { wall: [[0, 0, { tile: 1 }]] },
+        tilesets: [{ name: 'stone', texture: 'wall.png', tileWidth: 16, tileHeight: 16, columns: 1, count: 1 }] });
+      const layer = g.layer('wall', { solid: true, tiles: false });
+      check('first options on an existing layer install its walls', walls() === 1 && hit() === 'room');
+      e.world.zone = 'two'; mod.frame();
+      layer.set([1, 0], { tile: 1 });
+      check('off-zone edits keep the data without walls or ray hits', !walls() && !hit() && g.solid([1, 0]));
+      e.world.zone = 'one'; mod.frame();
+      check('returning restores both cells', walls() === 2 && hit() === 'room');
+      undo();
+      deliver(new T.Texture({ width: 16, height: 16 }));
+      check('rollback releases both providers and a late atlas cannot create a material', !walls() && !hit() && !G.get('room') && !g.tilesets[0].material);
+      mod.dispose();
+    },
+  },
+  {
+    name: '[guard] tilemap: empty chunks can be painted again',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node scene and chunk bookkeeping',
+    async run({ check }) {
+      const { Scene, MeshBasicMaterial } = await import('three/webgpu');
+      const { sceneMethods } = await import('../../core/scene/sceneMethods.js');
+      const { drawTileLayer } = await import('../../modules/grid/tileDraw.js');
+      const scene = new Scene(), grid = { cell: 1, cellDepth: 4, plane: 'xz', y: 0, tilesets: [], _map: { center: p => p } };
+      const layer = { grid, opts: {}, _cells: new Map(), _watch: new Set() };
+      let inZone = true, disposed = 0;
+      const draw = drawTileLayer({ scene, ...sceneMethods, ground: { revision: () => 0 }, world: { inZone: () => inZone },
+        time: { now: () => 0 }, events: { on() {} }, assets: { shared: new Set(), forget() {} }, _poses: { forget() {} },
+        gfx: { batching: { held: new Set() } } }, layer, { color: () => 0xffffff, lift: 0 });
+      const material = draw.material = new MeshBasicMaterial();
+      material.addEventListener('dispose', () => disposed++);
+      const edit = present => {
+        if (present) layer._cells.set('0,0', {}); else layer._cells.delete('0,0');
+        for (const f of layer._watch) f(0, 0);
+        draw.frame();
+      };
+      edit(true);
+      const original = scene.children[0];
+      original.geometry.computeBoundingBox();
+      check('painted depth keeps the rectangular cell gap', Math.abs(original.geometry.boundingBox.max.z - 1.88) < 1e-5);
+      grid.plane = 'xy';
+      edit(false);
+      check('clearing the last cell releases the mesh and its entry', !original.parent && draw.stats().chunks.total === 0);
+      inZone = false; edit(true);
+      check('filling that cell again mounts a fresh mesh in the correct zone', scene.children.length === 1 && scene.children[0] !== original && !scene.children[0].visible);
+      const wall = scene.children[0].geometry;
+      wall.computeBoundingBox();
+      check('wall paint spans Y with a positive Z normal', Math.abs(wall.boundingBox.max.y - 1.88) < 1e-5 && wall.attributes.normal.getZ(0) > 0.99);
+      inZone = true; draw.frame();
+      check('the new chunk follows a zone change', scene.children[0]?.visible === true);
+      draw.dispose();
+      check('disposal drops the replacement and leaves the supplied material alone', !scene.children.length && !layer._watch.size && disposed === 0);
+      material.dispose();
+    },
+  },
+  {
     name: 'tilemap: import: cells (rows flipped to j up), flip flags, two tile sets with firstgid, objects, external tile set path',
     url: URL,
     async run({ check, ev }) {
@@ -650,7 +767,9 @@ export const specs = [
           const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + b64)).blob());
           const c = new OffscreenCanvas(img.width, img.height).getContext('2d', { willReadFrequently: true }); c.drawImage(img, 0, 0);
           const d = c.getImageData(0, 0, img.width, img.height).data; let n = 0;
-          for (let k = 0; k < d.length; k += 4) if (d[k] > 200 && d[k + 1] < 60 && d[k + 2] < 60) n++;
+          // The fixture is grayscale. Measure the sprite silhouette after the
+          // display transform, which can add green and blue to saturated red.
+          for (let k = 0; k < d.length; k += 4) if (d[k] - Math.max(d[k + 1], d[k + 2]) > 100) n++;
           return n;
         }, await shot(name));
       };

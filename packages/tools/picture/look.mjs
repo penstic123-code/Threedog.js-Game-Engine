@@ -62,7 +62,7 @@ export function lookNumbers(px, { channels = 4, depth = null } = {}) {
   let colors = 0; const patch = Math.max(1, n * 0.001); for (const c of hist) if (c >= patch) colors++;
   const yMean = ySum / n;
   const out = {
-    blank: Math.sqrt(Math.max(0, ySq / n - yMean * yMean)) < BLANK_STD,
+    blank: colors <= 1 && Math.sqrt(Math.max(0, ySq / n - yMean * yMean)) < BLANK_STD,
     black: black / n, white: white / n, lum,
     p50Stops: Math.log2(Math.max(lum.p50, floor) / MIDDLE_GREY),
     spreadStops: Math.log2(Math.max(lum.p99, floor) / Math.max(lum.p1, floor)),
@@ -70,13 +70,13 @@ export function lookNumbers(px, { channels = 4, depth = null } = {}) {
     farContrast: depth ? farContrast(Y, depth) : null,
   };
   const L = LOOK_LIMITS, pc = x => `${(x * 100).toFixed(1)}%`, w = [];
-  if (out.black > L.black) w.push(`pure black ${pc(out.black)} > ${pc(L.black)} (crushed shadows; highlight/shadow-alert convention)`);
-  if (out.white > L.white) w.push(`pure white ${pc(out.white)} > ${pc(L.white)} (blown highlights; highlight-alert convention)`);
+  if (out.black > L.black) w.push(`pure black ${pc(out.black)} > ${pc(L.black)} (check whether silhouette detail is intended)`);
+  if (out.white > L.white) w.push(`pure white ${pc(out.white)} > ${pc(L.white)} (check whether highlight detail is intended)`);
   if (Math.abs(out.p50Stops) > L.p50Stops) w.push(`median ${out.p50Stops.toFixed(1)} stops from middle grey, beyond ±${L.p50Stops} (Zone III-VII)`);
-  if (out.spreadStops < L.spreadStops) w.push(`tonal spread p1-p99 ${out.spreadStops.toFixed(1)} stops < ${L.spreadStops} (flat; a full print spans ~8)`);
-  if (out.saturated > L.saturated) w.push(`gamut-edge saturation ${pc(out.saturated)} > ${pc(L.saturated)} (per-channel clipping pushes bright colors there)`);
-  if (out.colors < L.colors) w.push(`effective colors ${out.colors} < ${L.colors} (flat fills or banding; a sparse reference scene has 21)`);
-  if (out.farContrast != null && out.farContrast > L.farContrast) w.push(`far/near contrast ${out.farContrast.toFixed(2)} > ${L.farContrast} (no aerial perspective)`);
+  if (out.spreadStops < L.spreadStops) w.push(`tonal spread p1-p99 ${out.spreadStops.toFixed(1)} stops < ${L.spreadStops} (compare with intended tonal range)`);
+  if (out.saturated > L.saturated) w.push(`gamut-edge saturation ${pc(out.saturated)} > ${pc(L.saturated)} (check palette intent before adjusting saturation)`);
+  if (out.colors < L.colors) w.push(`effective colors ${out.colors} < ${L.colors} (check gradients only where intended)`);
+  if (out.farContrast != null && out.farContrast > L.farContrast) w.push(`far/near contrast ${out.farContrast.toFixed(2)} > ${L.farContrast} (inspect intended depth cues)`);
   return { ...round(out), warnings: w };
 }
 
@@ -88,7 +88,7 @@ export function lookNumbers(px, { channels = 4, depth = null } = {}) {
  */
 export function assertNotBlank(look, label, { allowBlank = false } = {}) {
   if (!look.blank || allowBlank) return;
-  throw Object.assign(new Error(`picture-blank: ${label} is one flat colour (luminance std < ${BLANK_STD}); the frame was not drawn or the camera sees nothing. Pass allowBlank / --allow-blank when a plain frame is intended`), { code: 'picture-blank' });
+  throw Object.assign(new Error(`picture-blank: ${label} has little luminance variation and at most one significant color. Check framing and draw state. Pass allowBlank / --allow-blank when a plain frame is intended`), { code: 'picture-blank' });
 }
 
 /** 最远 1/4 与最近 1/4 有限深度像素的对比度（std/mean）之比；有限像素太少时 null */

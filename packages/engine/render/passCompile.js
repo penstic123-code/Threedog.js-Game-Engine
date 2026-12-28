@@ -2,12 +2,9 @@
 // With a post chain the scene is never drawn to the canvas: the chain's scene pass draws it into its own target, with its MRT and its context node
 // (the ao effect's builtinAOContext merged with the renderer's). A pipeline is keyed by all three, so renderer.compileAsync(obj, camera, scene)
 // under the canvas state built programs no frame uses. The owner of the frame's scene pass names it once (setFramePass); compileForFrame then
-// compiles under that pass's state. Why only that pass and not every extra pass (the ao normal prepass, outline's views): an override pass's
-// program depends on each drawn object's own material (three copies positionNode / alphaTest / alphaMap / transparent onto the shared override
-// material per object and restores it right after), which a queued compile cannot reproduce at build time; those passes mostly share one
-// program across objects; a material that changes them (alpha-tested leaves, wind) and an InstancedMesh or BatchedMesh (its own vertex stage)
-// compile their override variant in their first frame.
-// shortcut: override passes are not compiled ahead; compile them too once three's work items keep the source material's state.
+// compiles under that pass's state. Streamed meshes may also be the first objects in an
+// opaque guide pass. Prepare these serially. Three restores the material side, but its
+// shared override loses the per-object cutout and deformation inputs after collection.
 // Why the call depth is not matched: three keys a render context by call depth too (RenderContexts.get), so the compile makes its own records
 // for the object (bindings, never a program: depth is in no shader and in no RenderObject cache key). They live as long as the object stays in a
 // scene and go with its other records when it leaves (render/recordSweep.js).
@@ -20,13 +17,125 @@
 import { warnOnce } from '../core/base/validate.js';
 import { coded } from '../core/base/errorHints.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
-import { nodeFrameOf, startRendererAnimation } from './threeCompat.js';
 
 let broken = false;                 // page-wide: three's code shape is one per page, so one failed shape check turns every patched renderer back into three's own
+const GUIDES = new WeakMap();
+const CUTOUT_GUIDES = new WeakMap();
+const CUTOUT_DRAW = 'guide-cutout-draw';
+notePatch(CUTOUT_DRAW, 'Read AO cutout inputs from the source after onBeforeRender and before the renderer binds the override',
+  () => {}, { scope: 'engine renderer', lost: 'the AO guide uses only the default Three override inputs' });
+
+// r188 forwards alphaTest and alphaMap to an override, but only shadow overrides
+// get the source map's alpha. Let NodeMaterial run its normal diffuse/opacity
+// tests on these inputs, without bringing lighting into a depth/normal guide.
+// Three's uniform observer checks a plain material only once per render. Keeping
+// its own materialOpacity node explicit makes each cutout binding follow its source
+// even when the first object in this pass was solid and the map changed in place.
+/** @internal */
+export function copyCoverage(out, source, guideOpacity = null) {
+  // r188's override expression returns undefined for ordinary materials and
+  // null for node materials. Preserve explicit booleans for blend-state selection.
+  out.transparent ??= null;
+  const alpha = (source.alphaTest > 0 || source.alphaHash || source.alphaTestNode) &&
+    (guideOpacity || !source.castShadowNode);
+  const coverage = alpha || (guideOpacity && source.maskNode);
+  out.opacity = coverage ? source.opacity : 1;
+  out.opacityNode = alpha ? source.opacityNode ?? guideOpacity : null;
+  out.vertexColors = !!(alpha && source.vertexColors);
+  out.alphaHash = !!(alpha && source.alphaHash);
+  out.alphaTestNode = alpha ? source.alphaTestNode ?? null : null;
+  if (!guideOpacity) return; // Three owns shadow color, mask and position, including custom castShadowNode.
+  // colorNode replaces the default color calculation, but may itself read
+  // materialColor (color * map). A mask can use the same inputs without alphaTest.
+  out.map = coverage ? source.map ?? null : null;
+  out.color = coverage && (source.colorNode || source.maskNode || source.opacityNode || source.alphaTestNode)
+    ? source.color : undefined;
+  out.colorNode = alpha ? source.colorNode ?? null : null;
+  out.maskNode = source.maskNode ?? null;
+}
+
+/** Keep the same per-group coverage at draw time and when compileAsync queues a guide. @internal */
+export function followCutouts(pass, opacity) {
+  const guide = pass.overrideMaterial, run = pass.updateBefore.bind(pass);
+  CUTOUT_GUIDES.set(guide, opacity);
+  const solid = {};
+  // Start with the same slots as a compiled solid or a guide reset after a cutout.
+  copyCoverage(guide, solid, opacity);
+  let clipped = false;
+  // r188 chooses the direct draw handler at render entry. Its renderObject then
+  // runs the object's callback and selects the actual source for each group.
+  // Reading it here also preserves custom render functions that skip a draw.
+  function submit(object, material, scene, camera, lights, group, clipping, id) {
+    const source = this._currentSourceMaterial;
+    if (material === guide && source) {
+      const clip = source.alphaTest > 0 || source.alphaHash || source.alphaTestNode || source.maskNode;
+      if (clip || clipped) copyCoverage(guide, source, opacity);
+      else guide.transparent ??= null;
+      clipped = !!clip;
+    }
+    return this._renderObjectDirect(object, material, scene, camera, lights, group, clipping, id);
+  }
+  pass.updateBefore = frame => {
+    const r = frame.renderer;
+    if (!r || !patchOn(CUTOUT_DRAW)) return run(frame);
+    const previous = r.getRenderObjectFunction(), outer = r._handleObjectFunction;
+    const source = r._currentSourceMaterial, current = r._currentRenderObjectFunction;
+    const scene = pass.scene, override = scene?.overrideMaterial;
+    const nested = outer === submit ? overrideOf(guide) : null, wasClipped = clipped;
+    // r188 PassNode has no finally. Keep just the fields it borrows, including
+    // the lighting object and context (a general renderer hold misses both).
+    const actual = pass.isPassNode, name = scene?.name;
+    const target = actual && r.getRenderTarget(), mrt = actual && r.getMRT();
+    const face = actual && r.getActiveCubeFace?.(), mip = actual && r.getActiveMipmapLevel?.();
+    const clear = r.autoClear, color = r.autoClearColor, depth = r.autoClearDepth, stencil = r.autoClearStencil;
+    const opaque = r.opaque, transparent = r.transparent, lighting = r.lighting, context = r.contextNode;
+    const camera = actual && pass.getLayers() ? (r.getOutputRenderTarget()?.isXRRenderTarget ? r.xr.getCamera() : pass.camera) : null;
+    const mask = camera?.layers.mask;
+    function draw(object, scene, camera, geometry, material, group, lights, clipping, id) {
+      // A nested render chooses its own handler. Leave unrelated passes and
+      // compileAsync's item collector alone. Three restores the outer handler.
+      if (scene.overrideMaterial === guide && this._handleObjectFunction === this._renderObjectDirect)
+        this._handleObjectFunction = submit;
+      return (previous ?? this.renderObject).call(this, object, scene, camera, geometry, material, group, lights, clipping, id);
+    }
+    let completed = false;
+    r.setRenderObjectFunction(draw);
+    try {
+      const result = run(frame);
+      completed = true;
+      return result;
+    } finally {
+      r.setRenderObjectFunction(previous);
+      if (!completed || r._handleObjectFunction === submit) r._handleObjectFunction = outer;
+      if (!completed || r._currentRenderObjectFunction === draw) r._currentRenderObjectFunction = current;
+      if (scene && (!completed || scene.overrideMaterial === guide)) scene.overrideMaterial = override;
+      r._currentSourceMaterial = source;
+      if (nested) { Object.assign(guide, nested); clipped = wasClipped; }
+      else if (clipped) { copyCoverage(guide, solid, opacity); clipped = false; }
+      // Even a successful PassNode restores only the target, resetting its slice to 0.
+      if (actual && (!completed || face || mip)) r.setRenderTarget(target, face, mip);
+      if (actual && !completed) {
+        r.setMRT(mrt);
+        r.autoClear = clear; r.autoClearColor = color; r.autoClearDepth = depth; r.autoClearStencil = stencil;
+        r.opaque = opaque; r.transparent = transparent; r.lighting = lighting; r.contextNode = context;
+        scene.name = name;
+        if (camera) camera.layers.mask = mask;
+      }
+    }
+  };
+}
+// A pipeline may be replaced while preparation is in flight. Its registered
+// passes leave with their owner, including on rollback of an incomplete build.
+export function registerGuide(pass, guide, enabled = null) {
+  if (!GUIDES.has(pass)) GUIDES.set(pass, new Map());
+  const guides = GUIDES.get(pass);
+  guides.set(guide, enabled);
+  return { dispose: () => guides.delete(guide) };
+}
 const FRAME_PASS = new WeakMap();   // renderer -> the PassNode the frame draws the scene through
 const PATCHED = new WeakSet();      // renderers whose compile items keep their context node
 const SWITCH = 'compile-item-state';
-notePatch(SWITCH, "_createObjectPipeline / _beginPreCompile / _finishPreCompile / render / compute of engine.renderer (that one instance): each compileAsync work item builds under the renderer.contextNode, the render context attachments (textures, depth texture) and the scene state (fog, fogNode, environment, environmentNode, background, backgroundNode, the light set of its LightsNode) of the call that queued it and puts back the renderer and scene state it found, not the one of that call; render / compute called by other code while an item is mid-build take the item state off around the draw, keeping what their caller set since the item began (render/passCompile.js)",
+notePatch(SWITCH, "Snapshot shared attachment and scene state while compileAsync queues a capture. Three owns target, MRT, context and restoration across yields (render/passCompile.js)",
   () => {}, { scope: 'engine renderer', lost: "content compiled after start compiles for the canvas, not for the post chain scene pass: its first draw with a post chain builds its shaders; a GI probe capture is not compiled ahead, its first bake builds its shaders" });
 
 /**
@@ -43,20 +152,50 @@ export const framePassOf = renderer => FRAME_PASS.get(renderer) ?? null;
 /**
  * renderer.compileAsync(obj, camera, scene) for what the frame draws through: under the frame pass's target, MRT and merged context when there is
  * one (and the item patch holds), else for the canvas. The pass state is set only while three collects the work items (synchronously); each item
- * then carries it. Not wrapped in borrowRenderer, and the caller must not touch renderer state right after the call: when it returns, the first
- * work item has begun and is halfway through its node build (it reads target, MRT and context node until its first yield), so a synchronous put-back
- * there would build that item for the caller's target and cache it under the pass's key.
- * @param {any} r @param {any} obj @param {any} camera @param {any} scene @returns {Promise<void>}
+ * then carries its own context, restored before each yield by Three.
+ * @param {any} r @param {any} obj @param {any} camera @param {any} scene
+ * @param {((start:()=>Promise<void>)=>Promise<void>) | null} collect Synchronous scope for streaming content. Startup draws a warm-up frame instead.
+ * @returns {Promise<void>}
  */
-export function compileForFrame(r, obj, camera, scene) {
-  startAnimation(r);
+export function compileForFrame(r, obj, camera, scene, collect = null) {
   const pass = FRAME_PASS.get(r);
-  if (!pass || !patchOn(SWITCH) || !patchItems(r)) return r.compileAsync(obj, camera, scene);
+  const start = () => !pass || !patchOn(SWITCH) || !patchItems(r)
+    ? r.compileAsync(obj, camera, scene) : compilePass(r, obj, scene, pass);
+  if (!collect) return start();
+  const ready = collect(start);
+  const guides = GUIDES.get(pass);
+  if (!guides?.size || broken || !patchOn(SWITCH)) return ready;
+  return ready.then(async () => {
+    for (const [guide, enabled] of [...guides]) {
+      if (!guides.has(guide) || FRAME_PASS.get(r) !== pass || r._isDeviceLost || (enabled && !enabled())) continue;
+      await collect(() => compilePass(r, obj, scene, guide));
+    }
+  });
+}
+
+function compilePass(r, obj, scene, pass) {
+  const root = obj.isScene ? obj : scene;
+  const override = root.overrideMaterial, transparent = r.transparent;
   return compileUnder(r, obj, pass.camera, scene, () => {
-    r.setRenderTarget(pass.renderTarget); r.setMRT(pass.getMRT());
+    if (pass.overrideMaterial) root.overrideMaterial = pass.overrideMaterial;
+    if (pass.transparent === false) r.transparent = false;
+    // Materialize every MRT output texture onto pass.renderTarget before compileAsync runs:
+    // PassNode lazily appends extra MRT textures only on first getTexture/getTextureNode call,
+    // which otherwise causes compileForFrame to compile every material for targets=1 and then
+    // recompile all of them for targets=N (e.g. 5-target DLSS-RR MRT) on the warm-up frame.
+    const mrtNode = pass.getMRT?.();
+    if (mrtNode?.outputNodes && typeof pass.getTexture === 'function') {
+      for (const name of Object.keys(mrtNode.outputNodes)) {
+        if (name !== 'depth') pass.getTexture(name);
+      }
+    }
+    r.setRenderTarget(pass.renderTarget); r.setMRT(mrtNode ?? pass.getMRT());
     // the merged node the pass draws under (PassNode.updateBefore makes the same one): its id is in every render object's cache key
     if (pass.contextNode !== null) r.contextNode = pass._getContextNode(r);
-  }, null, 'the post chain scene pass', 'this content compiled for the canvas');
+  }, () => {
+    root.overrideMaterial = override;
+    r.transparent = transparent;
+  }, 'the post chain scene pass', 'this content compiled for the canvas');
 }
 
 /**
@@ -68,25 +207,12 @@ export function compileForFrame(r, obj, camera, scene) {
  * @param {any} r @param {any} scene @param {any} camera @param {any} target @param {{ enter(): void, exit(): void }} state @returns {Promise<void>}
  */
 export function compileForTarget(r, scene, camera, target, state) {
-  startAnimation(r);
   if (!patchOn(SWITCH) || !patchItems(r)) return Promise.resolve();
   return compileUnder(r, scene, camera, scene, () => { state.enter(); r.setRenderTarget(target); }, () => state.exit(), 'a capture target', 'nothing was compiled for it');
 }
 
-/**
- * three's first render() starts its animation tick, and starting it runs one tick at once (nodeFrame.frameId + 1). Left to the first render, that tick lands inside
- * the first item's tail: an AO map (a FRAME-update node) already updated in this frame id by the scene object is updated again by its own prepass's draw, its quad
- * rendered inside its own render (backend.js advanceFrame starts it the same way before a draw) @param {any} r
- */
-function startAnimation(r) { if (nodeFrameOf(r)) startRendererAnimation(r); }
-
-/**
- * compileAsync under a state set only while three collects the work items: set() changes the renderer (and leave() undoes what set() did outside the
- * renderer fields stateOf keeps). The collection's end puts both back (patchItems), so when compileAsync returns, the first item is mid-build under its own
- * state and the caller must not touch renderer or scene state right after the call.
- * @param {any} r @param {any} obj @param {any} camera @param {any} scene @param {() => void} set @param {(() => void) | null} leave
- * @param {string} what @param {string} lost @returns {Promise<void>}
- */
+// r188 restores render target, MRT and context before every yield. A capture still needs
+// its own scene snapshot because its stand-in lights disappear as soon as collection ends.
 function compileUnder(r, obj, camera, scene, set, leave, what, lost) {
   r[CALLER] = { state: stateOf(r), leave };
   try { set(); return r.compileAsync(obj, camera, scene); } finally {
@@ -97,9 +223,23 @@ function compileUnder(r, obj, camera, scene, set, leave, what, lost) {
 }
 
 const CALLER = Symbol('threedog.compileCaller');   // { state, leave }: what to put back once the collection of a compileUnder call ends
-const ITEM_OUTER = Symbol('threedog.itemOuter');   // on an item's precompilation state while it builds: the renderer state it found
-const ITEM_SET = Symbol('threedog.itemSet');       // on an item's precompilation state while it builds: the renderer state it set (stateOf)
-const IN_TAIL = Symbol('threedog.itemTail');       // the item's synchronous tail runs (updateBefore .. updateAfter): a draw there is the item's own
+const ITEM_OVERRIDE = Symbol('threedog.itemOverride'), OUTER_OVERRIDE = Symbol('threedog.outerOverride');
+function overrideOf(m, source = null) {
+  const snapshot = {
+    positionNode: m.positionNode, _alphaTest: m._alphaTest, alphaMap: m.alphaMap, transparent: m.transparent,
+    displacementMap: m.displacementMap, displacementScale: m.displacementScale, displacementBias: m.displacementBias
+  };
+  const opacity = patchOn(CUTOUT_DRAW) && CUTOUT_GUIDES.get(m);
+  if (opacity) {
+    if (source) copyCoverage(snapshot, source, opacity);
+    else {
+      // The outer material may be between groups. Preserve the exact slots,
+      // including an unset opacity node, across each asynchronous yield.
+      for (const k of ['map', 'color', 'colorNode', 'opacity', 'opacityNode', 'vertexColors', 'alphaHash', 'alphaTestNode', 'maskNode']) snapshot[k] = m[k];
+    }
+  }
+  return snapshot;
+}
 const ITEM_TARGET = Symbol('threedog.itemTarget'); // on an item's precompilation state: its render context's attachments when it was queued
 const TARGET_OUTER = Symbol('threedog.targetOuter'); // on an item's precompilation state while it builds: the attachments the shared context held
 const ITEM_SCENE = Symbol('threedog.itemScene');   // on an item's precompilation state: the scene state when it was queued (sceneOf)
@@ -111,10 +251,10 @@ const targetOf = c => ({ textures: c.textures, depthTexture: c.depthTexture, dep
 const endCollection = r => { const c = r[CALLER]; r[CALLER] = null; putBack(r, c.state); c.leave?.(); };
 
 /**
- * Every scene field three 0.187 reads while it builds a work item's nodes and keys (NodeManager getEnvironmentNode / getFogNode / getCacheKey), plus the
+ * Every scene field three reads while it builds a work item's nodes and keys (NodeManager getEnvironmentNode / getFogNode / getCacheKey), plus the
  * background pair, which only the collection reads (Background.update) and is kept so an item never sees a half-restored scene. Read at draw time as
  * uniforms, so not kept: environmentIntensity / environmentRotation, backgroundIntensity / backgroundRotation / backgroundBlurriness. Not kept either:
- * overrideMaterial (override passes are not compiled ahead, the shortcut at the top).
+ * overrideMaterial itself. Each queued guide item keeps its material inputs in ITEM_OVERRIDE.
  */
 const SCENE_KEYS = ['fog', 'fogNode', 'environment', 'environmentNode', 'background', 'backgroundNode'];
 /**
@@ -147,80 +287,23 @@ function applyScene(r, s) {
 const stateOf = r => ({ target: r.getRenderTarget(), face: r.getActiveCubeFace(), mip: r.getActiveMipmapLevel(), mrt: r.getMRT(), ctx: r.contextNode });
 /** @param {any} r @param {any} s */
 const putBack = (r, s) => { r.setRenderTarget(s.target, s.face, s.mip); r.setMRT(s.mrt); r.contextNode = s.ctx; };
-/**
- * The state of a draw that lands while an item is applied: what its caller changed since the item began (now against set: a setRenderTarget(t) right
- * before render() in the task that started the compile, the first item mid-build) is the draw's own; the rest is the item's, so it is what the item found.
- * shortcut: MRT and context node go back to the item's after the draw (the item builds under them), so a second draw with no new setMRT / contextNode
- * draws under what the item found; upgrade if a game draws twice after one such set in a gap
- * @param {any} outer @param {any} set @param {any} now
- */
-const drawState = (outer, set, now) => {
-  const t = now.target !== set.target || now.face !== set.face || now.mip !== set.mip ? now : outer;
-  return { target: t.target, face: t.face, mip: t.mip, mrt: now.mrt !== set.mrt ? now.mrt : outer.mrt, ctx: now.ctx !== set.ctx ? now.ctx : outer.ctx };
-};
-
-/**
- * three 0.187's compileAsync queues work items synchronously and builds them later, across awaits. An item keeps the target, MRT and render context
- * it was queued under, but the node build reads renderer.contextNode then, long after the caller put it back; and the item's end puts back the
- * target and MRT of the compileAsync call, which for a caller that set a pass's target around the call is the pass's (later frames would draw into it).
- * Here an item also keeps the context node, and its end puts back what it found (renderer and scene). Checked against three's shape on first use: a change turns this off
- * with one coded warning (compileForFrame then compiles for the canvas only).
- * A draw that lands while an item is applied is not the item's: three builds an item's nodes across awaits (NodeBuilder.buildAsync awaits its yield
- * function after each stage, a bare microtask hop when no yield is due), and three only takes the item state off around a real yield. Code another
- * promise chain resumes in such a hop (a game's `await load(); renderer.render()`, a test step) would draw under the item's target, MRT and context:
- * with the post chain that is the scene pass's own target, so the pipeline's last quad samples the texture it draws into (a WebGPU validation error,
- * the frame dropped). render and compute here take the item state off around such a draw and put it back after, as three's own yield does; what the
- * draw's caller set after the item began stays the draw's (drawState). The item's
- * own draws (a node's updateBefore rendering a mirror, in the tail after the build) run under the item state, as in three.
- * An item also keeps the attachments of its render context (color textures, depth texture, depth, stencil). three shares one RenderContext object between
- * every target of the same attachment kind (format, type, samples, depth, stencil) at the same call depth, and each render writes that target's textures
- * into it. A draw between an item's queueing and its build (a GI bake into a half-float target with depth, like the post chain's) left the item building
- * its pipeline against that other target's depth texture, freed by then: "depthStencil format undefined" and no pipeline for the object.
- * And an item keeps the scene state of its queueing (SCENE_KEYS and the light list of its LightsNode, sceneOf): a draw that sets the scene up around
- * itself (a GI capture's stand-in sun, fog off) can be compiled ahead with that state set only during the collection (compileForTarget), and its items
- * build those programs while the scene is back as the frame draws it. For an ordinary compile the state at the build equals the queued one: nothing is written, only the per-call key recomputed.
- * @param {any} r @returns {boolean} whether the patch is on this renderer
- */
 function patchItems(r) {
   if (broken) return false;
   if (PATCHED.has(r)) return true;
   const queue = r._createObjectPipeline, begin = r._beginPreCompile, finish = r._finishPreCompile;
-  if (typeof queue !== 'function' || typeof begin !== 'function' || typeof finish !== 'function' || typeof r.render !== 'function' || typeof r.compute !== 'function' || typeof r._nodes?.updateBefore !== 'function' || !('_compilationPromises' in r) || !('_precompilationState' in r) || r.contextNode?.isContextNode !== true) {
+  if (typeof queue !== 'function' || typeof begin !== 'function' || typeof finish !== 'function' || !('_compilationPromises' in r) || !('_precompilationState' in r) || r.contextNode?.isContextNode !== true) {
     return off('renderer compileAsync no longer queues items through _createObjectPipeline / _beginPreCompile / _finishPreCompile');
   }
   // the scene side of an item (sceneOf / applyScene): the node manager's per-call key cache over (scene, LightsNode); the LightsNode is checked per item
   if (typeof r._nodes.callHashCache?.delete !== 'function') return off("the node manager's per-call key cache (callHashCache) changed shape");
   PATCHED.add(r);
-  const nodes = r._nodes, updateBefore = nodes.updateBefore;
-  nodes.updateBefore = function (...a) {
-    if (r._precompilationState?.item) r[IN_TAIL] = true;   // the build is done: from here to the item's end every draw is the item's own
-    return updateBefore.apply(this, a);
-  };
-  for (const name of ['render', 'compute']) {
-    const draw = r[name];
-    r[name] = function (...a) {
-      const s = this._precompilationState;
-      if (broken || !s?.item || this[IN_TAIL]) return draw.apply(this, a);
-      const outer = s[ITEM_OUTER], set = s[ITEM_SET], now = stateOf(this);
-      this._finishPreCompile();
-      const own = drawState(outer, set, now);
-      putBack(this, own);
-      // what the item found goes back before it begins again: the caller's own state of this draw must not become the state the item's end puts back.
-      // A target the caller set stays set over the item, as three leaves it after a draw: a second draw after one setRenderTarget goes there too, and a
-      // restore of a value read in the gap (the item's own) still reads as no change. The item's end puts back what it found
-      try { return draw.apply(this, a); } finally {
-        putBack(this, outer); this._beginPreCompile(s);
-        if (own.target !== outer.target || own.face !== outer.face || own.mip !== outer.mip) this.setRenderTarget(own.target, own.face, own.mip);
-      }
-    };
-  }
   r._createObjectPipeline = function (...a) {
     const list = this._compilationPromises, n = list?.length ?? 0;
     queue.apply(this, a);
     if (!list || list.length === n) return;   // the draw path, or nothing queued
     const s = list[n].precompilationState;
     if (!s || typeof s !== 'object') { off('a compileAsync work item no longer has a precompilationState'); return; }
-    s.contextNode = this.contextNode;
+    if (a[1] === a[2]?.overrideMaterial && a[1]?.isNodeMaterial) s[ITEM_OVERRIDE] = overrideOf(a[1], this._currentSourceMaterial);
     if (s.renderContext) s[ITEM_TARGET] = targetOf(s.renderContext);
     // a[2] is the scene the render list was taken for, a[4] its LightsNode; the list is copied: three's render list refills its array in place
     const scene = a[2], lightsNode = a[4];
@@ -229,23 +312,20 @@ function patchItems(r) {
     const st = sceneOf(scene, lightsNode); st.lights = st.lights.slice(); s[ITEM_SCENE] = st;
   };
   r._beginPreCompile = function (state) {
-    // an item (not the collection itself): remember what to put back, then build under the context node it was queued with
-    const outer = !broken && state.item ? stateOf(this) : null;
     begin.call(this, state);
-    if (outer) { state[ITEM_OUTER] = outer; if (state.contextNode?.isContextNode) this.contextNode = state.contextNode; }
+    const outer = !broken && state.item;
     const own = outer && state[ITEM_TARGET], c = state.renderContext;
     if (own && c) { state[TARGET_OUTER] = targetOf(c); Object.assign(c, own); }
+    if (outer && state[ITEM_OVERRIDE]) { state[OUTER_OVERRIDE] = overrideOf(outer.material); Object.assign(outer.material, state[ITEM_OVERRIDE]); }
     if (outer && state[ITEM_SCENE]) state[SCENE_OUTER] = applyScene(this, state[ITEM_SCENE]);
-    if (outer) state[ITEM_SET] = stateOf(this);
   };
   r._finishPreCompile = function () {
-    const s = this._precompilationState, outer = s?.[ITEM_OUTER], collected = s?.item === null && this[CALLER];
+    const s = this._precompilationState, collected = s?.item === null && this[CALLER];
+    if (s?.[OUTER_OVERRIDE]) Object.assign(s.item.material, s[OUTER_OVERRIDE]);
     if (s?.[TARGET_OUTER]) { Object.assign(s.renderContext, s[TARGET_OUTER]); s[TARGET_OUTER] = null; }   // the shared context as the item found it
     if (s?.[SCENE_OUTER]) { applyScene(this, s[SCENE_OUTER]); s[SCENE_OUTER] = null; }   // the scene as the item found it
     finish.call(this);
-    this[IN_TAIL] = false;
-    if (outer) { s[ITEM_OUTER] = null; putBack(this, outer); }
-    else if (collected) endCollection(this);   // the collection of a compileUnder call ended: the first item begins next, under the caller's state
+    if (collected) endCollection(this);
   };
   return true;
 }

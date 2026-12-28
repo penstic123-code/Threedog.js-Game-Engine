@@ -7,7 +7,7 @@ import '../src/register.js';
 const THREE = await import('three/webgpu');
 const { color, positionWorld, sin, float } = await import('three/tsl');
 const { createEngine } = await import('../src/engine.js');
-const { STEP } = await import('../../engine/core/time/time.js');
+const { runFrames } = await import('../src/scripted.js');
 
 let failed = false;
 const check = (ok, msg) => { if (!ok) failed = true; console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); };
@@ -17,7 +17,7 @@ const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(4, 8, 3); 
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x668866 })); ground.receiveShadow = true;
 engine.scene.add(sun, ground);
 engine.camera.position.set(3, 3, 6); engine.camera.lookAt(0, 0.5, 0);
-const step = async () => { const f = engine.dev.step(STEP, { describe: false }); if (f) await f; };
+const step = () => runFrames(engine, 1);
 try {
   await engine.start();
   for (let i = 0; i < 5; i++) await step();

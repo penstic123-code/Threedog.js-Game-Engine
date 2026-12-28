@@ -15,6 +15,9 @@ using namespace nvrhi;
 
 static ComPtr<ID3D12Device> g_dev;
 static ComPtr<ID3D12CommandQueue> g_queue;
+static ComPtr<ID3D12Fence> g_presentFence;
+static uint64_t g_presentSignal = 0;
+static bool g_presentPending = false;
 
 
 static ComPtr<ID3D12QueryHeap> g_occHeap;
@@ -42,17 +45,50 @@ uint32_t d3d12ResourceStateSrv() { return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_
 uint32_t d3d12ResourceStateUav() { return D3D12_RESOURCE_STATE_UNORDERED_ACCESS; }
 uint32_t d3d12DxgiFormatBgra8Unorm() { return (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM; }
 
-// THREEDOG_NATIVE_DEBUG=1: D3D12 debug layer on, messages printed on failure / shutdown
-void d3d12DumpDebug() {
+static GpuValidationReceipt g_valReceipt;
+const GpuValidationReceipt& d3d12ValidationReceipt() { return g_valReceipt; }
+
+// Drain ID3D12InfoQueue messages categorized by severity before clearing the queue.
+void d3d12DrainValidationMessages() {
+    if (g_dev) {
+        HRESULT rem = g_dev->GetDeviceRemovedReason();
+        if (rem != S_OK) g_valReceipt.deviceLost = true;
+    }
     ComPtr<ID3D12InfoQueue> q;
-    if (!g_dev || FAILED(g_dev.As(&q))) return;
-    for (UINT64 i = 0; i < q->GetNumStoredMessages(); i++) {
-        SIZE_T n = 0; q->GetMessage(i, nullptr, &n);
-        std::vector<char> buf(n); auto* m = (D3D12_MESSAGE*)buf.data(); q->GetMessage(i, m, &n);
-        fprintf(stderr, "[d3d12] %s\n", m->pDescription);
+    if (!g_dev || FAILED(g_dev.As(&q)) || !q) return;
+    UINT64 count = q->GetNumStoredMessages();
+    for (UINT64 i = 0; i < count; i++) {
+        SIZE_T n = 0;
+        if (FAILED(q->GetMessage(i, nullptr, &n)) || n == 0) continue;
+        std::vector<char> buf(n);
+        auto* m = (D3D12_MESSAGE*)buf.data();
+        if (FAILED(q->GetMessage(i, m, &n))) continue;
+        const char* desc = m->pDescription ? m->pDescription : "";
+        switch (m->Severity) {
+            case D3D12_MESSAGE_SEVERITY_CORRUPTION:
+                g_valReceipt.corruptionCount++;
+                if (g_valReceipt.sampleErrors.size() < 16) g_valReceipt.sampleErrors.emplace_back(std::string("[CORRUPTION] ") + desc);
+                fprintf(stderr, "[d3d12] CORRUPTION: %s\n", desc);
+                break;
+            case D3D12_MESSAGE_SEVERITY_ERROR:
+                g_valReceipt.errorCount++;
+                if (g_valReceipt.sampleErrors.size() < 16) g_valReceipt.sampleErrors.emplace_back(std::string("[ERROR] ") + desc);
+                fprintf(stderr, "[d3d12] ERROR: %s\n", desc);
+                break;
+            case D3D12_MESSAGE_SEVERITY_WARNING:
+                g_valReceipt.warningCount++;
+                fprintf(stderr, "[d3d12] WARNING: %s\n", desc);
+                break;
+            default:
+                g_valReceipt.infoCount++;
+                break;
+        }
     }
     q->ClearStoredMessages();
 }
+
+// THREEDOG_NATIVE_DEBUG=1: D3D12 debug layer on, messages drained by severity and printed on failure / shutdown
+void d3d12DumpDebug() { d3d12DrainValidationMessages(); }
 
 static std::string deviceRemovedReasonStr(HRESULT hr) {
     switch (hr) {
@@ -125,17 +161,36 @@ void d3d12CheckDeviceRemoved() { d3d12FailIfDeviceRemoved(""); }
 
 DeviceHandle d3d12CreateDevice(bool warp, bool enableDebug, uint32_t srvHeapSize, IMessageCallback* errorCB,
                                bool& outIsSoftware, LUID& outLuid, std::string& outAdapterName) {
+    // Preserve cumulative validation error counts & sampleErrors across in-process device recreations
+    // so earlier-generation D3D12 errors are never silently erased by re-init.
+    GpuValidationReceipt next{};
+    next.deviceLost = g_valReceipt.deviceLost;
+    next.corruptionCount = g_valReceipt.corruptionCount;
+    next.errorCount = g_valReceipt.errorCount;
+    next.warningCount = g_valReceipt.warningCount;
+    next.infoCount = g_valReceipt.infoCount;
+    next.sampleErrors = std::move(g_valReceipt.sampleErrors);
+    g_valReceipt = std::move(next);
+    g_valReceipt.requestedDebug = enableDebug;
+    g_valReceipt.requestedGbv = nativeEnvEnabled("THREEDOG_NATIVE_GBV");
+    g_valReceipt.requestedDred = enableDebug || nativeEnvEnabled("THREEDOG_NATIVE_DRED");
     if (enableDebug) {
         ComPtr<ID3D12Debug> dbg;
-        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) {
+        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg))) && dbg) {
+            g_valReceipt.debugInterfaceAcquired = true;
             dbg->EnableDebugLayer();
-            // THREEDOG_NATIVE_GBV=1 再开 GPU 端校验：CPU 调试层看不到 GPU 执行时的资源状态和描述符越界，间接参数状态错这类只有它报
+            g_valReceipt.debugLayerEnabled = true;
+            // THREEDOG_NATIVE_GBV=1 enables GPU-based validation before D3D12CreateDevice.
             ComPtr<ID3D12Debug1> dbg1;
-            if (getenv("THREEDOG_NATIVE_GBV") && SUCCEEDED(dbg.As(&dbg1))) dbg1->SetEnableGPUBasedValidation(TRUE);
+            if (g_valReceipt.requestedGbv && SUCCEEDED(dbg.As(&dbg1)) && dbg1) {
+                dbg1->SetEnableGPUBasedValidation(TRUE);
+                g_valReceipt.gbvEnabled = true;
+            }
+            g_valReceipt.enabledBeforeDeviceCreate = true;
         }
     }
-    // DRED 跟调试层一起开；THREEDOG_NATIVE_DRED=1 只开 DRED（不开调试层、不单步）：偶发的挂起要在正常时序下复现，调试层和单步会把它藏起来
-    if (enableDebug || getenv("THREEDOG_NATIVE_DRED")) {
+    // DRED runs alongside debug layer or explicitly via THREEDOG_NATIVE_DRED=1.
+    if (g_valReceipt.requestedDred) {
         ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> dred;
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred)))) {
             dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
@@ -152,11 +207,16 @@ DeviceHandle d3d12CreateDevice(bool warp, bool enableDebug, uint32_t srvHeapSize
     if (FAILED(enumHr) || !adapter) fail(warp ? "EnumWarpAdapter failed" : "EnumAdapterByGpuPreference failed");
     if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&g_dev))) || !g_dev) fail("D3D12CreateDevice failed");
     if (enableDebug) {
-        // 清除值和建贴图时给的不一样只是性能提示（three 每个 pass 自己定清除色），每帧几十条；消息队列最多存 1024 条，
-        // 不滤掉它们，几帧后真正的错误就存不进去了
+        // Filter mismatching clear-value perf hints and expected PSO cache miss probe ID (LOADPIPELINE_NAMENOTFOUND).
         ComPtr<ID3D12InfoQueue> q;
-        if (SUCCEEDED(g_dev.As(&q))) {
-            D3D12_MESSAGE_ID deny[] = { D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE, D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE };
+        if (SUCCEEDED(g_dev.As(&q)) && q) {
+            g_valReceipt.infoQueueAvailable = true;
+            q->SetMessageCountLimit(UINT64(-1));
+            D3D12_MESSAGE_ID deny[] = {
+                D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+                D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
+                D3D12_MESSAGE_ID_LOADPIPELINE_NAMENOTFOUND,
+            };
             D3D12_INFO_QUEUE_FILTER f{};
             f.DenyList.NumIDs = (UINT)std::size(deny);
             f.DenyList.pIDList = deny;
@@ -184,6 +244,9 @@ DeviceHandle d3d12CreateDevice(bool warp, bool enableDebug, uint32_t srvHeapSize
     outLuid = d.AdapterLuid;
     g_adapterVendorId = d.VendorId;
     g_adapterVramMB = (uint32_t)(d.DedicatedVideoMemory >> 20);
+    LARGE_INTEGER drvVer{};
+    adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &drvVer);
+    psoCacheInit(g_dev.Get(), d.VendorId, d.DeviceId, d.SubSysId, d.Revision, (uint64_t)drvVer.QuadPart);
     g_adapter3.Reset();
     adapter.As(&g_adapter3);   // 取不到（旧系统）时 d3d12VideoMemory 返回 false，JS 侧记一次并用默认预算
     char nameBuf[256] = {};
@@ -193,8 +256,14 @@ DeviceHandle d3d12CreateDevice(bool warp, bool enableDebug, uint32_t srvHeapSize
 }
 
 void d3d12DestroyDevice() {
+    pipelinePoolShutdown();
+    psoCacheShutdown();
+    d3d12DrainValidationMessages();
     g_deviceLost = false;
     g_adapter3.Reset();
+    g_presentPending = false;
+    g_presentSignal = 0;
+    g_presentFence.Reset();
     g_queue.Reset();
     g_dev.Reset();
 }
@@ -338,6 +407,10 @@ static void* g_slSwapChain = nullptr;
 // 工厂：streamline 为真时，Streamline 初始化后优先走它代理的 CreateDXGIFactory2（帧生成要拦截 Present），否则系统的再交给 SL 升级接口。
 // 为假（0 号以外的窗口）只用系统工厂：SL 看不见这条交换链的 Present（原因见 common.h 的 WindowViewport）
 static HRESULT createDxgiFactory(REFIID riid, void** pp, bool streamline = true) {
+    if (!g_presentFence) {
+        const HRESULT hr = g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_presentFence));
+        if (FAILED(hr)) return hr;
+    }
     if (!streamline) return CreateDXGIFactory2(0, riid, pp);
     using PFN_CreateDXGIFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
     if (auto fn = (PFN_CreateDXGIFactory2)slDxgiFactoryProc()) {
@@ -431,10 +504,34 @@ static bool ensureSlPump() {
     return true;
 }
 
+// DXGI submits Present after NVRHI has signalled the frame. Its last submitted
+// instance cannot certify the lifetime of the swap-chain buffers. Cover both the
+// real window and the hidden SL pump, only on a requested drain, never per frame.
+bool d3d12DrainPresents() {
+    if (!g_presentPending || g_deviceLost) return false;
+    const uint64_t value = ++g_presentSignal;
+    if (FAILED(g_queue->Signal(g_presentFence.Get(), value))) {
+        d3d12CheckDeviceRemoved();
+        fail("Present fence signal failed");
+    }
+    if (g_presentFence->GetCompletedValue() < value &&
+        FAILED(g_presentFence->SetEventOnCompletion(value, nullptr))) {
+        // The system could not allocate a wait. Still protect live backbuffers.
+        while (g_presentFence->GetCompletedValue() < value) {
+            d3d12CheckDeviceRemoved();
+            Sleep(1);
+        }
+    }
+    d3d12CheckDeviceRemoved();
+    g_presentPending = false;
+    return true;
+}
+
 bool d3d12SlPresentPump(uint32_t count) {
     if (g_slSwapChain) return true;   // 有 SL 看得见的真交换链：每帧的 Present 已经在驱动 SL
     if (!ensureSlPump()) return false;
     // 隐藏窗口的 Present 可能返回 DXGI_STATUS_OCCLUDED（成功码）；SL 的钩子在真正的 Present 之前跑，回收照样发生
+    if (count) g_presentPending = true;
     for (uint32_t k = 0; k < count; k++) if (FAILED(g_slPumpChain->Present(0, 0))) { d3d12CheckDeviceRemoved(); return false; }
     return true;
 }
@@ -460,6 +557,7 @@ uint32_t d3d12SwapChainCurrentIndex(void* sc) { return asChain(sc)->GetCurrentBa
 // 返回 Present 前后的回调由调用方在外面夹（帧生成要记时刻）；这里只做 Present 本身
 void d3d12Present(void* sc, bool tearing, bool vsync) {
     UINT flags = (!vsync && tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+    g_presentPending = true;
     HRESULT hr = asChain(sc)->Present(vsync ? 1 : 0, flags);
     if (FAILED(hr)) {
         d3d12CheckDeviceRemoved();

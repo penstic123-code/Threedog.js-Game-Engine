@@ -46,7 +46,7 @@ export const ERROR_HINTS = [
     cause: 'TSL control flow (If, Switch, Loop) and .assign() require an active shader function stack: wrap them inside Fn(() => { ...; return result; })(). ' +
       'If they are already inside Fn(), two copies of three/tsl were bundled so currentStack is split across modules (run threedog doctor and use gameConfig from @threedog/tools/vite).',
     docs: ['recipes/22-shaders.md §"Mistakes, each with the fix"'] },
-  { id: 'null-value', match: /Cannot read properties of null \(reading '[\w$]+'\)|[\w$.]+ is null/,
+  { id: 'null-value', match: /Cannot read properties of null \(reading '[\w$]+'\)|[\w$.]+ is null\b/,
     cause: 'A value was null where code read a property: a lookup or helper returned null (document.querySelector found nothing; ' +
       'three.js BufferGeometryUtils.mergeGeometries returns null when the geometries have different attributes and logs which one in the ' +
       'console just before). Check the stack for the line and what produced the value.',
@@ -64,7 +64,7 @@ export const ERROR_HINTS = [
     docs: ['recipes/05-flow.md §1', 'api/engine.md'] },
   { id: 'not-function', match: /[\w$.]+ is not a function/,
     cause: 'The method name is wrong, or the module is not installed (the property is then undefined). Check spelling against api/<module>.md.',
-    docs: ['api/engine.md', 'CODEMAP.md'] },
+    docs: ['api/engine.md', 'API.md'] },
   { id: 'resource-load', match: /Failed to load <(img|script|link|audio)/,
     cause: 'The browser could not load a file the page references (404 or wrong type). Check the path (files under public/ are served ' +
       'from /), the extension and the case of the name.',

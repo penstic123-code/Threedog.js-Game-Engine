@@ -363,7 +363,7 @@ export default {
 
 **Many placements: split a kind into a folder.** Any content kind may be a folder instead of one file: `content/props/<area>.js`… (by area,
 by theme, as you like). The parts are joined in file-name order; in `content/index.js` write `const props = contentParts(import.meta.glob('./props/*.js', { eager: true }));`
-(`import { contentParts } from 'threedog'`). An id must be unique across all parts (the content check names both files). The content check hints at splitting past
+(`import { contentParts } from '@threedog/kits/rpg'`). An id must be unique across all parts (the content check names both files). The content check hints at splitting past
 about 2000 entries in one file; it also writes `.threedog/content-index.json` (id -> file:line), so `threedog content set/add/remove` opens only the one part it edits. After a hand edit or a rename the next write rebuilds it first, and refuses while a content file does not load.
 Add new entries at the end of a part with a written id: an entry without an id gets its position in the joined list, which an insert above it would shift.
 
@@ -412,8 +412,9 @@ plain three.js mesh and for a template instance alike. Only `engine.add(obj, { i
 A scene object comes in either of two ways, and both end up in the same scene:
 
 - **Plain three.js.** Build a mesh or group, `engine.scene.add(obj)` (or `engine.add(obj)`, the same registration). Nothing else is required. This is the right way for anything your code rebuilds
-  on every start.- **A template.** Define it in `content/templates.js`, place it in `content/props.js` with an `id`, or create it during play with
-  `engine.content.spawn(name, at)`. This is the right way for anything that must be saved, be editable without code, or exist in many copies.
+  on every start. Add a stable id when its supported scene overrides must be saved (§20).
+- **A template.** Define it in `content/templates.js`, place it in `content/props.js` with an `id`, or create it during play with
+  `engine.content.spawn(name, at)`. Use this for declarative instances with shared behavior and content editing. Saving or making multiple copies alone does not require a template; ordinary Three.js objects and separately saved game state remain valid.
 
 The same windmill, both ways. A, plain three.js built on every start: `THREE.md §"Example: a spinning windmill"` (with `engine.add(mill, { id: 'mill' })` for a stable id). B:
 ```js

@@ -41,22 +41,29 @@ function assetNames(engine) {
 }
 
 /** One asset as an Object3D centred on the ground at the origin, and the radius a camera has to fit */
-async function stageOf(engine, type, name) {
+async function stageOf(engine, type, name, defer) {
   let obj;
   try {
     if (type === 'texture') {
       const t = await engine.assets.texture(name);
       obj = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide }));
+      const plane = obj;
+      defer(() => { plane.geometry.dispose(); plane.material.dispose(); });
       obj.position.y = 1;
       const g = new THREE.Group(); g.add(obj); obj = g;
-    } else obj = await engine.assets.model(name);
+    } else {
+      obj = await engine.assets.model(name);
+      defer(() => engine.assets.dropCopy(obj));
+    }
   } catch (err) { return { name, type, error: String(err?.message ?? err) }; }
   return framed(name, type, obj);
 }
 
 /** obj centred on the ground at the origin under a pivot the turntable turns, with the radius a camera has to fit */
 function framed(name, type, obj) {
-  const box = new THREE.Box3().setFromObject(obj), c = box.getCenter(new THREE.Vector3());
+  const box = new THREE.Box3().setFromObject(obj);
+  if (box.isEmpty() || ![...box.min, ...box.max].every(Number.isFinite)) return { name, type, error: 'Model has empty or non-finite bounds' };
+  const c = box.getCenter(new THREE.Vector3());
   obj.position.x -= c.x; obj.position.z -= c.z; obj.position.y -= box.min.y;
   const pivot = new THREE.Group(); pivot.add(obj);
   const r = Math.max(0.1, box.getBoundingSphere(new THREE.Sphere()).radius);
@@ -67,23 +74,29 @@ function framed(name, type, obj) {
  * One material of the running game on a sphere: the "look at one shader" case (a TSL node material is a material like any other).
  * Found by name in the game's scene, the debug views' stand-ins left out; the sphere has UVs, so its maps show.
  */
-function materialStage(engine, name) {
+function materialStage(engine, name, defer) {
   let m = null;
   const names = new Set();
   engine.scene.traverse(o => { for (const x of [].concat(o.material || [])) if (x?.name && !engine._tools?.standIn(x)) { names.add(x.name); if (!m && x.name === name) m = x; } });
   if (!m) return { name, type: 'material', error: `no material named "${name}" in the game's scene${names.size ? `; names: ${[...names].slice(0, 8).join(', ')}` : ''}` };
   const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), m);
+  defer(() => ball.geometry.dispose());
   ball.castShadow = true;
   return framed(name, 'material', ball);
 }
 
 /** The light-setup scenes a run draws (names from LIGHT_NAMES): lights, a neutral ground disc; the asset pivot is moved in per draw. notes: one line per
  *  setup that could not copy something (the game setup), said once next to the shots instead of a silently different picture */
-async function rigs(engine, R, names = LIGHT_NAMES) {
+async function rigs(engine, R, defer, names = LIGHT_NAMES) {
   const out = [];
   for (const name of names) {
-    const scene = new THREE.Scene(), rig = { name, scene, notes: [], dispose: [] };
+    const scene = new THREE.Scene(), rig = { name, scene, notes: [] };
     scene.userData.suns = [];
+    defer(() => {
+      for (const light of scene.userData.suns) light.dispose();
+      const ground = scene.userData.ground;
+      if (ground) { ground.geometry.dispose(); ground.material.dispose(); }
+    });
     const l = LIGHTS.find(x => x[0] === name);
     if (l) {
       const [, elev, sun, color, sky] = l;
@@ -95,7 +108,7 @@ async function rigs(engine, R, names = LIGHT_NAMES) {
         d.shadow.mapSize.set(1024, 1024); d.shadow.bias = -0.0001;   // bias is in shadow-camera depth units: keep it near 2-3 cm
         scene.add(d, d.target); scene.userData.suns.push(d);
       }
-    } else if (name === 'studio') await studio(R, rig);
+    } else if (name === 'studio') await studio(R, rig, defer);
     else if (name === 'game') gameLights(engine, rig);
     const ground = new THREE.Mesh(new THREE.CircleGeometry(1, 48), new THREE.MeshStandardMaterial({ color: 0x8a8a8a, roughness: 1 }));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground); scene.userData.ground = ground;
@@ -106,14 +119,17 @@ async function rigs(engine, R, names = LIGHT_NAMES) {
 
 /** studio: three's RoomEnvironment prefiltered (PMREM) as the only light. Why: the sun setups have no environment map, and a metal reflects
  *  its surroundings, so there it reads near black; a plain gray room is what model viewers use for a neutral reflection */
-async function studio(R, rig) {
+async function studio(R, rig, defer) {
   const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js');
-  const P = R.isWebGPURenderer ? (await import('three/webgpu')).PMREMGenerator : THREE.PMREMGenerator;
-  const pm = new P(R), room = new RoomEnvironment();
-  const target = pm.fromSceneAsync ? await pm.fromSceneAsync(room, 0.04) : pm.fromScene(room, 0.04);
-  pm.dispose(); room.traverse(o => { o.geometry?.dispose(); o.material?.dispose?.(); });
-  rig.scene.environment = target.texture; rig.scene.background = new THREE.Color(0xa0a0a0);
-  rig.dispose.push(() => target.dispose());
+  const { PMREMGenerator } = await import('three/webgpu');
+  const room = new RoomEnvironment();
+  let pm;
+  try {
+    pm = new PMREMGenerator(R);
+    const target = pm.fromScene(room, 0.04);
+    defer(() => target.dispose());
+    rig.scene.environment = target.texture; rig.scene.background = new THREE.Color(0xa0a0a0);
+  } finally { try { pm?.dispose(); } finally { room.dispose(); } }
 }
 
 /**
@@ -177,7 +193,7 @@ export function hasNodeMaterial(root) {
  * A renderer that matches the game's output (tone mapping, exposure, color space): a WebGPURenderer of the game's own class. Why the game's class first: it is the three
  * instance its materials come from. exposure / tone (a TONES name) replace the copied ones for this renderer only: the game's stay as they are.
  */
-async function rendererLike(engine, canvas, { exposure = null, tone = null } = {}) {
+async function rendererLike(engine, canvas, defer, { exposure = null, tone = null } = {}) {
   if (tone != null && !Object.hasOwn(TONES, tone)) throw new Error(`unknown tone "${tone}"; tone mappings: ${Object.keys(TONES).join(', ')}`);
   const g = engine.renderer;
   // the engine only runs on WebGPURenderer (WebGL2 backend where there is no WebGPU), so the shot renderer is one too
@@ -185,6 +201,7 @@ async function rendererLike(engine, canvas, { exposure = null, tone = null } = {
   // the game's depth range too: three marks a camera reversed when a reversed-depth renderer draws with it and never marks it back, and every QuadMesh
   // shares one camera, so a plain renderer next to the engine's drew its output quad with a reversed projection and its canvas stayed empty
   const R = new WebGPURenderer({ canvas, antialias: true, reversedDepthBuffer: !!g.reversedDepthBuffer });
+  defer(() => R.dispose());
   await R.init();
   R.toneMapping = tone != null ? TONES[tone] : g.toneMapping; R.toneMappingExposure = exposure ?? g.toneMappingExposure; R.outputColorSpace = g.outputColorSpace;
   R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -282,11 +299,11 @@ export function parseGalleryOptions(opt) {
 }
 
 /** One file stem per asset name: characters outside [\w.-] become _, and two names that end up alike ('a/b', 'a_b', or 'Rock' and 'rock' on a disk that ignores case) get -2, -3 so no picture overwrites another */
-export function fileStems(names) {
+export function fileStems(names, label = n => n) {
   const used = new Set(), out = new Map();
   for (const n of names) {
     if (out.has(n)) continue;
-    const base = n.replace(/[^\w.-]+/g, '_');
+    const base = label(n).replace(/[^\w.-]+/g, '_');
     let stem = base;
     for (let i = 2; used.has(stem.toLowerCase()); i++) stem = `${base}-${i}`;
     used.add(stem.toLowerCase()); out.set(n, stem);
@@ -372,6 +389,22 @@ function drawSilhouette(R, st, cam, rig, yaw) {
   try { R.render(scene, cam); } finally { undo(); scene.background = bg; scene.userData.ground.visible = true; }
 }
 
+// Register ownership before the next await. Both the live view and headless shots may fail halfway through setup.
+function galleryResources() {
+  const cleanups = [], cache = new Map();
+  const defer = fn => cleanups.push(fn);
+  const close = () => {
+    while (cleanups.length) {
+      try { cleanups.pop()(); } catch (e) { console.error('gallery cleanup failed', e); }
+    }
+  };
+  defer(() => {
+    for (const per of cache.values()) for (const m of Object.values(per)) m.dispose();
+    cache.clear();
+  });
+  return { defer, close, cache };
+}
+
 /**
  * Still pictures for review: one PNG (data URL) per asset per light setup, the asset turned to a three-quarter view. Each mode in `modes`
  * adds one more picture per asset (`light` = the mode name) with its `facts`; silhouette and the channels are for models and materials
@@ -380,18 +413,24 @@ function drawSilhouette(R, st, cam, rig, yaw) {
  * A setup that could not copy something says so once, in `note` on its first picture. The extra modes use the first setup's framing;
  * value is that setup's picture in gray.
  * @param {any} engine
- * @param {{ size?: number, yaw?: number, only?: string[] | null, modes?: string[], lights?: string[] | null, exposure?: number | null, tone?: string | null, material?: string | null }} [o]
+ * @param {{ size?: number, yaw?: number, only?: string[] | null, modes?: string[], lights?: string[] | null, exposure?: number | null, tone?: string | null, material?: string | null }} [options]
  * @returns {Promise<{ name: string, type: string, light: string, png?: string, error?: string, facts?: Record<string, number>, note?: string }[]>}
  */
-export async function shots(engine, { size = 256, yaw = -0.6, only = null, modes = [], lights = null, exposure = null, tone = null, material = null } = {}) {
+export async function shots(engine, options = {}) {
+  const resources = galleryResources();
+  try { return await renderShots(engine, resources, options); }
+  finally { resources.close(); }
+}
+
+async function renderShots(engine, { defer, cache }, { size = 256, yaw = -0.6, only = null, modes = [], lights = null, exposure = null, tone = null, material = null } = {}) {
   ({ THREE } = await import('threedog'));
   const { models, textures } = assetNames(engine), canvas = document.createElement('canvas'), staged = [];
-  if (material) staged.push(materialStage(engine, material));
+  if (material) staged.push(materialStage(engine, material, defer));
   if (!material || only) for (const [type, names] of [['model', models], ['texture', textures]]) for (const name of names)
-    if (!only || only.includes(name)) staged.push(await stageOf(engine, type, name));
-  const chans = modes.filter(m => CHANNELS.includes(m)), kit = chans.length ? await loadNodeKit() : null, cache = new WeakMap();
-  const R = await rendererLike(engine, canvas, { exposure, tone }); R.setPixelRatio(1); R.setSize(size, size, false);
-  const cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R, lights ?? DEFAULT_LIGHTS), out = [];
+    if (!only || only.includes(name)) staged.push(await stageOf(engine, type, name, defer));
+  const chans = modes.filter(m => CHANNELS.includes(m)), kit = chans.length ? await loadNodeKit() : null;
+  const R = await rendererLike(engine, canvas, defer, { exposure, tone }); R.setPixelRatio(1); R.setSize(size, size, false);
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R, defer, lights ?? DEFAULT_LIGHTS), out = [];
   const lead = all[0], noted = new Set();
   for (const st of staged) {
     const { name, type } = st;
@@ -421,8 +460,6 @@ export async function shots(engine, { size = 256, yaw = -0.6, only = null, modes
       out.push({ name, type, light: ch, png: c.c.toDataURL('image/png'), ...(ch === 'albedo' || ch === 'normal' ? {} : { facts: valueFacts(c.img.data, sil.img.data) }) });
     }
   }
-  for (const rig of all) for (const f of rig.dispose) f();
-  R.dispose();
   return out;
 }
 
@@ -433,10 +470,18 @@ export async function shots(engine, { size = 256, yaw = -0.6, only = null, modes
  * @param {any} engine @returns {Promise<{ close(): void, set(o: { channel?: string, exposure?: number, tone?: string }): void }>}
  */
 export async function openGallery(engine) {
+  const resources = galleryResources();
+  try { return await mountGallery(engine, resources); }
+  catch (e) { resources.close(); throw e; }
+}
+
+async function mountGallery(engine, { defer, close: dispose, cache }) {
   ({ THREE } = await import('threedog'));
   const { models, textures } = assetNames(engine);
   const hold = engine.dev.halt('gallery');   // the game stands still behind the overlay (its own halt owner: nothing of the game's is touched)
+  defer(() => hold.remove());
   const host = document.createElement('div');
+  defer(() => host.remove());
   host.style.cssText = 'position:fixed;inset:0;z-index:2000;overflow:auto;background:#2a2c30;color:#eee;font:12px/1.4 sans-serif';
   const canvas = document.createElement('canvas');   // the renderer's own, off the page: each cell gets a copy of its picture
   const head = document.createElement('div');
@@ -456,13 +501,10 @@ export async function openGallery(engine) {
   grid.style.cssText = `display:grid;grid-template-columns:160px repeat(${LIGHT_NAMES.length}, minmax(160px, 1fr));gap:6px;padding:8px 12px`;
   host.appendChild(grid); document.body.append(host);
   const staged = [];
-  for (const [type, names] of [['model', models], ['texture', textures]]) for (const name of names) staged.push(await stageOf(engine, type, name));
-  // the game's own renderer kind, as before the look-dev switches: a WebGL game's onBeforeCompile / ShaderMaterial materials draw as in the game.
-  // The channel views are node materials, so there they are off (one line says why); `threedog gallery --shots --mode <channel>` still makes them
-  const cache = new WeakMap(), g = engine.renderer;
-  const R = await rendererLike(engine, canvas), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R), cells = [];
-  const kit = R.isWebGPURenderer ? await loadNodeKit() : null;
-  if (!kit) { channel.disabled = true; channel.title = 'channels need the WebGPU renderer (this game draws with WebGL): use threedog gallery --shots --mode albedo,roughness'; }
+  for (const [type, names] of [['model', models], ['texture', textures]]) for (const name of names) staged.push(await stageOf(engine, type, name, defer));
+  const g = engine.renderer;
+  const R = await rendererLike(engine, canvas, defer), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 2000), all = await rigs(engine, R, defer), cells = [];
+  const kit = await loadNodeKit();
   exp.value = String(R.toneMappingExposure);
   for (const st of staged) {
     const label = document.createElement('div'); label.style.cssText = 'align-self:center;word-break:break-all';
@@ -475,8 +517,7 @@ export async function openGallery(engine) {
     }
   }
   let raf = 0;
-  const draw = t => {
-    raf = requestAnimationFrame(draw);
+  const renderCells = t => {
     const ch = channel.value;
     for (const { el, st, rig } of cells) {
       const b = el.getBoundingClientRect();
@@ -485,22 +526,29 @@ export async function openGallery(engine) {
       if (canvas.width !== w || canvas.height !== h) R.setSize(w, h, false);
       if (el.width !== w || el.height !== h) { el.width = w; el.height = h; }
       cam.aspect = w / h; cam.updateProjectionMatrix();
-      if (ch === 'final' || !kit || st.type === 'texture') { frame(rig, st, cam, t * 0.0005); R.render(rig.scene, cam); }
+      if (ch === 'final' || st.type === 'texture') { frame(rig, st, cam, t * 0.0005); R.render(rig.scene, cam); }
       else drawChannel(R, kit, st, cam, rig, t * 0.0005, ch, cache);
       el.getContext('2d').drawImage(canvas, 0, 0);   // in the same task as the render: a WebGPU canvas keeps no picture after it
     }
   };
+  const draw = t => {
+    try {
+      renderCells(t);
+      raf = requestAnimationFrame(draw);
+    } catch (e) { dispose(); throw e; }
+  };
+  defer(() => cancelAnimationFrame(raf));
   raf = requestAnimationFrame(draw);
   const api = {
     /** The header's switches: channel 'final' | a CHANNELS name, tone 'game' | a TONES name, exposure > 0 (an empty or bad one: the game's) */
     set({ channel: c, exposure, tone } = {}) {
-      if (c !== undefined && kit) channel.value = c;
+      if (c !== undefined) channel.value = c;
       if (tone !== undefined) toneSel.value = tone;
       if (exposure !== undefined) exp.value = String(exposure);
       R.toneMapping = toneSel.value === 'game' ? g.toneMapping : TONES[toneSel.value];
       R.toneMappingExposure = +exp.value > 0 ? +exp.value : g.toneMappingExposure;
     },
-    close() { cancelAnimationFrame(raf); for (const rig of all) for (const f of rig.dispose) f(); R.dispose(); host.remove(); hold.remove(); },
+    close: dispose,
   };
   channel.onchange = toneSel.onchange = exp.oninput = () => api.set();
   close.onclick = () => api.close();

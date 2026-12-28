@@ -11,9 +11,9 @@ export const name = 'hub-shoot: all points of shots.json shot with one build, a 
 
 export async function run({ check }) {
   // the game sits inside this repository (under .threedog/) so its imports resolve to the workspace packages; init registers it under a temp home
-  const home = mkdtempSync(join(tmpdir(), 'hub-shoot-home-')), game = join(ROOT, '.threedog', 'zz-hub-shoot');
+  mkdirSync(join(ROOT, '.threedog'), { recursive: true });
+  const home = mkdtempSync(join(tmpdir(), 'hub-shoot-home-')), game = mkdtempSync(join(ROOT, '.threedog', 'hub-shoot-'));
   try {
-    rmSync(game, { recursive: true, force: true });
     spawnSync(process.execPath, [join(TOOLS, 'bin', 'threedog.mjs'), 'init', game], { encoding: 'utf8', env: { ...process.env, THREEDOG_HOME: home } });
     writeFileSync(join(game, 'shots.json'), JSON.stringify([{ name: 'p1' }, { name: 'p2', time: '12:00', size: '480x270' }, { name: 'bad', at: 'nowhere' }]));
     const seen = [];

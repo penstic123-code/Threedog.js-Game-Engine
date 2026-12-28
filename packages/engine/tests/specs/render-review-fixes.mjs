@@ -129,6 +129,25 @@ export const specs = [
       check('autoExposure disposes lum, hist and both S.ex RenderTargets synchronously on final teardown',
         syncDisposed === 4, `syncDisposed=${syncDisposed}`);
 
+      // Both versions of the chain are live until commit or rollback. A state belongs to one engine.
+      const freed = [], build = (ctx = fakeCtx) => { ae.node(chainNode, ctx); return owned.at(-1); };
+      const histories = () => freed.filter(t => t.width === 1 && t.height === 1).length;
+      THREE.RenderTarget.prototype.dispose = function (...args) { freed.push(this); return origDispose.apply(this, args); };
+      try {
+        for (const rollback of [false, true]) {
+          freed.length = 0;
+          const old = build(), next = build(), drop = rollback ? next : old, keep = rollback ? old : next;
+          drop.dispose(false); await Promise.resolve();
+          check(`exposure history survives ${rollback ? 'rollback' : 'commit'}`, histories() === 0 && freed.length === 2);
+          keep.dispose(true); drop.dispose(true);
+          check('each chain frees its own targets and the last one frees history once', histories() === 2 && freed.length === 6 && new Set(freed).size === 6);
+        }
+        freed.length = 0;
+        const left = build(), right = build({ ...fakeCtx, engine: { ...fakeCtx.engine } });
+        left.dispose(true); right.dispose(true);
+        check('two engines using one effect own separate histories', histories() === 4 && new Set(freed).size === 8);
+      } finally { THREE.RenderTarget.prototype.dispose = origDispose; }
+
       // 5b. exposure areas (render/areas.js): weight fades in over blend metres inside the box, compensation and ambient blend, min / max blend in log steps, remove undoes it
       {
         let frame = () => {}; const hemi = { intensity: 1 }, scene = { environmentIntensity: 0.3 };
@@ -146,10 +165,36 @@ export const specs = [
           && gone.amb === 1 && Math.abs(gone.env - 0.3) < 1e-9 && Math.abs(gone.hemi - 1) < 1e-9, JSON.stringify({ out, half, inn, gone }));
       }
 
+      {
+        const scene = { environmentIntensity: 10 }, light = { intensity: 10 };
+        const engine = { scene, onBeforeDraw: () => ({ remove() {} }) }, areas = new Areas(engine);
+        areas.add({ box: { min: [-1, -1, -1], max: [1, 1, 1] }, blend: 0, ambient: 0.5 });
+        const draw = () => areas._frame({ getWorldPosition: v => v.set(0, 0, 0) });
+        const first = areas.scale(light); draw();
+        const second = areas.scale(light); draw(); first.remove(); first.remove(); draw();
+        check('overlapping light registrations share a base until the final release', light.intensity === 5 && areas.worldIntensity(light) === 10);
+        const restore = areas.suspendAmbient();
+        second.remove(); restore();
+        check('a capture cannot restore a removed scale', light.intensity === 10);
+        const current = areas.scale(light); draw(); second.remove();
+        const finish = areas.suspendAmbient();
+        light.intensity = 14; finish();
+        check('external light writes survive capture and stale handles', light.intensity === 14);
+        engine.scene = { environmentIntensity: 5 };
+        check('equal intensities do not alias scenes', areas.worldIntensity(engine.scene) === 5);
+        draw();
+        check('old scene restored and new base scaled once', scene.environmentIntensity === 10 && engine.scene.environmentIntensity === 2.5 && light.intensity === 7);
+        current.remove(); areas.dispose();
+        check('teardown restores the new scene and light', engine.scene.environmentIntensity === 5 && light.intensity === 14);
+      }
+
       // 6. threeCompat stays free of direct three imports and handles null safely
       const compatSrc = readFileSync(new URL('../../render/threeCompat.js', import.meta.url), 'utf8');
       const noThreeImport = !/from\s+['"]three/.test(compatSrc);
-      const compatOk = threeCompat.nodeFrameOf(null) === null
+      const camera = {}, calls = [];
+      threeCompat.prepareCamera({ _updateCamera: (...args) => calls.push(args) }, camera);
+      const compatOk = calls.length === 1 && calls[0][0] === camera && calls[0][1] === false
+        && threeCompat.setLightShadowAutoUpdate(null, true) === undefined
         && threeCompat.canvasViewportOf(null) === null
         && threeCompat.cascadeShadowNodesOf(null).length === 0
         && threeCompat.nodeBuilderStateOf(null) === null
@@ -237,7 +282,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] postWebGPU set(): null->number uniform creation, take() keeps _impl intact, single rollback _sync on throw',
+    name: '[guard] postWebGPU set(): null->number uniform creation, take() keeps _impl intact, rollback without another _sync on throw',
     url: '/tests/lifetime/index.html',
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -275,14 +320,15 @@ export const specs = [
         out.ownedKept = h._impl === implBefore && disposedWhileOwned === 0;
         hold.remove();
 
-        // throw during set() rebuild: _sync runs once forward + once rollback (not twice on rollback)
+        // A failed build restores the previous chain in place without rebuilding it.
+        const previous = h._impl, output = pg._pipe.output;
         let syncCalls = 0;
         const realSync = pg._sync.bind(pg);
         pg._sync = () => { syncCalls++; return realSync(); };
         let threw = '';
         try { h.set({ mode: 'bad' }); } catch (err) { threw = err.message; }
         pg._sync = realSync;
-        out.rollback = { threw, syncCalls, modeBack: h.params.mode };
+        out.rollback = { threw, syncCalls, modeBack: h.params.mode, retained: h._impl === previous && pg._pipe.output === output };
 
         E.dispose();
         return out;
@@ -291,8 +337,8 @@ export const specs = [
         r.initNoU && r.createdU && r.liveAfterCreate && r.deletedU, JSON.stringify(r));
       check('post.take(): set() of a rebuild param keeps h._impl intact without disposing it',
         r.ownedKept, JSON.stringify(r));
-      check('set() throwing on WebGPU rebuild rolls back with a single _sync (2 calls total: 1 try + 1 rollback)',
-        /bad-mode/.test(r.rollback.threw) && r.rollback.syncCalls === 2 && r.rollback.modeBack === 'b', JSON.stringify(r.rollback));
+      check('set() throwing on WebGPU rebuild keeps the working graph after one build attempt',
+        /bad-mode/.test(r.rollback.threw) && r.rollback.syncCalls === 1 && r.rollback.retained && r.rollback.modeBack === 'b', JSON.stringify(r.rollback));
     },
   },
 ];

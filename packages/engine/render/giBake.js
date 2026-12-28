@@ -64,7 +64,7 @@ export function pickBatch(g, seen, cam) {
     .sort((a, b) => (+(a.bakes > 0) - +(b.bakes > 0)) || (+!seen(a) - +!seen(b)) || brickBox(a).distanceToPoint(cam) - brickBox(b).distanceToPoint(cam));
   if (fair) todo.sort((a, b) => a.served - b.served);   // stable: equal ages keep the order above
   // The first visible result waits for every brick in its batch.
-  const first = g.autoLive && !g.e.jobs?.stepping && ![...g.bricks.values()].some(b => b.onGpu);
+  const first = g.autoLive && !g.e.time.stepping && ![...g.bricks.values()].some(b => b.onGpu);
   const bricks = todo.slice(0, first ? 1 : BATCH);
   for (const b of bricks) b.served = g._batches;
   return { bricks, refine };
@@ -78,7 +78,7 @@ export function startBatch(g, bricks, sig, refine, account) {
   const e = g.e, s = e.scene, p = /** @type {GIPool} */ (g.pool);
   // the stand-in sun's shadow map covers every resident brick, not only this batch (see sunProxy)
   const all = new THREE.Box3(); for (const b of g.bricks.values()) if (b.slot >= 0) all.union(brickBox(b));
-  const { include, around } = captureScene(g, all);
+  const { hidden, around } = captureScene(g, all);
   for (let k = 0; k < bricks.length; k++) {   // built on the first batch (a pool without bricks does not pay this memory, see _freeBake)
     g._targets[k] ??= makeCaptureTarget([N, N, N]);
     g._vis[k] ??= makeVisibilityTargets({ x: N, y: N, z: N });
@@ -124,8 +124,15 @@ export function startBatch(g, bricks, sig, refine, account) {
     };
     g._visLoop = (async () => {
       await prev?.catch(() => {});   // silent-ok: the previous loop's failure is reported by its own failBatch below; this one only waits for it to end
+      if (g.job !== job) return;
       const t0 = performance.now();   // measure
       await p.cover.whenReady;   // snapping tells 'indoor neighbours' by the cover maps, so sampling waits for the first cover landing (later landings only re-layer; snapped positions are not redone)
+      if (g.job !== job) return;
+      if (!p.cover.at) {
+        // No first window. Leave the bricks pending for the next successful window.
+        g.job = null; g._pace.release();
+        return;
+      }
       job.vis.coverWaitMs += performance.now() - t0;   // measure
       await Promise.all([...bricks.entries()].map(async ([k, b]) => {
         if (g.job !== job || !b.needVis || b.gone || b.slot < 0) return;
@@ -162,7 +169,7 @@ export function startBatch(g, bricks, sig, refine, account) {
       // capture only the probes in use (_used; visibility and layering are done before g); unused ones are 0 in the atlas and marked inactive in the pool offsets
       const only = b.used ? [...b.used.keys()].filter(i => b.used?.[i]) : null;
       b.captured = b.used ? b.used.slice() : null;
-      yield* captureSteps(e, { counts: [N, N, N], target, resolution: shFace, chunk: e.ready ? CHUNK : CHUNK * 4, include, around, only,
+      yield* captureSteps(e, { counts: [N, N, N], target, resolution: shFace, chunk: e.ready ? CHUNK : CHUNK * 4, hidden, around, only,
         position: (ix, iy, iz, out) => relocatedPosition(b, N, ix, iy, iz, out),   // SH is captured from the relocated position
         rotation: (ix, iy, iz, out) => captureRotation(cx + ix, cy + iy, cz + iz, b.lvl, pass, seed, out) });
       if (b.gone || b.slot < 0) continue;
@@ -170,46 +177,62 @@ export function startBatch(g, bricks, sig, refine, account) {
       if (!refine) p.copyBake(target.atlas, b.slot);
       p.writeOffsets(poolOffsets(b), b.slot);   // the probes captured this time take effect in the pool
       job.captured += only ? only.length : NP;   // measure
-      job.reads.push(readGrid(e.renderer, target.atlas, [N, N, N]).then(sh => ({ b, sh })));
+      // The next brick may start another frame. Observe a rejected read before yielding.
+      job.reads.push(readGrid(e.renderer, target.atlas, [N, N, N]).then(sh => ({ b, sh }), err => failBatch(g, job, err)));
     }
   })();
   advanceBatch(g, account);
 }
 
 /**
- * The scene of an SH capture, one for the bake (captureSteps) and the startup compile of its programs (compileCapture): include leaves out transparent and
- * transmissive meshes; around turns fog off and the lights marked userData.static = false, shows the environment as background when there is none, points the pool light at the bake pool and swaps in
+ * The scene of an SH capture, one for the bake (captureSteps) and the startup compile of its programs (compileCapture): hidden lists transparent and
+ * transmissive materials (opaque groups and children stay visible); around turns fog off and the lights marked userData.static = false, shows the environment as background when there is none, points the pool light at the bake pool and swaps in
  * the stand-in sun over box, and returns the put-back
- * @param {THREE.Box3} box the union of the resident bricks @returns {{ include: (m: any) => boolean, around: () => () => void }}
+ * @param {THREE.Box3} box the union of the resident bricks @returns {{ hidden: () => (THREE.Object3D | THREE.Material)[], around: () => () => void }}
  * @param {Gi} g
  */
 export function captureScene(g, box) {
   const s = g.e.scene, sunFor = sunProxy(g, box), light = /** @type {GIPoolLight} */ (g.light);
-  // called for every renderable at every capture step: no array per call, material read once (an accessor on objects in a watched scene, sceneDelta.js)
-  const solid = x => !(x?.transparent || x?.transmission > 0);
-  const include = m => { if (m.isSprite || m.isPoints || m.isLine) return false; const mat = m.material; return Array.isArray(mat) ? mat.every(solid) : solid(mat); };
   // Check each distinct material once via materialGroups rather than scanning 31k objects every capture step.
   const hidden = () => {
     const { nonMesh, byMaterial } = materialGroups(s), out = [];
     for (const x of nonMesh) if (x.visible) out.push(x);
-    for (const [m, set] of byMaterial) if (!solid(m)) for (const x of set) if (x.visible) out.push(x);
+    for (const m of byMaterial.keys()) if (m.visible && seeThrough(m)) out.push(m);
     return out;
   };
   const around = () => {
     const was = { fog: s.fog, fogNode: s.fogNode, env: s.environment, bg: s.background, bgNode: s.backgroundNode, bgI: s.backgroundIntensity, bgR: s.backgroundRotation.clone() };
-    s.fog = null; s.fogNode = null;   // fog is drawn on the picture, it is not light a surface receives
-    // What is seen outside an opening: the environment map when there is one, the light every pixel outside the bricks and the keep share read, so an open probe
-    // reads the same sky they do (a background that differs, e.g. the engine's neutral backdrop at 0.26 against the default map's 0.30 sky, made open ground in a brick
-    // 13 % darker with a step at its edge); with none, the background, otherwise windows look black and sky light cannot enter the room
-    if (s.environment) { s.background = s.environment; s.backgroundNode = null; s.backgroundIntensity = s.environmentIntensity; s.backgroundRotation.copy(s.environmentRotation); }
-    light.useBake(true);
-    // a light marked userData.static = false (itself or a parent: a carried torch) shines in the picture only, not in the bake (lightSignature leaves it out too)
+    // A camera area may be in an entirely different room. Only the main view uses its ambient scale.
+    const restore = g.e.gfx.areas?.suspendAmbient();
     const moving = [];
-    for (const l of sceneLights(s)) if (l.visible && staticFlag(l) === false) { l.visible = false; moving.push(l); }
-    const back = sunFor?.();
-    return () => { back?.(); for (const l of moving) l.visible = true; light.useBake(false); s.fog = was.fog; s.fogNode = was.fogNode; s.environment = was.env; s.background = was.bg; s.backgroundNode = was.bgNode; s.backgroundIntensity = was.bgI; s.backgroundRotation.copy(was.bgR); };
+    let back;
+    const undo = () => {
+      try { back?.(); }
+      finally {
+        for (const l of moving) l.visible = true;
+        try { light.useBake(false); }
+        finally {
+          s.fog = was.fog; s.fogNode = was.fogNode; s.environment = was.env;
+          s.background = was.bg; s.backgroundNode = was.bgNode; s.backgroundIntensity = was.bgI;
+          s.backgroundRotation.copy(was.bgR);
+          restore?.();
+        }
+      }
+    };
+    try {
+      s.fog = null; s.fogNode = null;
+      // Open probes must see the same sky as the fallback outside the bricks, not the view's backdrop.
+      if (s.environment) {
+        s.background = s.environment; s.backgroundNode = null;
+        s.backgroundIntensity = s.environmentIntensity; s.backgroundRotation.copy(s.environmentRotation);
+      }
+      light.useBake(true);
+      for (const l of sceneLights(s)) if (l.visible && staticFlag(l) === false) { l.visible = false; moving.push(l); }
+      back = sunFor?.();
+      return undo;
+    } catch (err) { undo(); throw err; }
   };
-  return { include, hidden, around };
+  return { hidden, around };
 }
 
 /** What draws on the GI budget spends from (Pace, or an unlimited one): draw while balance > 0, then spend the measured ms
@@ -222,7 +245,7 @@ export function captureScene(g, box) {
  * @param {Gi} g @returns {number}
  */
 export function frameBudget(g) {
-  if (g.e.jobs?.stepping) return Infinity;
+  if (g.e.time.stepping) return Infinity;
   // Engine ready can precede the completion of the first-view GI loading task.
   return !g.e.ready || (g.autoLive && g._autoReady) ? LOAD_MS : g.tierInfo.budgetMs;
 }
@@ -297,7 +320,7 @@ export function advanceBatch(g, account) {
       account.spend(ms, { step: true });
       if (!done) continue;
       j.done = true;
-      Promise.all(j.reads).then(rs => finishBatch(g, j, rs), err => failBatch(g, j, err));
+      Promise.all(j.reads).then(rs => finishBatch(g, j, rs)).catch(err => failBatch(g, j, err));
       return;
     }
   } catch (err) { failBatch(g, j, err); }
@@ -460,12 +483,13 @@ export function neighbours(g, b) {
 
 /** @param {Gi} g */
 function failBatch(g, j, err) {
-  if (g.job === j) { g.job = null; g._pace.release(); }
-  const live = j.bricks.filter(b => !b.gone);
+  if (g.job !== j) return;
+  g.job = null; g._pace.release();
+  const live = j.bricks.filter(b => !b.gone && b.slot >= 0 && b.gen === b.jobGen);
   if (!live.length) return;   // the brick was torn down during the readback: that is a teardown, not a failure
   for (const b of live) b.failed = err;
   g.indexDirty = true;
-  reportError(g.e, err, `gi bricks ${live.map(b => `${b.lvl}:${b.coord}`).join(' ')}`);
+  reportError(g.e, err, `gi bricks ${live.map(b => `${b.lvl}:${b.coord}`).join(' ')}`, { soft: true });
 }
 
 /** How much the light (constant term) changed since the last pass: each probe's own relative change, the largest taken. Not summed over the block or averaged over probes: for a block spanning inside and outside a room,

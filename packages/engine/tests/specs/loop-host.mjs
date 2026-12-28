@@ -22,6 +22,7 @@ async function make(key, drawReady) {
   t = performance.now();
   const frame = ms => { t += ms; cb(t); };
   frame(0);   // the first frame's dt is measured from the loop's own start: spend it, so the frames the cases drive have exactly the dt they pass
+  E._acc = 0;   // discard the warm-up remainder. 17 ms per call avoids rounding below one tick.
   log.length = 0;
   return { E, log, frame };
 }
@@ -37,7 +38,7 @@ export const specs = [
         window.__lh = (0, eval)(`(${src})`);
         const { E, log, frame } = await window.__lh('lh-order');
         const t0 = E.time.tick;
-        frame(1000 / 60);
+        frame(17);
         const out = { log: log.join(' '), steps: E.time.tick - t0, played: E._played };
         E.dispose();
         return out;
@@ -56,10 +57,10 @@ export const specs = [
         const { E, log, frame } = await make('lh-wait', () => (ready ? null : Promise.resolve()));
         let frames = 0; E.onFrame(() => { frames++; });
         const t0 = E.time.tick;
-        frame(1000 / 60); frame(1000 / 60);
+        frame(17); frame(17);
         const waiting = { log: log.join(' '), steps: E.time.tick - t0, frames };
         ready = true; log.length = 0;
-        frame(1000 / 60);
+        frame(17);
         const after = log.join(' ');
         E.dispose();
         return { waiting, after };
@@ -77,19 +78,19 @@ export const specs = [
         const make = (0, eval)(`(${src})`), tick = (0, eval)(`(${tickSrc})`);
         const { E, log, frame } = await make('lh-async');
         let release; const order = [];
-        E.data = { step: () => new Promise(res => { release = res; }), describe: () => ({ systems: [] }) };
+        E._runtime.compute = () => new Promise(res => { release = res; });
         E.onFixed(() => order.push('late'), { phase: 'late' });
         const t0 = E.time.tick;
-        frame(1000 / 60);
+        frame(17);
         const during = { log: log.join(' '), flight: !!E._tickInFlight, inFixed: E._inFixed, late: order.length };
-        frame(1000 / 60); frame(1000 / 60);   // clock callbacks while the step is in flight
+        frame(17); frame(17);   // clock callbacks while the step is in flight
         const stacked = { log: log.join(' '), steps: E.time.tick - t0 };
         release(); await tick();
         const done = { log: log.join(' '), flight: E._tickInFlight, inFixed: E._inFixed, late: order.length, steps: E.time.tick - t0 };
         log.length = 0; release = null;
-        frame(1000 / 60); const next = { log: log.join(' '), flight: !!E._tickInFlight };
+        frame(17); const next = { log: log.join(' '), flight: !!E._tickInFlight };
         release(); await tick();
-        E.data = null; E.dispose();
+        E._runtime.compute = null; E.dispose();
         return { during, stacked, done, next };
       }, { src: String(make), tickSrc: String(tick) });
       check('in flight: polled, stepped, did not draw, the step is open (_inFixed) and tracked', r.during.log === 'poll' && r.during.flight && r.during.inFixed && r.during.late === 0, JSON.stringify(r.during));
@@ -99,7 +100,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] loop host: a failed async data step is reported, the step still ends (clock, input, flight cleared) and the frame draws; StateReplace waits while one is in flight',
+    name: '[guard] loop host: a failed async data step is reported, the step still ends (clock, input, flight cleared) and publication stops; StateReplace waits while one is in flight',
     url: PAGE,
     expectErrors: /data step boom/,   // the failure is provoked on purpose
     async run({ check, ev }) {
@@ -107,20 +108,21 @@ export const specs = [
         const make = (0, eval)(`(${src})`), tick = (0, eval)(`(${tickSrc})`);
         const { E, log, frame } = await make('lh-fail');
         let fail;
-        E.data = { step: () => new Promise((_, rej) => { fail = rej; }), describe: () => ({ systems: [] }) };
-        frame(1000 / 60);
+        E._runtime.compute = () => new Promise((_, rej) => { fail = rej; });
+        frame(17);
         const pending = E.saves._replace._beforeAccess();
-        let waited = false; pending.then(() => { waited = true; });
+        let waited = false;
+        const outcome = pending.then(() => 'unexpected success', err => err.message).finally(() => { waited = true; });
         await tick();
         const whileFlight = { waited, isPromise: typeof pending?.then === 'function' };
         fail(new Error('data step boom')); await tick();
-        const out = { whileFlight, waited, flight: E._tickInFlight, inFixed: E._inFixed, log: log.join(' '), reported: E.dev.error?.message ?? null };
-        E.data = null; E.dispose();
+        const out = { whileFlight, rejected: await outcome, halted: E._runtime.halted, fixed: E.input._inFixed, waited, flight: E._tickInFlight, inFixed: E._inFixed, log: log.join(' '), reported: E.dev.error?.message ?? null };
+        E._runtime.compute = null; E.dispose();
         return out;
       }, { src: String(make), tickSrc: String(tick) });
       check('StateReplace\'s access waits while the step is in flight', r.whileFlight.isPromise && r.whileFlight.waited === false, JSON.stringify(r.whileFlight));
       check('the failure is reported on engine.dev.error', /data step boom/.test(r.reported ?? ''), JSON.stringify(r.reported));
-      check('the step ended anyway: waiter released, flight cleared, input.endFixed done, the frame drew', r.waited && r.flight === null && !r.inFixed && /render afterRender present/.test(r.log), JSON.stringify(r));
+      check('the step ended anyway: waiter released, flight cleared, input.endFixed done, the failed frame stays unpublished', r.waited && r.rejected === 'data step boom' && r.halted && r.flight === null && !r.inFixed && !r.fixed && r.log === 'poll', JSON.stringify(r));
     },
   },
   {
@@ -135,16 +137,16 @@ export const specs = [
         log.length = 0;
         let t0 = E.time.tick, s = E.dev.step(0.1, { describe: false });
         const plain = { sync: !(s instanceof Promise), steps: E.time.tick - t0, log: log.join(' ') };
-        let calls = 0; E.data = { step: () => { calls++; }, describe: () => ({ systems: [] }) };
+        let calls = 0; E._runtime.compute = () => { calls++; };
         t0 = E.time.tick; s = E.dev.step(0.1, { describe: false });
         const syncData = { sync: !(s instanceof Promise), steps: E.time.tick - t0, calls };
         calls = 0; log.length = 0;
-        E.data = { step: () => { calls++; return Promise.resolve(); }, describe: () => ({ systems: [] }) };
+        E._runtime.compute = () => { calls++; return Promise.resolve(); };
         t0 = E.time.tick; s = E.dev.step(0.1);
         const isPromise = s instanceof Promise, midSteps = E.time.tick - t0;
         const state = await s;
         const asyncData = { isPromise, midSteps, steps: E.time.tick - t0, calls, described: !!state && typeof state === 'object', log: log.join(' ') };
-        E.data = null; E.dispose();
+        E._runtime.compute = null; E.dispose();
         return { plain, syncData, asyncData };
       });
       check('no data world: step returns synchronously, six fixed steps, three cycles of poll, one draw and one present', r.plain.sync && r.plain.steps === 6 && r.plain.log === 'poll poll poll render present', JSON.stringify(r.plain));
@@ -166,7 +168,7 @@ export const specs = [
         E.data = { skip() {}, describe: () => ({ systems: [{ name: 'move' }] }) };
         const first = await __t.warns(() => E.time.skip({ seconds: 1 }));
         const again = await __t.warns(() => E.time.skip({ seconds: 1 }));
-        E.data = null; E.dispose();
+        E._runtime.compute = null; E.dispose();
         return { quiet: quiet.warns.length, first: first.warns.filter(w => w.includes('data world')).length, again: again.warns.filter(w => w.includes('data world')).length };
       });
       check('no systems: no warning; with systems: said on the first skip only', r.quiet === 0 && r.first === 1 && r.again === 0, JSON.stringify(r));

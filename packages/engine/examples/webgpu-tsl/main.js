@@ -6,7 +6,8 @@
 // Test page for tests/specs/webgpu-tsl.mjs: window.webgpuTslTest = { parts, picture, THREE }.
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
-import { createEngine, pageParams, sky, fixedRig } from 'threedog';
+import { createEngine, pageParams, fixedRig } from 'threedog';
+import { sky } from '@threedog/kits/open-world';
 import { createPicture } from './picture/index.js';
 
 const SIZE = 40;      // m, side of the square ground

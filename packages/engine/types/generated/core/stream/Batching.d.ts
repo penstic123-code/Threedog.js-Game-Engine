@@ -33,4 +33,4 @@ export class Batching {
     refresh(obj: THREE.Object3D): void;
 }
 import * as THREE from 'three/webgpu';
-import type { BatchingStats } from '../../../core';
+import type { BatchingStats } from '../../../core.js';

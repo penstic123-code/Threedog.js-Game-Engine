@@ -2,7 +2,8 @@
 // each tested alone; this page is one plain scene (ground, box, sphere) with a sun and a point light the spec can turn on and off, so the spec can try combinations.
 // The page only builds and exposes things; the spec decides the combination. URL: route=webgpu (fallback webgl2 on the software test machine) or webgl.
 import * as THREE from 'three';
-import { createEngine, world, settings } from '../../index.js';
+import { createEngine, world } from '../../index.js';
+import { settings } from '@threedog/kits/open-world';
 import { bloom, vignette, grain } from '@threedog/post-effects';
 
 const q = new URLSearchParams(location.search);

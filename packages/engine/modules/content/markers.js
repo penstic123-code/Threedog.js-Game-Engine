@@ -14,6 +14,7 @@ export function setMark(e, api, st, id, v, label) {
 /** The 'content' save part */
 export function marksPart(api, st) {
   return {
+    initial: { marks: [] },
     save: () => ({ marks: [...st.marks].map(([id, [v, label]]) => [id, v, label]) }),
     load: d => {
       const marks = d?.marks ?? [];

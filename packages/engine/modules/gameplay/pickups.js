@@ -23,8 +23,8 @@ import { warnOnce, needMaterial, fmt } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { placeY } from '../../core/scene/ground.js';
 import { failure } from '../../core/ops/opsFail.js';
-import { protoOf, holdProtos, copyLeft, protoLease } from '../../core/assets/namedModel.js';
-import { freeParts, cloneModel, keepPart } from '../../core/base/freeParts.js';
+import { protoOf, holdProtos, copyLeft, protoLease, clonePlacement, placementDrawable } from '../../core/assets/namedModel.js';
+import { freeParts, keepPart } from '../../core/base/freeParts.js';
 import { shadowDefaults } from '../../core/assets/assetEntry.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { StepTrack } from '../../core/base/stepTrack.js';
@@ -90,7 +90,10 @@ export class Pickups {
     this._matHold = keepPart(m);
     const w = this.engine.world;
     // only what is built now: a pickup out of reach has no model, and one built later asks for the current material
-    for (const r of w.query({ kind: 'pickup' })) w.view(r.id)?.traverse(o => { if (o.userData.pickupColor !== undefined) /** @type {any} */ (o).material = pickupMaterial(this, o); });
+    for (const r of w.query({ kind: 'pickup' })) w.view(r.id)?.traverse(o => {
+      const paint = assignedPaint(o);
+      if (paint) drawnBy(this, o, paint.color);
+    });
   }
 
   /** @internal Pickup record still on the ground nearest to from (default engine.control.position()), of one item id or any (item omitted); null if none. hud's { nearest } target and quest markers read it */
@@ -99,7 +102,7 @@ export class Pickups {
     if (!f) return null;
     let best = null, bd = Infinity;
     for (const { rec: r } of w.partItems('pickup').values()) {
-      if (r.pickup.gone || (item != null && itemOf(r) !== item)) continue;
+      if (!w.inZone(r) || r.pickup.gone || (item != null && itemOf(r) !== item)) continue;
       const dx = r.position.x - f.x, dy = r.position.y - (f.y ?? 0), dz = r.position.z - f.z, d = dx * dx + dy * dy + dz * dz;
       if (d < bd) { bd = d; best = r; }
     }
@@ -115,6 +118,7 @@ export class Pickups {
    */
   _take(rec, actor) {
     const e = this.engine, W = e.world, d = rec.pickup, item = itemOf(rec), had = d.left ?? d.count ?? 1;   // W.set changes rec in place, so the count taken is read before it
+    if (!validCount(d)) return failure('invalidCount');   // old saves can bypass the part check
     let value, left = 0;
     if (item) {
       if (!e.inventory) return failure('noInventory');
@@ -150,7 +154,7 @@ export class Pickups {
       let c = p, reach = this._autoR;
       if (seg.has) { m.x = (a.x + b.x) / 2; m.y = (a.y + b.y) / 2; m.z = (a.z + b.z) / 2; c = m; reach += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / 2; }
       const near = [];   // nearest first, as a take order the player can predict
-      w.partNear('pickup', c, reach, (r, d2) => { if (r.pickup.auto && !r.pickup.gone) near.push([d2, r]); });
+      w.partNear('pickup', c, reach, (r, d2) => { if (r.pickup.auto && !r.pickup.gone && w.inZone(r)) near.push([d2, r]); });
       near.sort((a, b) => a[0] - b[0]);
       // can first: one that does not fit stays in reach every step, and only a real take belongs in the op history
       this._seg = seg;   // pickup.take's reach check reads it: the same op judges the swept reach (a press never has one)
@@ -201,7 +205,7 @@ function present(pk, track) {
     // a holder this module built goes through engine.remove so its placeholder BoxGeometry and ray/thing registrations are freed while shared assets and kept pickup materials stay
     dispose: (rec, o) => {
       if (o.userData.copyOpen) {
-        o.userData.copyOpen = false; o.userData.lease?.remove(); e.assets.dropCopy(o);
+        o.userData.copyOpen = false; e.assets.dropCopy(o);
         e.remove(o);
       } else {
         o.removeFromParent();
@@ -243,23 +247,52 @@ function model(pk, rec) {
   if (!name) box();
   else protoOf(e, pk, name).then(proto => {
     if (!holder.userData.copyOpen) return;   // torn down while the model downloaded: nothing is cloned, nothing needs freeing
-    const o = cloneModel(proto.obj);   // own bones if it is skinned; geometry / materials stay the prototype's (shadow flags were settled once there, as for content props)
+    const o = clonePlacement(proto.obj);   // own bones if it is skinned; geometry / materials stay the prototype's (shadow flags were settled once there, as for content props)
     // generator gave only geometry: draw it with the pickups material in the item's own color (same color shares one); generators that return a full Object3D / file models stay as they are
-    if (proto.fromGeometry) drawnBy(pk, o, color);
+    const prepare = (copy, source) => {
+      const mesh = placementDrawable(copy);
+      if (!mesh?.isMesh) return;
+      const owned = assignedPaint(mesh);
+      if (mesh.geometry !== source.obj.geometry) return;
+      if (source.fromGeometry) {
+        if (!owned && mesh.material !== source.obj.material) return;
+        drawnBy(pk, mesh, color);
+        // onModel can supply a vertex-colored geometry or take over paint.
+        return () => {
+          if (assignedPaint(mesh) && mesh.geometry !== source.obj.geometry) drawnBy(pk, mesh, color);
+        };
+      } else if (owned) {
+        assigned.delete(mesh);
+        const paint = source.obj.material;
+        mesh.material = Array.isArray(paint) ? paint.slice() : paint;
+      }
+    };
+    const finishSetup = prepare(o, proto);
     e.assets.handOut(o, name);
+    finishSetup?.();
     holder.add(o);
-    // a file model's copy holds a lease of its own, on the load its prototype came from (a hot swap that fails to build the new model returns the prototype's); a generator's is pinned
-    holder.userData.lease = protoLease(e, proto, 'pickups');
+    // a file model's copy holds a lease of its own, on the load its prototype came from (a hot swap that fails to build the new model returns the prototype's); generated copies hold their live meshes
+    holder.userData.lease = protoLease(e, proto, 'pickups', o, prepare);
   }).catch(err => { if (!holder.userData.copyOpen) return; warnOnce(`pickups: model '${name}' of '${item ?? rec.id}' failed to build (${err?.message ?? err}); showing the gray placeholder box`); box(); });
   return holder;
 }
 
-/** Mark a mesh as drawn by the pickups material (color: its own, or null) and give it that material @internal */
-function drawnBy(pk, mesh, color) { mesh.userData.pickupColor = color; mesh.material = pickupMaterial(pk, mesh); }
+// A project may replace the paint in onModel or later. Only the exact
+// material we assigned follows future pickup palette changes.
+const assigned = new WeakMap();
+function assignedPaint(mesh) {
+  const paint = assigned.get(mesh);
+  if (!paint || paint.material === mesh.material) return paint;
+  assigned.delete(mesh);
+}
+function drawnBy(pk, mesh, color) {
+  mesh.material = pickupMaterial(pk, mesh, color);
+  assigned.set(mesh, { material: mesh.material, color });
+}
 
 /** The material of one marked mesh: pk.material itself, or a copy shared by every pickup of that color (and vertex colors or not) @internal */
-function pickupMaterial(pk, mesh) {
-  const color = mesh.userData.pickupColor, vc = !!mesh.geometry.attributes.color, base = pk.material;
+function pickupMaterial(pk, mesh, color) {
+  const vc = !!mesh.geometry.attributes.color, base = pk.material;
   if (color == null && !vc) return base;
   const key = color + (vc ? ':vc' : '');
   if (!pk._copies.has(key)) {
@@ -281,7 +314,7 @@ function defineTake(e, ctx, pk) {
     net: 'peer',   // a client's press is sent to the host, which runs it as that peer: the item lands in the peer's bag there and syncs back
     can(e, { id }, ctx) {
       const rec = e.world.get(id);
-      if (!rec?.pickup) return 'unknown';
+      if (!rec?.pickup || !e.world.inZone(rec)) return 'unknown';
       if (rec.pickup.gone) return 'respawning';
       const p = e.control.position(ctx.actor);
       if (!p) return 'noPosition';
@@ -293,8 +326,12 @@ function defineTake(e, ctx, pk) {
     },
     run(e, { id }, ctx) { return pk._take(e.world.get(id), ctx.actor); },
     reasons: { unknown: 'No world record with this id carries a pickup part', respawning: 'Taken; waiting to respawn', noPosition: 'The actor has no position', tooFar: 'Actor is outside its radius',
-      full: "It does not fit in the actor's container", noInventory: 'An item pickup needs inventory()' },
+      invalidCount: 'Invalid pickup count or remaining amount', full: "It does not fit in the actor's container", noInventory: 'An item pickup needs inventory()' },
   });
+}
+
+function validCount({ count = 1, left = count }) {
+  return Number.isSafeInteger(count) && Number.isSafeInteger(left) && left > 0 && left <= count;
 }
 
 /**
@@ -311,7 +348,7 @@ function checkPart(e, rec, d) {
   if (item && !e.inventory) throw codedError('pickup-misuse', `pickup part of '${what}' gives '${item}', which goes into the picker's container, so it needs inventory() installed; for an instant effect define the kind's give function`);
   if (!item && typeof e.world.partOf(rec.kind, 'pickup')?.give !== 'function') throw codedError('pickup-misuse', `pickup part of '${what}': an item id in give, or a give function on its kind (world.define('${rec.kind}', { parts: { pickup: { give } } }) before adding it)`);
   if (d.radius != null && !(d.radius > 0)) throw codedError('pickup-misuse', `pickup part of '${what}': radius must be a positive number of meters, got ${d.radius}`);
-  if (d.count != null && !(d.count >= 1)) throw codedError('pickup-misuse', `pickup part of '${what}': count must be 1 or more, got ${d.count}`);
+  if (!validCount(d)) throw codedError('pickup-misuse', `pickup part of '${what}': count and left must be positive safe integers with left <= count, got ${d.count} and ${d.left}`);
 }
 
 const PICKUP_PARAMS = {
@@ -349,6 +386,7 @@ const PICKUP_CONTENT = {
  * Pickups module: things on the ground that give whoever takes them an item (into that actor's container) or an instant effect. Installs engine.pickups and
  * the op pickup.take. Needs world() first; interactions() for the key prompt (auto: true pickups need none); inventory() only for give: itemId.
  * Options: radius (default reach, 2 m), showDistance (60 m), takers (who walks into auto pickups), color, size, lift (the placeholder's plain values); engine.pickups.material for the picture.
+ * Default toast: when the local player takes an item pickup, `inventory.of(actor).change(...)` automatically shows an `inventory.got` toast (or `inventory.full` when it does not fit). Pickup items have no `silent` option; if you also toast inside a `pickup:take` listener you will get duplicate toasts. To control the toast yourself, do not emit a second one or pass `{ silent: true }` to `inventory.of(actor).change(...)` inside a custom `give` function.
  * @example engine.use(openWorld(), interactions({ ...presets.interactions.nearest }), inventory(), pickups())
  * @example engine.use(world(), pickups({ radius: 1 }))   // coins and health packs only: auto pickups with give functions, no inventory, no prompt
  */
@@ -357,7 +395,7 @@ export function pickups(opts = {}) {
   let pk = null;
   return {
     content: { pickups: PICKUP_CONTENT },
-    name: 'pickups', skipKind: 'exact', type: 'rules', label: 'Pickups', params: PICKUP_PARAMS, options: o, requires: ['world'], optional: ['interactions', 'inventory', 'net'], stage: 'gameplay',
+    name: 'pickups', skipKind: 'exact', type: 'rules', label: 'Pickups', params: PICKUP_PARAMS, options: o, requires: ['world', '@gameplay'], optional: ['interactions', 'inventory', 'net'], stage: 'gameplay',
     noSkip: 'auto pickups are taken by position on the next fixed step; a respawn is a saved timer, so a skip covers it',
     install(e, ctx) {
       pk = new Pickups(e, o, ctx); defineTake(e, ctx, pk);   // o: the schema defaults are filled in, the class repeats none

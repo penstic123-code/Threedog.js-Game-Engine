@@ -15,8 +15,8 @@ import { resolve } from 'node:path';
 import { hintText } from 'threedog/error-hints';   // the engine's hint table (plain data), through its public subpath
 import { isTrustedPage, readBody } from './local.js';
 import { oneLine } from '../lib/oneline.mjs';
-import { markReload } from '../threedog/errorlog.mjs';
-import { norm as normCase } from '../project.mjs';   // (errorlog.mjs imports recordsCut back: both are only called later, so the cycle is harmless)
+import { markReload, cutLog } from '../threedog/errorlog.mjs';
+import { norm as normCase } from '../project.mjs';
 
 const ENDPOINT = '/__threedog/error', MAX_BODY = 64 * 1024, MAX_ITEMS = 200;
 /** Page-sent text marked as data in the log (an AI reading errors.log must not take it for instructions) */
@@ -88,16 +88,7 @@ function sourceOf(it) {
 }
 const clock = t => new Date(t).toTimeString().slice(0, 8);
 
-const CUT = /^# …earlier content truncated, (\d+) records/m;
-/** How many records a cut has dropped so far: the first id of the log is this + 1, so an id means the same error before and after a cut */
-export const recordsCut = text => Number(CUT.exec(text)?.[1] ?? 0);
-/** The log with only its last keep bytes, cut between two records. The first line stays, since it names this dev-server run (errorlog.mjs) */
-export function cutLog(text, keep) {
-  const from = text.indexOf('\n[browser', Math.max(0, text.length - keep));
-  if (from < 0) return text;
-  const gone = recordsCut(text) + (text.slice(0, from).match(/^\[browser [^\]×]+\]/gm)?.length ?? 0);
-  return `${text.split('\n', 1)[0]}\n# …earlier content truncated, ${gone} records${text.slice(from)}`;
-}
+export { cutLog, recordsCut } from '../threedog/errorlog.mjs';
 
 /** @param o warn: whether to forward console.warn (default true); logFile: log path (relative to vite's root, i.e. the workspace directory); maxBytes: log size cap */
 export default function errorRelay({ warn = true, logFile = '.threedog/errors.log', maxBytes = 1 << 20 } = {}) {
@@ -107,9 +98,13 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
     apply: 'serve',
     // Vite 8 forwards on its own when it detects it runs inside an AI tool (printing each one, no merging), which duplicates this, so turn it off unless set by hand
     config: c => c.server?.forwardConsole === undefined ? { server: { forwardConsole: false } } : undefined,
-    // A hot update replaces the code that threw: errors before it stop counting as the page's current ones (errors latest still lists them), like a reload does.
-    // The tools' own writes under .threedog/ (this relay's errors.log above all) also reach Vite's watcher: they are not code, and counting them hid the error just written
-    handleHotUpdate({ file }) { if (root && !ownWrite(file, root)) markReload(root); },
+    // After the editor and bridge have filtered updates, mirror Vite's client module and HTML reload paths.
+    hotUpdate: {
+      order: 'post',
+      handler({ file, modules }) {
+        if (this.environment.name === 'client' && (modules.length || file.endsWith('.html')) && !ownWrite(file, root)) markReload(root);
+      },
+    },
     configureServer(server) {
       root = server.config.root;
       const file = resolve(server.config.root, logFile), log = server.config.logger;

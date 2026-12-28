@@ -16,7 +16,7 @@ export class NetHost {
   constructor(e, t, o) {
     this.e = e; this.t = t; this.o = o;
     /** peer id -> { id, actor, tokens, results, posTick } */ this.peers = new Map();
-    /** [message, from] of ops and positions received since the last fixed step (see receive) */ this.inbox = [];
+    /** [message, peer at receipt] of ops and positions received since the last fixed step (see receive) */ this.inbox = [];
     this.n = 0;                  // diff counter: a client that sees a gap asks for a snapshot
     this.base = new Map();       // shared baseline (sync.js)
     this.keys = null; this._provCount = -1;
@@ -106,7 +106,7 @@ export class NetHost {
     if (!peer || !m || typeof m !== 'object') return;
     this.stats.in++;
     // ops and positions wait for the next fixed step (game logic only in fixed steps); resync is coalesced and rate-limited in fixed()
-    if (m.t === 'op' || m.t === 'p') this.inbox.push([m, from]);
+    if (m.t === 'op' || m.t === 'p') this.inbox.push([m, peer]);
     else if (m.t === 'resync') peer.needResync = true;
   }
   /** @internal start of the fixed step: apply what arrived since the last one, in arrival order (only the last position per peer; a peer that left meanwhile is skipped) */
@@ -115,10 +115,10 @@ export class NetHost {
     const lastPos = new Map();
     for (let i = 0; i < box.length; i++) if (box[i][0].t === 'p') lastPos.set(box[i][1], i);
     for (let i = 0; i < box.length; i++) {
-      const [m, from] = box[i];
-      const peer = this.peers.get(from); if (!peer) continue;
+      const [m, peer] = box[i];
+      if (this.peers.get(peer.id) !== peer) continue;
       if (m.t === 'op') this.request(peer, m);
-      else if (lastPos.get(from) === i) this.position(peer, m);
+      else if (lastPos.get(peer) === i) this.position(peer, m);
     }
   }
 

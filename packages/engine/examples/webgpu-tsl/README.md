@@ -9,7 +9,8 @@ this is the same material written out as a scene.
 
 ## Use it
 ```js
-import { createEngine, sky } from 'threedog';
+import { createEngine } from 'threedog';
+import { sky } from '@threedog/kits/open-world';
 import { createPicture } from './techniques/webgpu-tsl/picture/index.js';
 
 const engine = createEngine({ canvas: document.getElementById('view'), renderer: 'webgpu', lights: false });

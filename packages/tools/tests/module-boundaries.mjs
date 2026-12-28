@@ -10,7 +10,7 @@ export const name = 'module boundaries: one gate R25 (no private reach across la
 
 export async function run({ check }) {
   const load = async f => (await import(pathToFileURL(join(TOOLS, 'rules', f)).href)).default;
-  for (const [file, what] of [['R25-module-boundary.mjs', 'module boundaries hold'], ['R47-module-types.mjs', 'every module has a type; world modules draw nothing']]) {
+  for (const [file, what] of [['R03-module-names.mjs', 'every module has both localized names'], ['R25-module-boundary.mjs', 'module boundaries hold'], ['R47-module-types.mjs', 'every module has a type; world modules draw nothing']]) {
     const rule = await load(file), out = await rule.run(), errors = out.filter(x => x.level === 'error');
     check(`${rule.id}: ${what}`, errors.length === 0, errors.slice(0, 5).map(x => `${x.file}:${x.line} ${x.msg}`).join('; '));
     if (rule.id === 'R25') check('R25 found the module names it checks for (read from the generated metadata)', /module names: (\d+)/.exec(out.note)?.[1] >= 38, out.note);

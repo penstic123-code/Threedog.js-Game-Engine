@@ -1,11 +1,12 @@
+import { adoptTransient, releaseTransient } from '../../core/engine/runtime.js';
 // Objective markers and a simple HUD. World markers (an edge-of-screen arrow when the target is off-screen), counters, progress bars.
-//   engine.hud.add({ kind: 'marker', id: 'river', target: 'river', label: '河' });   // a place name, an object, { x, z }, { nearest: 'berry' } or a function
-//   engine.world.add({ id: 'shop', kind: 'shop', position: [3, 0, 5], marker: { label: '店主' } });   // the `marker` world part: it follows its record, lives and dies with it, is saved with it
-//   shop.set({ marker: { label: '店主（关门了）' } });  shop.set({ marker: undefined });
-//   const fish = engine.hud.add({ kind: 'counter', id: 'fish', icon: '🐟', label: '鱼', value: 2, max: 5 });   fish.set({ value: 3 });   fish.remove();
+//   engine.hud.add({ kind: 'marker', id: 'river', target: 'river', label: 'River' });   // a place name, an object, { x, z }, { nearest: 'berry' } or a function
+//   engine.world.add({ id: 'shop', kind: 'shop', position: [3, 0, 5], marker: { label: 'Shopkeeper' } });   // the `marker` world part: it follows its record, lives and dies with it, is saved with it
+//   shop.set({ marker: { label: 'Shopkeeper (closed)' } });  shop.set({ marker: undefined });
+//   const fish = engine.hud.add({ kind: 'counter', id: 'fish', icon: '🐟', label: 'Fish', value: 2, max: 5 });   fish.set({ value: 3 });   fish.remove();
 //   engine.hud.add({ kind: 'button', id: 'wave', label: 'Start wave', run: startWave, anchor: 'bottom' });   // a click never reaches the game
-//   engine.hud.add({ kind: 'counter', id: 'cast', label: '施放天灾', ttl: 4, fade: 0.6 });   // ttl / fade (seconds): shown ttl s, fades out, then removed; a set() restarts it
-//   engine.hud.add({ kind: 'bar', id: 'stamina', value: 0.6, label: '体力', anchor: 'bottom' });   // kinds: counter | bar | button | hint | marker
+//   engine.hud.add({ kind: 'counter', id: 'cast', label: 'Cast Cataclysm', ttl: 4, fade: 0.6 });   // ttl / fade (seconds): shown ttl s, fades out, then removed; a set() restarts it
+//   engine.hud.add({ kind: 'bar', id: 'stamina', value: 0.6, label: 'Stamina', anchor: 'bottom' });   // kinds: counter | bar | button | hint | marker
 // One id is one element: add with an id that is on screen throws (hud-duplicate); change it with the handle's set(), take it off with remove().
 // Lifetime: an element added once the game is running (not during boot) belongs to the playthrough: newGame / load / quit take it off, so the game adds it again on 'session:start'
 //   (like control.take); one added at boot stays. The handle's set() / remove() after that are no-ops.
@@ -56,7 +57,7 @@ export function hud(opts = {}) {
   const v = new THREE.Vector3();
 
   // { nearest: itemId } -> the nearest not-yet-picked pickup (world data, so it is found even when far away with no model)
-  const nearest = id => e.pickups?.nearest(id, e.control.position())?.position ?? null;
+  const nearest = id => e.pickups?.nearest(id, e.control?.position())?.position ?? null;
   // Target -> world position (written into v); null if not found
   const resolve = (target, height) => {
     if (typeof target === 'function') target = target();
@@ -79,7 +80,7 @@ export function hud(opts = {}) {
   const updateMarker = m => {
     const p = resolve(m.target, m.o.height ?? 2.2);
     if (!p) { hideMarker(m); return; }
-    const from = e.control.position() ?? e.view.focus;   // distance from whoever the user controls (the local player)
+    const from = e.control?.position() ?? e.view.focus;   // distance from whoever the user controls (the local player)
     m.dist = Math.round(p.distanceTo(from));
     const s = worldToScreen(e, p), { x: W, y: H } = e.renderer.getSize(_size);   // the canvas box, not the window
     m.onScreen = s.onScreen;
@@ -216,11 +217,11 @@ export function hud(opts = {}) {
       };
       it.handle = handle;
       if (kind === 'marker') { const { target, ...rest } = opts; it.marker = makeMarker(target, rest); } else change(it, id, opts);
-      e.session.adopt(handle);   // made after boot: ends with the playthrough
+      adoptTransient(e, handle);   // made after boot: ends with the playthrough
       return handle;
     },
     /** @internal Take an element off the screen: the handle's remove(), the ttl, dispose */
-    _remove(id) { const it = items.get(id); if (!it) return; it.ttl?.remove(); it.part?.dispose(); it.marker?.remove(); items.delete(id); e.session.release(it.handle); },
+    _remove(id) { const it = items.get(id); if (!it) return; it.ttl?.remove(); it.part?.dispose(); it.marker?.remove(); items.delete(id); releaseTransient(e, it.handle); },
   };
 
   return {

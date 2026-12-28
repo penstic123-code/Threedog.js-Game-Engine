@@ -75,11 +75,13 @@ export class FarFlights {
     if (e.dead) return;
     const rec = e.rec, snap = f.snaps[i][0];
     let touched = false;
+    // An invalid move must fail before any of this result's field edits land.
+    if (Object.hasOwn(res, 'position') && !same(res.position, snap.position)) this.sim.w.move(rec.id, res.position);
     for (const k in res) {
-      if (k === 'id' || k === 'kind' || same(res[k], snap[k])) continue;
-      if (k === 'position') this.sim.w.move(rec.id, res.position); else { rec[k] = res[k]; touched = true; }
+      if (k === 'id' || k === 'kind' || k === 'position' || same(res[k], snap[k])) continue;
+      rec[k] = res[k]; touched = true;
     }
-    for (const k in snap) if (!(k in res)) { delete rec[k]; touched = true; }
+    for (const k in snap) if (k !== 'id' && k !== 'kind' && k !== 'position' && !Object.hasOwn(res, k)) { delete rec[k]; touched = true; }
     if (touched) this.sim.w._touch(rec.id);
   }
 }

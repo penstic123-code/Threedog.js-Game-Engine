@@ -6,7 +6,7 @@
 // Owner: raytracing.js syncScene calls begin (choose the set), flagOf (per instance), end (upload) once per frame. Built only while per-pixel GI is compiled in.
 import { Triangle } from 'three/src/math/Triangle.js';
 import { LightStore, buildAliasTable, packEmitterMesh, ALIAS_STRIDE } from './lightStore.js';
-import { isRayMesh, emissiveOf, XF_FROM } from './raySceneRules.js';
+import { raySource, geometryStart, geometryTriCount, isRayMesh, rayMaterialOf as materialOf, emissiveOf, XF_FROM } from './raySceneRules.js';
 import { isGlowMaterial } from '../../engine/modules/lights/sources.js';
 import { luminance } from '../../engine/render/fxNumbers.js';
 
@@ -17,7 +17,14 @@ const MAX_LISTED = 32;                // describe() names at most this many skip
 const _tri = new Triangle();
 const _em = new Float32Array(3);
 
-const materialOf = mesh => Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+// Candidate membership ignores intensity so switching a light off does not rebuild the table.
+function emitterLuminance(mat) {
+  const e = mat?.userData?.rayEmissive ?? mat?.emissive;
+  if (!e) return 0;
+  return Array.isArray(e) ? luminance(e[0], e[1], e[2]) : luminance(e.r, e.g, e.b);
+}
+
+const hasEmission = mat => emitterLuminance(mat) > 0;
 
 /** Why a mesh is or is not an emitter. 'yes' = it is. '' = it is not a glowing ray mesh at all (rays do not see it, or its emissive colour is black: emissive is
  *  colour x emissiveMap in three, so a black colour glows nowhere whatever the map). Otherwise the reason a glowing ray mesh is left out:
@@ -25,10 +32,11 @@ const materialOf = mesh => Array.isArray(mesh.material) ? mesh.material[0] : mes
  *  'glow stand-in' (the light pool's glowing mesh stands for a light that is already in the light table, counting it again would double it).
  *  Whether the material's emissive is above 0 is not asked: that moves with dusk and flicker, and the set must not. // shortcut: instanced / skinned / morphing emitters are still hit
  *  by rays and count when hit, only the table skips them; upgrade with per-instance runs and areas read from the deformed vertices */
-export function emitterVerdict(mesh) {
-  if (!isRayMesh(mesh)) return '';
-  const mat = materialOf(mesh), e = mat?.emissive;
-  if (!e || (e.r === 0 && e.g === 0 && e.b === 0)) return '';
+export function emitterVerdict(draw) {
+  const mesh = raySource(draw);
+  if (mesh === draw && !isRayMesh(mesh)) return '';
+  const mat = materialOf(draw, hasEmission);
+  if (!mat) return '';
   if (mesh.isInstancedMesh || mesh.isSkinnedMesh || mesh.morphTargetInfluences?.length > 0) return 'instanced';
   if (isGlowMaterial(mat)) return 'glow stand-in';
   return 'yes';
@@ -48,13 +56,13 @@ function powerOf(mat, worldArea) {
   return luminance(_em[0], _em[1], _em[2]) * worldArea * Math.PI;
 }
 
-const triCountOf = geom => Math.floor((geom.index ? geom.index.count : geom.attributes.position.count) / 3);
+const positionVersion = pos => pos.data?.version ?? pos.version;
 
 /** Object-space area of each triangle (what the level-2 alias weighs; a degenerate one gets 0 and is never drawn) */
 function objectAreas(geom, n) {
-  const pos = geom.attributes.position, idx = geom.index, a = new Float32Array(n);
+  const pos = geom.attributes.position, idx = geom.index, a = new Float32Array(n), first = geometryStart(geom);
   for (let t = 0; t < n; t++) {
-    const k = t * 3;
+    const k = first + t * 3;
     _tri.setFromAttributeAndIndices(pos, idx ? idx.getX(k) : k, idx ? idx.getX(k + 1) : k + 1, idx ? idx.getX(k + 2) : k + 2);
     a[t] = _tri.getArea();
   }
@@ -89,10 +97,10 @@ export class EmitterTable {
       if (v === 'yes') {
         n++;
         const c = this.cand.get(mesh);
-        if (!c || this._geometryChanged(c, mesh.geometry)) changed = true;
+        if (!c || c.material !== materialOf(mesh) || this._geometryChanged(c, mesh.geometry)) changed = true;
       } else if (v) {
         const k = this.skipCount++;
-        if (k < MAX_LISTED) { this.skipName[k] = mesh.name || mesh.type; this.skipReason[k] = v; this.skipTris[k] = triCountOf(mesh.geometry); }
+        if (k < MAX_LISTED) { this.skipName[k] = raySource(mesh).name || raySource(mesh).type; this.skipReason[k] = v; this.skipTris[k] = geometryTriCount(mesh.geometry); }
       }
     }
     if (n !== this.cand.size) changed = true;
@@ -110,7 +118,7 @@ export class EmitterTable {
 
   _geometryChanged(c, g) {
     const pos = g.attributes.position;
-    return c.pos !== pos || c.idx !== g.index || c.posVersion !== pos.version || c.idxVersion !== (g.index ? g.index.version : 0) || c.vertices !== pos.count;
+    return c.pos !== pos || c.idx !== g.index || c.first !== geometryStart(g) || c.tris !== geometryTriCount(g) || c.posVersion !== positionVersion(pos) || c.idxVersion !== (g.index ? g.index.version : 0) || c.vertices !== pos.count;
   }
 
   /** Choose which candidates go in: biggest first by key = world area x emissive colour luminance x intensity (0 counts as 1, so a lamp that is off at this moment
@@ -126,15 +134,16 @@ export class EmitterTable {
       const g = mesh.geometry, pos = g.attributes.position;
       let c = old.get(mesh);
       if (!c || this._geometryChanged(c, g)) {
-        const tris = triCountOf(g), areas = objectAreas(g, tris);
+        const tris = geometryTriCount(g), areas = objectAreas(g, tris);
         let sum = 0;
         for (let t = 0; t < tris; t++) sum += areas[t];
-        c = { mesh, id: -1, selected: false, tris, areas, objArea: sum, alias: buildAliasTable(areas), pos, idx: g.index, posVersion: pos.version, idxVersion: g.index ? g.index.version : 0, vertices: pos.count,
+        c = { mesh, id: -1, selected: false, tris, areas, objArea: sum, alias: buildAliasTable(areas), pos, idx: g.index, first: geometryStart(g), posVersion: positionVersion(pos), idxVersion: g.index ? g.index.version : 0, vertices: pos.count,
           base: 0, inst: -1, wInst: -1, wBase: -1, factor: 1, power: -1, key: 0, order: 0 };
       }
-      const mat = materialOf(mesh), ei = mat.emissiveIntensity ?? 1;
-      c.factor = areaScale(mesh.matrixWorld.elements);
-      c.key = c.objArea * c.factor * luminance(mat.emissive.r, mat.emissive.g, mat.emissive.b) * (ei > 0 ? ei : 1);
+      const mat = materialOf(mesh), ei = mat.userData?.rayEmissiveIntensity ?? mat.emissiveIntensity ?? 1;
+      c.material = mat;
+      c.factor = areaScale(raySource(mesh).matrixWorld.elements);
+      c.key = c.objArea * c.factor * emitterLuminance(mat) * (ei > 0 ? ei : 1);
       c.order = i;
       next.set(mesh, c); list.push(c);
     }
@@ -151,7 +160,7 @@ export class EmitterTable {
       } else {
         if (c.id >= 0) { this.store.remove(c.id); c.id = -1; }
         c.selected = false;
-        this.dropped.push({ name: c.mesh.name || c.mesh.type, tris: c.tris, reason: 'over cap', key: c.key });
+        this.dropped.push({ name: raySource(c.mesh).name || raySource(c.mesh).type, tris: c.tris, reason: 'over cap', key: c.key });
       }
       c.wInst = c.wBase = -1; c.power = -1;   // the record is written again in end()
     }
@@ -162,12 +171,12 @@ export class EmitterTable {
 
   /** End of the instance loop: write the changed records (instance index, run), the moved meshes' transforms and the powers, upload what changed.
    *  `native` = the native addon (createBuffer / release / writeBuffer). */
-  end(native) {
+  end(native, heap) {
     const sel = this.selected, store = this.store;
     this._ensureXf(native, store.nextId);
     let total = 0;
     for (const c of sel) {
-      const mesh = c.mesh, e = mesh.matrixWorld.elements, xo = c.id * 12, xf = this.xf;
+      const mesh = c.mesh, e = raySource(mesh).matrixWorld.elements, xo = c.id * 12, xf = this.xf;
       let moved = this.xfAll;
       for (let j = 0; j < 12; j++) {
         const v = Math.fround(e[XF_FROM[j]]);
@@ -189,7 +198,7 @@ export class EmitterTable {
     this.xfAll = false;
     this.powerTotal = total;
     if (this.triDirty) { this._uploadTriangles(native); this.triDirty = false; }
-    this.table = store.upload(native, this.meshGpu);
+    this.table = store.upload(native, this.meshGpu, heap);
   }
 
   _ensureXf(native, slots) {

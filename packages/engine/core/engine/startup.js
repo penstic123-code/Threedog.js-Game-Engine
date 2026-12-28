@@ -3,8 +3,9 @@
 // A critical asset (manifest critical: true) that fails stops start() with the reason instead of starting a broken game.
 
 import { reportError } from '../base/errors.js';
+import { acceptInit } from './modules.js';
 import { asModule } from './moduleTypes.js';
-import { whenSettled, unreadyModules } from './headlessLoad.js';
+import { whenSettled, readiness } from './headlessLoad.js';
 import { catalogSnap, catalogClaim } from '../inspect/catalogClaims.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { warnOnce, PROD, DEV_SERVER, fmt } from '../base/validate.js';
@@ -17,6 +18,7 @@ import { watchPipelineBuilds, watchGpuMemory } from '../../render/shaderErrors.j
 import { deviceDefaults } from '../../render/graphics.js';
 import { resetExposure } from '../../render/exposureCore.js';
 import { sceneVisitor } from '../scene/sceneDelta.js';
+import { NO_PICTURE } from './Engine.js';
 
 const DEV_STRINGS = {
   initFailed: 'init of module {name}',
@@ -46,7 +48,7 @@ export const startupMethods = {
   },
 
   /** @internal stop the rest of _start when dispose() ran during one of its awaits */
-  _alive() { if (this.phase === 'disposed') throw disposedError(); },
+  _alive() { if (this._closing || this.phase === 'disposed') throw disposedError(); },
 
   /** @internal */
   async _start() {
@@ -54,7 +56,7 @@ export const startupMethods = {
     // Dev server only (npm run dev): if main.js forgot window.engine = engine, set it so the dev bridge and console can find the engine; leave an existing one alone (including tests with several engines)
     if (DEV_SERVER) this.host.expose(this);
     this.phase = 'starting';                   // from here until the world is built: frame hooks only, no fixed step (loop.js)
-    await this.saves.summariesReady();             // read the save index and summaries into memory (the store is async) so saves.list is synchronous afterwards
+    await this._runtime.prepareState?.();             // read the save index and summaries into memory (the store is async) so saves.list is synchronous afterwards
     this._alive();
     const tSaves = performance.now();   // measure
     // WebGPURenderer: init (or fall back) before anything draws or compiles; WebGL: nothing to do. A host may return its own boot steps in ms (native: device, upscaler probe, ...)
@@ -66,7 +68,7 @@ export const startupMethods = {
     if (this._ownsRenderer && this._createParams.alpha === false && this._backend.backend !== 'webgpu') this.renderer.domElement.style.backgroundColor = '#000';
     this._alive();
     this._checkOptional();                    // optional dependencies that affect gameplay are missing: warn once in dev (modules.js)
-    if (!this.dev.headless) this._loop();
+    if (!this._runtime.headless) this._loop();
     this.ui._check();                          // a UI part name the game set but no module declared is a typo: fail now, not silently
     touchStart(this.input);                    // on-screen stick / buttons are a UI part too, so they are drawn only once the parts are settled
     const ls = this.ui.get('loading'), t0 = performance.now(), L = this.loading;   // measure
@@ -90,15 +92,17 @@ export const startupMethods = {
           fmt(DEV_STRINGS.initStalled, { name: m.name, s: String(Math.round(L.timeoutMs / 1000)) }),
         );
         await L._limit(initPromise, () => L.lastAt, onStall);
-        if (this._isLive(m.name, inst)) {
-          catalogClaim(this, m.name, snap);
-          this._setModState(m, 'running');
-        }
+        this._alive();
+        if (!acceptInit(this, m, inst, task)) continue;
+        catalogClaim(this, m.name, snap);
+        this._setModState(m, 'running');
         L._done(task);
       }
       catch (e) {
+        this._alive();
+        if (!acceptInit(this, m, inst, task, e)) continue;
         L._fail(task, e);
-        if (this._isLive(m.name, inst)) { this._setModState(m, 'failed'); this._dropTracked(m.name); }   // a failed module keeps no listener on half-built state
+        this._setModState(m, 'failed'); this._dropTracked(m.name);   // a failed module keeps no listener on half-built state
         // a critical module stops start() with the reason (below); any other failure is reported by severity and start() goes on
         if (!m.critical) reportError(this, e, fmt(DEV_STRINGS.initFailed, { name: m.name }), { module: m });
       }
@@ -138,16 +142,19 @@ export const startupMethods = {
     // the light watch sees the final light set (what the host's prepare added too) before the compile: a RectAreaLight's tables, and the preset's light
     // shadow hold (castShadow, map sizes: both in three's light key), so the compile builds the lit programs the frames draw with (gameLights.js)
     this._gameLights?.sync();
-    if (!PROD) await this.dev._toolsLoad;   // the lazy inspect chunk is in before the game counts as ready (core/inspect/dev.js)
+    if (!PROD) await this.dev?._toolsLoad;   // the lazy inspect chunk is in before the game counts as ready (core/inspect/dev.js)
     const tc = performance.now(), programsBefore = programCount(this.renderer);   // measure
     // Everything below is handed to the parallel compile together, then awaited once: the scene, for the pass the frame draws it through (the post
     // chain's scene pass when one is built, else the canvas: render/passCompile.js)
     const r = this.renderer;
-    // the one-time warm-ups modules queued run behind the loading screen instead of in the first frame (rigid). Before the compile, not right after
-    // the call: then the first work item is mid-build with the renderer set for it (render/passCompile.js)
+    // Warm-ups can register work and alter the scene. Finish them before Three collects compile items.
     for (const f of this._whileCompiling.splice(0)) { try { f(); } catch (err) { reportError(this, err, 'warm-up while compiling', { soft: true }); } }
     // then GI's probe capture, chained (one compileAsync at a time): its own light set and scene state, otherwise built inside the first bake's frames
-    await this.gfx.compileAll(this.scene).then(() => { this._alive(); return this.gfx.gi._compileCapture(); });
+    this._alive();
+    try {
+      this._startupCompile = this.gfx.compileAll(this.scene).then(() => { this._alive(); return this.gfx.gi._compileCapture(); });
+      await this._startupCompile;
+    } finally { this._startupCompile = null; }
     this._alive();
     const programsCompiled = programCount(r);   // measure: programs built by the startup compile (describe().perf.compiles)
     this.gfx.markCompiled(this.scene);   // compiled now: content sharing these materials is shown at once (render/prepare.js)
@@ -171,13 +178,21 @@ export const startupMethods = {
     // draw calls were submitted; loop.js). draw and firstFrameMs stay null until the frame, and with no real-time loop (headless)
     const b = this._born, d = (a, z) => Math.round(z - a);   // measure
     const phases = { script: Math.round(b.at), construct: d(b.at, b.built), setup: d(b.built, b.start), init: d(b.start, tp), preload: d(tp, tr), world: d(tr, tc), compile: d(tc, tReady), draw: null };
-    this.dev.startup = { totalMs: Math.round(performance.now()), startMs: ms(t0), preloadMs, streamMs, compileMs, firstFrameMs: null, phases, initParts, programs, modules: timing };   // measure
+    this._runtime.startup = { totalMs: Math.round(performance.now()), startMs: ms(t0), preloadMs, streamMs, compileMs, firstFrameMs: null, phases, initParts, programs, modules: timing };   // measure
     this._readyAt = tReady;
-    this.dev.budget.checkStartup(this.dev.startup);
+    this._runtime.budget?.checkStartup(this._runtime.startup);
+    if (this._placeholderPicturePending) {
+      this._placeholderPicturePending = false;
+      let hasCustomLight = false;
+      this.scene.traverse(o => { if (!hasCustomLight && o.isLight && o !== this.gfx.lights?.sun && !o.userData?.engineOwned) hasCustomLight = true; });
+      const hasPicture = !!this.scene.userData?.raySky || !!this.scene.backgroundNode || (!!this.scene.background && !this.scene.background.isColor) || hasCustomLight;
+      if (!hasPicture) warnOnce(NO_PICTURE);
+    }
     ls?.update({ progress: 1, text: '' }); ls?.hide();
-    this.ops.allow(() => this.events.emit('engine:ready'));   // engine:ready listeners finish setting up the game; still loading for the ops guard
+    if (this._runtime.onReady) this._runtime.onReady();
+    else this.events.emit('engine:ready');   // engine:ready listeners finish setting up the game; still loading for the ops guard
     this.events.emit('state:replaced', { undone: false });   // the first state is a door too: what is derived reads it here
-    this.session._capture();                   // the state engine.session.newGame() returns to: set up, nothing played yet
+    this._runtime.capture?.();                   // the state engine.session.newGame() returns to: set up, nothing played yet
     this.ui.open('title');                     // the title screen, only when the game turned it on (createEngine({ ui: { title: {...} } }))   // session-scope: the title is opened in boot, which adopts nothing
     await this._urlState.late();              // scenario parameters: skip the cutscene, wait, align the time, then emit state:applied
     startHeadlessLoad(this);                  // headless: what the game sets up after start (a species, a teleport) still loads with no step() (headlessLoad.js)
@@ -204,7 +219,7 @@ export const startupMethods = {
     }
     if (!r.initialized) { await r.init(); this._alive(); }
     // the device exists now: a pipeline its compiler refuses is named, running out of memory is reported (render/shaderErrors.js)
-    watchPipelineBuilds(this.renderer); watchGpuMemory(this.renderer, () => this.page._gpuMemory(), this.signal);
+    watchPipelineBuilds(this.renderer, this.signal); watchGpuMemory(this.renderer, () => this.page._gpuMemory(), this.signal);
     const backend = backendName(this.renderer);
     // the probe said yes but three still fell back (a device lost in between): say so all the same
     if (!forced && backend === 'webgl2') reason ??= 'three fell back to its WebGL2 backend during init()';
@@ -261,12 +276,12 @@ export const startupMethods = {
         if (done) return;
         this._alive();
         // Headless mode has no real-time loop: run one frame by hand (time does not advance, jobs ignore real time) so terrain and other modules keep loading
-        if (this.dev.headless) this._frameHooks(0, true);
-        const waiting = unreadyModules(this);
+        if (this._runtime.headless) this._frameHooks(0, true);
+        const { waiting, streamReady, blockers } = readiness(this);
         for (const m of this._modules.values()) if (m.isReady && !waiting.includes(m) && timing[m.name]?.ready == null) (timing[m.name] ||= {}).ready = ms(tr);
-        if (this.stream.ready && getStream() == null) setStream(ms(tr));
+        if (streamReady && getStream() == null) setStream(ms(tr));
         const fatal = this._fatal();   // a critical step tracked by a module can fail while we wait
-        if (fatal.length || (!waiting.length && getStream() != null)) { done = true; this._afterTick = null; if (fatal.length) rej(fatal); else res(); return; }
+        if (fatal.length || !blockers.length) { done = true; this._afterTick = null; if (fatal.length) rej(fatal); else res(); return; }
         ls?.update({ progress: 0.5 + 0.5 * (this._modules.size ? 1 - waiting.length / this._modules.size : 1), text: this.loading.text() ?? this.i18n.t('common.generating', { name: this.i18n.t('common.world') }) });
       };
       // a throw (a module's isReady) must end the wait: in a timer or a frame nothing would catch it, and start() would never settle

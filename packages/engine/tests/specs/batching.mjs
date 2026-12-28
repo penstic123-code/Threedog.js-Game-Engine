@@ -361,9 +361,13 @@ export const specs = [
         const P = engine.players.local.character, home = P.position.clone();
         const here = () => B._batches.filter(b => b.cell === cell).length;
         const before = { batches: here(), mesh: batchOf('bt-0')?.mesh };
-        P.placeAt({ x: home.x + 2000, z: home.z }); engine.dev.step(3);
+        const jump = (x, dt) => {
+          const once = engine.onFixed(() => { once.remove(); P.placeAt({ x, z: home.z }); });
+          engine.dev.step(dt);
+        };
+        jump(home.x + 2000, 3);
         const away = { batches: here(), view: !!W.view('bt-0'), data: !!W.get('bt-0'), freed: !before.mesh?.parent };
-        P.placeAt({ x: home.x, z: home.z });
+        jump(home.x, 0.1);
         for (let i = 0; i < 40 && !W.view('bt-23'); i++) { engine.dev.step(0.1); await tick(); }
         engine.dev.step(0.1);
         const back = { batches: here(), item: !!batchOf('bt-0') };

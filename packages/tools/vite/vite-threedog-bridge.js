@@ -38,7 +38,7 @@ export default function threedogBridge() {
       const token = devToken, file = resolve(server.config.root, '.threedog/dev.json');
       const focus = new Map();      // ws client → { path, at }
       const pending = new Map();    // command id → { resolve, reject, client }
-      let seq = 0, headless = null; // headless: Promise<{ browser, page, path }>
+      let seq = 0, headless = null, lostPath; // headless: Promise<{ browser, page, path }>
       let headlessBusy = 0, closeWhenIdle = false;
       // A headless page must not burn CPU while nobody asks it for anything (a resumed software-WebGL game runs ~10 cores): a few seconds after
       // the last command it is halted again (idleHalted), and after IDLE_CLOSE_MIN minutes the browser is closed (the next command opens a new one)
@@ -82,23 +82,33 @@ export default function threedogBridge() {
       async function openHeadless(path) {
         const h = await headless?.catch(() => null);
         if (h && (path == null || h.path === path)) return h.page;
-        path ??= '/';
+        path ??= lostPath ?? '/';
+        lostPath = undefined;
         if (h) await closeHeadless();
-        headless = (async () => {
+        const opening = (async () => {
           let launchBrowser;
           try { ({ launchBrowser } = await import('../browser.mjs')); } catch { throw new Error('playwright not found · run npm install first'); }
           // long-lived (one page kept open between commands), so not withBrowser: closeHeadless owns it. A launch failure already carries the shared one-line fix
           const browser = await launchBrowser({ prefer: 'gpu' });
           try {
             const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+            const lost = () => {
+              if (headless !== opening) return;
+              lostPath = path;
+              closeHeadless();
+            };
+            page.once('close', lost);
+            page.once('crash', lost);
+            browser.once('disconnected', lost);
             page.setDefaultTimeout(TIMEOUT);   // Playwright's own 30 s cut a slow software-rendered shot or evaluate short
             trackPageErrors(page);   // before goto: main.js runs during it, and an error missed there leaves waitEngine waiting on a dead page
             await page.goto(baseUrl() + headlessUrl(path, { cutscene: 'skip' }));
             return { browser, page, path };
           } catch (e) { await browser.close().catch(() => {}); throw e; }   // nobody holds this browser yet: a page that failed to open must not leave it running
         })();
-        headless.catch(() => { headless = null; });
-        return (await headless).page;
+        headless = opening;
+        opening.catch(() => { if (headless === opening) headless = null; });
+        return (await opening).page;
       }
       async function closeHeadless() {
         idleGen++;
@@ -122,6 +132,7 @@ export default function threedogBridge() {
 
       /** Run one primitive: eval / shot / reload (what the commands mean is in packages/tools/threedog/commands.mjs; this only carries them) */
       async function exec({ op, src, arg, page: path }) {
+        if (!['eval', 'shot', 'reload'].includes(op)) throw new Error('Unknown bridge operation: ' + op);
         const livePath = path?.split(/[?#]/)[0];   // the client announces location.pathname only: "/?play&time=17:40" is a tab at "/"
         const client = liveClient(livePath);
         if (client) {
@@ -147,8 +158,7 @@ export default function threedogBridge() {
           await waitEngine(page, { dir: server.config.root });
           if (idleHalted) { idleHalted = false; await page.evaluate(() => window.engine?._tools.resume('bridge-idle')); }   // hand the page back as it was before the idle pause
           if (op === 'eval') return await page.evaluate(([s, a]) => (0, eval)('(' + s + ')')(a), [src, arg]);
-          if (op === 'shot') return (await page.screenshot()).toString('base64');   // the headless page is captured together with the HTML UI
-          await page.reload(); return null;
+          return (await page.screenshot()).toString('base64');   // the headless page is captured together with the HTML UI
         } catch (e) { throw PAGE_GONE.test(e?.message) ? new Error(RELOADED) : e; }
         finally { if (!--headlessBusy) { if (closeWhenIdle) { closeWhenIdle = false; closeHeadless(); } else if (headless) armIdle(); } }
       }

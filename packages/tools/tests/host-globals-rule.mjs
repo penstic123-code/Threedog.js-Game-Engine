@@ -10,4 +10,7 @@ export function run({ check }) {
   check('globalThis.location is found', found('const h = globalThis.location.href;') === 'globalThis.location');
   check('the host and pageParams are not', found("const q = engine.host.params(); engine.host.setParams(q); const p = pageParams();") === '');
   check('a property named location and a string are not', found("const a = { location: 1 }; const b = 'location'; x.location = 2;") === '');
+  check('binding property names and class member names are not reads',
+    !found('const { fetch: doFetch } = engine.host; class A { location = 0; get document() {} set history(v) {} }'));
+  check('shorthand and the value side of a member read globals', found('const x = { document, location }; class A { history = window; }') === 'document,location,window');
 }

@@ -25,8 +25,6 @@ import { warnOnce, DEV, PROD } from '../base/validate.js';
 import { coded } from '../base/errorHints.js';
 import { quantile } from '../base/math.js';
 import { ownerArgs } from '../ops/sharedPoint.js';
-import { safe, SOFT } from '../engine/loop.js';
-import { STEP } from '../time/time.js';
 import { headlessSettled } from '../engine/headlessLoad.js';
 import { checkSave, checkSkip } from './checks.js';
 import { counts } from '../engine/lifecycle.js';
@@ -49,18 +47,17 @@ export class Dev {
    * @internal Made once by the Engine constructor, before the services; the events hook and the budget are put in by createServices (wire)
    * @param {any} e @param {{ headless?: boolean }} [o]
    */
-  constructor(e, { headless = false } = {}) {
+  get headless() { return this.e._runtime.headless; }
+  get halted() { return this.e._runtime.halted; }
+  set halted(v) { this.e._runtime.halted = v; }
+  get startup() { return this.e._runtime.startup; }
+  set startup(v) { this.e._runtime.startup = v; }
+  get error() { return this.e._runtime.error; }
+  set error(v) { this.e._runtime.error = v; }
+  constructor(e) {
     /** @internal */ this.e = e;
-    /** The page is driven by a tool (?threedog-headless or createEngine({ headless })): no real-time loop until a tool resumes it @type {boolean} */
-    this.headless = headless;
-    /** True while the real-time loop does not advance (a halt is held, or a headless page); only step() moves time then @type {boolean} */
-    this.halted = headless;
     /** Smoothed frames per second of the real loop (0 before the first frame and while halted) @type {number} @internal */
     this.fps = 0;
-    /** Gameplay error in dev / tests: { where, message, code, fix, docs }; gameplay is frozen (core/base/errors.js) @type {any} */
-    this.error = null;
-    /** Startup timing report, set once start() finishes (core/engine/startup.js) @type {any} */
-    this.startup = null;
     /** Performance budget (core/inspect/Budget.js), made by createServices @type {import('./Budget').Budget} */
     this.budget = /** @type {any} */ (null);
     /** @internal the override chain, in apply order */ this._l = [];
@@ -105,7 +102,7 @@ export class Dev {
   }
   /**
    * @internal A module names a compute pass so its GPU time shows by that name in describe().perf.compute and inspect perf, until the handle is removed
-   * @param {any} node a three ComputeNode (named by its node.name) @returns {{ remove(): void }}
+   * @param {any} node a three ComputeNode (named by its node.name) @returns {{ begin(): void, end(): void, remove(): void }}
    */
   timeCompute(node) { return this.e._gpu.track(node); }
   /** @internal GPU ms per compute pass from the last poll, by name (core/scene/adaptive.js WebGpuTimer) @type {Record<string, number>} */
@@ -212,47 +209,9 @@ export class Dev {
    * Returns the result of describe() (null with { describe: false }, which callers that ignore it pass to skip the work).
    * @param {number} seconds @param {{ render?: boolean, frameEvery?: number, describe?: boolean }} [opts]
    */
-  step(seconds, { render = true, frameEvery = 2, describe = true } = {}) {
-    const e = this.e;
-    if (e.phase === 'disposed') return null;            // nothing advances after dispose
-    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0)
-      throw codedError('step-seconds',
-        `engine.dev.step(${String(seconds)}): seconds must be a finite number >= 0, e.g. engine.dev.step(0.5) (real seconds; 1 / 60 is one fixed step)`);
-    if (seconds === 0) return describe ? e.describe() : null;   // 0 advances nothing (a tiny positive value still runs one fixed step)
-    if (DEV && (e._inStart || e.session._busy)) warnOnce(coded('step-during-load', e._inStart ? STEP_START : STEP_SESSION), 'step-during-load');
-    e._followBox();   // a viewport change while frozen / stepped: canvas, camera and UI root follow before this step reads them
-    const n = Math.max(1, Math.round(seconds / STEP));
-    e.time.stepBlend = 1;   // step() takes the state to the end of each step, so the latest state is what cameras read and what gets drawn
-    let i = 0, since = 0;
-    // After the last step: draw once (waits for the host when it is not ready to), present, answer. Each of the three may be a Promise, only on a host that needs it
-    const finish = () => {
-      if (e.phase === 'disposed') return null;
-      if (render) {
-        const wait = e.host.drawReady();
-        if (wait) return wait.then(finish);
-        safe(e, 'render', e._render, SOFT, e, STEP);
-        e._runHooks('afterRender', STEP);
-        e.host.present();
-      }
-      return describe ? e.describe() : null;   // describe: false for internal loops that ignore the result (describe() walks every module)
-    };
-    const frame = () => {   // one frame-hook cycle per frameEvery steps (and after the last)
-      if (++since >= frameEvery || i === n) {
-        try { e._frameHooks(since * STEP, true); } finally { e.input.endFrame(); }
-        since = 0;
-      }
-    };
-    const next = () => {
-      while (i < n && e.phase !== 'disposed') {   // a hook may dispose the engine
-        if (since === 0) e.host.poll();   // the host's events, once per frame-hook cycle
-        const flight = e._fixedStep();
-        i++;
-        if (flight) return flight.then(() => { frame(); return next(); });   // an async data step: the rest of the steps go on when it ends
-        frame();
-      }
-      return finish();
-    };
-    return next();
+  step(seconds, opts = {}) {
+    if (DEV && (this.e._inStart || this.e.session?._busy)) warnOnce(coded('step-during-load', this.e._inStart ? STEP_START : STEP_SESSION), 'step-during-load');
+    return this.e._step(seconds, opts);
   }
   /**
    * The pixels of the canvas (no target) or of a render target, RGBA, row 0 = the top row and rows packed (width * 4 values) on WebGPU and WebGL2 alike.
@@ -268,6 +227,16 @@ export class Dev {
   pixels(target, region) { return readPixels(this.e.renderer, target ?? null, region); }
   /** A camera pose for a picture: { position, target?, fov? } puts the camera there and keeps it there (a shot camera of priority 1000 in engine.cameras) until the handle's remove(), so the camera that was live gets the view back @param {{ position: number[], target?: number[], fov?: number }} pose @returns {{ remove(): void }} */
   pose(pose) { return this.e._pose.show(pose); }
+
+  /** @internal Temporary host poses use the same exemption as debug overrides.
+   * Preserve existing game writes, and leave unrelated properties such as aspect alone. */
+  _previewCamera() {
+    const fields = ['camera', 'view.fov', 'view.far'].map(id => this.e._owned?.get(id)).filter(Boolean);
+    for (const field of fields) field.check();
+    const handle = { remove: () => allowOwned(handle, false) };
+    allowOwned(handle, fields);
+    return handle;
+  }
 
   // ---------- verify ----------
   /**
@@ -367,8 +336,9 @@ export class Dev {
     for (const k of Object.keys(patch)) if (!KEYS.includes(k)) throw codedError('debug-override', `engine.dev.override: unknown field '${k}'. Fields: ${KEYS.join(', ')}, e.g. { visible: false } or { material: 'flat' }`);
     if (patch.material !== undefined && !MATERIALS.includes(patch.material)) throw codedError('debug-override', `engine.dev.override: material must be ${MATERIALS.map(m => `'${m}'`).join(' or ')} (unlit base colour / wireframe), got ${JSON.stringify(patch.material)}`);
     const byId = typeof target === 'string';
-    const obj = /** @type {any} */ (target)?.isObject3D ? target : this.e.thing(target).object;
-    const id = byId ? target : this.e._things.entryOf(obj)?.[0].id ?? (obj.name || obj.type);
+    const obj = /** @type {any} */ (target)?.isObject3D ? target :
+      (!this.e._things && this.e.scene.getObjectByName(target)) || this.e.thing(target).object;
+    const id = byId ? target : this.e._things?.entryOf(obj)?.[0].id ?? (obj.name || obj.type);
     return this._add({ owner, id, byId, obj, patch: { ...patch }, undo: null });
   }
   /**
@@ -414,15 +384,25 @@ export class Dev {
       seen();   // a game write since the last frame (before this override joins the stack) is the game's value too
       rec.vals.push(value);
       allowOwned(put, [o]);
-      put();
-      const h = this.e.onRender(() => { seen(); put(); });
-      return () => {
-        h.remove(); seen();
-        rec.vals.splice(rec.vals.indexOf(value), 1);
-        if (rec.vals.length) o[key] = rec.vals[rec.vals.length - 1];
-        else { o[key] = rec.was; this._held.get(o)?.delete(key); }
-        allowOwned(put, false);
+      const release = () => {
+        rec.vals.pop();   // _rebuild unwinds newest first, including equal values
+        if (!rec.vals.length) this._held.get(o)?.delete(key);
+        const restore = rec.vals.length ? rec.vals[rec.vals.length - 1] : rec.was;
+        try { if (!Object.is(o[key], restore)) o[key] = restore; }
+        finally { allowOwned(put, false); }
       };
+      try {
+        put();
+        const h = this.e.onRender(() => { seen(); put(); });
+        return () => {
+          try { h.remove(); seen(); }
+          finally { release(); }
+        };
+      } catch (err) {
+        try { release(); }
+        catch (undoError) { throw new AggregateError([err, undoError], 'Debug override and restoration both failed'); }
+        throw err;
+      }
     };
     return this._add({ owner, id: `${label}.${key}`, byId: false, obj, patch: { key, value: plain(value), apply }, undo: null });
   }
@@ -461,8 +441,9 @@ export class Dev {
   }
   /** @internal Drop overrides set by thing id whose thing is gone: removed (detached from the scene) or the id now names another object (a load rebuilt it) */
   _prune() {
-    const live = id => this.e._things?.live?.(id);
-    const gone = this._l.filter(o => o.byId && (!inScene(o.obj, this.e.scene) || (live(o.id) ?? o.obj) !== o.obj));
+    const things = this.e._things;
+    const matches = o => things ? (things.live(o.id) ?? o.obj) === o.obj : o.obj.name === o.id;
+    const gone = this._l.filter(o => o.byId && (!inScene(o.obj, this.e.scene) || !matches(o)));
     if (gone.length) this._rebuild(() => { this._l = this._l.filter(o => !gone.includes(o)); });
   }
   /** @internal Apply one entry; when a step throws, the steps already done are undone before the error goes on (all-or-nothing) */
@@ -482,6 +463,13 @@ export class Dev {
         }
       }
       if (patch.apply) { const u = patch.apply(obj); if (typeof u === 'function') undos.push(u); }
+      // A batch draws a separate instance. Invalidate on edits and after undo,
+      // including stacked overrides, without adding work to the render loop.
+      if (obj?.isObject3D && (patch.visible !== undefined || patch.key === 'visible' || patch.material || patch.key === 'material')) {
+        const refresh = () => this.e.gfx.batching?._refreshOverride(obj);
+        undos.unshift(refresh);
+        refresh();
+      }
     } catch (err) { undo(); throw err; }
     o.undo = undo;
   }

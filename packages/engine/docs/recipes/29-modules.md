@@ -5,10 +5,7 @@
 > **Shortest:** `export const stamina = () => ({ name: 'stamina', install(e, ctx) { … } })`. Or: a module `{ name, install }` that keeps the five contracts.
 > **Sections:** 1 Template (example: stamina, in the game · A typed place for the module's · Type: what the module may own · 2 Hooks and order cheat sheet; who · 3 Extra steps when it goes into · 4 Verify · 5 Writing a game system module (a · The five contracts · Declaring stage and dependencies · One copyable module: something that finishes · Check "advance 10h normally == skip · Checking it: a contract file and · What the engine does NOT check
 
-When to write a module: a "mechanic" that has its own state, per-frame logic and saving (stamina, a heat meter, wave spawning, oxygen, a combo
-counter). The contracts every module should follow (state, game time, skip, describe, ops) and a second copyable module are in
-`29-modules.md`; this page is the template and the hook cheat sheet. A module is a file of your game (next to `main.js`);
-keep art and text out of its code (style values, `i18n`) so it can go to another game through your asset library (`threedog lib add`).
+Use a module when lifecycle cleanup, replacement or reuse benefits the project. A small mechanic can stay in ordinary JS closures with `onFixed` or `onFrame`; it need not adopt all five contracts below. For a reusable module, separate art and text when that makes reuse easier. The library packaging rules below apply when choosing that distribution route.
 
 **A whole system to reuse.** A folder `systems/<name>/` with a `system.json` (`{ "summary", "module", "plug", "requires", "entries", "content", "text" }`) carries the module, its content piece, its words and its tests (`tests/*.mjs`, game specs) as one unit: fishing, a day-night shop, wave spawning, tides. `threedog lib add systems/fishing --kind system` refuses colors, art files and text in the code and a `requires` left out of `system.json`, then proves an entry with tests by pulling it into an empty game and running them (`--no-proof` skips that). `threedog lib pull fishing` puts it in `systems/fishing/`, writes its wiring file in `plugins/`, its tests in `tests/specs/` and merges its content into `content/index.js`.
 
@@ -27,7 +24,7 @@ export function stamina(opts = {}) {
     restore(n) { api.value = Math.min(max, api.value + n); },
   };
   return {
-    name: 'stamina', type: 'rules', label: 'Stamina', requires: ['characters'], optional: ['hud'], stage: 'gameplay',  // once installed, engine.stamina === api
+    name: 'stamina', type: 'rules', label: 'Stamina', requires: ['characters', '@state'], optional: ['hud'], stage: 'gameplay',  // once installed, engine.stamina === api
     install(engine, c) {
       e = engine; ctx = c;  // what the module adds through ctx leaves with it (uninstall, replaces, a rolled-back use)
       e.i18n.set({ 'zh-CN': { 'stamina.label': '体力' }, en: { 'stamina.label': 'Stamina' } });  // don't hard-code UI text
@@ -51,6 +48,8 @@ export function stamina(opts = {}) {
   };
 }
 ```
+This example needs state for saves and the services used by characters. In Native enable `state: true`, `gameplay: true` and `streaming: true` before installing these modules.
+
 Install it: `engine.use(openWorld({ camera: 'follow', ...}), stamina({ max: 80 }))` (dependencies must be installed first).
 
 ## A typed place for the module's handle on `engine` (`declare module`)
@@ -136,7 +135,7 @@ A module that does two kinds of thing is two definitions returned together (`wea
 ## 3. Extra steps when it goes into the engine
 - Declare a `type`: rule R47 requires it of engine modules, and a `world` module's file draws nothing.
 - Write the declarations and JSDoc in `index.d.ts` (or `types/*.d.ts`) of the engine package; `threedog check --only types` checks that the exports of index.js are declared.
-- Hand out a picture as `.material`, `.uniforms`, `.patches` (see `20-models-assets.md` §20), put text in i18n, then `npm run map` to generate API.md + `api/` / CODEMAP.md.
+- Hand out a picture as `.material`, `.uniforms`, `.patches` (see `20-models-assets.md` §20), put text in i18n, then `npm run map` to generate `API.md` + `api/` (and `docs/CODEMAP.md` in the engine repository).
 
 ## 4. Verify
 - `npm run check` (hard rules + types + generated docs up to date).

@@ -4,10 +4,12 @@
 //   a corrupt file reports asset-load-failed and leaves the old model on screen, an image beside a .gltf reloads the model that shows it.
 // The models are made here (a box with a noise texture), so the test needs no private file.
 import '../../src/register.js';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tempProject } from '../fixtures/tempProject.mjs';
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { writePng } from '../../src/png.js';
+import { lookupBaked } from '../../src/assets/bake.mjs';
 import { assert, vertexCount } from './import-fixtures.mjs';
 
 const THREE = await import('three');
@@ -16,8 +18,8 @@ const req = createRequire(import.meta.url);
 const { Document, NodeIO } = req('@gltf-transform/core');
 
 const warp = process.argv.includes('--warp');
-const OUT = resolve(import.meta.dirname, '../../out/hot-test'), CACHE = resolve(OUT, 'cache'), DIR = resolve(OUT, 'models');
-rmSync(OUT, { recursive: true, force: true }); mkdirSync(DIR, { recursive: true });
+const OUT = tempProject('hot-test-'), CACHE = resolve(OUT, 'cache'), DIR = resolve(OUT, 'models');
+mkdirSync(DIR, { recursive: true });
 
 /** A box of `half` meters with a 512 x 512 noise texture (`seed`); `external` writes a .gltf with the png beside it, else one .glb */
 async function makeModel(file, { half, seed, external = false }) {
@@ -42,7 +44,7 @@ async function makeModel(file, { half, seed, external = false }) {
   const mesh = doc.createMesh('box').addPrimitive(prim);
   doc.createScene().addChild(doc.createNode('box').setMesh(mesh));
   const io = new NodeIO();
-  if (external) await io.write(file, doc); else await io.write(file, doc);
+  await io.write(file, doc);
   return pngPath;
 }
 const meshCount = root => { let n = 0; root.traverse(o => { if (o.isMesh) n++; }); return n; };
@@ -51,7 +53,7 @@ async function until(engine, pred, what, ms = 20000) {
   while (!pred()) { if (performance.now() > end) throw new Error(`timed out waiting for ${what}`); await engine.hot.flush(); await new Promise(r => setTimeout(r, 10)); }
 }
 
-const engine = createEngine({ title: 'asset hot-test', name: 'asset-hot-test', width: 256, height: 256, headless: true, lights: false, warp, draw: (s, c) => engine.renderer.render(s, c), assets: { root: OUT, cacheDir: CACHE } });
+const engine = createEngine({ tools: true, title: 'asset hot-test', name: 'asset-hot-test', saveDir: OUT, width: 256, height: 256, headless: true, lights: false, warp, quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', log: false }, assets: { root: OUT, cacheDir: CACHE } });
 await engine.start();
 const events = [];
 engine.hot.onSwap(e => { if (e.kind === 'model') events.push({ ...e, at: performance.now() }); });
@@ -59,15 +61,18 @@ const t = () => `${(performance.now() - T0).toFixed(0)} ms`;
 let T0 = performance.now();
 try {
   engine.scene.background = new THREE.Color(0x202020);
-  engine.camera.position.set(0, 1, 5); engine.camera.lookAt(0, 0, 0); engine.camera.updateMatrixWorld();
+  // Large enough on this 256 px screen to require a mip beyond the 128 px starting level.
+  engine.camera.fov = 50; engine.camera.updateProjectionMatrix();
+  engine.camera.position.set(0, 0.5, 2.6); engine.camera.lookAt(0, 0, 0); engine.camera.updateMatrixWorld();
   engine.scene.add(new THREE.DirectionalLight(0xffffff, 2.5), new THREE.HemisphereLight(0xffffff, 0x888888, 1.2));
 
   const glb = resolve(DIR, 'crate.glb');
   await makeModel(glb, { half: 0.5, seed: 1 });
   engine.hot.watch(DIR);
-  // the quality pipeline is prepared only once no model is still being read, and hears every in-place swap (a stand-in records both)
-  const q = { prepared: false, swaps: 0, async prepare() { this.prepared = true; }, contentChanged() { this.swaps++; }, describe: () => ({ tier: 'stand-in', mode: 'test' }), dispose() {} };
-  engine.quality = q;
+  // Use the managed renderer. A project-owned draw deliberately bypasses prepare.
+  const q = engine.quality, changed = q.contentChanged.bind(q);
+  let swaps = 0;
+  q.contentChanged = (...args) => { swaps++; return changed(...args); };
   const reading = engine.assets.model(glb);
   await engine.dev.step(1 / 60);
   assert(!q.prepared, 'quality not prepared while a model is being read');
@@ -81,6 +86,13 @@ try {
   for (let i = 0; i < 20; i++) { await engine.dev.step(1 / 60); await new Promise(r => setTimeout(r, 20)); }
   const rec0 = Object.values(engine.assets.describe())[0];
   assert(rec0.state === 'baked', `first version baked (state ${rec0.state})`);
+  function checkDetail(file, copies) {
+    const tex = [...engine.assets.recordOf(file).textures][0];
+    const entry = engine.assets.streamer.entries.get(tex);
+    console.log('streamed detail', { copies: entry?.meshes.size, width: tex?.image.width, first: entry?.first, top: entry?.top, want: entry?.want });
+    assert(entry?.meshes.size === copies && entry.top < entry.first, 'the visible copies drive texture detail after a cold bake');
+  }
+  checkDetail(glb, 2);
   const before = { copies: engine.assets.recordOf(glb).copies.size, meshes: meshCount(a) + meshCount(b), verts: vertexCount(a), wrapper: [a, b] };
   console.log(`version A: baked, ${before.copies} copies, ${before.meshes} meshes, ${before.verts} vertices per copy`);
 
@@ -100,6 +112,8 @@ try {
   console.log(`replace glb: baked version swapped in ${(baked.at - tWrite).toFixed(0)} ms after the write (${(baked.at - raw.at).toFixed(0)} ms after the raw one, copies ${baked.copies})`);
   assert(baked.at > raw.at, 'baked comes after raw');
   await engine.dev.step(1 / 60);
+  for (let i = 0; i < 12; i++) { await engine.dev.step(1 / 60); await new Promise(r => setTimeout(r, 10)); }
+  checkDetail(glb, 2);
   const after = { copies: engine.assets.recordOf(glb).copies.size, meshes: meshCount(a) + meshCount(b) };
   assert(after.copies === before.copies && after.meshes === before.meshes, `copies ${before.copies}->${after.copies}, meshes ${before.meshes}->${after.meshes}`);
   assert(engine.scene.children.includes(a) && engine.scene.children.includes(b) && a.position.x === -1.2, 'the game\'s wrapper objects are the same and still placed');
@@ -122,14 +136,37 @@ try {
   await engine.assets.settle();
   assert(existsSync(resolve(DIR, 'noise.png')), 'gltf wrote its png beside it');
   assert(engine.assets.modelsUsingImage(resolve(DIR, 'noise.png')).length === 1, 'the image is found as used by the gltf');
+  const cached = () => lookupBaked(gltf, { root: OUT, outDir: CACHE });
+  const first = cached();
+  assert(first, 'warm model found');
   events.length = 0; const tImg = performance.now();
   writeFileSync(resolve(DIR, 'noise.png'), readFileSync(resolve(OUT, 'tex1.png')));
+  assert(!cached(), 'an external image invalidates the cache without touching the model');
   await until(engine, () => events.some(e => e.stage === 'raw'), 'image raw swap');
   console.log(`replace image: model reloaded raw ${(events.find(e => e.stage === 'raw').at - tImg).toFixed(0)} ms after the write`);
   await until(engine, () => events.some(e => e.stage === 'baked'), 'image baked swap');
+  for (let i = 0; i < 12; i++) { await engine.dev.step(1 / 60); await new Promise(r => setTimeout(r, 10)); }
+  checkDetail(gltf, 1);
   console.log(`replace image: rebaked and swapped ${(events.find(e => e.stage === 'baked').at - tImg).toFixed(0)} ms after the write`);
-  assert(q.swaps > 0, `in-place swaps reach quality.contentChanged (${q.swaps})`);
-  engine.quality = null;
+  const second = cached();
+  assert(second && second.hash !== first.hash && existsSync(resolve(first.dir, 'model.glb')), 'old generations remain readable');
+  const json = JSON.parse(readFileSync(gltf, 'utf8'));
+  const bin = resolve(DIR, json.buffers[0].uri), bytes = readFileSync(bin);
+  const pos = json.accessors[json.meshes[0].primitives[0].attributes.POSITION];
+  const view = json.bufferViews[pos.bufferView];
+  for (let i = 0; i < pos.count; i++) {
+    const at = (view.byteOffset ?? 0) + (pos.byteOffset ?? 0) + i * (view.byteStride ?? 12);
+    bytes.writeFloatLE(bytes.readFloatLE(at) * 1.5, at);
+  }
+  events.length = 0;
+  writeFileSync(bin, bytes);
+  assert(!cached(), 'external buffer invalidates the cache');
+  await until(engine, () => events.some(e => e.file === gltf && e.stage === 'baked'), 'buffer baked swap');
+  const width = new THREE.Box3().setFromObject(g, true).getSize(new THREE.Vector3()).x;
+  assert(Math.abs(width - 1.5) < 0.01 && cached() && cached().hash !== second.hash, 'buffer edit changes the actual geometry and cache');
+  console.log('buffer reload width', width);
+  assert(swaps > 0, `in-place swaps reach quality.contentChanged (${swaps})`);
+  q.contentChanged = changed;
   console.log('OK');
 } finally {
   await engine.dispose();

@@ -67,8 +67,13 @@ const R20_CHECKS = [
 // ---- R21 ----
 // Loads that skip assets._fetch are not recorded as tasks, so engine.loading (loading screen, describe "waiting for ...") cannot see them, and the asset has no manifest name a
 // style or a model() call can use. Allowed: assetLoad.js (the one download / decode entry), Assets.js (only creates the loader instances), Baked.js (its parseAsync is
-// GLTFExporter: export, not load), browserHost.js (host.fonts.make is the browser half of assetLoad.js's loadFont; assets still decide when it loads). Game code is not scanned.
-const R21_ALLOWED = new Set([...['assetLoad.js', 'Assets.js', 'Baked.js'].map(f => `${P.CORE_REL}/assets/${f}`), `${P.CORE_REL}/engine/browserHost.js`]);
+// GLTFExporter: export, not load), browserHost.js (host.fonts.make is the browser half of assetLoad.js's loadFont; assets still decide when it loads), and
+// characters-ext/vrm.js (optional VRM format add-on loader kept outside threedog/core so @pixiv/three-vrm never enters core). Game code is not scanned.
+const R21_ALLOWED = new Set([
+  ...['assetLoad.js', 'Assets.js', 'Baked.js'].map(f => `${P.CORE_REL}/assets/${f}`),
+  `${P.CORE_REL}/engine/browserHost.js`,
+  `${P.rel(P.addonDir('characters-ext'))}/vrm.js`,
+]);
 const ENGINE_BYPASS = /new (GLTFLoader|TextureLoader|KTX2Loader|DRACOLoader|FBXLoader|OBJLoader|ImageBitmapLoader|FontFace)\b|\.(loadAsync|parseAsync)\(|document\.fonts\.add\(/;
 
 // ---- R26 ----

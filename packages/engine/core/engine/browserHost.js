@@ -3,6 +3,7 @@
 // browser global itself, so another host (a test's fake, a native window) can stand in for it by providing the same members; types/core.d.ts EngineHost lists them.
 // Members the host does not have are answered with "nothing" here (null, false, a no-op), not left for each service to check.
 import { WebGPURenderer } from 'three/webgpu';
+import { Gi } from '../../render/gi.js';
 import { SaveStore } from '../saves/SaveStore.js';
 import { bindKeyboard } from '../input/inputKeyboard.js';
 import { bindPointer } from '../input/inputPointer.js';
@@ -107,6 +108,8 @@ const cacheStore = typeof caches === 'object' ? (() => {
 })() : null;
 
 export const browserHost = {
+  /** Legacy raster brick GI volume manager for the browser host @param {any} engine */
+  createGi: engine => new Gi(engine),
   /** The page's URL query (?threedog-headless, ?threedog-preset, the state keys) @returns {URLSearchParams} */
   params: () => new URLSearchParams(location.search),
   /** Replaces the page's query (a page that turns the words of its address into the forms the engine's URL state reads) @param {URLSearchParams} q */
@@ -118,7 +121,7 @@ export const browserHost = {
   /** Logical cores @returns {number} */
   cores: () => globalThis.navigator?.hardwareConcurrency || 2,
   /** The device's memory in GB (the browser reports at most 8 and none at all in some; 4 then) @returns {number} */
-  memoryGB: () => globalThis.navigator?.deviceMemory || 4,
+  memoryGB: () => Math.min(8, globalThis.navigator?.deviceMemory || 4),
   /**
    * The renderer the engine owns. No powerPreference on Windows: Chrome ignores it there and warns on every page load (crbug.com/369219127).
    * alpha left out keeps three's WebGPU default (a see-through canvas); false configures the canvas 'opaque' (the WebGL backends: start() in startup.js).
@@ -127,11 +130,11 @@ export const browserHost = {
    * where the 0-1 fixed-point depth of a 20 km camera.far fights there. three does the rest (projection, depth compare, clear value, polygonOffset sign, shadow
    * bias sign, the depth -> view z helpers); a WebGL2 device without EXT_clip_control falls back to the plain buffer with three's own warning
    * forceWebGL: three's WebGL2 backend whatever the browser offers (tests that must not depend on the GPU)
-   * @param {any} canvas @param {{ alpha?: boolean, trackTimestamp?: boolean, forceWebGL?: boolean }} o
+   * @param {any} canvas @param {{ alpha?: boolean, forceWebGL?: boolean }} o
    */
-  renderer(canvas, { alpha, trackTimestamp, forceWebGL } = {}) {
+  renderer(canvas, { alpha, forceWebGL } = {}) {
     const power = navigator.userAgent.includes('Windows') ? {} : { powerPreference: 'high-performance' };
-    return new WebGPURenderer({ canvas, antialias: false, reversedDepthBuffer: true, ...power, ...(alpha != null && { alpha }), ...(forceWebGL && { forceWebGL }), trackTimestamp });
+    return new WebGPURenderer({ canvas, antialias: false, reversedDepthBuffer: true, ...power, ...(alpha != null && { alpha }), ...(forceWebGL && { forceWebGL }) });
   },
   /** The frame clock: request(fn) calls fn(now ms) once at the next frame and returns an id for cancel */
   frames: { request: fn => requestAnimationFrame(fn), cancel: id => cancelAnimationFrame(id) },

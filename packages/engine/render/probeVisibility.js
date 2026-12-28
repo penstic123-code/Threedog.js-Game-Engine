@@ -19,7 +19,7 @@ import { encodeWNode, decodeWNode, encodeW } from './giCover.js';
 import { FREE_DIRS, FREE_N } from './giClassify.js';
 import { SNAP_ROUNDS } from './giSnap.js';
 import { staticSets } from './staticGeometry.js';
-import { isHiddenSeeThrough, chunkProbeBox, visIndexOf } from './probeVisIndex.js';
+import { chunkProbeBox, visIndexOf } from './probeVisIndex.js';
 
 // Cube pixels per face: 6 x 16 x 16 = 1536 directions. A 14x14 distance tile with a cos^50 lobe (half-width about 10°) needs several cube texels per tile texel; 8x8 (11° per cell) cannot feed it
 /** Visibility cube pixels per face, same for all tiers (feeds the Chebyshev moments, independent of opening area; the SH capture uses probes.js SH_FACE). At 4 or 8 px the distance tile is under-fed; 16 px is smooth */
@@ -60,6 +60,16 @@ export function makeVisibilityTargets(res) {
   };
 }
 
+/** Both renderers check the original group material before applying the distance override.
+ * Hide each shared material once, keeping opaque siblings and child meshes in the draw. */
+function hideGlass(o, seeThrough, hidden) {
+  if (!o.isMesh || !o.visible) return;
+  const materials = o.material;
+  if (Array.isArray(materials)) {
+    for (const m of materials) if (m?.visible && seeThrough(m)) { hidden.push(m); m.visible = false; }
+  } else if (materials?.visible && seeThrough(materials)) { hidden.push(materials); materials.visible = false; }
+}
+
 /**
  * Draw the scene once with the visibility override material, behind the loading screen, so the first bake builds none of its programs. three picks an
  * override pass's program per drawn object inside the draw (it copies each object's material state onto the override), which compileAsync cannot queue
@@ -72,11 +82,12 @@ export function warmVisibility(renderer, scene, at, seeThrough) {
   const target = new THREE.RenderTarget(6 * FACE, BATCH * FACE, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
   const u = passesFor(renderer, target.texture, target.texture), small = makeVisibilityTargets({ x: 1, y: 1, z: 1 }), changed = [];
   placeCameras(u.cams, BATCH, (slot, out) => out.copy(at), null, FACE);
-  scene.traverse(o => {
-    if (isHiddenSeeThrough(o, seeThrough)) { changed.push([o, 'visible', true]); o.visible = false; }
-    else if (o.frustumCulled) { changed.push([o, 'frustumCulled', true]); o.frustumCulled = false; }
-  });
+  const hidden = [];
   try {
+    scene.traverse(o => {
+      hideGlass(o, seeThrough, hidden);
+      if (o.frustumCulled) { changed.push(o); o.frustumCulled = false; }
+    });
     borrowRenderer(renderer, () => {
       scene.background = null; scene.backgroundNode = null; scene.overrideMaterial = u.mat;
       if (renderer.lighting) renderer.lighting.enabled = false;   // as the bake's passes below: the same render-object keys
@@ -86,7 +97,8 @@ export function warmVisibility(renderer, scene, at, seeThrough) {
       for (const [m, dst] of [[u.relocate, small.offset], [u.depth, small.depth], [u.free, small.offset]]) { renderer.setRenderTarget(dst); u.quad.material = m; u.quad.render(renderer); }
     }, { scene });
   } finally {
-    for (const [o, k, v] of changed) o[k] = v;
+    for (const o of changed) o.frustumCulled = true;
+    for (const m of hidden) m.visible = true;
     target.dispose(); small.depth.dispose(); small.offset.dispose();
   }
   visIndexOf(scene).warm();
@@ -163,17 +175,17 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
       const nearList = cullBox ? visIndex.query(cullBox, seeThrough) : null;
       const savedChildren = nearList ? scene.children : null;
       const hidden = [];
-      if (nearList) {
-        scene.children = nearList;
-        scene.matrixWorldAutoUpdate = false;
-      } else {
-        // Fallback when no spatial query is available (empty chunk passes, clipping groups, custom layers.test, or dirty scene root).
-        if (autoMat) { scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; }
-        const { statics, others } = staticSets(scene);   // the scene's tracked renderables: a walk of a 31k-mesh town per capture cost more than its draws
-        for (const set of [statics, others]) for (const o of set) if (isHiddenSeeThrough(o, seeThrough)) { hidden.push(o); o.visible = false; }
-      }
-      // renderer and scene state (target, clear, mrt, background, override material) go back through borrowRenderer, the one place that saves and restores it
       try {
+        if (nearList) {
+          for (const o of nearList) if (Array.isArray(o.material)) hideGlass(o, seeThrough, hidden);
+          scene.children = nearList;
+          scene.matrixWorldAutoUpdate = false;
+        } else {
+          // Fall back to tracked renderables for clipping groups, custom layers or a dirty scene root.
+          if (autoMat) { scene.updateMatrixWorld(); scene.matrixWorldAutoUpdate = false; }
+          const { statics, others } = staticSets(scene);
+          for (const set of [statics, others]) for (const o of set) hideGlass(o, seeThrough, hidden);
+        }
         borrowRenderer(renderer, () => {
           scene.background = null; scene.backgroundNode = null;
           scene.overrideMaterial = mat;
@@ -459,9 +471,10 @@ function relocateNode(u) {
     // The last pass is classification (DDGI probe classification: disabled if the backface ratio at the current position exceeds the threshold), with no moving: there is no capture after this step to verify the new position. When two solids sandwich a gap narrower than δ
     // (ground plane 1 cm under the floor: below ground is backface, inside the floor is backface too), the probe is "inside" every pass and jumps one step toward the nearest backface into the other solid; after 3 passes it ends in the floor marked valid,
     // and the SH capture (front-face culling) sees outside from within the floor and brings outdoor light onto the indoor floor (thin-wall page floor 3.4x). After disabling, snapping puts it back at δ using indoor neighbours
-    const classify = inside.and(u.lastPass.greaterThan(0.5)).and(snapPass.not());
+    const classify = u.lastPass.greaterThan(0.5).and(snapPass.not());
     const moved = inCell.and(inBox).and(classify.not());
-    const out = vec4(select(moved, full, offset), encodeWNode(inside.and(inCell.not()).or(classify).or(inBox.not().and(snapPass.not()))));
+    const rejected = inside.and(inCell.not()).or(inBox.not().and(snapPass.not()));
+    const out = vec4(select(moved, full, offset), encodeWNode(select(classify, inside, rejected)));
     return select(mine, out, vec4(input.xyz, encodeWNode(decodeWNode(input.w).inactive)));
   })();
 }
@@ -509,7 +522,8 @@ function depthNode(u) {
     const texelDir = octDecode(vec2(float(kx), float(ky)).add(0.5).mul(2 / n).sub(1)).toVar();
     const acc = vec3(0).toVar();
     eachCubeTexel(faces, row, (dir, s, sa) => {
-      const dist = select(s.a.greaterThan(0.5), min(s.r.mul(select(s.g.greaterThan(0.5), float(1), float(0.2))), maxDist), float(maxDist));
+      const hit = s.a.greaterThan(0.5).and(s.r.lessThan(maxDist));
+      const dist = select(hit, s.r.mul(select(s.g.greaterThan(0.5), float(1), float(0.2))), float(maxDist));
       const w = sa.mul(pow(dot(texelDir, dir).clamp(0, 1), DEPTH_SHARPNESS));
       acc.addAssign(vec3(1, dist, dist.mul(dist)).mul(w));
     });

@@ -40,7 +40,7 @@ const run = fn => fn();
 
 /**
  * Dispose the GPU parts under roots that the caller owns, each once.
- * @param {any | any[]} roots Object3D roots, each walked with traverse
+ * @param {any | any[]} roots Object3D trees or a snapshot of individual geometries, materials and textures
  * @param {(part: any) => boolean} mine true for a geometry, material or texture this caller made or was handed; a part it says no to is left alone
  * @param {{ textures?: boolean, own?: (obj: any) => boolean, tidy?: (fn: () => void) => void }} [opts]
  *   textures: also the textures in each freed material's slots (that pass mine too). own(obj): the object's own GPU data is the caller's (instance buffers,
@@ -55,7 +55,7 @@ export function freeParts(roots, mine, { textures = false, own = null, tidy = ru
     tidy(() => x.dispose());
     return true;
   };
-  for (const r of [].concat(roots)) r.traverse(o => {
+  const visit = o => {
     if (own?.(o)) {
       if ((o.isInstancedMesh || o.isBatchedMesh || o.isLight) && !done.has(o)) {
         done.add(o);
@@ -72,5 +72,9 @@ export function freeParts(roots, mine, { textures = false, own = null, tidy = ru
     }
     free(o.geometry);
     for (const m of [].concat(o.material || [])) free(m);
-  });
+  };
+  for (const root of [].concat(roots)) {
+    if (root.isBufferGeometry || root.isMaterial || root.isTexture) free(root);
+    else root.traverse(visit);
+  }
 }

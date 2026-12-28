@@ -28,14 +28,14 @@ export function scanSource(sf) {
 export const scanText = (text, file = 'gen.js') => scanSource(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
 
 const PURE = 'threedog/gen-pure';
-/** The imports of one file a generator may not have: three, and the engine's runtime (the entry, its subpaths, relative paths into engine code) except threedog/gen-pure. [{ line, what }] */
+/** The imports of one file a generator may not have: three, and the engine's runtime (the entry, its subpaths, @threedog/kits, relative paths into engine code) except threedog/gen-pure. [{ line, what }] */
 export function importHits(f) {
   const out = [];
   for (const { spec, line } of fileImports(f)) {
     if (spec === 'three' || spec.startsWith('three/')) { out.push({ line, what: `import of ${spec} (three)` }); continue; }
     if (spec === PURE) continue;
     const r = spec.startsWith('.') || spec.startsWith('threedog') ? resolveImport(f, spec) : null;
-    if (spec === 'threedog' || spec.startsWith('threedog/') || (r && isEngineCode(r) && !/modules\/gen\/genPure\.js$/.test(r))) out.push({ line, what: `import of ${spec} (engine runtime)` });
+    if (spec === 'threedog' || spec.startsWith('threedog/') || spec === '@threedog/kits' || spec.startsWith('@threedog/kits/') || (r && isEngineCode(r) && !/modules\/gen\/genPure\.js$/.test(r))) out.push({ line, what: `import of ${spec} (engine runtime)` });
   }
   return out;
 }

@@ -7,7 +7,7 @@ const T = await import('three');
 const { createEngine } = await import('../src/engine.js');
 const stacked = process.argv.includes('--stack');
 const restir = !process.argv.includes('--no-restir');
-const e = createEngine({
+const e = createEngine({ tools: true,
   headless: true, width: 480, height: 180, lights: false, autoExposure: false, urlState: false,
   quality: { preset: 'high', rt: true, restir: restir ? 'reference' : 'off', log: false },
 });

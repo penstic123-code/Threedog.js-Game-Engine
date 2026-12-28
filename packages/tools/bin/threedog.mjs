@@ -6,19 +6,26 @@ import { join, dirname } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { ROOT, TOOLS, MODE, command, findWorkspace, workspaces, rel, ENGINE, ownViteConfig, VITE_DEFAULT_CONFIG } from '../paths.mjs';
+import { nativeCommands } from '../project.mjs';
 import { parseOptions, pagePath, isEntry } from '../lib/cli-args.mjs';
 import { nodeProblem, pathProblem, NODE_FIX } from '../lib/node-version.mjs';
 import { COMMANDS, EXTRA } from '../threedog/command-table.mjs';
 import { reapOrphanBrowsers } from '../lib/reap.mjs';
+import { runNativeDev, resolveNativeTarget, isNativeInvocation, runNativeCli, runNativePack } from '../lib/native-runner.mjs';
 
 /** Commands that run one script of this package (with the remaining arguments) */
 export const SCRIPTS = { test: 'run.mjs', check: 'check.mjs', shot: 'shot.mjs', perf: 'perf.mjs', bake: 'bake.mjs', assets: 'assets.mjs',
   doctor: 'doctor.mjs', init: 'init.mjs', picture: 'picture.mjs', content: 'content-ids.mjs', expect: 'expect.mjs', gallery: 'gallery.mjs', hub: 'hub.mjs', how: 'how-answer.mjs', relay: 'net-relay.mjs', lib: 'lib.mjs', mcp: 'threedog/mcp.mjs', 'api-count': 'api-count.mjs' };
 /** Dev bridge commands: drive the page running under `npm run dev` (recipes/28-dev-tools.md). shot is both: `shot --live` is the bridge's, plain `shot` renders the game headless (isBridge) */
 export const BRIDGE = [...Object.keys(COMMANDS), ...Object.keys(EXTRA).filter(c => !c.startsWith('picture-'))];   // picture-* are the MCP's spelling of `threedog picture`
-/** The distinct commands of the CLI: R78 limits their number, api-count lists them, doctor checks game scripts against them */
-export const CLI_COMMANDS = () => new Set([...VITE, 'map', ...Object.keys(SCRIPTS), ...BRIDGE]);
-export const isBridge = (cmd, rest) => BRIDGE.includes(cmd) && (cmd !== 'shot' || rest.includes('--live'));
+const NATIVE_FORWARDS = {
+  observe: 'observe <entry.mjs> --out file.json [--steps 2,4,6 --frames 6] | threedog observe handoff <entry> [focus] [--record file.json] | threedog observe compare <before.json> <after.json> <predictions.json>',
+  pack: 'pack <game-entry.js> --out <dir> [--name <Game>]',
+};
+export const CLI_COMMANDS = () => new Set([...VITE, 'map', ...Object.keys(SCRIPTS), ...BRIDGE, ...Object.keys(NATIVE_FORWARDS)]);
+// R55 and R78 predate the two existing Native forwards. Future commands still count.
+export const TOOL_COMMANDS = () => new Set([...CLI_COMMANDS()].filter(c => c !== 'observe' && c !== 'pack'));
+export const isBridge = (cmd, rest) => BRIDGE.includes(cmd) && (cmd !== 'shot' || rest.includes('--live')) && !(cmd === 'inspect' && rest.some(a => a === '--schema' || a.startsWith('--schema=')));
 /** vite commands on one workspace */
 export const VITE = ['dev', 'build', 'preview'];
 /** Commands that start vite (or a page under it): they check the Node version first, since vite's own failure on an old Node names neither */
@@ -26,11 +33,12 @@ const NEEDS_NODE = [...VITE, 'test', 'shot', 'perf', 'gallery', 'bake', 'hub'];
 /** Doc generators: the engine generators only run in the monorepo; a game regenerates its GAMEMAP */
 // order: gentypes writes the d.ts that metadata and apidoc read; codemap and apidoc read metadata's output, so metadata runs once, before them
 const MAP = MODE === 'monorepo' ? ['gentypes.mjs', 'metadata.mjs', 'codemap.mjs', 'apidoc.mjs', 'gamemap.mjs'] : ['gamemap.mjs'];
-export const USAGE = `Usage: threedog ${VITE.join('|')} [game | -w game] · threedog test [-w game] [test name…] · threedog check [--only types] [--rule R4,…] · threedog map · ` +
-  `threedog shot|perf|bake|assets [-w game] … [--gpu|--software] · shot|perf [--size WxH] · threedog perf [--frame [page] [--top N] | --stress [--only axis,…]] · ` +
-  `threedog init [folder | games/<name>] [--2d | --example side2d|oblique2d] · threedog picture palette|compare … · threedog content ids [-w game] [--write] · threedog content set|add|remove|stamp|capture … · ` +
+export const USAGE = `Usage: threedog ${VITE.join('|')} [game | -w game] [--native (dev)] · threedog test [-w game] [test name…] · threedog check [--only types] [--rule R4,…] · threedog map · ` +
+  `threedog shot|perf|bake|assets [-w game] … [--gpu|--software] · shot [--native] · shot|perf [--size WxH] · threedog perf [--frame [page] [--top N] | --stress [--only axis,…]] · ` +
+  `threedog init [folder | games/<name>] [--native | --web | --2d | --blank | --example side2d|oblique2d] · threedog picture palette|compare … · threedog content ids [-w game] [--write] · threedog content set|add|remove|stamp|capture … · ` +
   `threedog expect <value> --min|--max|--is v --why "…" [--point p] · threedog expect drop|list · threedog gallery [-w game] [--shots | --all [--out file.html] [--json] [--live]] · threedog hub [--shortcut] · threedog how "task" · ` +
   `threedog lib add|list|status|check|pull|page … (your own art and systems library, ~/.threedog/library; list|pull also take --from <game or folder> and --examples) · threedog doctor · ` +
+  Object.values(NATIVE_FORWARDS).map(route => `threedog ${route} · `).join('') +
   `threedog api-count [--unused] [--json] [--games dirA,dirB] (engine repo) · threedog relay [port] · threedog mcp [-w game] [--allow-js] · dev bridge: threedog ${BRIDGE.join('|')} (shot --live)`;
 
 const node = (script, args, cwd = process.cwd()) => spawnSync(process.execPath, [join(TOOLS, script), ...args], { stdio: 'inherit', cwd }).status ?? 1;
@@ -47,13 +55,33 @@ function help(scripts) {
   return 0;
 }
 
-/** Run the CLI with argv (without node and the script path); returns the exit code */
+/** Return the exit code, or a promise for commands that run asynchronously. */
 export function main([cmd, ...rest]) {
   const nodeBad = NEEDS_NODE.includes(cmd) && !wantsHelp(rest) && nodeProblem();
   if (nodeBad) { console.error(`✗ ${nodeBad}\n  → ${NODE_FIX}`); return 1; }
   const pathBad = NEEDS_NODE.includes(cmd) && !wantsHelp(rest) && pathProblem(ROOT);
   if (pathBad) { console.error(`✗ ${pathBad}`); return 1; }
   if (VITE.includes(cmd)) {
+    if (cmd === 'dev' && isNativeInvocation(rest)) {
+      if (wantsHelp(rest)) {
+        console.log('Usage: threedog dev [game | folder | -w game] --native [--quality low|medium|high|ultra] [--no-rt] [--warp] [--play] [--width N] [--height N] [--query "a=1"]');
+        return 0;
+      }
+      const NATIVE_DEV_FLAGS = ['native'];
+      let p, dir, targetArg, passthrough;
+      try {
+        p = parseOptions(rest.filter(a => a !== '--'), { flags: NATIVE_DEV_FLAGS, workspace: true, positional: true, passthrough: true });
+        targetArg = p.workspace;
+        passthrough = p.rest;
+        if (!targetArg && passthrough[0] && !passthrough[0].startsWith('-')) {
+          targetArg = passthrough[0];
+          passthrough = passthrough.slice(1);
+        }
+        dir = resolveNativeTarget(targetArg);
+      } catch (e) { console.error(e.message); return 1; }
+      if (!dir) { console.error(`"${targetArg}" not found. Available: ${workspaces().map(rel).join(', ')} (or pass an existing game folder)`); return 1; }
+      return runNativeDev(dir, passthrough);
+    }
     // The workspace: -w / --workspace like every other command (taken out here: to vite, -w is --watch, so `build -w game` sat in watch mode on
     // the wrong root and never exited), or a game name as the first argument (the 5000 in a later --port 5000 is not a game name); with neither,
     // the workspace of the current directory, otherwise the engine package. Drop the extra --: vite treats everything after -- as positional
@@ -99,9 +127,40 @@ export function main([cmd, ...rest]) {
     return 0;
   }
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { console.log(USAGE); return 0; }   // asked for: not a failure, a script reading the exit code must see that
+  if (Object.hasOwn(NATIVE_FORWARDS, cmd) && wantsHelp(rest)) { console.log('Usage: threedog ' + NATIVE_FORWARDS[cmd]); return 0; }
+  if (cmd === 'inspect' && rest.some(a => a === '--schema' || a.startsWith('--schema='))) {
+    const schemaIdx = rest.findIndex(a => a === '--schema' || a.startsWith('--schema='));
+    const eqVal = rest[schemaIdx].startsWith('--schema=') ? rest[schemaIdx].slice('--schema='.length) : null;
+    const forwarded = eqVal ? ['--schema', eqVal] : ['--schema', ...rest.slice(schemaIdx + 1)];
+    return runNativeCli(forwarded);
+  }
+  if (cmd === 'observe') {
+    if (!rest.length) { console.log('Usage: threedog ' + NATIVE_FORWARDS.observe); return 1; }
+    if (rest[0] === 'handoff') return runNativeCli(['--handoff', ...rest.slice(1)]);
+    if (rest[0] === 'compare') return runNativeCli(['--compare', ...rest.slice(1)]);
+    const mapped = rest.map(a =>
+      a === '--out' ? '--observe'
+      : a.startsWith('--out=') ? '--observe=' + a.slice('--out='.length)
+      : a === '--steps' ? '--observe-steps'
+      : a.startsWith('--steps=') ? '--observe-steps=' + a.slice('--steps='.length)
+      : a
+    );
+    return runNativeCli(mapped);
+  }
+  if (cmd === 'pack') {
+    return runNativePack(rest);
+  }
   if (isBridge(cmd, rest)) return node('threedog/cli.mjs', [cmd, ...rest]);
+  if (cmd === 'how') return import('../how-answer.mjs').then(how => how.main(rest));
   if (SCRIPTS[cmd]) return node(SCRIPTS[cmd], rest);
-  if (cmd) { console.error(`Unknown command "${cmd}". Run threedog --help for the commands.`); return 1; }
+  if (cmd) {
+    // "schema" is an npm script in a Native starter. Suggest the corresponding
+    // offline lookup, never forward arbitrary arguments to the Native launcher.
+    const topic = /^[\w.-]+$/.test(rest[0] ?? '') ? rest[0] : 'live';
+    const next = cmd === 'schema' ? nativeCommands(ROOT).schema + topic : 'threedog --help';
+    console.error(`Unknown command "${cmd}". Run ${next}`);
+    return 1;
+  }
   console.log(USAGE);
   return 0;
 }
@@ -123,7 +182,7 @@ if (isEntry(import.meta.url)) {
   } else {
     // Browser commands sweep up orphaned headless browsers in parallel with running the command
     const sweep = REAP_CMDS.has(cmd) ? reapOrphanBrowsers() : null;
-    const code = main(process.argv.slice(2));
+    const code = await main(process.argv.slice(2));
     if (sweep) await sweep;
     process.exit(code);
   }

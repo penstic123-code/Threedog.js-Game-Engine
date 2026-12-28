@@ -25,6 +25,7 @@ export const specs = [
         r.follow.at.join() === '1.5,3.5,-1' && r.follow.down.join() === '0,-1,0' && Math.abs(r.follow.radius - Math.tan(0.3) * 3) < 1e-3 && r.follow.color, JSON.stringify(r.follow));
       check('engine.remove frees its geometry and material', r.freed.includes('geometry') && r.freed.includes('material'), JSON.stringify(r.freed));
       check('a point light refused by name', /SpotLight or DirectionalLight/.test(r.refused.point), r.refused.point);
+      check('changing the spot refits the beam', r.resized[0] === -9 && Math.abs(r.resized[1] - 9 * Math.tan(0.5)) < 1e-4, JSON.stringify(r.resized));
       check('an unknown option refused', /radius/.test(r.refused.typo ?? ''), r.refused.typo);
     },
   },

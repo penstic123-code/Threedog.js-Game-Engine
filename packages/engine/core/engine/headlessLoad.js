@@ -28,15 +28,22 @@ export function unreadyModules(e) {
   return out;
 }
 
-/** Modules whose isReady(e) is false, plus the stream when its required nearby builds are not done ([] = settled) */
-export function unsettled(e) {
-  const who = unreadyModules(e).map(m => m.name);
-  if (!e.stream.ready) who.push('the stream (required nearby builds)');
-  return who;
+/** Current readiness for startup, level transitions and the headless pump. Timing samples are historical only. */
+export function readiness(e) {
+  const waiting = unreadyModules(e);
+  const streamReady = e._runtime.settled?.() !== false;
+  const blockers = waiting.map(m => m.name);
+  if (!streamReady) blockers.push('the stream (required nearby builds)');
+  for (const task of e.loading.tasks.values()) {
+    if (task.kind === 'step' && task.critical && task.state === 'build') blockers.push('step ' + task.name);
+  }
+  return { waiting, streamReady, blockers };
 }
 
+export function unsettled(e) { return readiness(e).blockers; }
+
 /** The error of a settle that did not come, in the words unsettled() gives */
-const stalled = e => codedError('module-not-ready', `Still waiting after ${Math.round(e.loading.timeoutMs / 1000)} s for: ${unsettled(e).join(', ')}. A module's isReady(e) keeps returning false (or the world never finished its nearby builds); fix that, or raise engine.loading.timeoutMs if the load is only slow`);
+const stalled = e => codedError('module-not-ready', `Still waiting after ${Math.round(e.loading.timeoutMs / 1000)} s for: ${unsettled(e).join(', ')}. A module, critical step or required nearby build is still pending; fix that, or raise engine.loading.timeoutMs if the load is only slow`);
 
 /**
  * @internal The one wait for "ready to play": true once nothing is unsettled, checked per engine frame so step() advances it too; false as soon as valid() stops holding. It rejects (module-not-ready,
@@ -61,7 +68,7 @@ export function whenSettled(e, valid = () => true, rearm = false) {
 
 /** @internal start(): begin pumping loading frames for a headless engine (no-op for a live one, its loop already runs frames) */
 export function startHeadlessLoad(e) {
-  if (!e.dev.headless || e._headlessLoad) return;
+  if (!e._runtime.headless || e._headlessLoad) return;
   const s = e._headlessLoad = { watching: false, stalled: false };
   let timer;
   const stop = () => clearTimeout(timer);

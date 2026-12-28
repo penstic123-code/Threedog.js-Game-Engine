@@ -6,7 +6,7 @@
 //   unreachable  the process is alive but the connection itself failed (refused, forbidden): waiting does not help -> restart; check proxy / security software
 //   no-bridge   a dev server answers, but it has no dev bridge (its vite config lacks the plugin) -> use gameConfig
 import { basename } from 'node:path';
-import { devServerInfo } from '../devinfo.mjs';
+import { bridgePing, devServerInfo } from '../devinfo.mjs';
 import { currentErrors, isError } from './errorlog.mjs';
 import { oneLine } from '../lib/oneline.mjs';
 import { rel } from '../paths.mjs';
@@ -19,20 +19,18 @@ const get = async (url, init, ms = 1500) => { try { return await fetch(url, { ..
  * scanned = found by looking at the default vite ports (no dev.json), which may be another project's server; otherPorts: default ports where
  * another workspace's threedog server (it has a bridge) answers
  */
-export async function probe(dir) {
-  const info = devServerInfo(dir);
+export async function probe(dir, info = devServerInfo(dir)) {
   if (info.state === 'live') {
     // asked twice: a server that is only busy (compiling, a page eating the CPU) often misses one 1.5 s window and answers the next
     let failure;
-    const ping = () => fetch(`${info.origin}/__threedog/cmd`, { method: 'POST', headers: { 'x-threedog-token': info.token ?? '' }, body: '{"op":"ping"}', signal: AbortSignal.timeout(1500) })
-      .catch(e => { failure = e; return null; });
+    const ping = () => bridgePing(info).catch(e => { failure = e; return null; });
     const res = await ping() ?? await ping();
     // The record's process exists but the port gave no answer in time: a busy server (first compile, a software-rendered page eating the CPU) looks
     // exactly like a dead one here, and "No dev server is running" for a live pid sent people to start a second server. Say what is known instead.
     // busy only when the answer timed out; a connection that failed outright carries the system's code instead (`busy` still names the live pid: play must not start a second server)
     if (!res) return { state: 'none', port: info.port, busy: info.pid,
       ...(failure.name !== 'TimeoutError' && { refused: [failure.cause, ...(failure.cause?.errors ?? [])].map(c => c?.code).filter(Boolean)[0] ?? failure.message }) };
-    if (res.status === 200) return { state: 'ok', port: info.port, origin: info.origin };
+    if (res.bridge) return { state: 'ok', port: info.port, origin: info.origin };
     if (res.status === 401) return { state: 'none', port: info.port, foreign: true };
     return { state: 'missing', port: info.port };
   }
@@ -47,6 +45,8 @@ export async function probe(dir) {
   const plain = hits.find(h => h && !h.bridged), other = hits.filter(h => h?.bridged).map(h => h.port);
   return plain ? { state: 'missing', port: plain.port, scanned: true } : { state: 'none', ...(other.length && { otherPorts: other }) };
 }
+
+export const startupFailure = /the page threw (?:before (?:the engine|window\.engine) existed|while the engine was starting)|the engine stopped before it was ready/;
 
 /**
  * { kind, text } for a failure, or null when the cause is none of the five (the caller keeps its own message). p: the probe the caller already made: the server
@@ -69,6 +69,7 @@ export async function diagnose(dir, err, p) {
     + 'Next: make the workspace vite.config.js use gameConfig() from @threedog/tools/vite (it installs the bridge), then restart the server.' };
   if (!/engine|start\(\)|window\.engine|did not respond|timed out|blocked/i.test(msg)) return null;
   const errs = currentErrors(dir).filter(isError), last = errs.at(-1);
+  if (!last && startupFailure.test(msg)) return { kind: 'page-error', text: '✗ ' + oneLine(msg) + '\nNext: threedog errors latest, then threedog reload after fixing the script.' };
   if (errs.length || /blocked/.test(msg)) return { kind: 'page-error', text: `✗ The page's script failed before the engine was ready${last ? `: ${oneLine(last.message)}` : ' (startup is blocked)'}.\n`
     + `Next: threedog ${last ? 'errors latest' : 'loading'} ${last ? '(shows the cause and the doc page)' : '(shows the failed asset)'}.` };
   return { kind: 'starting', text: `✗ The dev server is up but the page has no ready engine yet and logged no error.\n`

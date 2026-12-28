@@ -5,6 +5,7 @@
 // A rig owns its three.js camera and never reads or writes engine.camera: the service writes the live rig's pose into the output camera once per frame.
 // Which way is "forward" for the player's movement is not the rig's to say: engine.cameras.forward(player) reads the output camera (viewForward below).
 import * as THREE from 'three/webgpu';
+import { vec3 } from '../../core/base/math.js';
 import { pointSpotLights } from '../../core/scene/gameLights.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
@@ -43,6 +44,10 @@ export class RigBase {
     /** The fov this rig asks for (null: the scene's base view); the service puts it on the shared base fov while the rig is live */ this.fov = fov;
     this.target = null;
   }
+  /** @internal Resolve a scene node in world space or a plain position supplied by a game. */
+  _point(out = this._targetPoint ??= new THREE.Vector3(), obj = this.target) {
+    return vec3(obj.isObject3D ? obj : obj.position ?? obj, out);
+  }
   /** Per frame, before the rig moves: follow whatever the player's body is now (a new body after possess, a rebuilt character) */
   _resolve(ctx) {
     const o = this.targetOpt, pl = this.engine.players?.get(this.playerId ?? ctx.player);
@@ -62,17 +67,36 @@ export class RigBase {
 
 /**
  * Hiding the followed character from the view (first person always, follow on a close-up): its meshes move to the rig's hideLayer, which the
- * camera does not render but every shadow camera does, so the shadow stays. Object.assign(Class.prototype, HIDE_RIG); the rig keeps this._hidden = []
- * and decides when to call _hideTarget (its own guard). Already-hidden meshes are skipped, so calling it again after a child was added is safe.
+ * camera does not render but every shadow camera does, so the shadow stays. Object.assign(Class.prototype, HIDE_RIG); watch the visible subtree only while hiding it.
+ * Three child events fire on the immediate parent, including for reparenting.
  */
 export const HIDE_RIG = {
   _hideTarget() {
-    this.target.traverse(o => {
-      if ((o.isMesh || o.isSkinnedMesh || o.isPoints || o.isLine) && !o.layers.isEnabled(this.hideLayer)) { this._hidden.push([o, o.layers.mask]); o.layers.set(this.hideLayer); }
-    });
+    if (this._releaseBody) return;
+    const masks = this._hidden;
+    const attach = o => {
+      o.addEventListener('childadded', added);
+      o.addEventListener('childremoved', removed);
+      if ((o.isMesh || o.isPoints || o.isLine) && !o.layers.isEnabled(this.hideLayer)) {
+        masks.set(o, o.layers.mask);
+        o.layers.set(this.hideLayer);
+      }
+    };
+    const detach = o => {
+      o.removeEventListener('childadded', added);
+      o.removeEventListener('childremoved', removed);
+      if (masks.has(o)) { o.layers.mask = masks.get(o); masks.delete(o); }
+    };
+    const added = ({ child }) => child.traverse(attach);
+    const removed = ({ child }) => child.traverse(detach);
+    const root = this.target;
+    root.traverse(attach);
+    this._releaseBody = () => root.traverse(detach);
   },
-  _unhide() {   // follow calls it every frame
-    for (const [o, mask] of this._hidden) o.layers.mask = mask; this._hidden.length = 0;
+  _unhide() {
+    if (!this._releaseBody) return;
+    this._releaseBody();
+    this._releaseBody = null;
     // the body shows again: carried lights get hideLayer back (a body that is seen casts its shadow from every light, as in plain three.js)
     if (this._lightTook?.size) { for (const l of this._lightTook) hideBit(l, this.hideLayer, true); this._lightTook.clear(); }
   },
@@ -99,7 +123,7 @@ export const HIDE_RIG = {
       const c = l.shadow?.camera; if (!c) continue;
       if (!seen.has(l)) { seen.add(l); hideBit(l, bit, true); }   // a light added after onEnter also gets the body's shadow
       let carried = false;
-      if (l.castShadow && this._hidden.length) {
+      if (l.castShadow && this._hidden.size) {
         if (!box) {
           box = (this._carrierBox ??= new THREE.Box3()).setFromObject(this.target);
           if (!box.isEmpty()) { const s = box.getSize(_sz); box.expandByScalar(Math.max(s.x, s.z)); }
@@ -128,7 +152,7 @@ function hideBit(l, bit, on) {
  */
 export function clickToLock(rig) {
   const e = rig.engine, canvas = e.renderer.domElement;
-  const wouldLock = () => rig.pointerLock && e.cameras.isLive(rig) && e.input.enabled
+  const wouldLock = () => st.supported && rig.pointerLock && e.cameras.isLive(rig) && e.input.enabled
     && !e.host.surface.matches('(pointer: coarse)') && e.host.page.lockElement() !== canvas;
   // Last outcome, shown by describe(): the drag fallback stays, but a refused lock is no longer silent
   const st = rig.lockState = { configured: !!rig.pointerLock, requested: false, locked: e.host.page.lockElement() === canvas, lastError: null,
@@ -145,7 +169,7 @@ export function clickToLock(rig) {
   const change = e.events.on('page:pointerlock', ({ locked }) => { st.locked = locked; if (locked) st.lastError = null; else st.requested = false; });
   sig.signal.addEventListener('abort', change.remove);
   e.host.page.listenDoc('pointerlockerror', () => fail('pointerlockerror (browser refused: needs a user gesture, or the page lost focus)'), sig);
-  const swallow = () => rig.swallowLockClick !== false && wouldLock();
+  const swallow = () => rig.swallowLockClick !== false && !st.lastError && wouldLock();
   e.input.swallowLockClick = swallow; rig._swallow = swallow;
   canvas.addEventListener('click', lock, sig);   // removed on switch-away or engine.dispose()
 }

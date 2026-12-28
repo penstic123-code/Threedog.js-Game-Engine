@@ -4,7 +4,7 @@ import * as THREE from 'three/webgpu';
 import { MARKER_RE } from './nodes.js';
 
 const WALK_RE = /ground|floor|road|terrain|stairs?|ramp/i;
-export const COL_RE = /^col_/i;
+const COL_RE = /^col_/i;
 
 // a name or userData on the node itself or any ancestor counts (in glTF meshes often hang under a same-named empty)
 export function chainHas(o, root, test) {
@@ -20,16 +20,16 @@ export function chainValue(o, root, key) {
  * Sort the nodes under root
  * @param {any} root
  * @param {{ walkable: any, colliders: any, hideMarkers: boolean }} o the level options
- * @returns {{ meshes: any[], cols: any[], markerObjs: any[], walk: any[], walkSet: Set<any> }} meshes: every plain mesh; cols: the collision meshes; walk: the walkable ones
+ * @returns {{ meshes: any[], cols: any[], markerObjs: any[], hidden: any[], walk: any[], walkSet: Set<any> }} meshes: every plain mesh; cols: the collision meshes; walk: the walkable ones
  */
 export function sortNodes(root, { walkable, colliders, hideMarkers }) {
-  const meshes = [], cols = [], markerObjs = [];
+  const meshes = [], cols = [], markerObjs = [], hidden = [];
   root.traverse(o => {
-    if (MARKER_RE.test(o.name)) { markerObjs.push(o); return; }
+    if (MARKER_RE.test(o.name)) { markerObjs.push(o); if (hideMarkers && o.isMesh) hidden.push(o); return; }
     if (!o.isMesh) return;
     // placeholder models under a marker
-    if (o.parent && chainHas(o.parent, root, p => MARKER_RE.test(p.name))) { if (hideMarkers) o.visible = false; return; }
-    if (chainHas(o, root, p => COL_RE.test(p.name))) { cols.push(o); o.visible = false; return; }
+    if (o.parent && chainHas(o.parent, root, p => MARKER_RE.test(p.name))) { if (hideMarkers) hidden.push(o); return; }
+    if (chainHas(o, root, p => COL_RE.test(p.name))) { cols.push(o); hidden.push(o); return; }
     meshes.push(o);
   });
   // walkable meshes
@@ -42,7 +42,7 @@ export function sortNodes(root, { walkable, colliders, hideMarkers }) {
     if (chainValue(m, root, 'collider')) cols.push(m);
     else if (colliders === 'auto') { const b = new THREE.Box3().setFromObject(m); if (b.max.y - b.min.y > 0.5) cols.push(m); }
   }
-  return { meshes, cols, markerObjs, walk, walkSet };
+  return { meshes, cols, markerObjs, hidden, walk, walkSet };
 }
 
 /** The ground type of a mesh's material slot: custom property groundType, else the material name */
@@ -53,13 +53,12 @@ export const groundTypeOf = root => (m, mi) => {
 };
 
 /** engine.level.markers from the marker nodes */
-export function readMarkers(markerObjs, hideMarkers) {
+export function readMarkers(markerObjs) {
   const markers = {};
   for (const o of markerObjs) {
     const position = new THREE.Vector3(), quaternion = new THREE.Quaternion(), scale = new THREE.Vector3();
     o.matrixWorld.decompose(position, quaternion, scale);
     markers[o.name] = { name: o.name, position, quaternion, scale, userData: { ...o.userData }, object: o };
-    if (hideMarkers && o.isMesh) o.visible = false;
   }
   return markers;
 }

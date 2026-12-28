@@ -111,6 +111,22 @@ async function gestures({ check }) {
   check('DOM click: a drag released far away is no click', c2.clicks.length === 0, String(c2.clicks)); c2.dispose();
   const c3 = native(); c3.input.swallowLockClick = () => true; c3.down(10, 10); c3.up(10, 10);
   check('DOM click: the press that only locks the mouse still gets one on release, and is no pointer click', c3.clicks.join() === 'click' && !c3.input.pointer.clicked && !c3.input.pointer.down, `${c3.clicks} ${c3.input.pointer.clicked}`); c3.dispose();
+  for (const mouse of [browser(), native()]) {
+    const { input } = mouse;
+    input.swallowLockClick = () => true;
+    mouse.press(2, 10, 10);
+    check('a left-click lock request does not consume Mouse2', input.keys.has('Mouse2'));
+    mouse.release(2, 10, 10);
+    input.pointer.clicked = false;
+    mouse.press(0, 10, 10);
+    mouse.press(2, 10, 10);
+    mouse.release(0, 10, 10);
+    check('only the active secondary button survives a lock chord', input.pointer.down && input.pointer.button === 2
+      && input.keys.has('Mouse2') && !input.keys.has('Mouse0') && !input.pointer.clicked);
+    mouse.release(2, 10, 10);
+    check('the final release cannot replay the swallowed click', !input.pointer.down && !input.pointer.clicked && !input.keys.size);
+    mouse.dispose?.();
+  }
   const c4 = native(); c4.press(2, 10, 10); c4.release(2, 10, 10);
   check('DOM click: the right button makes none', c4.clicks.length === 0); c4.dispose();
 }

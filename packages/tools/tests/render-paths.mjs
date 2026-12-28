@@ -3,12 +3,13 @@
 // browser that drifts onto the GPU makes pixel comparisons machine-dependent; both look fine until someone reads a wrong number.
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { launchBrowser, probeRenderer, SOFTWARE_RENDERER, forcedRender, withBrowser } from '../browser.mjs';
+import { launchBrowser, rendererKind, probeRenderer, SOFTWARE_RENDERER, forcedRender, withBrowser } from '../browser.mjs';
 import { TOOLS } from '../paths.mjs';
 
 export const name = 'render paths: tests stay on software rendering, a GPU launch is verified or falls back with a reason, THREEDOG_RENDER forces one; withBrowser closes what it opened';
 
 export async function run({ check, browser }) {
+  check('an unavailable renderer is not a GPU measurement', [null, 'unknown', '  '].every(x => rendererKind(x) === 'unknown'));
   const forced = forcedRender();
   const own = await probeRenderer(browser);
   if (forced !== 'gpu') check(`the test runner's browser renders with software (${own?.renderer})`, browser.render.kind === 'software' && SOFTWARE_RENDERER.test(own?.renderer ?? ''), JSON.stringify(browser.render));
@@ -26,6 +27,10 @@ export async function run({ check, browser }) {
     const s = await launchBrowser({ prefer: 'gpu' });
     try { check('THREEDOG_RENDER=software overrides prefer: gpu', s.render.kind === 'software' && SOFTWARE_RENDERER.test((await probeRenderer(s))?.renderer ?? '')); }
     finally { await s.close(); }
+    process.env.THREEDOG_RENDER = 'gpu';
+    const fixture = await launchBrowser({ softwareOnly: true });
+    try { check('pixel fixtures stay on SwiftShader under a GPU request', fixture.render.kind === 'software' && SOFTWARE_RENDERER.test((await probeRenderer(fixture))?.renderer ?? '')); }
+    finally { await fixture.close(); }
     process.env.THREEDOG_RENDER = 'fast';
     check('an unknown THREEDOG_RENDER value is refused, naming the choices', await launchBrowser().then(b => { b.close(); return ''; }, e => e.message).then(m => /gpu or software/.test(m)));
   } finally { if (saved === undefined) delete process.env.THREEDOG_RENDER; else process.env.THREEDOG_RENDER = saved; }

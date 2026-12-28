@@ -16,15 +16,20 @@
 | Other markers | Empty object `marker_chest`; all custom properties go into `userData` unchanged |
 | Things a save must know (a door that opens, a rock that can be removed) | Custom property `template = 'door'` (an instance of a content template; its other custom properties fill the template's state) or `id = true` (the node itself is the model). The node becomes a world record with id `<level file name>/<node name>` (`town/door_front`), saved as a diff (needs `world()` installed, and `content()` for `template`); untagged meshes stay static scenery (recipe 04 §9) |
 
-Export glTF/GLB (tick "Custom Properties") into `art/models/` (create it if missing).
+Export glTF/GLB (tick "Custom Properties") into `art/models/` (create it if missing), or place `.blend` sources in `art/blender/` and run `threedog assets build-blender` for incremental headless batch export into `art/models/<name>.glb`.
+Other offline modeling tools share this same folder and naming contract: e.g. declarative hard-surface sources in `art/sculta/*.sculta` export to `art/models/<name>.glb` via the optional external CLI wrapper `threedog assets build-sculta` (dev-only subprocess; missing installs print guidance and do not block engine builds).
+For enclosed solid buildings, model real wall thickness and set `shadowSide = THREE.FrontSide` on wall materials to prevent directional shadow leaks; keep interactive parts (doors, drawers, switches) as separate nodes or files, and use few materials on static props meant for `engine.gfx.batching`.
 
 ## 2. Compression
 `npm run assets -- optimize` compresses to `public/optimized/<same name>.glb` (Meshopt geometry + KTX2 textures, recipe 19 section 3) and points `assets.js` at the results (`/optimized/<name>.glb`). Object names and
 hierarchy are kept; faces are not reduced. Only changed files are processed; `-- --force` redoes everything.
 
 ## 3. Putting it in the game (main.js)
+This example adopts the RPG player and content systems; displaying a model alone does not require them. For Native file loading, see [recipe 20](20-models-assets.md#native-file-models).
 ```js fragment
-import { presets, level, world, colliders, followRig, characters, interactions, dialogue, triggers, content, hlod } from 'threedog';
+import { level, world, colliders, followRig, hlod } from 'threedog';
+import { characters, interactions, dialogue, triggers, content } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 engine.use(level({ url: '/models/town.glb' }), world(), colliders(), characters(), interactions({ ...presets.interactions.nearest }), dialogue(), triggers(), content(), hlod());
 engine.cameras.add(followRig());
 engine.events.once('level:loaded', () => {  // once: level:loaded fires again on every level change

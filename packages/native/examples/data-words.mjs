@@ -9,13 +9,23 @@ import { readFileSync } from 'node:fs';
 
 const fail = msg => { throw new Error('data-words: ' + msg); };
 
+// Plain systems never consult the C++ target. Empty worlds restore without allocating slot arrays.
+const plain = createWorld({ target: 'js', native: () => fail('JS loaded native') });
+plain.restore(plain.snapshot(), { strict: true });
+plain.define.component('P', { x: 'f32' });
+plain.system('move', { writes: ['P'] }, p => { p.x += 1; });
+plain.spawn({ P: { x: 1 } });
+plain.step();
+if (plain.columns.P.x[0] !== 2) fail('JS step');
+plain.dispose();
+
 // 1. C++ of low-word systems: byte for byte what it was
 const before = JSON.parse(readFileSync(new URL('../../engine/tests/fixtures/data-world-code.json', import.meta.url), 'utf8'));
 for (const s of SNAPSHOT_SYSTEMS) {
   let cpp = null;
-  const w = createWorld({ capacity: 8, target: 'js', native: { ...nativeTarget, print: (...a) => (cpp = nativeTarget.print(...a)) } });
+  const w = createWorld({ capacity: 8, target: 'auto', native: { ...nativeTarget, print: (...a) => (cpp = nativeTarget.print(...a)) } });
   for (const [n, schema] of s.components) w.define.component(n, schema);
-  w.system(s.name, s.opts, s.fn);
+  w.system(s.name, { ...s.opts, target: 'auto' }, s.fn);   // JS-only systems no longer print C++
   const want = before.find(b => b.name === s.name).cpp;
   if (cpp !== want) fail(`system '${s.name}': printed C++ differs from the one before mask words`);
 }

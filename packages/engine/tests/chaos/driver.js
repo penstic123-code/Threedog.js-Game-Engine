@@ -2,7 +2,8 @@
 // Node calls begin / act / end one action at a time (tests/specs/chaos.mjs), so a page that hangs is caught at the action that hung it.
 // An error with a code is the engine refusing on purpose: it is counted, not failed. Anything else that throws is a failure.
 import { MODS, NPCS, FX, WEATHER, RENDERER, buildGame, levelScene, makeCar } from './game.js';
-import { sky, weather, followRig, firstPersonRig, topDownRig, fixedRig } from '../../index.js';
+import { followRig, firstPersonRig, topDownRig, fixedRig } from '../../index.js';
+import { sky, weather } from '@threedog/kits/open-world';
 // the composite game itself, for a spec that drives one call by hand (tests/specs/chaos-picture-fixes.mjs): the page is a build, so game.js has no URL of its own
 export { buildGame, FX } from './game.js';
 import { SKIPS, line } from './plan.js';

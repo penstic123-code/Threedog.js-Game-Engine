@@ -1,7 +1,10 @@
+import { measuresOf, defineMeasure } from '../../core/base/measures.js';
 // The sky() module definition (split out of Sky.js): install, per-frame update, the fixed scenario time, describe. Time, day, seasons, their
 // timers and saves are the calendar's (modules/calendar); the sky reads engine.calendar each frame to draw.
 // Usage and the engine.gfx.sky API are documented in Sky.js.
+import { acquireJobs } from '../../core/threads/Jobs.js';
 import { Sky, disposeDome } from './Sky.js';
+import { skyKey } from './environment.js';
 import { luminance } from '../../render/fxNumbers.js';
 import { resetSignals, trackPhase, DRIFT_WRAP } from '../../render/effects.js';
 import { dropDefaultEnvironment, ensureDefaultEnvironment } from '../../render/lights.js';
@@ -13,10 +16,10 @@ import { warnOnce } from '../../core/base/validate.js';
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { SkyOptions } from '../../types/world' */
 
-// Options sky() accepts: the time drawn without a calendar, and the dome's
-// start values. After install the numbers are engine.gfx.sky.uniforms values (shader.js), the rest plain fields or calls on engine.gfx.sky
-const SKY_OPTIONS = ['time', 'atmosphere', 'clouds', 'backdrop', 'moonColor', 'moonBrightness',
-  'starDensity', 'dim'];
+// Options sky() accepts: the time drawn without a calendar, mode ('stylized' default | 'physical'),
+// stylized palette overrides, physical atmosphere, and dome start values.
+const SKY_OPTIONS = ['time', 'mode', 'zenith', 'mid', 'horizon', 'glow', 'mie', 'sunIntensity', 'ambient',
+  'atmosphere', 'clouds', 'backdrop', 'moonColor', 'moonBrightness', 'starDensity', 'dim'];
 const SKY_PARAMS = keysSchema(SKY_OPTIONS);   // keys only: the values take several shapes (time: 'HH:MM' | 0-1), Sky checks them
 // Signals the sky rewrites every frame: handed back to neutral on removal. The rest go back only if this sky last wrote them and nobody took them since:
 // the season / cover tint when it was painted (_seasoned / _covered: a game may write the tint itself), the sun direction when the engine still owns it (_oSun)
@@ -36,7 +39,14 @@ export function sky(opts = {}) {
   readParams('sky', SKY_PARAMS, opts);
   let s = null, own = () => {};
   // undo everything the sky put on the engine; also after an install that threw half way. The default ambient map comes back once the sky's map is gone
-  const teardown = e => { delete e.scene.userData.raySky; s.light.dispose(); resetSignals(e, SKY_SIGNALS); if (s._seasoned || s._covered) resetSignals(e, TINT_SIGNALS); if (s._oSun.on) resetSignals(e, ['uSunDir']); s._envOff(); s._entries.dispose(); dropOwned(s.engine, s._owned); disposeDome(s.dome); ensureDefaultEnvironment(e); };
+  const teardown = e => {
+    delete e.scene.userData.raySky;
+    if (s._volCloudShadowPrev != null) {
+      e.gfx.uniforms.uCloudShadow.value = s._volCloudShadowPrev.shadow;
+      e.gfx.uniforms.uCloudShadowScale.value = s._volCloudShadowPrev.scale;
+    }
+    s.light.dispose(); resetSignals(e, SKY_SIGNALS); if (s._seasoned || s._covered) resetSignals(e, TINT_SIGNALS); if (s._oSun.on) resetSignals(e, ['uSunDir']); s._envOff(); s._entries.dispose(); dropOwned(s.engine, s._owned); disposeDome(s.dome); ensureDefaultEnvironment(e);
+  };
   return {
     name: 'sky', skipKind: 'none', type: 'picture', mount: 'gfx.sky', label: 'Sky', params: SKY_PARAMS, options: opts, stage: 'environment',
     // the one sky: a game's own sky module takes over with engine.use(mySky(), { replaces: 'sky' }) (this one unloads with its picture changes)
@@ -44,26 +54,44 @@ export function sky(opts = {}) {
     // weather: only its name for the picture context; calendar: the time drawn (without it one fixed time, sky({ time }))
     // fog: the dome gets the fog module's layer (the fog module adds it itself when it is installed after this sky)
     optional: ['weather', 'calendar', 'fog'],
-    install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.sky': '天空' }, en: { 'module.sky': 'sky' } });
+    install(e, ctx) {
+      ctx.track(acquireJobs(e));
+      e.i18n.set({ 'zh-CN': { 'module.sky': '天空' }, en: { 'module.sky': 'sky' } });
       // the environment map's precision (face size, rebuild interval; environment.js). It cannot be turned off (the sky is the light), so no switch.
       // Auto moves only the rebuild interval (sky.env): the face size stays, a new size would allocate a new target
       ctx.track(e.mod.define('gfx.environment', { levels: ['low', 'medium', 'high'], switch: null }));
       // a level change is rebuilt at the next draw, not after the rebuild interval (up to 4 s on low): the setting has to show at once, as the probes' level does
       ctx.track(e.mod.get('gfx.environment').watch(() => { if (s?._env) s._env.deferred = true; }));
-      ctx.track(e.gfx.quality.autoStep('gfx.environment', { name: 'sky.env', at: 'lighting' }));
-      // a time given while a calendar draws sits unused: say so, the game still runs and the calendar's time is drawn. Asked once every module is installed, so
-      // it does not matter which of the two the game installed first
+      ctx.track(e.gfx.quality.addAutoStep('gfx.environment', { name: 'sky.env', at: 'lighting' }));
+      // If calendar is installed without its own explicit time, seed it quietly from sky({ time });
+      // warn time-owner-conflict only when both explicitly passed different times.
       if (opts.time != null) {
-        const twice = () => { if (e.calendar) warnOnce(coded('time-owner-conflict', STRINGS.timeTwice), 'sky-time-calendar'); };
-        if (e.ready) twice(); else ctx.track(e.events.on('engine:ready', twice));   // used after start: nothing more to wait for
+        const syncCalendarTime = () => {
+          if (!e.calendar) return;
+          const skyTod = parseClock(opts.time, e.calendar.hoursPerDay) % 1;
+          const seeded = e.calendar.seedDefaultTime?.(skyTod) ?? false;
+          if (!seeded) warnOnce(coded('time-owner-conflict', STRINGS.timeTwice), 'sky-time-calendar');
+        };
+        if (e.calendar || e.ready) syncCalendarTime();
+        else ctx.track(e.events.on('engine:ready', syncCalendarTime));
       }
-      s = new Sky(e, opts);
+        s = new Sky(e, opts);
+        if (opts.clouds?.kind === 'volumetric') {
+          s._volCloudShadowPrev = { shadow: e.gfx.uniforms.uCloudShadow.value, scale: e.gfx.uniforms.uCloudShadowScale.value };
+          e.gfx.uniforms.uCloudShadow.value = opts.clouds.shadow ?? 0.58;
+          e.gfx.uniforms.uCloudShadowScale.value = opts.clouds.scale ?? 0.002;
+        }
       // all or nothing: a throw below takes the dome, the sun box and the rest of the sky off again (the module system drops only what ctx tracked)
       try {
         ctx.track(trackPhase(e, 'uSkyCloudPhase', () => s.uniforms.uSkyCloudSpeed.value, DRIFT_WRAP));   // the dome's drift offset moves at the speed the sky holds now
         // what a ray tracer reads as the sky (native src/sky.js): the dome's picture without its sun disc, while the dome is the sky that is drawn (a skybox or a backdrop
-        // is scene.background, which that reader takes as it is). The hook sits on the scene it is drawn in, the one place both sides can find it
-        e.scene.userData.raySky = { get scene() { return s.dome.visible ? s._skyScene() : null; }, capture: on => s.rayCapture(on) };
+        // is scene.background, which that reader takes as it is). The hook sits on the scene it is drawn in, the one place both sides can find it.
+        // key() returns a fast allocation-free numeric signature so native raySky caches its 6-face CubeCamera in steady state (0 passes/frame).
+        e.scene.userData.raySky = {
+          get scene() { return s.dome.visible ? s._skyScene() : null; },
+          capture: on => s.rayCapture(on),
+          key: () => skyKey(s, true),
+        };
         // the sky is the one writer of the sun light, the background and the environment now: its map replaces the default ambient map
         dropDefaultEnvironment(e);
         // the environment map of the sky for the raster materials, unless the game already put its own on the scene or lights the world itself (createEngine({ lights: false }):
@@ -74,11 +102,11 @@ export function sky(opts = {}) {
         if (e.has('fog')) s.layer('fog', e.gfx.fog.skyLayer);
         // without a calendar the drawn sun tells day from night (night glow reads the measure); a calendar installed later registers its own over it
         const measures = [['daylight', () => s.daylight], ['timeOfDay', () => s.drawnTime]];
-        own = () => { for (const [n, f] of measures) if (!e.audio.measures.has(n)) ctx.track(e.audio.measure(n, f)); };
+        own = () => { for (const [n, f] of measures) if (!measuresOf(e).has(n)) ctx.track(defineMeasure(e, n, f)); };
         own();
         // the sky's light level for a baked lightmap's sky layers (render/lightmapSign.js lightLevels): luminance of the sky's irradiance, the same reading the bake wrote per key
         const lum = (/** @type {number[] | null} */ c) => c ? luminance(c[0], c[1], c[2]) : null;
-        ctx.track(e.audio.measure('skyIrradiance', () => lum(s.light.view || s.light._shape ? s.light.skyIrradiance : null)));
+        ctx.track(defineMeasure(e, 'skyIrradiance', () => lum(s.light.view || s.light._shape || s.light.mode === 'stylized' ? s.light.skyIrradiance : null)));
         // the environment map is checked right before the draw, after the game's onRender: picture code sets the fog colour the dome blends in there,
         // and a map built earlier in the frame (a jump, the first build) kept the colour of the frame before until the interval passed
         ctx.track(e.onBeforeDraw(() => s._envCheck(), { late: true }));

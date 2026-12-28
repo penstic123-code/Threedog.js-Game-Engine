@@ -204,6 +204,19 @@ export const specs = [
         await owRun(E, 0.2);
         out.pathBack = lens().slice(0, 3);
         await owTimed(path, E, 0.5);
+        const obj = new THREE.Object3D(), target = [110, 1, 80];
+        const sequence = E.timeline.play([
+          { path: { object: obj, points: [[0, 12, 0], [10, 12, 4]], duration: 0.5, ground: 0, ease: 'inBack', lookAhead: 0.02 } },
+          { path: { object: E.camera, points: [[0, 12, 0], [10, 12, 4]], duration: 0.2 } },
+          { camera: { to: { lookAt: target, fov: 33 }, duration: 0.2 } },
+          { wait: 1 },
+        ], { actors: [] });
+        await owRun(E, 1.2);
+        out.endpoint = obj.position.toArray();
+        out.ground = obj.position.distanceTo(new THREE.Vector3(10, E.ground.height(10, 4), 4)) < 1e-6 && obj.quaternion.toArray().every(Number.isFinite);
+        out.focus = E.cameras.live().rig.focus(new THREE.Vector3()).distanceTo(new THREE.Vector3(...target));
+        out.lens = lens()[3];
+        out.sequence = await owTimed(sequence, E, 1.2);
         E.dispose(); quiet();
         return out;
       });
@@ -213,6 +226,8 @@ export const specs = [
       check('it ends on time on its target', r.shotEnd?.ending === 'finished' && r.last[0] === 40, J(r));
       check('overlap: only the newer run writes', r.older.every(x => x === -30), J(r));
       check('overlap: the older run writes again', r.afterB[1] > 5 && r.afterB[0] > -30, J(r));
+      check('undershoot keeps look-ahead on the curve and a zero offset follows the ground', r.ground && r.sequence?.ending === 'finished', J(r));
+      check('a shot after a path streams around its look target and uses the target lens', r.focus < 1e-6 && r.lens === 33, J(r));
       check('a camera path writes nothing while held, and again when back', J(r.path) === J([-1, -2, -3]) && r.pathBack[2] > 20, J(r));
     },
   },

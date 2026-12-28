@@ -7,16 +7,17 @@
 //   packages/engine/docs/COMMANDS.md the dev bridge rows, from threedog/command-table.mjs
 //   node packages/tools/apidoc.mjs           generate
 //   node packages/tools/apidoc.mjs --check   check it is up to date (exit code 1 if not)
-import { writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { outputStat, publishBatch } from './lib/atomic.mjs';
+import { basename, join } from 'node:path';
 import ts from 'typescript';
 import { pathToFileURL } from 'node:url';
-import { API_MD_REL, API_DIR_REL, RECIPES_REL, CONTENT_RULES_REL, METADATA_REL, TOOLS_REL, ENGINE, abs, cli } from './paths.mjs';
+import { API_MD_REL, API_DIR_REL, RECIPES_REL, CONTENT_RULES_REL, METADATA_REL, TOOLS_REL, ENGINE, abs, cli, rel } from './paths.mjs';
 import { publicItems } from './api-count.mjs';
 import { rows as taskRows, aiTables, spliceBetween, TABLES_BEGIN, TABLES_END, TABLE_BEGIN, TABLE_END } from './apidoc/tables.mjs';
 import { defaultLayer } from './lib/default-layer.mjs';
 import { COMMANDS, EXTRA as EXTRA_COMMANDS } from './threedog/command-table.mjs';
-import { aiTable } from './how.mjs';
+import { parseAiTable } from './how.mjs';
 import {
   ROOT, OUT, PAGES, GEN, decls, indexFns, reexported, shown, get, clean, docOf, first, full, brief, raw, typeText, sig,
   INTERNAL, missingDocs, split, ext, methodLine, fieldLines, renderApi, renderOptions, renderStruct,
@@ -31,8 +32,7 @@ idx.push('# Engine API index (generated, do not edit by hand; produced by npm ru
   '> The api pages are generated too, do not edit them by hand; `?` in a signature means optional, what follows `→` is the return value; the full types ' +
     'are in `types/*.d.ts`.',
   '> One line per core object / module; for the one you need, **read only that page** `api/<name>.md`.',
-  '> Paths are relative to the package (`node_modules/threedog/`). Entry: `import { createEngine, openWorld, … } from \'threedog\'` (the engine ' +
-    'package\'s own examples use relative paths); ' +
+  '> Paths are relative to the package (`node_modules/threedog/`). Entry: `import { createEngine, … } from \'threedog\'` (optional L3 kits: \'@threedog/kits/rpg\', \'@threedog/kits/open-world\', \'@threedog/kits/photo\', \'@threedog/kits/presets\'); ' +
     'a module the game needs is installed with `engine.use` before `await engine.start()`; `engine.xxx?.method()` is only for a feature the game works without, and a required module left out that way fails in silence.',
   '> By task: ordinary picture is plain three.js (`THREE.md`); game rules are `onFixed`, `ops`, `world`; modules are `use` and `ctx.track`; drawing of your own is at the end of the module list; to troubleshoot, `describe` gives state and `explain` why.', '');
 
@@ -206,11 +206,11 @@ idx.push('');
 // Write out / check
 // ---------------------------------------------------------------------
 // The task tables: AI.md's four (between its markers) and the game template's "Already here" table, cut from the @task / @recipe / @why tags of the types (apidoc/tables.mjs).
-// Written before llms.txt, which reads AI.md's rows (aiTable) the same run.
-const AI_MD = join(ENGINE, 'docs/AI.md'), TEMPLATE_MD = abs(`${TOOLS_REL}/templates/game/CLAUDE.md`), tags = taskRows(publicItems());
+// Render llms.txt from the proposed table, without publishing any partial outputs.
+const AI_MD = join(ENGINE, 'docs/AI.md'), TEMPLATE_MD = abs(`${TOOLS_REL}/templates/game/AGENTS.md`), tags = taskRows(publicItems());
 const aiMd = spliceBetween(readFileSync(AI_MD, 'utf8'), TABLES_BEGIN, TABLES_END, aiTables(tags));
 const templateMd = spliceBetween(readFileSync(TEMPLATE_MD, 'utf8'), TABLE_BEGIN, TABLE_END, defaultLayer(tags).table);
-if (!OPT.check) { writeFileSync(AI_MD, aiMd); writeFileSync(TEMPLATE_MD, templateMd); }
+const rows = parseAiTable(aiMd);
 // llms.txt at the package root (llmstxt.org convention): its first screen is the start (README "Start here" command block and its short code block, copied
 // so the two never differ) and what to read next, because a long llms.txt gets cut off by the reader and the start must survive that; then AI.md's task
 // table by domain (the same rows threedog how searches and falls back to, read by one parser, aiTable; no second hand-written list) and one line per recipe
@@ -221,37 +221,57 @@ const readmeBlock = (heading, lang) => {
   if (!block) throw new Error(`apidoc: packages/engine/README.md needs a "## ${heading}" section with a \`\`\`${lang} block (llms.txt copies it)`);
   return block[0];
 };
-const llms = ['# threedog', '', '> A web 3D game engine on three.js 0.187 (plain three.js, no React): core and modules installed with engine.use. ' +
+const llms = ['# threedog', '', '> A web 3D game engine on three.js 0.188 (plain three.js, no React): core and modules installed with engine.use. ' +
   'It ships no art: each game draws its own picture (plain three.js in its picture/ folder, and assets).', '',
-  '## Start a game (the one way, in an empty folder)', '', readmeBlock('Start here', 'sh'), '',
-  'The code, in short (init writes it with index.html, vite.config.js, picture/ and content/; do not hand-write the project):', '', readmeBlock('The code, in short', 'js'), '',
-  '## Read next', '',
-  "1. The game's AGENTS.md / CLAUDE.md (init writes both): what the engine already has, the loop, the checklist before calling it done.",
-  '2. `npx threedog how "<task words>"` prints the recipe section for a task. Taking over a game: its STATUS.md first.',
-  '3. The picture: docs/recipes/21-picture-code.md (code), docs/recipes/26-judge-picture.md (judge it with `npx threedog shot`), `bloom()`, `lut()`, `outline()`, `dof()` of @threedog/post-effects (AO is on by default) added with `engine.gfx.post.add`. Speed: `npx threedog perf -w .` (average FPS, 1% low). shot and perf use the discrete GPU and say GPU or software.',
-  '4. [AI.md](docs/AI.md): entry table, commands, verification rules, conventions. [API.md](docs/API.md): one page per module in docs/api/.', '',
+  '## Start a Web game in an empty folder', '', readmeBlock('Start here', 'sh'), '',
+  'Optional example with terrain and a player. The default starter leaves the scene empty.', '', readmeBlock('The code, in short', 'js'), '',
+  '## Web projects', '',
+  "Start with the game's AGENTS.md and main.js. Keep project rules on upgrades.",
+  'Use `npx threedog how "<English task>"` for one section or `npx threedog how --browse` for current topics.',
+  'Optional [Web index](docs/AI.md) and [module signatures](docs/API.md).', '',
   'The rest of this file maps tasks to recipe sections.', '',
-  ...[...new Set(aiTable(join(ENGINE, 'docs')).filter(r => r.domain).map(r => r.domain))].flatMap(d => [`## ${d}`, '',
-    ...aiTable(join(ENGINE, 'docs')).filter(r => r.domain === d && r.where).map(r => `- ${r.task.replace(/`/g, '')}: docs/${r.where}`), '']),
+  ...[...new Set(rows.filter(r => r.domain).map(r => r.domain))].flatMap(d => [`## ${d}`, '',
+    ...rows.filter(r => r.domain === d && r.where).map(r => `- ${r.task.replace(/`/g, '')}: docs/${r.where}`), '']),
   '## Recipes', '', ...recipeNames.map(r => `- [${r}](docs/recipes/${r}.md): ${readFileSync(join(abs(RECIPES_REL), r + '.md'), 'utf8').split('\n')[0].replace(/^#\s*/, '')}`), ''].join('\n');
 // COMMANDS.md: the dev bridge rows come from the command table, the rest of the page is hand-written
 const COMMANDS_DOC = join(ENGINE, 'docs/COMMANDS.md');
 const bridgeRows = ['| Command | What it does |', '|---|---|', ...Object.entries({ ...COMMANDS, ...EXTRA_COMMANDS }).filter(([c]) => !c.startsWith('picture-'))
   .map(([c, text]) => `| \`threedog ${c}\` | ${text.replaceAll('|', '\\|')} |`)].join('\n');
-const commandsDoc = readFileSync(COMMANDS_DOC, 'utf8').replace(/(<!-- rows written by .*-->\n)[^]*?(<!-- end of generated rows -->)/, (_, top, end) => `${top}${bridgeRows}\n${end}`);
-const outputs = new Map([[OUT, idx.join('\n')], [LLMS, llms], [COMMANDS_DOC, commandsDoc]]);
-for (const [file, lines] of pages) outputs.set(join(PAGES, file + '.md'), [...lines, ''].join('\n'));
-const relp = f => f.slice(ROOT.length + 1);
+const commandsDoc = spliceBetween(readFileSync(COMMANDS_DOC, 'utf8'), '<!-- rows written by npm run map from packages/tools/threedog/command-table.mjs: edit them there -->', '<!-- end of generated rows -->', bridgeRows);
+const outputs = new Map([[AI_MD, aiMd], [TEMPLATE_MD, templateMd], [OUT, idx.join('\n')], [LLMS, llms], [COMMANDS_DOC, commandsDoc]]);
+const footer = path => `<!-- Generated by apidoc.mjs: ${basename(path)} -->\n`;
+const existing = path => outputStat(path) ? readFileSync(path, 'utf8') : null;
+const stale = [...outputs].filter(([path, text]) => existing(path) !== text);
+const extra = outputStat(PAGES, true) ? new Set(readdirSync(PAGES).map(name => join(PAGES, name))) : new Set();
+if (!pages.size) throw new Error('No generated API pages');
+for (const [file, lines] of pages) {
+  const path = join(PAGES, file + '.md');
+  const body = [...lines, ''].join('\n');
+  const previous = existing(path);
+  // Adopt an unmarked legacy page only if all its bytes match today's generated body.
+  if (previous !== null && previous !== body && !previous.endsWith(footer(path))) {
+    throw new Error('Refusing to overwrite an unrecognized API page: ' + rel(path));
+  }
+  extra.delete(path);
+  const text = body + footer(path);
+  if (previous !== text) stale.push([path, text]);
+}
+for (const path of extra) {
+  if (!path.endsWith('.md') || !existing(path)?.endsWith(footer(path))) {
+    throw new Error('Unexpected file in generated API directory: ' + rel(path));
+  }
+}
 if (OPT.check) {
-  const stale = [...outputs].filter(([f, c]) => (existsSync(f) ? readFileSync(f, 'utf8') : '') !== c).map(([f]) => relp(f));
-  const extra = existsSync(PAGES) ? readdirSync(PAGES).map(f => join(PAGES, f)).filter(f => !outputs.has(f)).map(relp) : [];
-  if (stale.length || extra.length) { console.log(`✗ API docs are not up to date (${[...stale, ...extra].join(', ')}), run npm run map`); process.exit(1); }
+  const changed = [...stale.map(([path]) => path), ...extra].map(path => rel(path));
+  if (changed.length) { console.log(`✗ API docs are not up to date (${changed.join(', ')}), run npm run map`); process.exit(1); }
   console.log(`✓ API docs are up to date (${API_MD_REL} + ${API_DIR_REL}/ ${pages.size} pages)`);
 } else {
-  rmSync(PAGES, { recursive: true, force: true });
   mkdirSync(PAGES, { recursive: true });
-  for (const [f, c] of outputs) writeFileSync(f, c);
+  publishBatch(tx => {
+    for (const [path, text] of stale) tx.write(path, text);
+    for (const path of extra) tx.remove(path);
+  });
   const n = c => c.split('\n').length;
-  console.log(`Generated ${API_MD_REL} (${n(outputs.get(OUT))} lines) + ${API_DIR_REL}/ ${pages.size} pages (${[...pages.keys()].map(k => `${k} ${n(outputs.get(join(PAGES, k + '.md')))}`).join(', ')})`);
+  console.log(`Generated ${API_MD_REL} (${n(outputs.get(OUT))} lines) + ${API_DIR_REL}/ ${pages.size} pages (${[...pages.keys()].map(k => `${k} ${pages.get(k).length + 2}`).join(', ')})`);
   if (OPT.report && missingDocs.length) console.log('Methods without a description: ' + [...new Set(missingDocs)].join(', '));
 }

@@ -24,7 +24,7 @@ const CASES = `({
     teardown: () => { window.__env.remove(); engine.scene.environment = null; } },
   'view.far': { poke: () => (engine.camera.far = 4321), get: () => engine.camera.far, drive: () => engine.viewFar(engine.camera.far + 100) },
   'view.pixelRatio': { poke: () => { engine.renderer.setPixelRatio(0.77); return 0.77; }, get: () => engine.renderer.getPixelRatio(),
-    drive: () => { const a = engine.view.adaptive, was = { on: a.on, min: a.min }; Object.assign(a, { on: true, cooldown: 0, t: 0, age: 10, min: 0.3 }); engine._adapt(1, 1000, false, true); Object.assign(a, was); } },   // one heavy 1 s window past the startup grace
+    drive: () => { const a = engine.view.adaptive, was = { on: a.on, min: a.min }; Object.assign(a, { on: true, cooldown: 0, t: 0, age: 10, min: 0.3 }); engine._adapt(1, 1000, false, 1000); Object.assign(a, was); } },   // one heavy 1 s window past the startup grace
   // written once at creation, never per frame: drive = describe() (the read that notices a direct write); quiet = the yield warns nothing,
   // because a direct renderer.toneMapping write is the documented way to change the curve; no game verb hands it back (look.tone is gone), the row's own hand-back still writes the creation curve
   'toneMapping': { poke: () => (engine.renderer.toneMapping = __threedogThree.ACESFilmicToneMapping), get: () => engine.renderer.toneMapping, drive: () => engine.describe(), quiet: true, handBack: () => engine._oTone.manual(false) },

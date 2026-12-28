@@ -3,7 +3,6 @@
 // and the task carries the terrain edits within this instance's reach (the same way terrainEdit sends edits to the terrain worker); nothing is queried from the main thread.
 import { hashValue } from '../../core/base/hash.js';
 import { mulberry32 } from '../../core/base/mulberry32.js';
-import { createTerrain } from '../terrain/terrainGen.js';
 import { codedError } from '../../core/base/errorHints.js';
 
 /** Hidden marker on a kind module (non-enumerable, not hashed): { codeHash, bundled }. Only kinds bundled by virtual:threedog-gen go into the worker */
@@ -91,11 +90,12 @@ function ground(env, edits) {
  * The handler shared by both thread sides: { type: 'terrain', cfg } swaps the terrain copy (broadcast), { type: 'kinds', url } swaps kind code (broadcast, dev hot swap), { type: 'run', ... } runs one instance.
  * @param {Record<string, any>} kinds kind table; modified in place on hot swap
  * @param {(url: string) => Promise<any>} [load] passed only by the worker: re-imports virtual:threedog-gen by url (main-thread kinds are swapped directly by Gen.add; a kinds message does nothing there)
+ * @param {(cfg: any) => any} [buildTerrain] optional terrain builder (injected by genWorker or engine.terrain.genInput so gen stays free of static L3 terrain imports)
  */
-export function makeGenHandler(kinds, load) {
+export function makeGenHandler(kinds, load, buildTerrain = null) {
   const env = { terrain: null };
   const handler = msg => {
-    if (msg.type === 'terrain') { env.terrain = msg.cfg ? createTerrain(msg.cfg) : null; return null; }
+    if (msg.type === 'terrain') { const mk = msg.make ?? buildTerrain; env.terrain = msg.cfg && mk ? mk(msg.cfg) : null; return null; }
     // a promise: serve() holds every later message until it settles, so no run sees the old code after this one
     if (msg.type === 'kinds') return load ? load(msg.url).then(m => { Object.assign(kinds, m.default); return null; }) : null;
     return runKind(kinds, msg, env);

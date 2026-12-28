@@ -16,7 +16,7 @@
 // Height-map texel centers align with the probe grid (texel = s/4); an unmoved probe falls exactly on a texel center, and the 5 x 5 footprint samples are all texel centers.
 // A point no same-layer probe can see (all 8 probes in the other layer or blocked): confidence c → 0, and a covered point retreats toward dark to L0 x sky-visibility ratio (design §10-5, giPoolNode.tsl.js), not to open-air probes.
 import { float, int, ivec2, vec4, floor, select } from 'three/tsl';
-import { heightField, solidCount, skyShareOf, latticeTaps, SKY_TAPS, NOTHING, SKY_REACH } from './heightField.js';
+import { skyShareOf, latticeTaps, SKY_TAPS, NOTHING, SKY_REACH } from './heightField.js';
 import { queueOpen, stepOpen } from './giOpen.js';
 
 /** values stored in the w channel of the offset map: deactivated (written by probeVisibility.js), open air, covered, eave (a probe covered by the height map and re-classified by the eave test eaveOpen: read as an open-air probe for the open-air share, borrowed by the covered share when it cannot see covered probes);
@@ -154,7 +154,8 @@ export class CoverRing {
      *  lastUpload: bytes actually uploaded for all rectangles of the last landing (sum of io.upload returns); openMs: CPU time computing openness (budgeted, giOpen.js); openUploads: openness rectangles uploaded on their own; relayered: bricks re-layered after the last landing (filled by the caller);
      *  requests: invalidations asked for, merged: those absorbed into a pending rectangle; redraws: rectangles started (retries included), passes: passes drawn, drawMs: CPU time drawing them */
     this.stats = { drawn: 0, uploaded: 0, skyTexels: 0, openTexels: 0, lands: 0, lastMs: 0, lastUpload: 0, openMs: 0, openUploads: 0, relayered: 0, requests: 0, merged: 0, redraws: 0, passes: 0, drawMs: 0 };
-    /** @type {Promise<void>} resolves on the first landing (a new brick whose visibility is done waits for it before layering) */
+    /** @type {Error | null} failure of the initial window, cleared on new demand */ this.failed = null;
+    /** @type {Promise<void>} first window settled (landing, failure or teardown); only at denotes valid data */
     this.whenReady = new Promise(res => { this._ready = res; });
     /** waiters of settled(): rectangle (world texel numbers) and the resolve function @type {{ rect: Rect, done: () => void }[]} */ this.waiters = [];
   }
@@ -249,6 +250,13 @@ export class CoverRing {
   /** queues rectangle r (clipped to the wanted window); merge: an invalidation, joined to the window's pending one when there is one
    *  @param {Rect} r @param {boolean} [solidOnly] draw only the buried counts (vertical cell crossing) @param {boolean} [merge] */
   _queue(r, solidOnly = false, merge = false) {
+    if (this.failed) {
+      // A partial redraw cannot establish the first window. Restart only on new demand.
+      const { x, z } = /** @type {any} */ (this.want);
+      r = { x0: x, z0: z, x1: x + this.size, z1: z + this.size };
+      solidOnly = false; merge = false; this.failed = null;
+      this.whenReady = new Promise(res => { this._ready = res; });
+    }
     const c = clip(r, /** @type {any} */ (this.want), this.size);
     if (!c) return;
     const waiting = merge ? this.queue.filter(e => !e.started && !e.solidOnly && e.win === this.want) : [];
@@ -285,19 +293,35 @@ export class CoverRing {
         account.spend(performance.now() - t, { step: true });   // measure
         if (!s.done) continue;
         e.steps = null;
-        s.value.then(d => { e.data = d; this.busy = null; }, err => this._failed(e, err));
+        s.value.then(d => { if (this.busy === e) { e.data = d; this.busy = null; } }, err => { if (this.busy === e) this._failed(e, err); });
         break;
       }
     } catch (err) { e.steps = null; this._failed(e, err); }
     this.stats.drawMs += performance.now() - t0;   // measure
   }
-  /** a draw or its readback failed: redrawn in place (never dropped, never reordered). After three failures in a row (readback temporarily unusable): removed from the queue, recorded in lost and reported as an error,
+  /** a draw or its readback failed: redrawn in place (never dropped, never reordered). After three failures the first window stops until new demand. With an existing window the item is removed from the queue, recorded in lost and reported as an error,
    *  so the windows behind it are not held up, and it does not land as "no face" (that would be a hole that errs toward bright); queued again when a readback next lands successfully (the readback works again),
    *  clipped to the window at that time @param {any} e @param {any} err */
   _failed(e, err) {
     this.busy = null;
     if (e.tries < 3) { e.started = false; return; }
-    this.queue.splice(this.queue.indexOf(e), 1); this.lost.push(e.rect); this.io.error?.(err); this._settle();
+    if (!this.at) {
+      this.failed = err instanceof Error ? err : new Error(String(err));
+      this.queue.length = 0;
+      this._ready();
+    } else {
+      this.queue.splice(this.queue.indexOf(e), 1);
+      this.lost.push(e.rect);
+    }
+    this._settle();
+    this.io.error?.(err);
+  }
+
+  dispose() {
+    this.busy = null;
+    this.queue.length = 0;
+    this._ready();
+    this._settle();
   }
 
   /**
@@ -436,55 +460,4 @@ export function brickTouches(origin, s, n, rects) {
 export function brickFootprint(origin, s, n) {
   const m = LAYER_REACH * s;
   return { min: { x: origin[0] - m, z: origin[2] - m }, max: { x: origin[0] + (n - 1) * s + m, z: origin[2] + (n - 1) * s + m } };
-}
-
-/**
- * the real io.draw for CoverRing: the two height maps from above / from below (heightField.js), drawing only rectangle r each time (the orthographic camera's frustum is exactly this, the top-left w x h texels of the render target), and queueing the readback at once.
- * Texel centers are the same world points as when the whole map is redrawn (the rectangle aligns to the texel grid), so after landing a strip equals the whole map texel by texel (verified by the real readback test).
- * When the ring has rows it also draws the buried counts of the grid points in r (heightField.js solidCount, one texel per grid point: only grid points need it), rows of probe heights from world row number o.y.
- * A generator: each next() draws one pass (count passes, then the top map, then the bottom map), so the ring spreads a large rectangle over frames; its return value is the promise of the rows.
- * @param {any} renderer @param {number} size at most this many texels per side (= the window)
- */
-export function coverHeights(renderer, size) {
-  // the bottom map draws every static mesh, casting or not: a floor or ground that casts no shadow is still the face below a room (the showcase inn's oak floor and its
-  // ground do not cast; with casters only, the lowest face under the lobby was the upper floor's slab, the whole ground floor counted as open air and read the unoccluded sky).
-  const top = heightField(renderer, { size }), bottom = heightField(renderer, { size, fromBelow: true, castersOnly: false }), solid = solidCount(renderer, { size: size / TEXELS_PER_SPACING });
-  return {
-    top, bottom, solid,
-    /**
-     * @param {any} scene @param {Rect} r @param {{ lat0: number, texel: number, rows?: number }} ring @param {number} y camera center height @param {number} [layers]
-     * @param {{ y?: number, solidOnly?: boolean }} [o] y = world row number of the first probe row (counts are not drawn when not given), solidOnly = draw only the counts
-     * @returns {Generator<void, Promise<{ top?: Float32Array, bottom?: Float32Array, solid?: SolidRows }>, void>}
-     */
-    *draw(scene, r, ring, y, layers, o = {}) {
-      const t = ring.texel, w = r.x1 - r.x0, h = r.z1 - r.z0, L = TEXELS_PER_SPACING;
-      // the grid points X (center of world texel L·X) inside r; the grid spacing s = L texels, so the texel edge of the count map is s and its centers fall exactly on grid points
-      const X0 = Math.ceil(r.x0 / L), X1 = Math.ceil(r.x1 / L), Z0 = Math.ceil(r.z0 / L), Z1 = Math.ceil(r.z1 / L), R = ring.rows ?? 0;
-      const counted = o.y !== undefined && R > 0 && X1 > X0 && Z1 > Z0;
-      const counts = counted
-        ? (yield* solid.draw(scene, { x: ring.lat0 + ((X0 + X1 - 1) / 2 * L + 0.5) * t, z: ring.lat0 + ((Z0 + Z1 - 1) / 2 * L + 0.5) * t, half: (X1 - X0) * L * t / 2, texels: [X1 - X0, Z1 - Z0],
-          ys: Array.from({ length: R }, (_, k) => ring.lat0 + ((/** @type {number} */ (o.y) + k) * L + 0.5) * t), layers }))
-          .then(c => ({ x0: X0, z0: Z0, w: X1 - X0, h: Z1 - Z0, counts: c }))
-        : Promise.resolve(undefined);
-      if (o.solidOnly) return counts.then(s => ({ solid: s }));
-      const at = { x: ring.lat0 + (r.x0 + r.x1) / 2 * t, y, z: ring.lat0 + (r.z0 + r.z1) / 2 * t, half: w * t / 2, texels: [w, h], layers };
-      if (counted) yield;
-      // each read is queued right after its draw (read() takes the pixels when called)
-      top.draw(scene, at); const ta = top.read();
-      yield;
-      bottom.draw(scene, at); const tb = bottom.read();
-      return Promise.all([ta, tb, counts]).then(([ta, tb, sc]) => { const rows = [ta, tb];
-        // texel center → column / row in the readback: the orthographic camera aligns with the axes, columns depend only on x and rows only on z, computed once per column and row (the same formula as read().at), then copied row by row
-        const [a, b] = rows.map(m => {
-          const out = new Float32Array(w * h), col = new Int32Array(w), row = new Int32Array(h);
-          for (let i = 0; i < w; i++) col[i] = m.colOf(ring.lat0 + (r.x0 + i + 0.5) * t);
-          for (let j = 0; j < h; j++) row[j] = m.rowOf(ring.lat0 + (r.z0 + j + 0.5) * t);
-          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) out[j * w + i] = row[j] < 0 || col[i] < 0 ? NaN : m.data[row[j] * m.w + col[i]];
-          return out;
-        });
-        return { top: a, bottom: b, ...(sc ? { solid: sc } : {}) };
-      });
-    },
-    dispose() { top.dispose(); bottom.dispose(); solid.dispose(); },
-  };
 }

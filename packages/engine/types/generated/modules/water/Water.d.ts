@@ -48,11 +48,12 @@ export class Water {
         speed?: number;
         duration?: number;
     }): void;
-    set material(m: THREE.Material);
+    /** @param {Material | null} m */
+    set material(m: THREE.Material | null);
     /**
-     * Water material, shared by all water. Reading gives the plain three.js material in use (a neutral MeshLambertMaterial until you set one); setting swaps it on every
+     * Water material, shared by all water. Reading gives the plain three.js material in use (set null to restore the built-in surface); setting swaps it on every
      * water mesh and draws it as given: no engine patch is added, so a material that should keep the waves goes through applyEffects(m, { patches: engine.gfx.water.patches })
-     * @type {Material}
+     * @returns {Material}
      */
     get material(): THREE.Material;
     /**
@@ -81,9 +82,9 @@ export class Water {
         speed?: [number, number];
     }): THREE.Texture | null;
 }
-import type { WaterOptions } from '../../../world';
-import type { ModuleDef } from '../../../core';
+import type { WaterOptions } from '../../../world.js';
+import type { ModuleDef } from '../../../core.js';
 import * as THREE from 'three/webgpu';
-import type { WaterBody } from '../../../world';
-import type { PositionLike } from '../../../common';
-import type { WaterShaderOptions } from '../../../world';
+import type { WaterBody } from '../../../world.js';
+import type { PositionLike } from '../../../common.js';
+import type { WaterShaderOptions } from '../../../world.js';

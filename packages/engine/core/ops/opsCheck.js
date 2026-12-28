@@ -2,7 +2,8 @@
 // Each message says what is wrong and how to write it, because the reader is usually an AI that will fix the call from the text alone.
 import { closest, fmt } from '../base/validate.js';
 import { codedError } from '../base/errorHints.js';
-import { parseSchema, whyBad, checkOf, OP_TYPES as TYPES } from '../base/params.js';   // one type check for op args and module params
+import { isPlainObject } from '../base/util.js';
+import { withDefaults, parseSchema, whyBad, checkOf, OP_TYPES as TYPES } from '../base/params.js';   // one type check for op args and module params
 
 export const SOURCES = ['player', 'game', 'bridge', 'test', 'replay', 'net', 'editor'];
 const NAME = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/;
@@ -61,11 +62,13 @@ export function checkDef(name, def) {
   return shape;
 }
 
+// Spreading a primitive, array or class into defaults would hide an invalid argument container.
+export function opArgs(d, args) { return d.defaults && isPlainObject(args) ? withDefaults(d.defaults, args) : args; }
+
 /** Dev: args are a plain object of plain data and fit the shape; throws with the fix */
 export function checkArgs(e, d, args) {
   const name = d.name;
-  const proto = typeof args === 'object' ? Object.getPrototypeOf(args) : undefined;
-  if (proto !== Object.prototype && proto !== null) throw devError(fmt(STRINGS.argsObj, { name, what: Array.isArray(args) ? 'an array' : what(args) }));
+  if (!isPlainObject(args)) throw devError(fmt(STRINGS.argsObj, { name, what: Array.isArray(args) ? 'an array' : what(args) }));
   for (const key in args) {
     const bad = notPlain(args[key]);
     if (bad) throw devError(fmt(STRINGS.notPlain, { name, key, what: bad, fix: args[key]?.isVector3 || args[key]?.isObject3D ? `${key}: [x, y, z]` : 'strings, numbers, booleans, arrays and plain objects' }));
@@ -79,20 +82,21 @@ export function checkArgs(e, d, args) {
     if (!checkOf(s.type)(v)) throw devError(fmt(STRINGS.wrong, { name, key, type: s.type === 'position' ? '[x, y, z]' : s.type, got: JSON.stringify(v), shape: shapeText }));
     const range = whyBad(s, v);   // min / max / values of the full schema form
     if (range) throw devError(fmt(STRINGS.range, { name, key, why: range, shape: shapeText }));
-    if (s.type === 'id' && e._things.sources.length && !e._things.source(v)) throw devError(fmt(STRINGS.noRecord, { name, key, id: v }));
+    if (s.type === 'id' && e._things?.sources.length && !e._things.source(v)) throw devError(fmt(STRINGS.noRecord, { name, key, id: v }));
   }
 }
 
 /** Release builds: what data can get wrong is still checked (a required arg, type, min / max / values, an id with no record), because a bad value from a UI or a net peer must not reach run. Returns a failure spec or null */
 export function argRange(e, d, args) {
-  if (!d.shape || !args) return null;
   const bad = (field, actual, expected) => ({ code: 'badArgs', facts: [{ id: d.name, field, actual, expected }] });
+  if (!isPlainObject(args)) return bad('args', what(args), 'a plain object');
+  if (!d.shape) return null;
   for (const key in d.shape) {
     const s = d.shape[key], v = args[key];
     if (v === undefined) { if (!s.optional) return bad(key, v, s.type); continue; }
     const why = whyBad(s, v);
     if (why) return bad(key, v, why);
-    if (s.type === 'id' && e._things.sources.length && !e._things.source(v)) return bad(key, v, 'a world record id');
+    if (s.type === 'id' && e._things?.sources.length && !e._things.source(v)) return bad(key, v, 'a world record id');
   }
   return null;
 }

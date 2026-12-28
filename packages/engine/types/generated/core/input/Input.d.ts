@@ -48,7 +48,7 @@ export class Input {
      * Binding again as the same owner replaces; a DIFFERENT owner binding the same action throws input-bound-twice in dev (release: the later wins).
      * An action nobody declared yet is created in context 'walk' (a module declaring it later sets its context; order does not matter).
      * @param {string | Readonly<Record<string, string | readonly string[]>>} name an action, or { action: keys }
-     * @param {string | readonly string[]} [keys] key names (KeyboardEvent.code, 'PadA', 'Mouse0'); [] = deliberately no key
+     * @param {string | readonly string[] | null} [keys] key names (KeyboardEvent.code, 'PadA', 'Mouse0'); [] = deliberately no key
      * layer 'settings' is the player's rebinding (the settings menu calls it and saves it): it replaces the game's keys of ONE action on the settings layer of 'input.keys';
      * keys null takes the player's choice away (the game's or the default keys show again). Works before the action is declared (a saved binding is restored at start,
      * the module declaring the action comes later).
@@ -57,7 +57,7 @@ export class Input {
      * @example engine.input.bind('jump', ['Space', 'PadA']);   engine.input.bind('jump', ['KeyJ'], { layer: 'settings' });   engine.input.bind('jump', null, { layer: 'settings' });   // back to the game's keys
      * @example engine.input.bind({ ...presets.bindings.dialogNumbers, ...presets.bindings.cutsceneSkip });
      */
-    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[], { owner, layer }?: {
+    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[] | null, { owner, layer }?: {
         owner?: string;
         layer?: "game" | "settings";
     }): {
@@ -192,6 +192,6 @@ export class Input {
         y: number;
     };
 }
-import type { Pointer } from '../../../core';
-import type { Autopilot } from '../../../core';
+import type { Pointer } from '../../../core.js';
+import type { Autopilot } from '../../../core.js';
 import { Seat } from './inputSeat.js';

@@ -5,7 +5,8 @@
 // renderer.info.render.calls does not count WebGPU draws here), heap, tracked GPU bytes. run.mjs adds true VRAM from the Windows GPU counters.
 import * as THREE from 'three';
 import { BundleGroup } from 'three/webgpu';
-import { swarm, sky } from '../../index.js';
+import { swarm } from '../../index.js';
+import { sky } from '@threedog/kits/open-world';
 
 export const P = 96; const ROAD = 16, HALF = (P - ROAD) / 2;   // block pitch, road width, half the block's own ground
 const rng = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };

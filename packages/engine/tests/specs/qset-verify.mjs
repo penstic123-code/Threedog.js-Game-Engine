@@ -38,15 +38,23 @@ export const specs = [
         E.gfx.quality.rebase({ preset: 'high' });
         E.settings.applyPreset('auto'); E.dev.step(0.05);
         const a = E.view.adaptive, q = E.gfx.quality;
-        q.autoStep('gfx.rowFx', { name: 'game.rowFx', at: 'effects', apply: () => {} });   // a settings.define row is a step only where its game says so
-        const win = cost => { for (let i = 0; i < 8; i++) E._adapt(0.125, cost, false, true); };
+        const updates = [];
+        const rowStep = q.autoStep('gfx.rowFx', { name: 'game.rowFx', at: 'effects', apply: v => updates.push(v) });   // a settings.define row is a step only where its game says so
+        const win = cost => { for (let i = 0; i < 8; i++) E._adapt(0.125, cost, false, cost); };
         a.on = true;
-        Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {}, steps: null });
+        Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gpuCosts: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {}, steps: null });
         out.steps = [...a.registered.keys()].filter(n => /glowFx|rowFx/.test(n));
         for (let i = 0; i < 24; i++) win(60);
         out.down = { glow: q.running('gfx.glowFx'), row: q.running('gfx.rowFx'), point: q.get('glowFx'), samples: glow.params.samples };
         for (let i = 0; i < 160; i++) win(3);
         out.up = { glow: q.running('gfx.glowFx'), row: q.running('gfx.rowFx'), samples: glow.params.samples };
+        for (let i = 0; i < 24; i++) win(60);
+        out.beforeRemove = q.running('gfx.rowFx');
+        const watcher = q.watchRunning('gfx.rowFx', () => updates.push('watch:' + q.running('gfx.rowFx')));
+        updates.length = 0;
+        rowStep.remove(); rowStep.remove();
+        out.restore = updates;
+        watcher.remove();
         E.dispose();
         localStorage.removeItem(key);
         return out;
@@ -54,6 +62,7 @@ export const specs = [
       const J = JSON.stringify;
       check('low and medium fill the post effect (its params) and the settings row; the preset that names neither leaves both at their top', J([r.low.glow, r.low.row, r.low.samples, r.low.rowRan]) === J(['low', 'low', 4, 'low']) && J([r.medium.glow, r.medium.row, r.medium.samples]) === J(['medium', 'medium', 8]) && J([r.high.glow, r.high.row, r.high.samples]) === J(['high', 'high', 16]), J(r));
       check('only the preset name is stored; read back, both levels and the params come back', r.stored.quality === 'low' && !Object.keys(r.stored).some(k => k.startsWith('gfx.')) && r.backQuality === 'low' && J([r.back.glow, r.back.row, r.back.samples]) === J(['low', 'low', 4]), J([r.stored, r.back]));
+      check('removing a lowered step restores its base once before notifying watchers', r.beforeRemove !== 'high' && J(r.restore) === J(['high', 'watch:high']), J(r));
       check("auto: both effects are steps; heavy frames lower them (never the point), cheap frames give the level back", r.steps.length === 2 && r.down.glow !== 'high' && r.down.row !== 'high' && r.down.point === 'high' && r.up.glow === 'high' && r.up.row === 'high' && r.up.samples === 16, J([r.steps, r.down, r.up]));
     },
   },

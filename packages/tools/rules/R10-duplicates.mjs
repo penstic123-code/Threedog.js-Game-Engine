@@ -8,7 +8,8 @@
 // Deliberate copies: a `// dup-ok: <reason>` comment on the first line of the run, or the line above it, at either place, lets that pair through (the reason says why one copy is right:
 //   a hot loop written flat, two packages that cannot import each other, ...).
 // Limitation: only consecutive verbatim repeats; same structure written differently (argument order, other expression) is missed. Very short repeats (such as a one-line fmt in 4 places) are not reported.
-import { ts, dupFiles, read, reE, lineTag } from './_lib.mjs';
+import { ts, dupFiles, parse, reE, lineTag } from './_lib.mjs';
+import { scanTokens } from './_tokens.mjs';
 
 const WINDOW = 25, MIN_LINES = 7, MIN_TOKENS = 50;
 const ANON = process.argv.includes('--r10-anon');
@@ -17,19 +18,15 @@ const ALLOW = [
   [reE('modules\\/terrain\\/chunkWorker\\.js$'), 'a Worker cannot import main-thread modules, so a little copying is unavoidable'],
 ];
 
-function tokenize(file) {
-  // import statements become empty lines (same line numbers), so two files with the same imports do not count as a copy
-  const text = read(file).replace(/^import\b[\s\S]*?\bfrom\s*['"][^'"]*['"];?[ \t]*$|^import\s*['"][^'"]*['"];?[ \t]*$/gm, m => m.replace(/[^\n]/g, '')), sc = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
-  const lineStarts = ts.computeLineStarts(text), toks = [];
-  const lineAt = pos => { let lo = 0, hi = lineStarts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineStarts[m] <= pos) lo = m; else hi = m - 1; } return lo + 1; };
-  let k, prev = null;
-  while ((k = sc.scan()) !== ts.SyntaxKind.EndOfFileToken) {
-    // regex / template string: decide from the previous token whether this is a division sign
-    if ((k === ts.SyntaxKind.SlashToken || k === ts.SyntaxKind.SlashEqualsToken) && (prev == null || ![ts.SyntaxKind.Identifier, ts.SyntaxKind.CloseParenToken, ts.SyntaxKind.CloseBracketToken, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.StringLiteral].includes(prev))) k = sc.reScanSlashToken();
-    const v = k === ts.SyntaxKind.Identifier ? (ANON ? 'ID' : sc.getTokenText()) : (k <= ts.SyntaxKind.LastLiteralToken ? sc.getTokenText() : k);
-    toks.push({ v: String(v), line: lineAt(sc.getTokenPos()) });
-    prev = k;
-  }
+export function tokenize(sf) {
+  const imports = sf.statements.filter(ts.isImportDeclaration), toks = [];
+  let i = 0;
+  scanTokens(sf, true, (kind, start, end) => {
+    while (i < imports.length && start >= imports[i].end) i++;
+    if (i < imports.length && start >= imports[i].pos) return;
+    const v = ANON && kind === ts.SyntaxKind.Identifier ? 'ID' : sf.text.slice(start, end);
+    toks.push({ v, line: sf.getLineAndCharacterOfPosition(start).line + 1 });
+  });
   return toks;
 }
 
@@ -37,13 +34,16 @@ export default {
   id: 'R10', title: 'Duplicated code',
   run() {
     const files = dupFiles().filter(f => !ALLOW.some(([r]) => r.test(f)));
-    const T = files.map(tokenize);
-    // window hash → list of positions
-    const buckets = new Map();
+    const T = files.map(f => tokenize(parse(f, { cache: false })));
+    // Fixed-width token IDs make each window an exact slice, including for long literals.
+    const buckets = new Map(), ids = new Map();
     T.forEach((toks, fi) => {
+      const key = toks.map(({ v }) => {
+        if (!ids.has(v)) ids.set(v, String.fromCharCode(ids.size >>> 16, ids.size & 0xffff));
+        return ids.get(v);
+      }).join('');
       for (let i = 0; i + WINDOW <= toks.length; i++) {
-        let h = '';
-        for (let j = 0; j < WINDOW; j++) h += toks[i + j].v + '\u0001';
+        const h = key.slice(2 * i, 2 * (i + WINDOW));
         if (!buckets.has(h)) buckets.set(h, []);
         buckets.get(h).push([fi, i]);
       }

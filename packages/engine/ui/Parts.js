@@ -115,6 +115,11 @@ export class UIParts {
   set(name, value) {
     const t = kind(value);
     if (t !== 'boolean' && t !== 'function' && t !== 'object') throw codedError('ui-misuse', fmt(DEV.badValue, { name, got: t }));
+    if (this.opened.has(name)) this._close(name);
+    if (this.live.has(name)) {
+      this.live.get(name)?.dispose?.();
+      this.live.delete(name);
+    }
     this._loadedModules.delete(name);
     this.values.set(name, value);
   }
@@ -152,7 +157,11 @@ export class UIParts {
     // a hide() that fades out may return a promise; track it so wait() knows when the screen is really clear
     p.hide = (...a) => {
       const out = hide.apply(p, a);
-      if (out?.then) { this._fading.add(out); out.finally(() => this._fading.delete(out)); }
+      if (out?.then) {
+        this._fading.add(out);
+        const settled = () => this._fading.delete(out);
+        out.then(settled, settled);
+      }
       return out;
     };
     return p;
@@ -203,21 +212,27 @@ export class UIParts {
    */
   open(name, data) {
     const d = this._modal('open', name);
+    const resolved = this._resolve(name);
+    if (!resolved) return false;
     const p = this.get(name);
     if (!p) return false;
     if (this.opened.has(name)) return true;
     const e = this.engine, m = d.modal;
-    const shown = { ...m.data?.(e, this._resolve(name).options), ...data };   // before the holds below: a title list that throws must not leave the game frozen behind nothing
+    const shown = { ...m.data?.(e, resolved.options), ...data };   // before the holds below: a title list that throws must not leave the game frozen behind nothing
     // Each modal part owns its own freeze ('ui-<name>') and its own input context, so closing help releases only help's hold, never a player pause or another part's.
     // m.freeze may be a function (inventory: pauseGame is switchable at runtime)
     // a string names the freeze kind engine.dev.runState reads ('title' = waiting for start), so core never matches part names
     const fr = typeof m.freeze === 'function' ? m.freeze(e) : m.freeze;
     const freeze = fr ? e.time.freeze('ui-' + name, { kind: typeof fr === 'string' ? fr : undefined }) : null;
-    this.opened.set(name, { freeze, focus: uiFocus(e).push('ui-' + name, { cancel: m.cancel ? () => m.cancel(e) : null, nav: () => p.el ?? null }), ctx: e.input.pushOwn('ui-' + name) });   // own opaque context: gameplay actions stop responding
-    try { p.show(shown); } catch (err) { this._close(name); throw err; }
+    const entry = { freeze, focus: uiFocus(e).push('ui-' + name, { cancel: m.cancel ? () => m.cancel(e) : null, nav: () => p.el ?? null }), ctx: e.input.pushOwn('ui-' + name) };   // own opaque context: gameplay actions stop responding
+    this.opened.set(name, entry);
+    const close = () => { if (this.opened.get(name) === entry) this._close(name); };
+    try { p.show(shown); } catch (err) { close(); throw err; }
+    // show may synchronously close this instance and open a new one under the same name.
+    if (this.opened.get(name) !== entry) return this.opened.has(name);
     // opened in play, it closes with the playthrough (its freeze and input context with it); the title and anything opened in boot stay (session.js scope)
-    const scope = { remove: () => this._close(name) };
-    if (e.session.adopt(scope)) this.opened.get(name).scope = scope;
+    const scope = { remove: close };
+    if (e._runtime.adopt(scope)) entry.scope = scope;
     e.events.emit('ui:open', name);
     return true;
   }
@@ -238,7 +253,7 @@ export class UIParts {
     if (!f) return;
     const e = this.engine;
     this.opened.delete(name);
-    if (f.scope) e.session.release(f.scope);
+    if (f.scope) e._runtime.release(f.scope);
     f.focus.remove(); f.ctx.remove(); f.freeze?.remove();
     this.live.get(name)?.hide();
     e.events.emit('ui:close', name);

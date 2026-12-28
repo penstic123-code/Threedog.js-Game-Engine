@@ -22,7 +22,7 @@ const DEV_STRINGS = {
 };
 
 /** The key of an attachment in the revs table: group and id cannot clash */
-export const blobKey = (group, id) => `${group}\0${id}`;
+export const blobKey = (group, id) => JSON.stringify([group, id]);
 
 /** The storage layer of engine.saves; SaveWriter extends it and Saves extends that */
 export class SaveSlots {
@@ -31,11 +31,13 @@ export class SaveSlots {
    * store: the storage backend, SaveStore's methods (open, slots, getSlot, putSlot, deleteSlot, blobs, putBlob(s), putBlobIf, deleteBlob(If), close).
    * Omitted: the host's (the browser's: SaveStore, IndexedDB per game, shared by the game's tabs).
    */
-  constructor(engine, { prefix = 'game-', store = null } = {}) {
+  constructor(engine, { prefix = 'game-', store = null, files = true } = {}) {
     /** @internal */ this.engine = engine;
     /** @internal Start of the key names in the localStorage fallback and of the IndexedDB database name; a module asks storageKey(name) instead */
     this._prefix = prefix + 'save-';
     /** @internal The save parts Saves.define registered: the slot summaries are built from them @type {Map<string, any>} */ this.providers = new Map();
+    this.files = files;
+    if (!files) return;
     /** @internal Slot -> savedAt: which slots there are. A save's text is never kept: _text(slot) asks the store */ this._meta = new Map();
     /** @internal Slot -> the summary list() shows (saveVersions.js summarizeParts), kept in the store beside the text; one that is not current is rebuilt from the text (_rebuildSummaries) */ this._sum = new Map();
     /** @internal Slot -> rev of the newest write this tab queued or showed: a failed write undoes memory only while it is still the newest */ this._tip = new Map();
@@ -87,10 +89,11 @@ export class SaveSlots {
   }
   /** @internal A save failed: console (or the error tiers, for a part that threw) plus an on-screen toast, never silent */
   _fail(err, slot, report = false) {
-    const why = this.engine.i18n.t('saves.failed', { why: err?.name === 'QuotaExceededError' ? 'storage full' : err?.message || String(err) });
+    const detail = err?.name === 'QuotaExceededError' ? 'storage full' : err?.message || String(err);
+    const why = this.engine.i18n?.t('saves.failed', { why: detail }) ?? detail;
     if (report) reportError(this.engine, err, `saves.save('${slot}')`);
     else warnOnce(coded('save-write', `[saves] failed to write ${slot ? `slot "${slot}"` : 'save'}: ${err?.message ?? err}`));
-    toast(this.engine, why, { kind: 'error', ms: 5000 });
+    if (this.engine.ui) toast(this.engine, why, { kind: 'error', ms: 5000 });
   }
   /** @internal */
   _blobStale(e, group, id) { throw e?.stale !== undefined ? codedError('save-stale', fmt(DEV_STRINGS.staleBlob, { group, id })) : e; }
@@ -100,12 +103,17 @@ export class SaveSlots {
    * @internal Note a save in memory (its date and summary, not its text) and queue the disk write; returns Promise<boolean> (write succeeded).
    * summary: what the save's parts gave (partSteps); omitted (an import, a test), it is read from the text. blobs: an import's attachments, stored with the slot in one write.
    */
-  _put(slot, json, savedAt, summary = summarize(json, this.providers), blobs = null) {
+  _put(slot, json, savedAt, summary = typeof json === 'string' ? summarize(json, this.providers) : null, blobs = null) {
     const rev = this._newRev();
     this._meta.set(slot, savedAt); this._sum.set(slot, summary); this._tip.set(slot, rev);
     const still = () => this._tip.get(slot) === rev;   // no later save of this slot was asked
     // expect is read when the write runs, not now: an earlier queued save of this tab moves _mine first
-    return this._enqueue(() => this.store.putSlot(slot, savedAt, json, rev, this._mine.get(slot) ?? null, summary, blobs)).then(() => {
+    return this._enqueue(async () => {
+      // Attachments are shared across slots. Importing into a new slot cannot bypass their writer check.
+      const rows = blobs?.map(b => ({ ...b, rev, expect: this._blobRevs.get(blobKey(b.group, b.id)) ?? null })) ?? null;
+      await this.store.putSlot(slot, savedAt, json, rev, this._mine.get(slot) ?? null, summary, rows);
+      if (rows) this._sawBlobs(rows);
+    }).then(() => {
       this._rev.set(slot, rev); this._mine.set(slot, rev);
       this._tell(slot);
       return true;
@@ -113,7 +121,7 @@ export class SaveSlots {
       if (e?.stale !== undefined) {   // another tab wrote it: memory shows that newer save (list / load offer it); this playthrough is not written
         if (still()) this._show(slot, e.stale);
         warnOnce(coded('save-stale', fmt(DEV_STRINGS.stale, { slot })));
-        toast(this.engine, this.engine.i18n.t('saves.otherTab', { slot }), { kind: 'error', ms: 6000 });
+        if (this.engine.ui) toast(this.engine, this.engine.i18n?.t('saves.otherTab', { slot }) ?? 'Save changed in another tab', { kind: 'error', ms: 6000 });
         return false;
       }
       await this._showStored(slot, still);
@@ -137,7 +145,7 @@ export class SaveSlots {
   _show(slot, r) {
     if (!r) { this._meta.delete(slot); this._sum.delete(slot); this._tip.delete(slot); this._rev.delete(slot); this._mine.delete(slot); return; }   // deleted: no newer progress to protect, so the next save may write
     this._meta.set(slot, r.savedAt); this._rev.set(slot, r.rev ?? ''); this._tip.set(slot, r.rev ?? '');
-    this._sum.set(slot, r.summary ?? summarize(r.json, this.providers));
+    this._sum.set(slot, r.summary ?? (typeof r.json === 'string' ? summarize(r.json, this.providers) : null));
   }
   /**
    * @internal The record the store holds for a slot, { slot, savedAt, json, rev } or null, once every write this tab queued has landed. What list() shows catches up when
@@ -167,11 +175,15 @@ export class SaveSlots {
     }).catch(e => { if (this.engine.phase !== 'disposed') reportError(this.engine, e, 'saves: building the summaries of stored saves', { soft: true }); }));
   }
   /** @internal Resolves once the stored saves are indexed and every summary is current for the parts defined so far (start() waits for it, so list() is complete) @returns {Promise<void>} */
-  async summariesReady() { await this._indexed; await this._rebuildSummaries(); }
+  async summariesReady() { if (!this.files) return; await this._indexed; await this._rebuildSummaries(); }
   /** @internal Another tab changed a slot: read it again (after this tab's queued writes, so a late note cannot undo a newer own write) */
   _remote(slot) {
     if (typeof slot !== 'string' || !this._bc) return;
-    this._enqueue(() => this.store.getSlot(slot)).then(r => this._show(slot, r), () => {});
+    const tipBefore = this._tip.get(slot);
+    this._enqueue(() => this.store.getSlot(slot)).then(r => {
+      if (this.engine.phase === 'disposed' || this._tip.get(slot) !== tipBefore) return;
+      this._show(slot, r);
+    }, () => {});
   }
   /** @internal Tell the other tabs a slot changed (they read it again from storage: the note carries no save text, which can be MBs) */
   _tell(slot) { this._bc?.postMessage({ slot }); }   // BroadcastChannel, not a worker
@@ -196,7 +208,7 @@ export class SaveSlots {
         if (e?.stale === undefined) { await this._showStored(slot, () => !this._meta.has(slot)); return this._fail(e, slot); }
         if (!this._meta.has(slot)) this._show(slot, e.stale);
         warnOnce(coded('save-stale', fmt(DEV_STRINGS.staleRemove, { slot })));
-        toast(this.engine, this.engine.i18n.t('saves.otherTabKept', { slot }), { kind: 'error', ms: 6000 });
+        if (this.engine.ui) toast(this.engine, this.engine.i18n?.t('saves.otherTabKept', { slot }) ?? 'Kept the save from another tab', { kind: 'error', ms: 6000 });
       });
   }
 }

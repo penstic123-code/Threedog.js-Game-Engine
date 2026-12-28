@@ -119,10 +119,10 @@ class FixedRig extends RigBase {
   }
 
   /** The display centre: the tracked body, else what the shot looks at */
-  focus(out) { return out.copy(this.target ? this.target.position : this._look); }
+  focus(out) { return this.target ? this._point(out) : out.copy(this._look); }
   /** The listener: at the tracked body (a fixed shot is often 10-20 m away, and the player's own sounds must not change with the shot), else at the camera */
   listener(out) {
-    if (this.target) out.position.copy(this.target.position).y += this.trackHeight; else out.position.copy(this.camera.position);
+    if (this.target) this._point(out.position).y += this.trackHeight; else out.position.copy(this.camera.position);
     out.quaternion.copy(this.camera.quaternion);
   }
   /** The view a save keeps: which shot shows */
@@ -134,9 +134,9 @@ class FixedRig extends RigBase {
     if (!this.shots[this.current]) return;
     if (this.auto === 'nearest' && this.target && (this._autoT -= dt) <= 0) {
       this._autoT = this.autoInterval;
-      const n = this.nearest(this.target.position);
+      const p = this._point(), n = this.nearest(p);
       if (n && n !== this.current) {
-        const p = this.target.position, d = k => (this.shots[k].at || this.shots[k].position).distanceTo(p);
+        const d = k => (this.shots[k].at || this.shots[k].position).distanceTo(p);
         if (d(n) + this.hysteresis < d(this.current)) this._moveOn(n);
       }
     }
@@ -177,7 +177,7 @@ class FixedRig extends RigBase {
 
   _lookTarget(s, out) {
     if (!s.track && s.lookAt) return out.copy(s.lookAt);
-    if (this.target) { out.copy(this.target.position); out.y += s.trackHeight ?? this.trackHeight; return out; }
+    if (this.target) { this._point(out); out.y += s.trackHeight ?? this.trackHeight; return out; }
     return s.lookAt ? out.copy(s.lookAt) : out.set(s.position.x, s.position.y, s.position.z - 1);
   }
   _place(pos, look, fov) {

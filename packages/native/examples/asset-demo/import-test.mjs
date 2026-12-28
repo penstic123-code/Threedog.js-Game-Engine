@@ -3,10 +3,11 @@
 //   bakes an FBX (cm, Y-up), a Z-up FBX, an FBX with an embedded texture in inches, an OBJ + MTL and a KHR_texture_basisu glb; checks size in meters, the unit and
 //   orientation report lines and the BC texture; a missing texture is a named problem, not a failed bake; then replaces an .fbx while the game runs (hot reload, two stages).
 import '../../src/register.js';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
+import { tempProject } from '../fixtures/tempProject.mjs';
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { bakeAsset } from '../../src/assets/bake.mjs';
+import { bakeAsset, lookupBaked } from '../../src/assets/bake.mjs';
 import { makeFbx, makeObj, makeBasisGltf, assert, vertexCount } from './import-fixtures.mjs';
 
 const req = createRequire(import.meta.url);
@@ -17,8 +18,8 @@ const core = req('@gltf-transform/core'), gx = req('@gltf-transform/extensions')
 const { MeshoptDecoder } = req('meshoptimizer');
 await MeshoptDecoder.ready;
 
-const OUT = resolve(import.meta.dirname, '../../out/import-test'), CACHE = resolve(OUT, 'cache'), DIR = resolve(OUT, 'models');
-rmSync(OUT, { recursive: true, force: true }); mkdirSync(DIR, { recursive: true });
+const OUT = tempProject('import-test-'), CACHE = resolve(OUT, 'cache'), DIR = resolve(OUT, 'models');
+mkdirSync(DIR, { recursive: true });
 const near = (a, b, e = 0.002) => Math.abs(a - b) < e;
 
 /** Size (m) of the baked model.glb */
@@ -80,13 +81,18 @@ makeFbx(resolve(DIR, 'lost.fbx'), { texture: 'lost.png' }); unlinkSync(resolve(D
 r = await bake(resolve(DIR, 'lost.fbx'));
 line('fbx with a missing texture', r, await bakedSize(r));
 assert(r.report.problems.some(p => p.code === 'missing-texture') && r.report.textures.length === 0, 'missing texture is reported, not fatal');
+const cached = () => lookupBaked(resolve(DIR, 'lost.fbx'), { root: DIR, outDir: CACHE });
+assert(cached(), 'the missing input is still missing');
+writeFileSync(resolve(DIR, 'lost.png'), readFileSync(resolve(DIR, 'fbx-tex.png')));
+assert(!cached(), 'restoring just the texture invalidates the FBX bake');
+assert((await bake(resolve(DIR, 'lost.fbx'))).report.textures.length === 1, 'the recovered texture reaches the model');
 
 // --- a file that is no FBX: named error
 writeFileSync(resolve(DIR, 'bad.fbx'), 'this is not an fbx');
 try { await bake(resolve(DIR, 'bad.fbx')); assert(false, 'bad.fbx must fail'); } catch (e) { console.log(`bad.fbx: ${e.message.slice(0, 120)}`); assert(e.code?.startsWith('asset-'), 'error has an asset- code'); }
 
 // --- hot reload: an .fbx replaced while the game runs, raw version first, baked after
-const engine = createEngine({ title: 'asset import-test', name: 'asset-import-test', width: 256, height: 256, headless: true, lights: false, draw: (s, c) => engine.renderer.render(s, c), assets: { root: DIR, cacheDir: resolve(OUT, 'cache2') } });
+const engine = createEngine({ warp: process.argv.includes('--warp'), tools: true, title: 'asset import-test', name: 'asset-import-test', saveDir: OUT, width: 256, height: 256, headless: true, lights: false, draw: (s, c) => engine.renderer.render(s, c), assets: { root: DIR, cacheDir: resolve(OUT, 'cache2') } });
 await engine.start();
 const events = [];
 engine.hot.onSwap(e => { if (e.kind === 'model') events.push({ ...e, at: performance.now() }); });
@@ -108,6 +114,7 @@ try {
   await engine.assets.settle();
   for (let i = 0; i < 20; i++) { await engine.dev.step(1 / 60); await new Promise(r => setTimeout(r, 20)); }
   assert(Object.values(engine.assets.describe())[0].state === 'baked', 'fbx baked and swapped in');
+  assert(engine.describe('workerPools').workerPools.assets === 1, 'one reusable asset worker');
   console.log(`fbx in the game: baked, ${Object.values(engine.assets.describe())[0].did.filter(d => d.code.startsWith('import-')).length} import lines in describe().assets, height ${size().y.toFixed(2)} m`);
   events.length = 0;
   const tw = performance.now();

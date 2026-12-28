@@ -13,7 +13,7 @@
 import { Vector3 } from 'three/src/math/Vector3.js';
 import { Color } from 'three/src/math/Color.js';
 import { lightStoreOf, powerOf, packRecord, lightRecord } from './lightStore.js';
-import { makeGroup, assign as assignSlots, update as fadeSlots } from '../../engine/modules/lights/slots.js';
+import { makeGroup, release, assign as assignSlots, update as fadeSlots } from '../../engine/modules/lights/slots.js';
 import { litOf, setGlow, restoreGlow, glowOf } from '../../engine/modules/lights/sources.js';
 import { DUSK } from '../../engine/render/daylight.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
@@ -38,19 +38,26 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
       if (L.isSpotLight) L.target.position.set(raw[o] + raw[o + 8], raw[o + 1] + raw[o + 9], raw[o + 2] + raw[o + 10]);
     } };
   const duskSources = new Set(), followers = new Set(), flickerers = new Set();
+  const targetPosition = new Vector3();
   let lastDaylight = null, lastCamera = null;
 
   // ---- records ----
   const worldPos = (src, out) => src.follow ? (src.follow.updateWorldMatrix?.(true, false), src.follow.getWorldPosition(out)) : out.copy(src.pos);
   /** Rewrite the source's record from its fields (lit = intensity after dusk and flicker) and mark it for upload. */
-  function refresh(src) {
-    const fl = src.flicker ? src.flicker(pool.time, src.index) : 1, lit = litOf(pool, src) * fl;
+  function refresh(src, targetPosition = null) {
+    const fl = src.flicker ? src.flicker(pool.time, src.index) : 1;
+    if (src.removed) return;   // user flicker can release and replace this record
+    const lit = litOf(pool, src) * fl;
     const c = src.color, spotType = src.type === 'spot';
     worldPos(src, _p);
     REC.type = spotType ? 2 : 1; REC.x = _p.x; REC.y = _p.y; REC.z = _p.z;
     REC.r = c.r * lit; REC.g = c.g * lit; REC.b = c.b * lit; REC.range = src.distance; REC.decay = src.decay;
     if (spotType) {
-      if (src.target?.isObject3D) src.target.getWorldPosition(_q); else if (src.target) _q.copy(src.target); else _q.copy(_p).y -= 1;   // no target: straight down (a ceiling lamp)
+      if (src.targetAt) {
+        if (targetPosition) src.targetAt.copy(targetPosition);
+        else src.target.getWorldPosition(src.targetAt);
+        _q.copy(src.targetAt);
+      } else if (src.target) _q.copy(src.target); else _q.copy(_p).y -= 1;   // no target: straight down (a ceiling lamp)
       _q.sub(_p).normalize();
       REC.dx = _q.x; REC.dy = _q.y; REC.dz = _q.z; REC.cosOuter = Math.cos(src.angle); REC.cosInner = Math.cos(src.angle * (1 - src.penumbra));
     } else { REC.dx = REC.dy = REC.dz = REC.cosOuter = REC.cosInner = 0; }
@@ -58,6 +65,11 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
     packRecord(store.record(src.id), 0, REC);
     store.touch(src.id, powerOf(c.r, c.g, c.b, lit, src.distance, false));
     src.lit = lit;
+  }
+
+  function untrack(src) {
+    duskSources.delete(src); followers.delete(src); flickerers.delete(src);
+    restoreGlow(src);
   }
 
   // ---- the handle ----
@@ -72,7 +84,11 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
         case 'position':
           if (v == null) throw codedError('native-lightpool-option', 'lightPool: position must be an Object3D or {x,y,z}', TypeError); src.follow = v?.isObject3D ? v : null; src.pos = v?.isObject3D ? null : src.pos && !Array.isArray(v) ? src.pos.set(v.x, v.y, v.z) : posOf(v);
           // an {x,y,z} update reuses the vector: a thousand moving lights make no garbage
-          if (src.follow) followers.add(src); else followers.delete(src); break;
+          break;
+        case 'target':
+          src.target = v;
+          src.targetAt = src.type === 'spot' && v?.isObject3D ? src.targetAt ?? new Vector3() : null;
+          break;
         case 'flicker': src.flicker = v; if (v) flickerers.add(src); else flickerers.delete(src); break;
         case 'dusk': {
           const d = v === true ? DUSK : v === false || v == null ? null : v;
@@ -83,6 +99,7 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
         default: src[k] = v;
       }
     }
+    if (src.follow || src.targetAt) followers.add(src); else followers.delete(src);
   }
 
   const api = {
@@ -100,11 +117,19 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
     add(position, o = {}) {
       const type = o.type ?? 'point';
       if (type !== 'point' && type !== 'spot') throw codedError('native-lightpool-option', `lightPool.add(): type must be 'point' or 'spot', got ${JSON.stringify(type)}`, TypeError);
-      const src = { id: store.add(), index: pool.sources.length, seq: pool.gen++, type, castShadow: !!o.castShadow, follow: null, pos: null, color: new Color(0xffffff), intensity: 1, distance: 10, decay: 2,
-        priority: 1, angle: Math.PI / 4, penumbra: 0.3, target: null, flicker: null, name: null, glow: null, dusk: null, slot: null, score: 0, lit: 0, removed: false, handle: null };
-      apply(src, { ...o, position }, true);
+      const src = { id: -1, index: pool.sources.length, seq: pool.gen++, type, castShadow: !!o.castShadow, follow: null, pos: null, color: new Color(0xffffff), intensity: 1, distance: 10, decay: 2,
+        priority: 1, angle: Math.PI / 4, penumbra: 0.3, target: null, targetAt: null, flicker: null, name: null, glow: null, dusk: null, slot: null, score: 0, lit: 0, removed: false, handle: null };
+      try {
+        apply(src, { ...o, position }, true);
+        src.id = store.add();
+        refresh(src);
+      } catch (error) {
+        if (src.id !== -1) store.remove(src.id);
+        untrack(src);
+        throw error;
+      }
+      src.index = pool.sources.length;
       pool.sources.push(src);
-      refresh(src);
       pool.timer = Infinity;
       return src.handle = {
         /** The real light lighting this source now (null while it has none, always null on the ReSTIR tier) */
@@ -113,15 +138,14 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
         get intensity() { return pool.lit(src); },
         /** How much of its light it has, 0-1 (1 on the ReSTIR tier: no slot limit) */
         get weight() { return pool.restir ? 1 : src.slot?.w ?? 0; },
-        set(patch) { apply(src, patch, false); refresh(src); pool.timer = Infinity; return this; },
+        set(patch) { if (src.removed) return this; apply(src, patch, false); refresh(src); pool.timer = Infinity; return this; },
         remove() {
           if (src.removed) return;
           src.removed = true;
           const last = pool.sources.pop();
           if (last !== src) { pool.sources[src.index] = last; last.index = src.index; }
-          duskSources.delete(src); followers.delete(src); flickerers.delete(src);
           if (src.slot) src.slot.want = 0;
-          restoreGlow(src);
+          untrack(src);
           store.remove(src.id);
           pool.timer = Infinity;
         },
@@ -131,7 +155,7 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
     setRestir(on) {
       if (pool.restir === on) return;
       pool.restir = on;
-      for (const g of pool.groups) for (const s of g.slots) { s.light.intensity = 0; s.src = null; s.w = 0; s.want = 0; }
+      for (const g of pool.groups) for (const s of g.slots) release(pool, s);
       for (const src of pool.sources) { src.slot = null; if (src.glow) setGlow(pool, src, on ? 0 : 1); }
       pool.timer = Infinity;
     },
@@ -142,7 +166,21 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
       pool.time += dt;
       if (camera) lastCamera = camera;
       if (pool.daylight !== lastDaylight) { lastDaylight = pool.daylight; for (const s of duskSources) refresh(s); }
-      for (const s of followers) { worldPos(s, _p); const r = store.record(s.id); if (r[0] !== _p.x || r[1] !== _p.y || r[2] !== _p.z) refresh(s); }
+      let lastTarget = null;
+      for (const s of followers) {
+        if (s.flicker) continue;   // refreshed below
+        if (s.targetAt) {
+          if (lastTarget !== s.target) {
+            lastTarget = s.target;
+            lastTarget.getWorldPosition(targetPosition);
+          }
+          if (!targetPosition.equals(s.targetAt)) { refresh(s, targetPosition); continue; }
+        }
+        if (!s.follow) continue;
+        worldPos(s, _p);
+        const r = store.record(s.id);
+        if (r[0] !== _p.x || r[1] !== _p.y || r[2] !== _p.z) refresh(s, targetPosition);
+      }
       for (const s of flickerers) refresh(s);
       if (!pool.restir && pool.groups.length) {
         if ((pool.timer += dt) >= every) { pool.timer = 0; assignSlots(pool, api.focus ?? lastCamera ?? ORIGIN); }
@@ -160,7 +198,6 @@ export function createLightPool(scene, { point = 8, spot = 0, shadows = 0, every
         gpu: { records: store.n, lastUploadRecords: store.uploads.records, lastUploadWrites: store.uploads.writes, aliasRebuilt: !!store.uploads.alias } };
     },
     dispose() {
-      for (const src of pool.sources) restoreGlow(src);
       for (const L of api.lights) { L.removeFromParent(); L.target?.removeFromParent(); L.dispose(); }
       for (const src of pool.sources.slice()) src.handle.remove();
       api.lights.length = 0; pool.groups.length = 0;

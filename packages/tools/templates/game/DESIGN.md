@@ -1,7 +1,7 @@
 # __NAME__: design
 
-<!-- The short entry to this game's design (keep it under about 12 KB). Detail lives in docs/design/<system>.md, one file per system.
-     npm run map copies this file into GAMEMAP.md. Update it in the same commit as the gameplay change. -->
+<!-- Record agreed design decisions here as they arise. Skip unused sections.
+     The generated GAMEMAP.md includes this page. Edit the original here. -->
 
 **Pitch**: one sentence on what the player does and why it is fun.
 
@@ -13,7 +13,7 @@
 
 **Core loop**: (not written yet)
 
-**Why this version**: (not chosen) the option picked in the first session (scope, core loop, risk, how it is checked) and the reason.
+**Why this version**: the main trade-off behind the chosen scope.
 
 **Pillars**
 - One line per thing the game must never lose.
@@ -25,7 +25,7 @@
 - Not for this game: (not written yet)
 
 ## Picture and controls
-<!-- Settled in the first session (see CLAUDE.md "First session"); nothing here is a default to keep silently. -->
+<!-- Choose for this game. The options below depend on the starter and enabled services. -->
 <!-- Optional: the one line the shot's picture check reads a wish from (the table below is for people, it is not read). Words:
      bright, dark, high-contrast, low-contrast, saturated, muted, strong-light, dark-nights, bright-nights, no-glare, no-pitch-black. -->
 Picture intent (optional): (none)
@@ -33,7 +33,7 @@ Picture intent (optional): (none)
 | Item | Choice | Options (engine name) |
 |---|---|---|
 | Reference images | (not chosen) | 1-3 images or games whose picture to aim for (art/reference/) |
-| Style | (not chosen) | the game's own picture/ folder (neutral baseline in picture/index.js) |
+| Style | (not chosen) | the project’s visual code (picture/index.js where present) |
 | Ground shading | (not chosen) | smooth · texture (color map, clean color borders) · flat (one color per triangle, faceted) — `engine.gfx.terrain.material` · own three.js material / shader on the terrain mesh |
 | Character body | (not chosen) | placeholder capsule (prototype only, not a finished picture) · procedural asset · own GLB from Blender — `{ model }` |
 | Asset sources | (not chosen) | per kind (ground and terrain textures, vegetation, characters, props and buildings, effects, sounds): you make or specify · you provide (anything you choose, from anywhere) · generated (procedural code or tools, you confirm) · mix. The AI recommends with reasons; it does not pick an asset library or someone else's style on its own |

@@ -9,7 +9,7 @@ import { settle } from './data-auto.mjs';
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = createEngine({ title: 'quality-eval', name: 'quality-eval', width: 128, height: 128, headless: true, lights: false, warp: true, target: 'auto', quality: { preset: 'auto', log: false } });
+const engine = createEngine({ title: 'quality-eval', name: 'quality-eval', width: 128, height: 128, headless: true, lights: false, warp: true, data: true, target: 'auto', quality: { preset: 'auto', log: false } });
 await engine.start();
 try {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());

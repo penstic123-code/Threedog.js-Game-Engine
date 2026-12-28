@@ -7,9 +7,11 @@
 import '../src/register.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
 import { join, resolve } from 'node:path';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync } from 'node:fs';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 
-const HERE = import.meta.dirname, OUT = resolve(HERE, '../out/lmauto'), FIXTURE = resolve(HERE, '../../engine/public/fixtures/lightmap/quads');
+isolateTestSession();
+const HERE = import.meta.dirname, OUT = tempProject('3dog-lmauto-'), FIXTURE = resolve(HERE, '../../engine/public/fixtures/lightmap/quads');
 const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
 const { QUADS, quadGeometry, ALBEDO } = await import('../../engine/tests/fixtures/lightmap/scene.mjs');
@@ -17,13 +19,12 @@ const { DEFAULT_DIR } = await import('../../engine/render/lightmapFormat.js');
 const fails = [];
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fails.push(msg); };
 
-rmSync(OUT, { recursive: true, force: true });
 const baked = join(OUT, 'baked'), bare = join(OUT, 'bare');
 cpSync(FIXTURE, join(baked, 'public', DEFAULT_DIR), { recursive: true });
 mkdirSync(bare, { recursive: true });
 
 async function run(devRoot) {
-  const engine = createEngine({ title: 'lightmap-auto', name: 'lightmap-auto-check', width: 64, height: 64, headless: true, picture: false, devRoot,
+  const engine = createEngine({ tools: true, title: 'lightmap-auto', name: 'lightmap-auto-check', width: 64, height: 64, headless: true, picture: false, devRoot,
     quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
   const geometry = quadGeometry(THREE), material = new THREE.MeshLambertMaterial({ color: new THREE.Color(ALBEDO, ALBEDO, ALBEDO) });
   for (const q of QUADS) { const m = new THREE.Mesh(geometry, material); m.name = q.name; m.position.set(q.x, 0, q.z); m.userData.static = true; engine.add(m); }
@@ -46,6 +47,5 @@ check(a.has && a.mounted && a.lm?.meshes === 11 && a.lm.loaded === 2 && a.lm.fal
 check(a.letGo && !a.letGo.held && a.letGo.entries === 10 && a.letGo.ring === 10 && a.letGo.onPage === 10, `a baked mesh removed from the scene is let go: ${JSON.stringify(a.letGo)}`);
 const b = await run(bare);
 check(!b.has && !b.mounted, `no public/${DEFAULT_DIR}: nothing mounted, nothing asked for (hasFile ${b.has}, lightmap ${JSON.stringify(b.lm)})`);
-rmSync(OUT, { recursive: true, force: true });
 console.log(fails.length ? `${fails.length} FAILED` : 'all passed');
 process.exit(fails.length ? 1 : 0);

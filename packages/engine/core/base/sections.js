@@ -1,7 +1,8 @@
 // Content sections: the one protocol for "this data becomes live state". A module owns a section through its `content` field:
 //   content: { quests: { desc, references, validate, prepare, commit, cancel } }
 // validate(data, c) refuses bad data by throwing. prepare(data, c) does everything that can fail without touching the live game, and may be async.
-// commit(prepared, c) swaps the prepared result in: it is the only step that changes state, so a failure before it leaves the old state whole. It returns
+// commit(prepared, c, addUndo) may register an undo just before each write whose target is discovered during commit.
+// It swaps the prepared result in: it is the only step that changes state, so a failure before it leaves the old state whole. It returns
 // DROPPED when this section gave way to a newer load of the same thing (the other sections go on), or a Promise for slow work nothing else stands on (a pack does not wait for it).
 // waitFor(prepared, c): a Promise while the commits must wait for something newer that decides what they stand on; asked again when it ends. Every prepare is done by then.
 // cancel(prepared, c): this prepare will not commit, let go of what it holds (prepared may be its Promise, still running: say so with a field on the Promise).
@@ -60,8 +61,13 @@ export function runSections(list, c, { after = null, around = fn => fn() } = {})
   const prepared = [];
   const cancel = from => {
     for (let i = prepared.length - 1; i >= from; i--) {
-      prepared[i]?.then?.(null, () => {});   // nobody waits for it now, so its failure is nobody's error
-      list[i].s.cancel?.(prepared[i], c);
+      const { s } = list[i];
+      const failed = err => warnOnce(coded('rollback-incomplete', `content: cancel for '${s.name ?? '?'}' failed: ${String(err?.message ?? err)}. Check the section's cleanup before retrying.`));
+      Promise.resolve(prepared[i]).catch(() => {});   // no remaining reader
+      try {
+        const result = s.cancel?.(prepared[i], c);
+        if (result) Promise.resolve(result).catch(failed);
+      } catch (err) { failed(err); }
     }
   };
   try { for (const { s, data } of list) prepared.push(s.prepare ? s.prepare(data, c) : data); }
@@ -70,32 +76,43 @@ export function runSections(list, c, { after = null, around = fn => fn() } = {})
     const undos = [];
     const takeBack = cause => {
       const lost = [], waits = [];
-      const told = (err, s) => { lost.push(err); warnOnce(coded('rollback-incomplete', `content: undo for section '${s.name ?? '?'}' owned by module '${s.owner ?? '?'}' failed: ${err.message}. Fix the undo its commit step returns, then reload the page before retrying; the state was only partly restored.`)); };
+      const told = (err, s) => { lost.push(err); warnOnce(coded('rollback-incomplete', `content: undo for section '${s.name ?? '?'}' owned by module '${s.owner ?? '?'}' failed: ${String(err?.message ?? err)}. Fix the undo its commit step returns, then reload the page before retrying; the state was only partly restored.`)); };
       for (const { fn, s } of undos.reverse()) {
-        try { const r = fn(); if (typeof r?.then === 'function') waits.push(r.catch(err => told(err, s))); } catch (err) { told(err, s); }   // the rest still goes back
+        try { const r = fn(); if (typeof r?.then === 'function') waits.push(Promise.resolve(r).catch(err => told(err, s))); } catch (err) { told(err, s); }   // the rest still goes back
       }
-      const fail = () => { if (lost.length) cause.notRestored = lost; throw cause; };
+      const fail = () => { if (lost.length && cause && Object.isExtensible(cause)) cause.notRestored = lost; throw cause; };
       if (waits.length) return Promise.all(waits).then(fail);
       fail();
     };
     let i = 0, undoReady = false;
+    const addUndo = fn => { if (fn) undos.push({ fn, s: list[i].s }); };
     try {
       for (; i < list.length; i++) {
         undoReady = false;
-        const undo = list[i].s.undo?.(values[i], c);
-        if (undo) undos.push({ fn: undo, s: list[i].s });
+        const mark = undos.length;
+        addUndo(list[i].s.undo?.(values[i], c));
         undoReady = true;
-        const r = list[i].s.commit(values[i], c);
-        if (r === DROPPED) { if (undo) undos.pop(); list[i].gaveWay?.(); } else list[i].done?.(r);
+        const r = list[i].s.commit(values[i], c, addUndo);
+        if (r === DROPPED) { undos.length = mark; list[i].gaveWay?.(); } else list[i].done?.(r);
       }
     } catch (err) { cancel(undoReady ? i + 1 : i); return takeBack(err); }
   };
-  if (!after && !prepared.some(p => typeof p?.then === 'function')) return around(() => commit(prepared));
   const settled = values => {
-    let waits;
-    try { waits = list.flatMap((l, i) => l.s.waitFor?.(values[i], c) ?? []); }
-    catch (err) { cancel(0); throw err; }
+    const waits = [];
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const wait = list[i].s.waitFor?.(values[i], c);
+        if (Array.isArray(wait)) waits.push(...wait);
+        else if (wait != null) waits.push(wait);
+      }
+    } catch (err) {
+      // A later hook threw before Promise.all could observe earlier waits.
+      void Promise.allSettled(waits);
+      cancel(0);
+      throw err;
+    }
     return waits.length ? Promise.all(waits).then(() => settled(values), err => { cancel(0); throw err; }) : around(() => commit(values));
   };
+  if (!after && !prepared.some(p => typeof p?.then === 'function')) return settled(prepared);
   return Promise.all([after, ...prepared]).then(([, ...values]) => settled(values), err => { cancel(0); throw err; });
 }

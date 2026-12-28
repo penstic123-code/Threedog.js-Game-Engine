@@ -2,7 +2,7 @@
 // The template is a shared, frozen definition; every placed copy is a world record whose kind is the template name and whose own fields are its state.
 //   content/templates.js:
 //     export default { chest: { model: 'chest', collide: 'box', state: { opened: false },
-//       interact: { label: rec => rec.opened ? '关上' : '打开', op: 'chest.toggle' },          // op is run with { id } of the instance
+//       interact: { label: rec => rec.opened ? 'Close' : 'Open', op: 'chest.toggle' },          // op is run with { id } of the instance
 //       container: { capacity: 6, items: { berry: 2 } }, sound: { use: 'chest' },               // container id = record id
 //       animate: (rec, obj, dt) => { obj.rotation.x = rec.opened ? -0.3 : 0; } } };              // per-frame look from the record
 //   content/props.js:  { template: 'chest', id: 'chest-home', place: 'home', x: 3, z: 1, opened: true, items: { film: 2 } }   // position + overrides
@@ -12,7 +12,7 @@
 //       stages: [{ name: 'seed', duration: 600 }, { name: 'sprout', duration: 900, scale: 0.6 }, { name: 'ripe', model: 'crop-ripe' }],
 //       canGrow: rec => rec.watered,                                    // asked every step, near and far; false holds the stage (blocked time does not count)
 //       update: (rec, dt, e) => { if (rec.stage === 2) rec.glow = Math.min(1, (rec.glow ?? 0) + dt); },   // fixed step, near only
-//       interact: { label: '浇水', op: 'crop.water' } }                 // interactions are ops, never callbacks
+//       interact: { label: 'Water', op: 'crop.water' } }                 // interactions are ops, never callbacks
 //   the record carries stage (a state field, default 0) and stageAt (time.now('calendar') when it entered); event template:stage { id, template, stage, name }.
 // Why one system: every saveable, interactive placeable is a template, so the save, content-check, content.fields() and the editor all see one shape.
 // Definition (shared, read-only): model, collide, static, interact, container capacity / starting goods, sound, animate, stages, update, canGrow,
@@ -25,7 +25,7 @@
 //   and its whole state (turn, speed, asleep) with it in the save part 'rigid'. A copy nothing moved stays out of the save.
 // Ids: an instance with state (state / container / interact / body) should have a written id (ids.js); without one dev warns.
 import { checkOptions, freezeDef, missingText, fmt, DEV } from '../../core/base/validate.js';
-import { xzOf, yOf, scaleOf } from '../../core/base/math.js';
+import { xzOf, yOf } from '../../core/base/math.js';
 import { placeY } from '../../core/scene/ground.js';
 import { buildModel, settle, fits, fitsShape, unbuildModel, recordShape, recordDistance } from './models.js';
 import { srcOf, stateful, templateId } from './ids.js';
@@ -60,7 +60,7 @@ const STRINGS = {
 };
 
 /** Register template definitions (frozen) and their presenters; a later load replaces a definition of the same name. @internal */
-export function defineTemplates(e, api, st, defs) {
+export function defineTemplates(e, api, st, defs, addUndo) {
   for (const [name, d] of Object.entries(defs)) {
     readParams(`template '${name}'`, keysSchema(DEF_KEYS), d);
     if (!d?.model) throw codedError('content-template', fmt(STRINGS.noModel, { name }));
@@ -70,8 +70,7 @@ export function defineTemplates(e, api, st, defs) {
       readParams(`template '${name}' interact`, keysSchema(['label', 'op', 'radius', 'height', 'action', 'enabled']), d.interact);
       // why a throw and not the usual unknown-key warning: a callback here would be a second, unlogged way to change saved state
       if ('onUse' in d.interact) throw codedError('content-template', fmt(STRINGS.onUse, { name }));
-      if (!d.interact.op) throw codedError('content-template', fmt(STRINGS.noOp, { name }));
-      st.ops.add(d.interact.op);   // checked against engine.ops once the game is ready, like { op } in content
+      if (typeof d.interact.op !== 'string' || !d.interact.op.trim()) throw codedError('content-template', fmt(STRINGS.noOp, { name }));
     }
     readParams(`template '${name}' container`, keysSchema(['capacity', 'maxWeight', 'items']), d.container);
     readParams(`template '${name}' sound`, keysSchema(['use']), d.sound);
@@ -97,7 +96,7 @@ export function defineTemplates(e, api, st, defs) {
     if (DEV) st.templateSrc.set(name, srcOf(defs, name));
     present(e, api, st, name);
     if (d.stages || d.update) simulate(e, st, name);
-    limitContainers(e, st, name);
+    limitContainers(e, st, name, addUndo);
   }
 }
 
@@ -115,19 +114,19 @@ export function templateOf(st, name) {
  * One entry of content/props.js with template: an initial world record (stable id `<template>:<index>` unless given). @internal
  * ids: this load's IdCheck (null for level nodes, whose ids the level makes); origin: where it was authored ({ definedAt } or { level, node }), dev only
  */
-export function placeTemplate(e, api, st, p, i, zone, ids, origin) {
+export function placeTemplate(e, api, st, p, i, zone, ids, origin, addUndo) {
   const name = p.template, d = templateOf(st, name), id = templateId(p, i), { x, y, z } = api.where(p), floor = api._floorOf(p);
   const own = instanceFields(name, d, p, PLACE_KEYS, st.templateFields.get(name));
   if (floor !== undefined) own.floor = floor;   // same as props: a moved instance lands on the same storey
   const rot = api._facingOf(p);
   if (rot !== undefined) own.rot = rot;
   if (p.source !== undefined) own.source = p.source;
-  if (ids && p.id != null) ids.claim(p.id, `props[${i}] (template ${name})`);
-  else if (ids && stateful(d)) ids.unnamed(id, `props[${i}] (template ${name})`);
+  ids?.claim(id, `props[${i}] (template ${name})`, p.id == null);
+  if (ids && p.id == null && stateful(d)) ids.unnamed(id, `props[${i}] (template ${name})`);
   const rec = e.world.add({ id, kind: name, position: { x, y: y ?? placeY(e, `props[${i}] (template ${name})`, x, z), z }, ...own, ...(zone != null && { zone }) }, { initial: true })?.get();
   if (rec && rec.kind !== name) throw codedError('world-id', fmt(STRINGS.clash, { id, kind: rec.kind, name }));
   if (DEV) e.world.setOrigin(id, { ...(typeof origin === 'string' ? { definedAt: origin } : origin), template: name, templateAt: st.templateSrc.get(name) ?? null, model: d.model });
-  if (rec) openContainer(e, name, d, id, p.items);   // null = removed in the save: no container either
+  if (rec) openContainer(e, d.container, id, p.items ?? d.container?.items, addUndo);   // null = removed in the save: no container either
 }
 
 /** engine.content.spawn: a runtime instance (saved whole). at = position ({ x, z } or [x, y, z]; it sits on the ground, fields.y lifts it). @internal */
@@ -139,7 +138,7 @@ export function spawnTemplate(e, st, name, at, fields = {}) {
   const y = placeY(e, `engine.content.spawn('${name}')`, x, z, refY, 0) + (fields.y ?? 0);
   const rec = e.world.add({ ...(fields.id != null && { id: fields.id }), kind: name, position: { x, y, z }, ...own })?.get();
   if (DEV) e.world.setOrigin(rec.id, { template: name, templateAt: st.templateSrc.get(name) ?? null, model: d.model });   // world.add already noted the op that spawned it
-  openContainer(e, name, d, rec.id, fields.items);
+  openContainer(e, d.container, rec.id, fields.items ?? d.container?.items);
   return rec;
 }
 
@@ -159,22 +158,24 @@ function instanceFields(name, d, p, keys, shape) {
 }
 
 /** The instance's container (id = record id); starting goods only the first time, a save wins afterwards (see Containers). */
-function openContainer(e, name, d, id, items) {
-  if (!d.container) return;
-  const { capacity, maxWeight } = d.container;
-  e.inventory.of(id, { capacity, maxWeight, items: items ?? d.container.items });
+function openContainer(e, container, id, items, addUndo) {
+  if (!container) return;
+  const { capacity, maxWeight } = container;
+  addUndo?.(e.inventory.undoBox?.(id));
+  e.inventory.of(id, { capacity, maxWeight, items });
 }
 
-function limitContainers(e, st, name) {
+function limitContainers(e, st, name, addUndo) {
   const c = st.templates.get(name).container;
-  if (c) for (const r of e.world.query({ kind: name })) e.inventory.of(r.id, { capacity: c.capacity, maxWeight: c.maxWeight });
+  if (c) for (const r of e.world.query({ kind: name })) openContainer(e, c, r.id, undefined, addUndo);
 }
 
 /** How a template's instances look: shared prototype model, collision, interaction; built near, torn down far (once per template name). */
-function present(e, api, st, name) {
+export function present(e, api, st, name) {
   const def = () => st.templates.get(name);   // a later load may replace the definition: always read the current one
   const body = !!def().body, talks = !!def().interact, was = st.templateViews.get(name);   // a physics body moves the model itself: the record follows the model (positionFrom 'view'), so a pushed position is saved
   if (was?.body === body && was.talks === talks) return;
+  if (was) st.templateViews.delete(name);
   was?.remove();   // a reload that adds or takes out `body`: who places the model changes, and world reads that once per presenter. Every copy rebuilds, from the record
   if (e.world.presents(name)) throw codedError('content-template', fmt(STRINGS.taken, { name }));
   st.templateViews.set(name, st.track(e.world.define(name, {
@@ -199,7 +200,7 @@ function present(e, api, st, name) {
     update(rec, o, dt) {
       const d = def();
       // a stage that names another model: tear this copy down, world builds the new one next frame (the record, and so the save, is untouched)
-      if (d.stages && !sameModel(o.userData, d, rec)) { e.world.rebuild(rec.id); return; }
+      if ((d.stages || o.userData.modelFrom.d !== d) && !sameModel(o.userData, d, rec)) { e.world.rebuild(rec.id); return; }
       const mul = stageScale(d, rec);
       if (d.body) {   // a body places itself. Its turn and size were built into the solver: a new one needs a new body, built where the record stands
         if (!fitsShape(o, rec, mul) || !sameBody(e, o.userData, d)) { e.world.rebuild(rec.id); return; }
@@ -225,7 +226,7 @@ const SETTLE = 0.05;   // meters: a body that only settled (contact with uneven 
 function addBody(e, rec, o, d) {
   const opts = d.body, s = o.userData.measure.size, ud = o.userData, p = rec.position;
   ud.batch = false; ud.bodyFrom = d.body; ud.holder = bodyHolder(e);
-  const half = s.y * scaleOf(rec)[1] / 2, floor = e.ground.height(p.x, p.z, rec.floor) + half;
+  const half = s.y * Math.abs(o.scale.y) / 2, floor = e.ground.height(p.x, p.z, rec.floor) + half;
   // a state from the save decides this copy's place, even when the record reads as unmoved (put back by an undo): resting it would rewrite the baseline to a place it is not at
   const unmoved = !e.rigid?.stateFor?.(rec.id) && e.world.rest(rec.id, { x: p.x, y: rec.ground === false ? Math.max(p.y, floor) : floor, z: p.z });
   o.position.y = p.y;
@@ -281,6 +282,7 @@ function sameModel(ud, d, rec) {
   const k = modelSource(d, rec), b = ud.modelFrom;
   if (b.d === d) return b.at === k.at;
   if (ud.model !== JSON.stringify(modelOf(d, rec))) return false;
+  if (b.d.occluder !== d.occluder || b.d.static !== d.static || JSON.stringify(b.d.collide) !== JSON.stringify(d.collide)) return false;
   ud.modelFrom = k;   // a reload with the same model: adopt the new definition so the next frames take the cheap path again
   return true;
 }
@@ -296,7 +298,7 @@ function simulate(e, st, name) {
   const grow = rec => {
     const d = st.templates.get(name);
     if (!d?.stages) return;
-    const next = growStages(rec, d.stages, e.time.now('calendar'), d.canGrow && (() => !!d.canGrow(rec, e)));
+    const next = growStages(rec, d.stages, e.world.simNow('calendar'), d.canGrow && (() => !!d.canGrow(rec, e)));
     if (!next) return;
     e.world.set(rec.id, next);   // through world.set: world:change fires and the save keeps it, like any other gameplay change
     e.events.emit('template:stage', { id: rec.id, template: name, stage: next.stage, name: d.stages[next.stage].name });

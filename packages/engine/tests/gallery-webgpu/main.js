@@ -82,11 +82,11 @@ window.galleryLookdev = async () => {
   await frames(); out.liveFinal = cell() ? await middle(cell().toDataURL('image/png')) : null;
   g.set({ channel: 'roughness' }); await frames(); out.liveRough = cell() ? await middle(cell().toDataURL('image/png')) : null;
   g.close();
-  // a WebGL game without node-material assets: its live grid keeps its WebGL renderer (its onBeforeCompile materials draw as in the game): the channel switch is off there, and says why
+  // The unified renderer exposes channels for classic and node materials alike.
   const ge = await make({}, { plainBox: models.plainBox, probeBall: models.probeBall }), gg = await openGallery(ge), sel = document.querySelector('select');
   await frames();
   out.glLive = { disabled: !!sel?.disabled, why: sel?.title ?? '', drawn: !!(await (async () => { const c = [...document.querySelectorAll('canvas[title]')].find(x => x.title === 'probeBall · midday'); return c && (await middle(c.toDataURL('image/png')))[0] > 60; })()) };
-  gg.close(); ge.dispose();
+  gg.close(); gg.close(); ge.dispose();
   return out;
 };
 

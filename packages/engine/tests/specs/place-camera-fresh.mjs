@@ -77,7 +77,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] camera rays: a mesh that is no blocker costs one flag check; addStatic says what it skips; a solid content prop blocks, occluder: false does not',
+    name: '[guard] camera rays: a mesh that is no blocker costs one flag check; explicit targets honor hidden instanced blockers; a solid content prop blocks, occluder: false does not',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -89,12 +89,16 @@ export const specs = [
         engine.rays.cast({ x, y: 60, z }, { x: 0, y: -1, z: 0 }, { far: 20, occluders: true });
         out.skipped = plain.geometry.boundingSphere === null;
         h.remove();
-        const warn = console.warn, said = [];
-        console.warn = (...a) => said.push(a.join(' '));
-        engine.rays.addStatic(new T.InstancedMesh(new T.BoxGeometry(), new T.MeshBasicMaterial(), 1)).remove();
-        engine.rays.addStatic(new T.InstancedMesh(new T.BoxGeometry(), new T.MeshBasicMaterial(), 1)).remove();
-        console.warn = warn;
-        out.warned = said.filter(s => /addStatic: skipped an InstancedMesh/.test(s)).length;
+        // InstancedMesh is supported through Three's raycast. Explicit camera targets must still be registered blockers.
+        const instances = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshBasicMaterial(), 1);
+        instances.position.set(x, 45, z); instances.visible = false; engine.scene.add(instances);
+        const reg = engine.rays.addStatic(instances, { occluder: true });
+        const cast = () => engine.rays.cast({ x, y: 60, z }, { x: 0, y: -1, z: 0 }, { targets: [plain, instances], far: 20, occluders: true });
+        const hit = cast();
+        out.registered = hit?.object === instances && hit.instanceId === 0;
+        reg.remove();
+        out.released = !cast();
+        instances.removeFromParent(); instances.dispose(); instances.geometry.dispose(); instances.material.dispose();
         const occ = () => [...engine.rays.statics.values()].filter(s => s.occ).length, all = () => engine.rays.statics.size, occ0 = occ(), all0 = all();
         engine.assets.manifest({ name: 'cb', models: { cbTree: () => new T.Mesh(new T.BoxGeometry(2, 4, 2)) } });
         const at = i => ({ x: x + 5 + i * 6, z: z + 8 });
@@ -104,7 +108,7 @@ export const specs = [
         return out;
       });
       check('a camera ray never reaches the bounds test of a mesh that is no blocker', r.skipped, JSON.stringify(r));
-      check('a skipped InstancedMesh warns once', r.warned === 1, JSON.stringify(r));
+      check('an instanced blocker is picked only while registered', r.registered && r.released, JSON.stringify(r));
       check('of three props only the solid one without occluder: false blocks', r.blockers === 1, JSON.stringify(r));
     },
   },
@@ -118,15 +122,18 @@ export const specs = [
         const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial()); floor.name = 'floor'; floor.userData.walkable = true;
         const glass = new THREE.Group(); glass.userData.occluder = false; glass.add(box('pane'));
         const hidden = box('hidden'); hidden.visible = false;
-        g.add(floor, box('wall'), glass, hidden, box('col_edge'));
+        const tagged = box('tagged'); tagged.userData.collider = true; tagged.position.x = 6;
+        g.add(floor, box('wall'), glass, hidden, box('col_edge'), tagged);
         const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'level-occ' });
-        E.use(world(), colliders(), characters({ npcs: false }), level({ scene: g }));
+        E.use(world(), colliders(), characters({ npcs: false }), level({ scene: g, colliders: false }));
         await E.start();
         const names = [...E.rays.statics].filter(([, s]) => s.occ).map(([m]) => m.name).sort();
+        const free = [0, 6].every(x => E.colliders.walkableAt(x, 0, 0.3));
         E.dispose();
-        return names;
+        return { names, free };
       });
-      check('blockers are the wall and the col_ mesh', r.join() === 'col_edge,wall', r.join());
+      check('visible wall and collision meshes still occlude', r.names.join() === 'col_edge,tagged,wall', r.names.join());
+      check('colliders: false creates no movement walls', r.free);
     },
   },
 ];

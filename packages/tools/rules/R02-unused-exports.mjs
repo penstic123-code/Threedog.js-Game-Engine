@@ -13,6 +13,11 @@ import { ts, parse, visit, walk, engineFiles, projectFiles, resolveImport, lineO
 // Allowlist: [file, name or '*', reason]
 const ALLOW = [
   [E('index.js'), '*', 'the entry file exports the public API'],
+  [E('core-entry.js'), '*', 'the core subpath entry aliases index.js'],
+  [E('kits-rpg-internal.js'), '*', 'internal kit subpath consumed by @threedog/kits/rpg'],
+  [E('kits-open-world-internal.js'), '*', 'internal kit subpath consumed by @threedog/kits/open-world'],
+  [E('kits-photo-internal.js'), '*', 'internal kit subpath consumed by @threedog/kits/photo'],
+  [E('kits-presets-internal.js'), '*', 'internal kit subpath consumed by @threedog/kits/presets'],
   [E('modules/terrain/chunkWorker.js'), '*', 'Worker entry, loaded through new Worker'],
   // The content vocabulary is for Node tools: content-check/load.mjs imports it dynamically via the path in paths.mjs (the path is not hard-coded), so static analysis cannot see it
   [P.CONTENT_RULES_REL, 'CLOCK_RE', 'tools (content check, game map) import it dynamically'],
@@ -36,27 +41,66 @@ function exportsOf(sf) {
   return out;
 }
 
+// The Native UI host and Web pages can load engine code directly. Only scan JS bodies,
+// never page text, import maps or examples in HTML comments. As with JS files, let TS read imports.
+function importer(file) {
+  if (!/\.html?$/i.test(file)) return parse(file);
+  if (/(?:^|\/)(?:build|out|coverage|generated|third[_-]?party|vendor)\/|\.generated\.html?$/i.test(file)) return null;
+  const scripts = [];
+  for (const [, tag, attrs, body] of read(file).matchAll(/<!--[\s\S]*?-->|<(script|style|textarea|title)\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/\1\s*>/gi)) {
+    if (tag?.toLowerCase() !== 'script' || /\ssrc\s*=/i.test(attrs)) continue;
+    const type = /\stype\s*=\s*["']?([^\s"']+)/i.exec(attrs)?.[1];
+    if (!type || /^(?:module|(?:text|application)\/(?:java|ecma)script)$/i.test(type)) scripts.push(body);
+  }
+  return scripts.length ? ts.createSourceFile(file, scripts.join('\n;\n'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS) : null;
+}
+
+// Only a loader that returns import(...) can turn an awaited result into engine exports.
+export function moduleLoaders(sf) {
+  const names = new Set();
+  visit(sf, n => {
+    if (ts.isImportSpecifier(n) && (n.propertyName ?? n.name).text === 'loadRepoModule'
+        && /(?:^|\/)_lib[.]mjs$/.test(n.parent.parent.parent.moduleSpecifier.text)) names.add(n.name.text);
+    const fn = ts.isVariableDeclaration(n) ? n.initializer : n;
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn))
+        || !n.name || !ts.isIdentifier(n.name) || !fn.body) return;
+    let value = ts.isBlock(fn.body) ? fn.body.statements.find(ts.isReturnStatement)?.expression : fn.body;
+    while (value && (ts.isParenthesizedExpression(value) || ts.isAwaitExpression(value))) value = value.expression;
+    if (value && ts.isCallExpression(value) && value.expression.kind === ts.SyntaxKind.ImportKeyword) names.add(n.name.text);
+  });
+  return names;
+}
+
 export default {
   id: 'R2', title: 'Unused exports',
   run() {
     const used = new Map();          // file → Set(names); '*' means all
-    const loose = new Map();         // file → [importer files] (namespace / dynamic import)
+    const loose = new Map();         // file → [importer code] (namespace / dynamic import)
     const mark = (f, n) => { if (!used.has(f)) used.set(f, new Set()); used.get(f).add(n); };
     const dynNames = new Set();      // names destructured from import(<computed path>), target unknown
-    const isImportCall = x => x && ts.isCallExpression(x) && x.expression.kind === ts.SyntaxKind.ImportKeyword;
     // the native engine (packages/native) and the engine's own bin scripts load engine files directly, so their imports count as uses
-    for (const file of [...projectFiles(), ...[...P.DUP_EXTRA_DIRS_REL, `${P.ENGINE_REL}/bin`].flatMap(d => walk(d, ['.js', '.mjs']))]) {
-      const sf = parse(file);
+    const exts = ['.js', '.mjs', '.html', '.htm'];
+    for (const file of [...projectFiles(exts), ...[...P.DUP_EXTRA_DIRS_REL, `${P.ENGINE_REL}/bin`].flatMap(d => walk(d, exts))]) {
+      const sf = importer(file);
+      if (!sf) continue;
+      const loaders = file.startsWith(P.TOOLS_REL + '/') ? moduleLoaders(sf) : null;
+      const dynamic = x => x && ts.isCallExpression(x) && (x.expression.kind === ts.SyntaxKind.ImportKeyword
+        ? strValue(x.arguments[0]) == null : ts.isIdentifier(x.expression) && loaders?.has(x.expression.text));
       visit(sf, n => {
         if (ts.isVariableDeclaration(n) && n.initializer && ts.isObjectBindingPattern(n.name)) {
           const init = ts.isAwaitExpression(n.initializer) ? n.initializer.expression : null;
-          const viaTool = init && file.startsWith(P.TOOLS_REL + '/') && ts.isCallExpression(init);   // a tool's own loader: const { a } = await imp('core/x.js')
-          if (viaTool || isImportCall(init) && strValue(init.arguments[0]) == null)
+          if (dynamic(init))
             for (const el of n.name.elements) { const k = el.propertyName ?? el.name; if (ts.isIdentifier(k)) dynNames.add(k.text); }
         }
         if (ts.isPropertyAccessExpression(n) && file.startsWith(P.TOOLS_REL + '/')) {
           let e = n.expression; while (ts.isParenthesizedExpression(e)) e = e.expression;
-          if (ts.isAwaitExpression(e) && ts.isCallExpression(e.expression)) dynNames.add(n.name.text);
+          if (ts.isAwaitExpression(e) && dynamic(e.expression)) dynNames.add(n.name.text);
+        }
+        // The Native runtime and packer read [source, export] pairs from the same manifest.
+        if (file === `${P.NATIVE_REL}/src/services.js` && ts.isArrayLiteralExpression(n) && n.elements.length === 2) {
+          const [source, name] = n.elements.map(x => strValue(x));
+          const target = source && resolveImport(file, source);
+          if (target && name) mark(target, name);
         }
         let spec = null, clause = null, star = false, dyn = false;
         if (ts.isImportDeclaration(n)) { spec = strValue(n.moduleSpecifier); clause = n.importClause; }
@@ -66,12 +110,12 @@ export default {
         const target = resolveImport(file, spec);
         if (!target) return;
         if (star) return mark(target, '*');
-        if (dyn) { if (!loose.has(target)) loose.set(target, []); loose.get(target).push(file); return; }
+        if (dyn) { if (!loose.has(target)) loose.set(target, []); loose.get(target).push(sf.text); return; }
         if (!clause) return;
         if (ts.isImportClause(clause)) {
           if (clause.name) mark(target, 'default');
           const nb = clause.namedBindings;
-          if (nb && ts.isNamespaceImport(nb)) { if (!loose.has(target)) loose.set(target, []); loose.get(target).push(file); }
+          if (nb && ts.isNamespaceImport(nb)) { if (!loose.has(target)) loose.set(target, []); loose.get(target).push(sf.text); }
           else if (nb) for (const el of nb.elements) mark(target, (el.propertyName || el.name).text);
         } else if (ts.isNamedExports(clause)) for (const el of clause.elements) mark(target, (el.propertyName || el.name).text);
       });
@@ -86,7 +130,7 @@ export default {
       for (const { name, node } of exportsOf(sf)) {
         if (ts.isClassDeclaration(node) && dtsTypes.has(name)) continue;
         if (u.has(name) || dynNames.has(name) || ALLOW.some(([f, n]) => f === file && n === name)) continue;
-        if ((loose.get(file) || []).some(g => new RegExp(`\\b${name}\\b`).test(read(g)))) continue;
+        if ((loose.get(file) || []).some(g => new RegExp(`\\b${name}\\b`).test(g))) continue;
         const selfUse = (text.match(new RegExp(`\\b${name}\\b`, 'g')) || []).length > 1;
         out.push({ level: 'warn', file, line: lineOf(node), msg: `exports ${name}, but no file in the project imports it and packages/engine/index.js does not export it`,
           fix: selfUse ? `drop the export (only used inside this file)` : `${name} is not used anywhere, delete it` });

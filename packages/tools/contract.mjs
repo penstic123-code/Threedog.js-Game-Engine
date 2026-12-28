@@ -15,11 +15,12 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.mjs';
 
 const core = f => import(pathToFileURL(join(ENGINE, 'core', f)).href);
+const [{ Runtime }, { MOVEMENT_DEFAULTS }] = await Promise.all(['engine/runtime.js', 'scene/movement.js'].map(core));
 const { mountPoint } = await core('engine/moduleTypes.js');
 // the real precision-point view: a module that defines a 'gfx.<name>' point (particles' gfx.particles) gets its levels checked and its base from the preset, as engine.mod.define does
 const { GfxQuality } = await import(pathToFileURL(join(ENGINE, 'render', 'graphics.js')).href);   // where a module's api lands (engine.<name>, or its mount: engine.gfx.<x>)
-const [{ Events }, { Ops }, { Stacks }, { defineHoldStacks, freezeMethods }, { Wraps }, { Control }, { Saves }, { readSave }, { partData }, { StateReplace }, { syncOnly, isThenable }] =
-  await Promise.all(['base/Events.js', 'ops/Ops.js', 'ops/stacks.js', 'ops/holds.js', 'ops/wrap.js', 'ops/control.js', 'saves/Saves.js', 'saves/saveVersions.js', 'saves/saveApply.js', 'saves/stateReplace.js', 'base/validate.js'].map(core));
+const [{ Events }, { Ops }, { Stacks }, { defineHoldStacks, freezeMethods }, { Wraps }, { Control }, { Saves }, { readSave }, { partData }, { StateReplace }, { syncOnly, isThenable }, { builtInSounds }] =
+  await Promise.all(['base/Events.js', 'ops/Ops.js', 'ops/stacks.js', 'ops/holds.js', 'ops/wrap.js', 'ops/control.js', 'saves/Saves.js', 'saves/saveVersions.js', 'saves/saveApply.js', 'saves/stateReplace.js', 'base/validate.js', 'assets/assetManifest.js'].map(core));
 
 // The save parts go through the real Saves.define (no storage behind it: save() does nothing), so a part the engine refuses (a key taken twice, a field it
 // does not know, a bad first or version) is refused here too. A copy of those checks would drift from the engine and pass a module that engine.use() throws on.
@@ -31,6 +32,7 @@ export function contractEngine() {
     dev: { headless: true, halted: false, budget: undefined }, ready: true, phase: 'running', tick: 0, players: { local: null, localId: 'player', get: () => undefined, list: () => [], makeWith() {} }, _modules: new Map(), _loop() {},
     events: new Events(), gfx: {}, rays: { addProvider: () => ({ remove() {} }) },
     // the host's members a module reads (no machine behind it): nobody holds the mouse, no media query matches, a screen fade is instant
+    _runtime: new Runtime(true), movement: { ...MOVEMENT_DEFAULTS },
     host: { page: { lockElement: () => null, listenDoc() {}, listen() {}, exitLock() {} }, surface: { matches: () => false, media: () => null }, ui: { fadeScreen: async () => {} } },
     i18n: { set() {}, t: k => k, has: () => false },
     audio: { register() {}, playSfx() {}, condition() {}, measure() {} },
@@ -38,7 +40,8 @@ export function contractEngine() {
     time: { speed: 1, rate: 1, _cal: 0, now() { return this._cal; }, _onMove: [], onMove(fn) { this._onMove.push(fn); return { remove: () => { this._onMove = this._onMove.filter(f => f !== fn); } }; } },
     // asset name table: modules register built-in assets in install (characters' 'footstep' synthesized sound, builtInSounds writes entries), and a real engine always has engine.assets
     assets: { entries: new Map() },
-    input: { actions: new Map(), define(a, o) { this.actions.set(a, o ?? {}); return { name: a, remove() {} }; }, bind: () => ({ owner: 'game', remove() {} }), keysOf: () => [], isUnbound: () => false, addTouchButton() {}, pressed: () => false, pressedRaw: () => false, down: () => false,
+    cameras: { add: () => ({ remove() {} }), addOwn: () => ({ remove() {} }) },
+    input: { actions: new Map(), define(a, o) { this.actions.set(a, o ?? {}); return { name: a, remove() {} }; }, bind: () => ({ owner: 'game', remove() {} }), keysOf: () => [], isUnbound: () => false, addTouchButton: () => ({ remove() {} }), pressed: () => false, pressedRaw: () => false, down: () => false,
       push: name => ({ name, remove() {} }), pushOwn: name => ({ name, remove() {} }), axis: { x: 0, y: 0 }, padStick: { x: 0, y: 0 }, label: () => '' },
     ui: { define() {}, get: () => null, create: () => null, set() {}, templates: {}, isOpen: () => false, open() {}, close() {}, refresh() {}, cursor: { step: () => false, forget() {} }, addTitleItem: () => ({ remove() {} }) },
     session: { id: 1, _late() {} }, _things: { sources: [], source: () => null },
@@ -69,7 +72,22 @@ const readOf = (api, read) => typeof read === 'string' ? api[read] : callOn(api,
  */
 /** The ctx a module gets on the contract engine: the real verbs, with nothing to own because that engine never uninstalls */
 export const contractCtx = (e, name) => ({
-  name, track: h => h, feeds: () => ({ remove() {} }), rule: (n, def, names) => e.mod.rule(n, def, names), input: { define: (a, o) => e.input.define(a, o), bind: (a, k) => e.input.bind(a, k) },
+  name, track: h => h, feeds: () => ({ remove() {} }), rule: (n, def, names) => e.mod.rule(n, def, names),
+  input: {
+    define: (a, o) => e.input.define(a, o),
+    bind: (a, k, o) => e.input.bind(a, k, o),
+    addTouchButton: (a, l) => e.input.addTouchButton?.(a, l) ?? ({ remove() {} }),
+  },
+  cameras: {
+    add: (rig, o) => e.cameras?.add?.(rig, o) ?? ({ remove() {} }),
+    addOwn: (rig, o) => e.cameras?.addOwn?.(rig, o) ?? ({ remove() {} }),
+  },
+  assets: {
+    builtInSounds: (sounds, o) => (e.assets?.entries ? builtInSounds(e.assets, sounds, o) : ({ remove() {} })),
+  },
+  events: {
+    on: (ev, fn) => e.events?.on?.(ev, fn) ?? ({ remove() {} }),
+  },
   ops: e.ops, saves: e.saves, ui: e.ui, stream: e.stream, budget: e.dev.budget,
   things: { addSource() {}, explainWith() {} }, ground: { provide: g => e.ground.set(g), addColliders() {} },
 });
@@ -85,8 +103,9 @@ function checkPosition({ position }, label, check) {
 export async function runContract(contract, makeModule, { check, label = contract.name, prepare = null }) {
   checkPosition(contract, label, check);
   if (contract.kind === 'object') return runObjectContract(contract, makeModule, { check, label });
-  const install = () => {
+  const install = (calendarTime) => {
     const e = contractEngine(); prepare?.(e);
+    if (calendarTime !== undefined) e.time._cal = calendarTime;   // install against the resumed clock so elapsed time alone cannot simulate a successful load
     const mod = makeModule(), nobody = e.control.characterOf;
     const hadSaves = new Set(e.saves.providers.keys());   // parts a prepare() put there: not the module's own
     const api = mod.install(e, contractCtx(e, mod.name));
@@ -143,19 +162,28 @@ export async function runContract(contract, makeModule, { check, label = contrac
     // version steps. A part's load may return a Promise and later parts wait for it, as saves.load does, so a part that needs another one loaded first is tested as it runs
     const parts = {}, versions = {};
     for (const [k, p] of reg) { const d = partData(k, p); if (d != null) { parts[k] = JSON.parse(JSON.stringify(d)); versions[k] = p.version; } }
-    const fresh = install();
-    fresh.e.time._cal = first.e.time._cal;   // the engine's time source is in every save (core/time/time.js part): the fresh engine resumes at the saved second
-    const back = readSave({ parts, versions }, fresh.e.saves.providers, 'contract');
-    let after;
-    if (back.list) try { for (const [, p, d] of back.list) { const r = p.load(d); if (isThenable(r)) await r; } after = read(fresh.api); } catch (err) { after = err.message; }
-    else after = back.dev;
-    t('the value survives save -> fresh install -> load', after === st.expect, String(after));
+    const verify = async (target, label, restore) => {
+      try {
+        const initial = read(target);
+        if (initial === st.expect) return t(label, false, 'initial state already matches the expected value; move the mutation out of setup');
+        await restore();
+        const after = read(target);
+        t(label, after === st.expect, String(after));
+      } catch (err) { t(label, false, err.message); }
+    };
+    const fresh = install(e.time._cal);
+    await verify(fresh.api, 'the value survives save -> fresh install -> load', async () => {
+      const back = readSave({ parts, versions }, fresh.e.saves.providers, 'contract');
+      if (!back.list) throw new Error(back.dev);
+      if (!back.list.some(([key]) => Object.hasOwn(contract.saves, key))) throw new Error('no contract save part to load');
+      for (const [, p, d] of back.list) { const r = p.load(d); if (isThenable(r)) await r; }
+    });
     // probe.copy: what one install reads (contents()) written into a fresh one (setContents) gives the same value: the net host -> client path
     const cp = contract.probe.copy;
     if (cp) {
-      const copy = install(); let got;
-      try { copy.api[cp.write](JSON.parse(JSON.stringify(callOn(api, cp.read)))); got = read(copy.api); } catch (err) { got = err.message; }
-      t(`${cp.read[0]}() written into a fresh install with ${cp.write}() keeps ${what} = ${st.expect}`, got === st.expect, String(got));
+      const copy = install();
+      await verify(copy.api, `${cp.read[0]}() written into a fresh install with ${cp.write}() keeps ${what} = ${st.expect}`,
+        () => copy.api[cp.write](JSON.parse(JSON.stringify(callOn(api, cp.read)))));
     }
   }
 }

@@ -5,6 +5,18 @@
 
 Content: items 3 · npcs 1 · places 2 · props 12 (from templates 6) · templates 6 · vegetation 5
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: ambience(), calendar(), characters(), colliders(), content(), debug(), dialogue(), hud(), interactions(), inventory(), lightPool(), openWorld(), particles(), rigid(), settings(), sky(), terrain(), vegetation(), water(), weather(), world()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -56,8 +68,8 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | content/props.js | 17 |  |
 | content/templates.js | 10 |  |
 | content/vegetation.js | 32 |  |
-| main.js | 87 | @ts-check Style test: one fixed scene to judge a picture by (and the check an AI runs after turning… |
-| models.js | 88 | The exhibits that are not in the world example's art (../world/art), built in code and registered b… |
+| main.js | 90 | @ts-check Style test: one fixed scene to judge a picture by (and the check an AI runs after turning… |
+| models.js | 93 | The exhibits that are not in the world example's art (../world/art), built in code and registered b… |
 | params.js | 31 | URL parameters of the style test page. Import this file first in main.js: it rewrites word values i… |
 | picture/env.js | 41 | @ts-check ?env=1: soft light from the sky. A gradient of the sky's two colors over the ground color… |
 | picture/index.js | 17 | @ts-check The picture this page judges: wiring only. The picture under test is the world example's;… |
@@ -114,7 +126,7 @@ Starting inventory: apple×5, key×1, wood×12. Pickups: 0.
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

@@ -37,9 +37,11 @@ function problemOf(e) {
 
 /**
  * Parse the file text. Blank lines are allowed, everything else must be a valid entry
- * @param {string} text @returns {{ entries: any[], problems: string[] }} problems carry "line N: ..."; entries holds only the valid lines
+ * @param {string} text
+ * @param {number[]} [lines] Source line for each accepted entry, in entry order.
+ * @returns {{ entries: any[], problems: string[] }} problems carry "line N: ..."; entries holds only the valid lines
  */
-export function parse(text) {
+export function parse(text, lines) {
   const entries = [], problems = [], seen = new Map();
   text.split(/\r?\n/).forEach((raw, i) => {
     const n = i + 1, line = raw.trim();
@@ -53,6 +55,7 @@ export function parse(text) {
     if (seen.has(key)) return problems.push(`line ${n}: ${key} is written twice (lines ${seen.get(key)} and ${n}, after a merge?): keep one`);
     seen.set(key, n);
     entries.push(e);
+    lines?.push(n);
   });
   return { entries, problems };
 }

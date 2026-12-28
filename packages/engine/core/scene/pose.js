@@ -5,7 +5,7 @@
 import { readParams, keysSchema } from '../base/params.js';
 import { codedError } from '../base/errorHints.js';
 import { shotRig } from './shotRig.js';
-import { PRIORITY } from './cameras.js';
+import { PRIORITY } from './viewDefaults.js';
 
 
 const fovOk = f => Number.isFinite(f) && f > 0 && f < 180;   // degrees; 0 and 180 make a degenerate projection

@@ -31,6 +31,6 @@ export class Ambience {
      */
     nearWater(radius?: number): number;
 }
-import type { AmbienceOptions } from '../../../gameplay';
-import type { ModuleDef } from '../../../core';
-import type { AmbienceRule } from '../../../core';
+import type { AmbienceOptions } from '../../../gameplay.js';
+import type { ModuleDef } from '../../../core.js';
+import type { AmbienceRule } from '../../../core.js';

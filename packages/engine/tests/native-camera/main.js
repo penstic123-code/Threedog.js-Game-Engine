@@ -3,7 +3,8 @@
 // holder of the camera has to be seen drawing from the new one, so the measures read pixels at the spot the assigned camera projects to.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, sky, followRig, fixedRig } from '../../index.js';
+import { createEngine, followRig, fixedRig } from '../../index.js';
+import { sky } from '@threedog/kits/open-world';
 import { browserHost } from '../../core/engine/browserHost.js';
 import { vignette, outline } from '@threedog/post-effects';
 

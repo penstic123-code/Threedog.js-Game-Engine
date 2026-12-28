@@ -53,6 +53,65 @@ const page = ev => ev(src => { (0, eval)(src); }, HARNESS);
 
 export const specs = [
   {
+    name: '[guard] Content transaction: template containers roll back with their world records',
+    url: PAGE,
+    async run({ check, ev }) {
+      await page(ev);
+      const r = await ev(async () => {
+        const { E, end } = await window.__ct('ct-bag', T => [T.world(), T.inventory(), T.content()]);
+        const load = async pack => { try { await E.content.load(pack); return 'ok'; } catch (err) { return err.code ?? err.message; } };
+        const chest = capacity => ({ model: 'ctPlant', container: { capacity, maxWeight: capacity * 2 } });
+        const prop = { template: 'chest', id: 'ctBox', x: 1, y: 0, z: 1 };
+        const init = await load({ templates: { chest: chest(4) } });
+        const bad = await load({ props: [{ ...prop, items: { gold: 1 } }, { template: 'absent' }] });
+        const empty = !E.world.get(prop.id) && !E.inventory.contents()[prop.id];
+        const retry = await load({ props: [{ ...prop, items: { apple: 3 } }] });
+        const box = E.inventory.of(prop.id);
+        const invalid = await load({ templates: { chest: chest(1), bad: {} } });
+        const kept = box.capacity === 4 && box.maxWeight === 8;
+        const valid = await load({ templates: { chest: chest(7) } });
+        const restored = box === E.inventory.of(prop.id) && box.capacity === 7 && box.count('apple') === 3 && !box.count('gold');
+        end();
+        return { init, bad, empty, retry, invalid, kept, valid, restored };
+      });
+      check('failed placement leaves no goods and retry seeds the requested goods', r.init === 'ok' && r.bad === 'unknown-name' && r.empty && r.retry === 'ok' && r.restored, J(r));
+      check('failed definition restores limits and a valid reload keeps the box', r.invalid === 'content-template' && r.kept && r.valid === 'ok' && r.restored, J(r));
+    },
+  },
+  {
+    name: '[guard] Content transaction: template replacement owns its presenter, operation names and fields',
+    url: PAGE,
+    async run({ check, ev }) {
+      await page(ev);
+      const r = await ev(async () => {
+        const { E, end } = await window.__ct('ct-template', T => [T.world(), T.content()]);
+        const load = async pack => { try { await E.content.load(pack); return 'ok'; } catch (err) { return err.code ?? err.name; } };
+        const def = { model: 'ctPlant' }, change = op => ({ templates: { plant: { ...def, interact: { op } } } });
+        const touch = E.ops.define('plant.touch', { run() {} });
+        E.world.add({ id: 'player', kind: 'player', position: { x: 0, y: 0, z: 0 } });
+        let fields;
+        try { E.content.fields('player'); } catch (err) { fields = err.code ?? err.name; }
+        const before = await load({ templates: { plant: def } });
+        const bad = await load({ ...change('plant.touch'), props: [{ template: 'missing' }] });
+        const stale = !!E.world.partOf('plant','interact');
+        const valid = await load(change('plant.touch'));
+        const active = !!E.world.partOf('plant','interact');
+        const unknown = await load(change('missing.op'));
+        const after = await load({ places: { fresh: { x: 1, z: 2 } } });
+        const malformed = await load(change(['plant.touch']));
+        touch.remove();
+        const replacement = await load({ templates: { plant: def } });
+        end();
+        return { fields, before, bad, stale, valid, active, unknown, after, malformed, replacement };
+      });
+      check('record id is resolved only once', r.fields === 'unknown-name', J(r));
+      check('failed replacement leaves original presenter and a retry works', r.before === 'ok' && r.bad !== 'ok' && !r.stale && r.valid === 'ok' && r.active, J(r));
+      check('unknown operation refused in the owning turn, next load succeeds', r.unknown === 'unknown-name' && r.after === 'ok', J(r));
+      check('replacing a template releases its obsolete op dependency', r.replacement === 'ok', J(r));
+      check('interaction operation must be a string', r.malformed === 'content-template', J(r));
+    },
+  },
+  {
     name: '[guard] Content transaction: a turn kept after its load ended is an outside request: the load waits in line behind the one before it',
     url: PAGE,
     async run({ check, ev }) {
@@ -62,7 +121,7 @@ export const specs = [
         const gate = new Promise(res => { open = res; });
         const hold = { name: 'ctHold', type: 'rules', skipKind: 'none', content: { ctHeld: { prepare: () => gate, commit() { log.push('A'); } }, ctNext: { commit() { log.push('B'); } } } };
         const { E, end } = await window.__ct('ct-turn', T => [T.world(), T.content(), hold]);
-        const part = E.saves.define('ct-keep', { save: () => ({ n: 1 }), load(d, turn) { kept = turn; } });
+        const part = E.saves.define('ct-keep', { initial: { n: 1 }, save: () => ({ n: 1 }), load(d, turn) { kept = turn; } });
         await E.saves.apply(E.saves.collect());
         const a = E.content.load({ ctHeld: 1 });
         const b = E.content.load({ ctNext: 1 }, { turn: kept });
@@ -159,15 +218,21 @@ export const specs = [
       const r = await ev(async () => {
         const { THREE } = threedogThreads;
         const scene = n => { const g = new THREE.Group(); g.name = n; const f = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), new THREE.MeshBasicMaterial()); f.name = 'ground'; g.add(f); return g; };
-        const { E, end } = await window.__ct('ct-level', T => [T.level(), T.world(), T.content()]);
+        const { E, end } = await window.__ct('ct-level', T => [T.level(), T.world(), T.inventory(), T.content()]);
         E.assets.manifest({ name: 'ct2', models: { ctOld: { build: async () => scene('ctOld') } } });
         await E.level.load('ctOld');
-        const msg = await E.content.load({ level: scene('ctNew'), ctBoom: 1 }).then(() => null, err => err.message);   // it ends with the old level back: state turn rows hold that
-        const out = { msg, root: E.level.root?.name ?? null, inScene: !!E.scene.getObjectByName('ctOld'), gone: !E.scene.getObjectByName('ctNew') };
+        await E.content.load({ templates: { chest: { model: 'ctPlant', container: { items: { coin: 1 } } } } });
+        const next = scene('ctNew'), node = new THREE.Group();
+        node.name = 'case'; node.userData.template = 'chest'; next.add(node);
+        let seeded;
+        E.events.on('item:add', e => { if (e.id === 'coin') seeded = e.container; });
+        const msg = await E.content.load({ level: next, ctBoom: 1 }).then(() => null, err => err.message);   // it ends with the old level back: state turn rows hold that
+        const out = { msg, seeded, rolledBack: !!seeded && !E.inventory.contents()[seeded], root: E.level.root?.name ?? null, inScene: !!E.scene.getObjectByName('ctOld'), gone: !E.scene.getObjectByName('ctNew') };
         end();
         return out;
       });
       check('the error reaches the caller', /late commit failed/.test(r.msg ?? ''), r.msg);
+      check('a chest seeded by a level node is removed on rollback', r.rolledBack, J(r));
       check('the old level is the level again, in the scene; the new one is gone', r.root === 'ctOld' && r.inScene && r.gone, J(r));
     },
   },

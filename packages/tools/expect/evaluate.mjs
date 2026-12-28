@@ -7,7 +7,9 @@ const LIVE_ONLY = /^perf\.(fps|cpu)/;
 const show = v => JSON.stringify(v);
 /** An entry's range as text (">= 0 and <= 5", "= true"): every tool that shows one uses this */
 export const rangeText = e => 'is' in e ? `= ${show(e.is)}` : [e.min != null && `>= ${e.min}`, e.max != null && `<= ${e.max}`].filter(Boolean).join(' and ');
-const inRange = (e, v) => 'is' in e ? show(v) === show(e.is) : typeof v === 'number' && !(v < e.min) && !(v > e.max);
+const inRange = (e, v) => 'is' in e
+  ? (typeof v !== 'number' || Number.isFinite(v)) && show(v) === show(e.is)
+  : Number.isFinite(v) && (e.min == null || v >= e.min) && (e.max == null || v <= e.max);
 /** The reason an expectation was written with, as every tool quotes it: `Why: "…" (date)` */
 export const whyText = e => `Why: "${e.why}"${e.date ? ` (${e.date})` : ''}`;
 /** What a failed value used to be, for the line that shows now-versus-then (empty when no earlier value was kept) */
@@ -35,7 +37,10 @@ export const reasonText = r => (r ? ` ${r.text} [${r.code}]${r.fix ? ` Fix: ${r.
 function cannotMeasure(e, facts) {
   if (e.value.startsWith('shot.')) {
     if (!facts.hasShot) return { cause: 'noShot', text: `${e.value} needs a picture: threedog shot --point ${e.point}` };
-    if (e.backend && facts.backend && e.backend !== facts.backend) return { cause: 'backend', drawnBy: facts.backend, text: `${e.value} not measured here: written for ${e.backend}, this picture was drawn by ${facts.backend}. Write it again here: threedog shot --point ${e.point} --software` };
+    if (e.backend && (!facts.backend || /^unknown\b| · unknown$/i.test(facts.backend))) {
+      return { cause: 'backend', drawnBy: facts.backend || 'unknown', text: `${e.value} not measured here: the renderer could not be identified` };
+    }
+    if (e.backend && e.backend !== facts.backend) return { cause: 'backend', drawnBy: facts.backend, text: `${e.value} not measured here: written for ${e.backend}, this picture was drawn by ${facts.backend}. Write it again here: threedog shot --point ${e.point} --software` };
   }
   if (facts.halted && LIVE_ONLY.test(e.value)) return { cause: 'halted', text: `${e.value} needs a live page (this one is stepped by hand)` };
   return null;

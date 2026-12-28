@@ -8,7 +8,7 @@
 //   4. A file in modules/<A>/ imports a file from modules/<B>/ (B ≠ A; static or dynamic import(), the path resolved, so '../../modules/B/x.js' counts) although no module of B is in A's requires / optional: a hidden code dependency
 //      GAMEMAP cannot see. Move a helper several modules share to core/ (core/scene/screenToGround.js), declare the dependency, or list the file in SHARED.
 // Two more checks at runtime: use() errors if requires are not installed first, and before / after cycles error; start() hints when an optional written as { module: 'what is lost if missing' } is absent (core/engine/modules.js).
-import { ts, parse, visit, lineOf, moduleDefsOf, walk, read, importSpecs, moduleTarget, P } from './_lib.mjs';
+import { ts, parse, visit, lineOf, moduleFolders, lines, importSpecs, moduleTarget, isEngineReceiver } from './_lib.mjs';
 
 // Allowlist: [folder, accessed module, reason]
 const ALLOW = [['camera', 'colliders', 'camera rigs are plain objects built by engine.cameras.add, not modules, so there is no definition to write optional in; the rig skips occlusion when no colliders module is installed'],
@@ -16,31 +16,30 @@ const ALLOW = [['camera', 'colliders', 'camera rigs are plain objects built by e
 // Module files other module folders may import without a dependency: [file under modules/, reason]. Keep it short: shared code belongs in core/.
 const SHARED = [['camera/FollowRig.js', 'followRig is a plain factory function the camera folder exports (it defines no module): a vehicle or a ragdoll adds a follow camera of its own through engine.cameras.add']];
 // `e.hud`, `e?.hud`, `this.engine.hud` in any position (a call, a variable, an argument): read from the syntax tree, so comments never count
-const RECEIVER = new Set(['e', 'engine', 'this.engine', 'this.e']);
 
 /** Every `<receiver>.<name>` in a syntax tree: [{ dep: name, line, text }] */
 export function accesses(sf) {
   const out = [];
-  visit(sf, n => { if (ts.isPropertyAccessExpression(n) && RECEIVER.has(n.expression.getText())) out.push({ dep: n.name.text, line: lineOf(n), text: n.getText() }); });
+  visit(sf, n => { if (ts.isPropertyAccessExpression(n) && isEngineReceiver(n.expression)) out.push({ dep: n.name.text, line: lineOf(n), text: n.getText() }); });
   return out;
 }
 
 export default {
   id: 'R16', title: 'Module dependency graph (requires / optional complete, no cycles)',
   run() {
-    const out = [], folders = new Map();   // folder → { files, defs }
-    for (const f of walk(P.MODULES_REL)) {
-      const folder = f.slice(P.MODULES_REL.length + 1).split('/')[0];
-      if (!folders.has(folder)) folders.set(folder, { files: [], defs: [] });
-      const g = folders.get(folder);
-      g.files.push(f);
-      for (const d of moduleDefsOf(f)) g.defs.push({ ...d, file: f });
-    }
+    const out = [], folders = moduleFolders();
     const all = [...folders.values()].flatMap(g => g.defs), names = new Set(all.map(d => d.name));
+    // @ dependencies must be real construction services. Read the complete host assembly,
+    // so an unknown service is checked just as strictly as an unknown module.
+    const services = new Set();
+    visit(parse('packages/engine/core/engine/browserServices.js'), node => {
+      if (!ts.isVariableDeclaration(node) || node.name.getText() !== 'browserServices' || !ts.isObjectLiteralExpression(node.initializer)) return;
+      for (const p of node.initializer.properties) if (p.name) services.add('@' + p.name.getText());
+    });
     // 2, 3: requires names exist, no cycles
     const req = new Map(all.map(d => [d.name, d.requires]));
-    for (const d of all) for (const r of d.requires) if (!names.has(r))
-      out.push({ level: 'error', file: d.file, line: d.line, msg: `requires of module "${d.name}" names a module that does not exist: "${r}"`, fix: `available module names: ${[...names].join(', ')}` });
+    for (const d of all) for (const r of d.requires) if (!names.has(r) && !services.has(r))
+      out.push({ level: 'error', file: d.file, line: d.line, msg: `requires of module "${d.name}" names a module that does not exist: "${r}"`, fix: `available modules and services: ${[...names, ...services].join(', ')}` });
     const state = new Map();
     const dfs = (n, path) => {
       if (state.get(n) === 2) return;
@@ -53,7 +52,7 @@ export default {
     // 4: importing another module folder's file needs a declared dependency on that folder's module(s)
     for (const [folder, g] of folders) {
       const declared = new Set(g.defs.flatMap(d => [...d.requires, ...d.optional]));
-      for (const f of g.files) read(f).split('\n').forEach((raw, i) => {
+      for (const f of g.files) lines(f).forEach((raw, i) => {
         for (const spec of importSpecs(raw)) {
           const t = moduleTarget(f, spec);
           if (!t || t.folder === folder || !folders.has(t.folder) || SHARED.some(([file]) => file === t.path)) continue;

@@ -32,6 +32,11 @@ sl::FrameToken* frameGenToken();
 bool g_slInitialized = false;
 bool g_slDeviceBound = false;
 static bool g_slInitAttempted = false;
+static uint32_t g_slInitCalls = 0;
+static uint32_t g_slBindCalls = 0;
+static bool g_slWantDlss = true;
+static bool g_slWantDlssRR = true;
+static bool g_slWantFrameGen = true;
 std::string g_slInitReason;
 // slStart's worker: ready once slInit has returned. Detached (not a std::thread member, not a std::async future): a process that exits
 // while slInit still runs must not wait for it or terminate on a joinable thread at static destruction
@@ -60,6 +65,7 @@ std::string slResultReason(sl::Result r) {
 }
 
 static void slInitNow() {
+    g_slInitCalls++;
     auto t0 = std::chrono::steady_clock::now();
     struct Timed { std::chrono::steady_clock::time_point t; ~Timed() { g_slInitMs = msSince(t); } } timed{ t0 };
     auto dllPath = g_dir / L"sl.interposer.dll";
@@ -91,11 +97,22 @@ static void slInitNow() {
     // Node loads addons via \\?\ paths, and Streamline appends "/sl.*.dll"; Windows rejects '/' in \\?\ paths.
     if (pluginDir.rfind(L"\\\\?\\", 0) == 0) pluginDir = pluginDir.substr(4);
     const wchar_t* pluginPaths[] = { pluginDir.c_str() };
-    sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_RR, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+    std::vector<sl::Feature> features;
+    if (g_slWantDlss) features.push_back(sl::kFeatureDLSS);
+    if (g_slWantDlssRR) features.push_back(sl::kFeatureDLSS_RR);
+    if (g_slWantFrameGen) {
+        features.push_back(sl::kFeatureDLSS_G);
+        features.push_back(sl::kFeatureReflex);
+        features.push_back(sl::kFeaturePCL);
+    }
+    if (features.empty()) {
+        g_slInitReason = "no Streamline features requested";
+        return;
+    }
 
     sl::Preferences pref{};
     pref.showConsole = false;
-    bool slDebug = getenv("THREEDOG_NATIVE_DEBUG") != nullptr;
+    bool slDebug = nativeEnvEnabled("THREEDOG_NATIVE_DEBUG");
     pref.logLevel = slDebug ? sl::LogLevel::eVerbose : sl::LogLevel::eOff;
     if (slDebug) {
         pref.logMessageCallback = [](sl::LogType type, const char* msg) {
@@ -104,8 +121,8 @@ static void slInitNow() {
     }
     pref.pathsToPlugins = pluginPaths;
     pref.numPathsToPlugins = 1;
-    pref.featuresToLoad = features;
-    pref.numFeaturesToLoad = _countof(features);
+    pref.featuresToLoad = features.data();
+    pref.numFeaturesToLoad = (uint32_t)features.size();
     pref.renderAPI = sl::RenderAPI::eD3D12;
     pref.flags = sl::PreferenceFlags::eDisableCLStateTracking
                | sl::PreferenceFlags::eUseFrameBasedResourceTagging
@@ -118,6 +135,8 @@ static void slInitNow() {
         return;
     }
     g_slInitialized = true;
+    g_slFrameGenLoaded = g_slWantFrameGen;
+    g_slDlssRRLoaded = g_slWantDlssRR;
 }
 
 // Before the worker starts or slInit runs inline: the interposer printf()s "File '%S' ..." with the plugin path while it checks signatures; in the default
@@ -160,12 +179,26 @@ bool slReady() {
 }
 
 Napi::Value SlStart(const Napi::CallbackInfo& i) {
+    // Prewarm only before the first device. Explicit queries can still bind lazily.
+    if (g_nv) return i.Env().Undefined();
+    if (!g_slInitAttempted && i.Length() > 0 && i[0].IsObject()) {
+        auto o = i[0].As<Napi::Object>();
+        auto optBool = [&](const char* k, bool def) {
+            auto v = at(o, k);
+            return v.IsBoolean() ? v.As<Napi::Boolean>().Value() : def;
+        };
+        g_slWantDlss = optBool("dlss", true);
+        g_slWantDlssRR = optBool("dlssRR", true);
+        g_slWantFrameGen = optBool("frameGen", true);
+        if (!g_slWantDlss && !g_slWantDlssRR && !g_slWantFrameGen) return i.Env().Undefined();
+    }
     slStart();
     return i.Env().Undefined();
 }
 
 // Streamline's start-up cost for the boot report: { initMs, bindMs, waitMs } (-1 = did not run)
 Napi::Value SlTiming(const Napi::CallbackInfo& i) {
+    slReady();
     auto out = Napi::Object::New(i.Env());
     out.Set("initMs", Napi::Number::New(i.Env(), g_slInitMs));
     out.Set("bindMs", Napi::Number::New(i.Env(), g_slBindMs));
@@ -179,6 +212,7 @@ bool slBindDevice(std::string& reason) {
     if (!d3d12HasDevice()) { reason = "D3D12 device not initialized"; return false; }
     slInitEarly();
     if (!g_slInitialized) { reason = g_slInitReason; return false; }
+    g_slBindCalls++;
     auto tb = std::chrono::steady_clock::now();
     sl::Result res = g_slSetD3DDevice(d3d12GetNativeDevice());
     g_slBindMs = msSince(tb);
@@ -221,7 +255,24 @@ static bool queryFeature(sl::Feature feature, bool& queried, bool& supported, st
 }
 
 bool queryDlss(std::string& reason) { return queryFeature(sl::kFeatureDLSS, g_dlssQueried, g_dlssSupported, g_dlssReason, reason); }
-bool queryDlssRR(std::string& reason) { return queryFeature(sl::kFeatureDLSS_RR, g_dlssrrQueried, g_dlssrrSupported, g_dlssrrReason, reason); }
+bool queryDlssRR(std::string& reason) {
+    if (slReady() && !g_slDlssRRLoaded) {
+        g_dlssrrQueried = true;
+        g_dlssrrSupported = false;
+        g_dlssrrReason = "DLSS Ray Reconstruction requires starting with quality.rt: true (restart/recreate device)";
+        reason = g_dlssrrReason;
+        return false;
+    }
+    return queryFeature(sl::kFeatureDLSS_RR, g_dlssrrQueried, g_dlssrrSupported, g_dlssrrReason, reason);
+}
+uint32_t slInitCallCount() { return g_slInitCalls; }
+uint32_t slBindCallCount() { return g_slBindCalls; }
+bool dlssQueried() { return g_dlssQueried; }
+bool dlssSupportedCached() { return g_dlssSupported; }
+bool dlssRRQueried() { return g_dlssrrQueried; }
+bool dlssRRSupportedCached() { return g_dlssrrSupported; }
+std::string dlssReasonCached() { return g_dlssReason; }
+std::string dlssRRReasonCached() { return g_dlssrrReason; }
 
 // One Streamline viewport per (owner, render size). SL rebuilds the DLSS / DLSS-RR feature whenever the render extent of a viewport
 // changes (measured: 80-470 ms inside slEvaluateFeature, the whole tier-switch hitch), even with the mode fixed. So each
@@ -271,8 +322,13 @@ void shutdownDlss() {
     }
     g_dlssVps.clear();
     g_slInitialized = false;
+    g_slFrameGenLoaded = g_slDlssRRLoaded = false;
+    g_slInitMs = g_slBindMs = g_slWaitMs = -1;
     g_slDeviceBound = false;
     g_slInitAttempted = false;
+    g_slWantDlss = true;
+    g_slWantDlssRR = true;
+    g_slWantFrameGen = true;
     g_slInitReason.clear();
     g_dlssQueried = false;
     g_dlssSupported = false;
@@ -314,7 +370,6 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
     uint32_t rh = (uint32_t)num(at(o, "renderHeight"));
     uint32_t dw = (uint32_t)num(at(o, "displayWidth"));
     uint32_t dh = (uint32_t)num(at(o, "displayHeight"));
-    uint32_t frameIdx = (uint32_t)num(at(o, "frameIndex"));
     uint32_t owner = (uint32_t)num(at(o, "owner"));
 
     freeDlssViewportsWhere([&](const DlssViewport& v) { return v.owner == owner && (v.dw != dw || v.dh != dh); });
@@ -328,12 +383,15 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
         return Vp{ sl::ViewportHandle{ (uint32_t)g_dlssVps.size() }, true };
     };
 
-    // 帧生成 / Reflex 开着时本帧已经有令牌（framegen.cpp），DLSS 跟它共用；否则自己拿。两边的帧号都是 JS 的 renderer.info.frame，开关帧生成时序号不回退
+    // Streamline outlives individual renderers on a shared device. Use its own clock
+    // at both acquisition sites. A recreated renderer starts frame numbers over.
+    // Frame generation / Reflex already acquired this frame's token when active.
     sl::FrameToken* frameToken = frameGenToken();
     sl::Result res = sl::Result::eOk;
     if (!frameToken) {
-        res = g_slGetNewFrameToken(frameToken, &frameIdx);
+        res = g_slGetNewFrameToken(frameToken, nullptr);
         if (res != sl::Result::eOk) fail("dlss-frame-token-failed: " + slResultReason(res));
+        if (!frameToken) fail("dlss-frame-token-failed: missing Streamline frame token");
     }
 
     sl::Constants consts = readSlConstants(o);
@@ -341,9 +399,9 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
     void* fnPtr = nullptr;
     res = g_slGetFeatureFunction(feature, rr ? "slDLSSDSetOptions" : "slDLSSSetOptions", fnPtr);
     if (res != sl::Result::eOk || !fnPtr) fail("dlss-get-function-failed: " + slResultReason(res));
-    // One mode for every render size: MaxQuality's dynamic range reaches down to half the display size (renderWidthMin), which
+    // Super resolution uses MaxQuality, full-resolution raster uses DLAA. MaxQuality's dynamic range reaches down to half the display size (renderWidthMin), which
     // covers the whole ladder (ratios 1.5 .. 2.0); the render size itself comes from the tagged extents
-    auto setOptions = [&](sl::ViewportHandle vp) {
+    auto setOptions = [&](sl::ViewportHandle vp, bool nativeSize) {
         sl::Result r;
         if (rr) {
             sl::DLSSDOptions opts{};
@@ -358,7 +416,7 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
             r = ((PFun_slDLSSDSetOptions*)fnPtr)(vp, opts);
         } else {
             sl::DLSSOptions opts{};
-            opts.mode = sl::DLSSMode::eMaxQuality;
+            opts.mode = nativeSize ? sl::DLSSMode::eDLAA : sl::DLSSMode::eMaxQuality;
             opts.outputWidth = dw;
             opts.outputHeight = dh;
             opts.colorBuffersHDR = sl::Boolean::eTrue;
@@ -387,11 +445,13 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
         if (v.isNew) c.reset = sl::Boolean::eTrue;
         sl::Result r = g_slSetConstants(c, *frameToken, viewport);
         if (r != sl::Result::eOk) fail("dlss-set-constants-failed: " + slResultReason(r));
-        setOptions(viewport);
+        setOptions(viewport, w == dw && h == dh);
         RgScope node(std::string(rr ? "dlss-rr" : "dlss") + (warm ? " warm" : ""), "native");
         for (const char* k : { "color", "depth", "velocity", "albedo", "specularAlbedo", "normalRoughness" }) if (at(o, k).IsNumber()) rgRead((uint32_t)num(at(o, k)));
         if (expTex) rgRead((uint32_t)num(at(o, "exposure")));
-        rgWrite((uint32_t)num(at(o, "output")));
+        uint32_t outId = (uint32_t)num(at(o, "output"));
+        rgWrite(outId);
+        touchIndirectParent(outId);
         // SL 要的状态：输入 SRV、输出 UAV。图在求值前成批放好；SL 用完按传给它的状态还回来，所以之后不用当成未知
         for (auto* t : { colorTex, depthTex, velTex }) rgUseTex(0, t, AllSubresources, ResourceStates::ShaderResource);
         for (auto* t : guideTex) if (t) rgUseTex(0, t, AllSubresources, ResourceStates::ShaderResource);

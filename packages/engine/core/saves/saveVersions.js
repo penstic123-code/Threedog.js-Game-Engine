@@ -4,7 +4,7 @@
 // Everything here runs before a load touches the game, and on a copy: a refused load leaves the game and the stored save as they were.
 import { typedReviver, stringifySave } from './saveTyped.js';
 import { codedError } from '../base/errorHints.js';
-import { fmt } from '../base/validate.js';
+import { fmt, isThenable } from '../base/validate.js';
 import { readParams } from '../base/params.js';
 
 /** Version of the save envelope. Raise it only when the envelope itself changes shape (never for a part's data: that is the part's own version). */
@@ -26,6 +26,20 @@ const DEV = {
 
 // first: true loads before the rest (rank 0); a number ranks it (lower earlier: the level 0, the zones that need the level 1); no first = after them all
 const firstRank = p => p.first === true ? 0 : Number.isFinite(p.first) ? p.first : Infinity;
+// The same stable order for reading a save and restoring a rollback point.
+export function byLoadOrder([, a], [, b]) {
+  const x = firstRank(a), y = firstRank(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+// Only load() can wait. A rejected asynchronous result must not escape after the refusal.
+export function syncPartData(key, data, method = 'save') {
+  if (!isThenable(data)) return data;
+  Promise.resolve(data).catch(() => { /* report the synchronous contract error below even for a rejected thenable */ });
+  const code = method === 'initial' ? 'save-initial-required' : method === 'migrate' ? 'save-refused' : 'save-part-threw';
+  throw codedError(code, `${method}() of save part '${key}' returned a Promise. Return the data synchronously.`);
+}
+
 /**
  * Validate a part's version and migrate steps at register time (a typo shows up at once, not when an old save happens to be read).
  * @param {string} key
@@ -41,7 +55,7 @@ function checkPartVersion(key, version, migrate) {
   }
 }
 
-const PROVIDER = { save: 'function', load: 'function', first: 'any?', version: 'any?', migrate: 'any?', atomic: 'any?', notAtomic: 'string?', checkNewGame: 'any?', summary: 'bool?', scope: 'string?' };
+const PROVIDER = { initial: 'any?', state: 'object?', save: 'function', load: 'function', first: 'any?', version: 'any?', migrate: 'any?', atomic: 'any?', notAtomic: 'string?', checkNewGame: 'any?', summary: 'bool?', scope: 'string?' };
 const SCOPES = ['world', 'local'];
 
 /**
@@ -106,7 +120,7 @@ export function upgradePart(key, p, data, from, save = { parts: {}, versions: {}
   for (let v = from; v < p.version; v++) {
     const fn = p.migrate[v];
     if (!fn) throw codedError('save-refused', fmt(DEV.noStep, { k: key, from: v, to: p.version }));
-    d = fn(d, save) ?? d;
+    d = syncPartData(key, fn(d, save), 'migrate') ?? d;
   }
   return d;
 }
@@ -139,7 +153,7 @@ export function readSave(json, providers, slot) {
   if (!versions || typeof versions !== 'object' || Array.isArray(versions)) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: `versions ${JSON.stringify(versions)}` }) };
   const odd = Object.keys(versions).filter(k => !Number.isInteger(versions[k]) || versions[k] < 1);
   if (odd.length) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: `version of ${odd.map(k => `'${k}'`).join(', ')}` }) };
-  const list = [...providers].filter(([k]) => Object.hasOwn(data.parts, k)).sort((a, b) => { const x = firstRank(a[1]), y = firstRank(b[1]); return x < y ? -1 : x > y ? 1 : 0; });   // stable: equal ranks keep install order
+  const list = [...providers].filter(([k]) => Object.hasOwn(data.parts, k)).sort(byLoadOrder);
   const newer = list.filter(([k, p]) => partVersion(versions, k) > p.version).map(([k, p]) => `part '${k}' is version ${versions[k]}, this build reads up to ${p.version}`);
   if (newer.length) return { reason: 'tooNew', dev: fmt(DEV.tooNew, { list: newer.join('; ') }) };
   // whole: the save as read, for migrate steps that need another part (upgradePart); kept on foreign so a part registered later (adoptPart) sees it too

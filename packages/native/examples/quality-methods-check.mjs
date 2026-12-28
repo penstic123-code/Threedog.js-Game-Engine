@@ -9,7 +9,7 @@ const { resolveMethod, defaultRays } = await import('../src/quality.js');
 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
-for (const [vramMB, software, expected] of [[0,false,false],[2048,false,false],[4096,false,false],[5999,false,false],[6000,false,true],[8192,true,false],[8192,false,true]])
+for (const [vramMB, software, expected] of [[0,false,false],[2048,false,false],[4096,false,false],[5999,false,false],[6000,false,false],[8192,true,false],[8192,false,false],[24576,false,false]])
   check(defaultRays({ vramMB, software }) === expected, 'initial ray request for ' + vramMB + ' MB, software=' + software);
 const J = JSON.stringify;
 
@@ -43,7 +43,7 @@ const { native } = await import('../src/addon.js');
 const adapter = native.queryAdapter;
 const small = process.argv.includes('--small-vram');
 if (small) native.queryAdapter = () => ({ ...adapter(), vramMB: 2048 });
-const engine = createEngine({ title: 'quality-methods', name: 'quality-methods', width: 192, height: 108, headless: true, quality: { preset: 'high', log: false } });
+const engine = createEngine({ tools: true, title: 'quality-methods', name: 'quality-methods', width: 192, height: 108, headless: true, quality: { preset: 'high', log: false } });
 await engine.start();
 const ask = (name, v) => engine.mod.get(name).take({ owner: 'methods-check', layer: 'settings', set: v });
 const settled = async () => { for (let i = 0; i < 400 && (engine.quality?.pending || !engine.quality?.prepared); i++) await engine.dev.step(1 / 60); await engine.dev.step(1 / 60); };
@@ -51,20 +51,28 @@ try {
   await settled();
   const up = engine.mod.get('render.upscaler'), rt = engine.mod.get('render.rayTracing');
   const caps = engine.quality.caps;
-  const canRay = !!engine.renderer.backend.raytracingSupported && caps.dlssRR;
+  const initial = engine.describe().renderer.method;
+  check(!rt.value() && initial.asked.rt === false && initial.running.rt === false && caps.path === 'raster',
+    'high preset starts raster without requesting ray tracing');
+  const backend = engine.renderer.backend;
+  const rayState = backend.raytracingSupported ? caps.dlssRR : false;
   if (small) check(caps.path === 'raster' && caps.ceiling === 'low' && !rt.value(), 'small VRAM starts raster at low even when rays are supported');
-  const offers = up.choices().map(c => [c.value, !!c.why]), rtOffers = rt.choices().map(c => [c.value, !!c.why]);
-  check(J(rtOffers) === J([[false, false], [true, !canRay]]), `the menu offers ray tracing as the card can run it (${J(rtOffers)})`);
-  check(J(offers) === J([['auto', false], ['off', false], ['dlss', !caps.dlss], ['fsr3', !caps.fsr3]]), `the menu offers the upscalers the card has, the others with a reason (${J(offers)})`);
+  const asChoice = c => [c.value, c.available ?? (c.why ? false : true)];
+  const offers = up.choices().map(asChoice), rtOffers = rt.choices().map(asChoice);
+  check(J(rtOffers) === J([[false, true], [true, rayState]]), `the menu offers ray tracing as the card can run it (${J(rtOffers)})`);
+  check(J(offers) === J([['auto', true], ['off', true], ['dlss', caps.dlss], ['fsr3', caps.fsr3]]), `the menu offers the upscalers the card has, the others with a reason (${J(offers)})`);
   check(up.choices().filter(c => c.why).every(c => /not available on/.test(c.why)), 'a value the card lacks says why');
 
   // a pick lands on the settings layer and runs
   ask('render.rayTracing', false); await settled();
   check(engine.quality.caps.path === 'raster' && engine.describe().renderer.method.running.rt === false, 'ray tracing off picked: the raster path runs');
   // a card that lost DLSS (the renderer reports it): the ask stays, the run falls to FSR 3 and says so
-  if (caps.fsr3) {
-    const real = engine.renderer.backend.upscaleInfo, dlss0 = real.dlss;   // the card's report (cached by the backend): the card now says no DLSS
-    real.dlss = false;
+  const fsr = backend.probeUpscale({ fsr3: true }).fsr3;
+  check(up.choices().map(asChoice).find(([v]) => v === 'fsr3')?.[1] === fsr, 'menu reflects an explicit probe even if opened while support was unknown');
+  if (fsr === true) {
+    // upscaleInfo is a detached snapshot. Substitute only the vendor response.
+    const probe = backend.probeUpscale;
+    backend.probeUpscale = req => ({ ...probe.call(backend, req), dlss: false, dlaa: false });
     try {
       ask('render.upscaler', 'dlss'); await settled();
       const m = engine.describe().renderer.method;
@@ -75,7 +83,7 @@ try {
       const before = engine.quality;
       ask('render.upscaler', 'fsr3'); await settled();
       check(engine.quality === before && engine.describe().renderer.method.fallbacks.length === 0, 'asking what already runs builds nothing and the note goes');
-    } finally { real.dlss = dlss0; }
+    } finally { delete backend.probeUpscale; }
   }
   up.release('methods-check'); rt.release('methods-check'); await settled();
   check(engine.describe().renderer.method.running.rt === (caps.path === 'rays'), 'the picks released: the game\'s own method runs again');

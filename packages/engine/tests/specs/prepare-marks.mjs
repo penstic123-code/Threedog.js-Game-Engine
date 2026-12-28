@@ -6,7 +6,7 @@ import { Prepare } from '../../render/prepare.js';
 const url = '/tests/threads/';
 
 function rig() {
-  const engine = { camera: new THREE.PerspectiveCamera(), ready: true, phase: 'running', renderer: { initialized: true, initTexture() {} }, dev: { budget: { cost: { add() {} } } } };
+  const engine = { camera: new THREE.PerspectiveCamera(), ready: true, phase: 'running', renderer: { initialized: true, initTexture() {} }, _runtime: { budget: { cost: { add() {} } } } };
   const prep = new Prepare(engine);
   const compiles = [];
   prep._compile = () => new Promise((res, rej) => compiles.push({ res, rej }));
@@ -19,6 +19,13 @@ export const specs = [{
   url,
   async run({ check }) {
     const { prep, compiles } = rig();
+    const skipped = new THREE.MeshBasicMaterial(), concealed = mesh(skipped);
+    concealed.visible = false;
+    check('concealed meshes stay pending until revealed', prep.run(concealed) === null && prep.get(skipped, 'plain') === undefined);
+    const multi = mesh([new THREE.MeshBasicMaterial(), skipped]);
+    multi.geometry.clearGroups(); multi.geometry.addGroup(0, 3, 0);
+    prep.mark(multi);
+    check('unused material slots have no compile mark', !prep.get(skipped, 'plain') && prep.run(multi) === null);
     const m = new THREE.MeshBasicMaterial(), a = mesh(m);
     const w1 = prep.run(a);
     check('a new material waits for its compile and is marked pending', w1 instanceof Promise && prep.get(m, 'plain') instanceof Promise);

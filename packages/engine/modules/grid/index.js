@@ -11,7 +11,6 @@
 // Picture: grids({ ok, bad, previewOpacity, previewHeight, tiles, tileLift }) for the plain values, pv.material and layer.material for the three.js materials.
 // The index is the "don't go around it" check: in dev a record's grid field is frozen (editing it in place throws), writes outside ops
 // trigger the ops guard, and a record whose footprint overlaps another one is reported with the fix.
-import { keepTable } from '../../core/base/sections.js';
 import { Grid, MAIN, occKey, planar } from './Grid.js';
 import { fetchTiledJson, parseTiledMap } from './tiled.js';
 import { locateGid, splitGid } from './tileset.js';
@@ -73,10 +72,10 @@ export class Grids {
   }
   /** @internal A failed content load takes its grids back (core/base/sections.js undo): the function that does it @returns {() => void} */
   undoPoint() {
-    const back = keepTable(this._grids);
+    // The grids section only adds missing names. Undo releases those instances without saving their edits.
+    const previous = new Set(this._grids.values());
     return () => {
-      back();
-      for (const [l, t] of [...this._tiles]) if (this._grids.get(l.grid.name) !== l.grid) { t.dispose(); this._tiles.delete(l); }
+      for (const g of this._grids.values()) if (!previous.has(g)) this._release(g);
       this._rebuild();
     };
   }
@@ -229,12 +228,12 @@ export class Grids {
   /**
    * Show where an item would go: the target cell under the pointer ('pointer', default), in front of the player ('front') or from your
    * function, turned by the input action rotate (default name 'rotate'; the game binds it, e.g. presets.bindings.gridRotate; the engine binds no key itself), light when can() passes, dark otherwise (neutral tool colors; grids({ ok, bad }) override them).
-   * draw: false = no visual; (engine) => ({ update(view), hide(), dispose() }) = your own; pv.material is the default box's three.js material. place() runs grid.place with what is shown
+   * draw: false = no visual; (engine) => ({ update(view), hide(), dispose() }) = your own; pv.material is the default box's three.js material. With draw: false it reads null and cannot be set. place() runs grid.place with what is shown
    * @example engine.input.bind({ place: ['Mouse0'], ...presets.bindings.gridRotate });   // the game's own bindings
    *   const pv = engine.grids.preview({ grid: 'field', item: 'tower' });
    *   engine.onFrame(() => { if (engine.input.pressed('place')) { const r = pv.place(); if (!r.ok) toast(engine, engine.i18n.t('grid.' + r.code)); } });
    * @param {{ grid: string, item: string, from?: 'pointer' | 'front' | ((e: any) => any), rotate?: string | false, rotation?: number, draw?: false | ((e: any) => any) }} opts
-   * @returns {{ cell: [number, number] | null, rotation: number, ok: boolean, code: string | null, rotate(n?: number): void, place(fields?: object): { ok: boolean, value?: any, code?: string }, remove(): void }}
+   * @returns {{ material: import('three').Material | null, cell: [number, number] | null, rotation: number, ok: boolean, code: string | null, rotate(n?: number): void, place(fields?: object): { ok: boolean, value?: any, code?: string }, remove(): void }}
    */
   preview(opts) {
     readParams('grids.preview()', keysSchema(['grid', 'item', 'from', 'rotate', 'rotation', 'draw']), opts);
@@ -250,12 +249,16 @@ export class Grids {
       if (l._same) delete rec[g.name]?.[l.name]; else (rec[g.name] ??= {})[l.name] = l.toJSON();
     }
     if (rec[g.name] && !Object.keys(rec[g.name]).length) delete rec[g.name];
+    this._release(g);
+    this._rebuild();   // its placed records no longer count as occupying anything
+  }
+  /** @internal Release a grid independently of whether its layers should persist. */
+  _release(g) {
+    g._dead = true;
+    this._grids.delete(g.name);
     for (const f of g._cleanups.splice(0)) f();
     for (const l of g._layers.values()) l._watch.clear();
     freeTilesets(g);
-    g._dead = true;
-    this._grids.delete(g.name);
-    this._rebuild();   // its placed records no longer count as occupying anything
   }
   /** @internal a layer was created: load saved data waiting for it, build its tiles */
   _layerAdded(l) {
@@ -265,8 +268,8 @@ export class Grids {
     l.grid._cleanups.push(() => this._undraw(l));
     hookCells(this.engine, this._ctx, l.grid, l);
   }
-  /** @internal a layer's options changed after content created it: draw it again (collision does not read the draw options) */
-  _retile(l) { this._undraw(l); this._draw(l); }
+  /** @internal a layer's options changed after content created it: recompute cell flags as well as the draw */
+  _retile(l) { this._undraw(l); this._draw(l); l.grid._solidHook?.changed(l, null); }
   /** @internal */
   _draw(l) { const t = layerTiles(this.engine, l, this); if (t) this._tiles.set(l, t); }
   /** @internal */
@@ -420,12 +423,12 @@ export function grids(opts = {}) {
   return {
     // layout rules, not saved, before props: a props entry with grid places an item on one; a repeated load keeps the grid that exists
     content: { grids: { desc: 'placement grids (name -> { cell, origin, size, zone?, flat? }); layout rules, not saved', undo: (d, { engine: e }) => e.grids.undoPoint(), commit(d, { engine: e }) { for (const [name, g] of Object.entries(d)) if (!e.grids.get(name)) e.grids.add(name, g); } } },
-    name: 'grids', skipKind: 'none', type: 'world', label: 'Grid placement', stage: 'gameplay', requires: ['world'], optional: ['colliders'], params: GRID_PARAMS, options: o,
+    name: 'grids', skipKind: 'none', type: 'world', label: 'Grid placement', stage: 'gameplay', requires: ['world', '@actions'], optional: ['colliders'], params: GRID_PARAMS, options: o,
     install(e, ctx) {
       G = new Grids(e, o);
       G._ctx = ctx;   // what hookCells' ray provider is tracked on
       e.i18n.set(TEXT);   // grid.<code> player text for every built-in failure code, and the rotate action's label
-      ctx.saves.define('grids', { atomic: true, version: 2, migrate: GRIDS_MIGRATE, save: () => G.toJSON(), load: d => G.fromJSON(d) });
+      ctx.saves?.define('grids', { atomic: true, initial: {}, version: 2, migrate: GRIDS_MIGRATE, save: () => G.toJSON(), load: d => G.fromJSON(d) });
       defineGridOps(ctx, G);
       ctx.track(e.events.on('world:add', ({ id }) => G._reindex(id)));
       ctx.track(e.events.on('world:remove', ({ id }) => G._unindex(id)));
@@ -441,7 +444,7 @@ export function grids(opts = {}) {
     explain: { grid: (e, q) => G._explain(q) },
     describe() { return G._describe(); },
     dispose() {
-      for (const g of G._grids.values()) for (const f of g._cleanups.splice(0)) f();   // draws, ray provider, collision field
+      for (const g of G._grids.values()) G._release(g);
       for (const p of [...G._previews]) p.remove();
     },
   };

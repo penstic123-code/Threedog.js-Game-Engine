@@ -19,17 +19,22 @@
 //   局限：内容是合成的（网格 / 贴图 / 渲染目标 / 灯），不含游戏逻辑；热重载的循环另测；native 没有运行时换画质档（Quality.tier 只读），所以没有换档循环。
 import '../src/register.js';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { optionReader } from '../src/cliOpt.js';
 import { childrenOf, reportLeaked } from '../tools/nvngx.mjs';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 
+isolateTestSession();
 const args = process.argv.slice(2), opt = optionReader(args);
 const COUNTS = ['handles', 'resSlots', 'sampSlots', 'framebuffers', 'scratch2d', 'dlssViewports', 'fsr3Contexts', 'geometries', 'textures', 'programs', 'nvngxChildren'];
 const SIZES = ['vramMB', 'rtMB', 'bufMB', 'rssMB', 'heapMB'];
 const GROW_MB = 64, GROW_PCT = 0.08;
+
+const minutes = opt('--minutes') === null ? 1.5 : Number(opt('--minutes'));
+const rounds = opt('--frames') === null ? null : Number(opt('--frames'));
+if (!Number.isFinite(minutes * 60000) || minutes <= 0) throw new Error('--minutes requires a positive finite duration');
+if (rounds !== null && (!Number.isSafeInteger(rounds) || rounds <= 0)) throw new Error('--frames requires a positive safe integer');
 
 if (!args.includes('--child')) {
   // 外层：起子进程跑，子进程死了再数 nvngx_update。Job Object 保证它死时驱动的助手进程一起死；这里数的是这一次的孤儿（别人在跑的 native 不算）
@@ -40,16 +45,18 @@ if (!args.includes('--child')) {
   process.exit(code || left ? 1 : 0);
 }
 
-const minutes = Number(opt('--minutes') ?? 1.5), rounds = opt('--frames') !== null ? Number(opt('--frames')) : null;
 const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
 const { native } = await import('../src/addon.js');
 const { STEP } = await import('../../engine/core/time/time.js');
 
-const saveDir = mkdtempSync(join(tmpdir(), 'native-soak-saves-'));   // 存读档循环写到临时目录，不碰玩家的存档
-const engine = createEngine({ title: 'soak', name: 'soak', width: 640, height: 360, headless: true, lights: false, quality: opt('--quality') ?? 'medium', saveDir });
-let bag = Array.from({ length: 2000 }, (_, i) => ({ id: i, hp: 10 }));   // 约 60 KB 的存档部分：每轮 save 再 load，读回后的对象换掉旧的，泄漏会表现为堆与 rss 上涨
-engine.saves.define('soak-bag', { save: () => ({ bag }), load: d => { bag = d.bag; } });
+const saveDir = tempProject('native-soak-saves-');
+const saves = !args.includes('--no-saves');
+const engine = createEngine({ tools: true, state: saves, title: 'soak', name: 'soak', width: 640, height: 360, headless: true, lights: false, quality: opt('--quality') ?? 'medium', saveDir });
+if (saves) {
+  let bag = Array.from({ length: 2000 }, (_, i) => ({ id: i, hp: 10 }));   // 约 60 KB 的存档部分：每轮 save 再 load，读回后的对象换掉旧的，泄漏会表现为堆与 rss 上涨
+  engine.saves.define('soak-bag', { save: () => ({ bag }), load: d => { bag = d.bag; } });
+}
 const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(4, 8, 3); sun.castShadow = true;
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x668866 }));
 ground.receiveShadow = true;
@@ -78,16 +85,17 @@ async function cycle(n) {
   rt?.dispose();
   if (n % 5 === 4 && !args.includes('--no-resize')) { engine.renderer.setSize(n % 10 === 4 ? 512 : 640, n % 10 === 4 ? 288 : 360, false); }
   await frames(12);
-  if (!args.includes('--no-saves') && !(await engine.saves.save('soak') && await engine.saves.load('soak'))) throw new Error('soak: save/load round trip failed');
+  if (saves && !(await engine.saves.save('soak') && await engine.saves.load('soak'))) throw new Error('soak: save/load round trip failed');
 }
 
-function sample() {
+function sample(n, previous) {
   globalThis.gc?.();
   const s = native.resourceStats(), fm = native.frameStats().memory, info = engine.renderer.info.memory, mu = process.memoryUsage();
   return {
     handles: s.handles, uniforms: s.uniforms, scratch2d: fm.scratch2d, dlssViewports: fm.dlssViewports, fsr3Contexts: fm.fsr3Contexts, rtMB: fm.renderTargetMB, bufMB: fm.bufferMB, resSlots: s.resSlotsUsed, sampSlots: s.sampSlotsUsed, framebuffers: s.framebuffers,
     geometries: info.geometries, textures: info.textures, programs: engine.renderer.info.programs?.length ?? 0,
-    nvngxChildren: childrenOf(process.pid),
+    // nvngx_update 的个数要读进程表（几百毫秒）：每 10 轮读一次，其余沿用上一次
+    nvngxChildren: n % 10 === 0 ? childrenOf(process.pid) : previous.nvngxChildren,
     vramMB: native.queryVideoMemory().usageMB, rssMB: Math.round(mu.rss / 2 ** 20), heapMB: Math.round(mu.heapUsed / 2 ** 20),
   };
 }
@@ -95,17 +103,14 @@ function sample() {
 const t0 = performance.now(), samples = [];
 for (let n = 0; rounds !== null ? n < rounds : performance.now() - t0 < minutes * 60000; n++) {
   await cycle(n);
-  // nvngx_update 的个数要读进程表（几百毫秒）：每 10 轮读一次，其余沿用上一次
-  const s = sample(); if (n % 10 !== 0 && samples.length) s.nvngxChildren = samples.at(-1).nvngxChildren;
-  samples.push(s);
+  samples.push(sample(n, samples.at(-1)));
 }
 const elapsedMin = (performance.now() - t0) / 60000;
 const fault = engine.faults?.describe().stopped;
 await engine.dispose();
-rmSync(saveDir, { recursive: true, force: true });
 
 const csv = opt('--csv');
-if (csv) { mkdirSync(dirname(resolve(csv)), { recursive: true }); writeFileSync(csv, [Object.keys(samples[0]).join(','), ...samples.map(s => Object.values(s).join(','))].join('\n')); }
+if (csv && samples.length) { mkdirSync(dirname(resolve(csv)), { recursive: true }); writeFileSync(csv, [Object.keys(samples[0]).join(','), ...samples.map(s => Object.values(s).join(','))].join('\n')); }
 
 const third = Math.floor(samples.length / 3);
 if (third < 3) { console.error(`FAIL soak: only ${samples.length} rounds, too few to judge (run longer)`); process.exit(1); }

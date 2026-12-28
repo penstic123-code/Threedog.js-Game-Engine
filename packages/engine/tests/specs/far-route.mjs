@@ -2,6 +2,43 @@
 // a very slow walker is not "stuck", and the route is part of the save.
 export const specs = [
   {
+    name: 'far route: fixed calendar, elevated link and shared stand-in ownership',
+    url: '/tests/threads/',
+    async run({ check }) {
+      const { alongRoute } = await import('../../modules/characters/routeWalk.js');
+      const walker = { id: 'walker', position: { y: 2 }, look: { radius: 1, passes: ['gate'] } }, requests = [];
+      const host = { control: { movement: { height: 1.8 } }, time: { tick: 1 }, colliders: {}, characters: {
+        findPath(from, to, done, opts) { const h = { from, to, done, opts, remove() { this.cancelled = true; } }; requests.push(h); return h; },
+      } };
+      const move = y => alongRoute(host, { get: () => walker }, walker, 0, 0, { x: 50, y, z: 0 }, 1);
+      move(2); move(2.1); move(8); requests[0].done([{ x: 5, z: 0 }]);
+      check('a floor change rejects the old result and preserves distance owed', requests.length === 2 && requests[0].cancelled
+        && requests[0].from.y === 2 && !walker.nav.route.pts && walker.nav.route.owed === 3);
+      walker.look.passes.push('door'); move(8);
+      check('in-place edits invalidate the route policy', requests.length === 3 && requests[2].opts.radius === 1 && requests[2].opts.passes.includes('door'));
+      const { advance, settle } = await import('../../modules/characters/npcSim.js');
+      const { buildNpcStandIn, releaseStandMaterials } = await import('../../modules/characters/npcView.js');
+      const { MeshBasicMaterial } = await import('three/webgpu');
+      const rec = { id: 'walker', position: { x: 0, y: 0, z: 0 }, nav: {}, speed: 1,
+        schedule: [{ at: 0, x: -10, z: 0 }, { at: 0.5, x: 10, z: 0 }], arriveDistance: 0.1 };
+      const world = { inZone: () => true, simNow: () => 0, move: (_, p) => Object.assign(rec.position, p) };
+      const e = { world, time: { now: () => 0, speed: 1, scale: () => 1 }, events: { emit() {} }, control: { movement: { stepHeight: 0.3 } },
+        calendar: { timeOfDay: 0.75, dayLength: Infinity }, ground: { height: (x, z, y) => y >= 4 ? 4 : 0 } };
+      advance(e, world, rec, 1);
+      check('a fixed time of day keeps the current destination while the NPC walks', rec.position.x === 1);
+      rec.nav.link = { to: { x: 2, y: 4, z: 0 } };
+      settle(e, world, rec, 1, 0, true);
+      check('the landing uses the destination floor', rec.position.y === 4);
+      const base = new MeshBasicMaterial(), material = body => buildNpcStandIn({ characters: { material: base } }, { look: { colors: { body } } }).children[0].material;
+      const plain = material(), black = material(0), painted = material(5);
+      const counts = [0, 0, 0];
+      [base, black, painted].forEach((m, i) => m.addEventListener('dispose', () => counts[i]++));
+      releaseStandMaterials(base); releaseStandMaterials(base);
+      check('only owned material copies are disposed, once each', plain === base && counts.join() === '0,1,1', JSON.stringify(counts));
+      base.dispose();
+    },
+  },
+  {
     name: 'far route: 20 km across a volcano -- a coarse route from one side of a 3 km blocked disc to the other is found (more blocks than the old 1500 cap) and goes round it (threads test page)',
     url: '/tests/threads/',
     timeout: 600000,

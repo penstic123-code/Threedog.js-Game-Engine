@@ -26,7 +26,7 @@
 // Options:
 //   url / scene   pick one: glTF path (or name in the assets manifest) / THREE.Object3D built in code
 //   walkable      mesh => true/false, decide which meshes are walkable (default: the naming conventions above)
-//   colliders     'named' (default, only col_ and userData.collider) | 'auto' (also treat every non-walkable mesh taller than 0.5 m as a wall) | false
+//   colliders     'named' (default, only col_ and userData.collider) | 'auto' (also treat every non-walkable mesh taller than 0.5 m as a wall) | false (no movement walls; ground and occlusion still work)
 //   cellSize      heightfield cell size in meters, default 0.5. Smaller is more precise but uses more memory
 //   sharpEdge     neighboring-point height difference (m) above which it is a step edge, no smoothing, default 0.6
 //   outside       ground height outside the level, default 0
@@ -113,7 +113,7 @@ function levelApi(st) {
       }
     },
     /** Switch level (glTF path/asset name, or THREE object): the new one is built first, a failure keeps the old one and rejects (load.js). During a save load it waits for the load to end, so the level a load answered true for is the one that stands */
-    async load(urlOrScene, { turn } = {}) { return whenTurnFree(st.e, () => loadLevel(st, urlOrScene, false), turn); },
+    async load(urlOrScene, { turn } = {}) { const load = () => loadLevel(st, urlOrScene, false); return st.e.saves ? whenTurnFree(st.e, load, turn) : load(); },
   };
   return api;
 }
@@ -180,7 +180,8 @@ export function level(opts = {}) {
       const opens = !st.installed && (scene || url);
       let installing = st.installed = true;
       st.kept = false;
-      ctx.saves.define('level', { scope: 'local', notAtomic: 'its load fetches and builds a level: not plain data, and not something a failed op can wait for', first: true, save: () => st.current ?? (!api.root ? (st.unloaded ? NONE : null) : api.root === scene ? OPENING : sceneToken(st, api.root)), load: (d, turn) => {
+      // Without an opening level, restart keeps a level built by game code. NONE explicitly unloads it.
+      ctx.saves?.define('level', { scope: 'local', initial: scene ? OPENING : url ?? {}, notAtomic: 'its load fetches and builds a level: not plain data, and not something a failed op can wait for', first: true, save: () => st.current ?? (!api.root ? (st.unloaded ? NONE : null) : api.root === scene ? OPENING : sceneToken(st, api.root)), load: (d, turn) => {
         if (installing) { if (opens || typeof d !== 'string' || d === OPENING) return; st.kept = true; }
         else if (d?.none) return api.root ? api.unload() : dropLoad(st);   // saved with no level standing: that is what the save says, so the level now standing goes
         else if (d === OPENING) return api.root === scene ? dropLoad(st) : api.load(scene, { turn });

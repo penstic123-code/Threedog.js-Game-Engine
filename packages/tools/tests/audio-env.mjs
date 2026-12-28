@@ -10,7 +10,7 @@ export async function run({ check }) {
   try {
     const page = await browser.newPage(), errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    const fake = state => page.evaluate(s => { window.engine = { audio: { ctx: { state: s, resume: async () => { /* a device that never opens */ } } } }; }, state);
+    const fake = state => page.evaluate(s => { window.engine = { audio: { ctx: { state: s, resume: () => new Promise(() => {}) } } }; }, state);
     await fake('suspended');
     const stuck = await page.evaluate(audioEnvLine);
     check('stuck suspended: one environment-problem line naming the state', /^environment problem: .*no audio device.*"suspended"/.test(stuck ?? ''), String(stuck));

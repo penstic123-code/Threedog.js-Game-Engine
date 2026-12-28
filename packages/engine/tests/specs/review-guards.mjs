@@ -243,7 +243,11 @@ export const specs = [
         P.remove(old); P.add(fresh);
         B.skip(); out.drawn = P.children.includes(fresh) && !P.children.includes(old); B.unskip();
         // tint on a plain mesh: the table must not hold the mesh for ever
-        out.weakOrig = B.orig instanceof WeakMap;
+        const plain = new H.Mesh(g, m);
+        B.tint(plain, 0x888888);
+        out.weakTint = B.local instanceof WeakMap && B.tints instanceof WeakMap && plain.material !== m;
+        B.tint(plain, null);
+        out.tintReleased = plain.material === m && !B.local.has(plain) && !B.tints.has(plain);
         // a box following a camera on a rig is centered on the camera's world position
         const sun = new H.DirectionalLight(); sun.castShadow = true; sun.position.set(5, 10, 5); E.scene.add(sun, sun.target);
         const rig = new H.Group(); rig.position.set(300, 0, -200); E.scene.add(rig); rig.add(E.camera); E.camera.position.set(0, 2, 5);
@@ -300,7 +304,7 @@ export const specs = [
       check('[guard] a new height of an orthographic camera is a new projection', ortho(1) === false && ortho(2) === true);
       check('[guard] batching.refresh(part) puts the placed object back in its batch', r.batched === 1 && r.afterRefresh === 1, J);
       check('[guard] a remove + add under a batched parent reaches the draw list', r.drawn, J);
-      check('[guard] the tint table is weak', r.weakOrig, J);
+      check('[guard] both tint tables are weak and clearing a tint restores the original', r.weakTint && r.tintReleased, J);
       check('[guard] shadows.add({ kind: \'box\' }) follow camera uses the world position (camera on a rig)', r.boxAt[0] === 300 && r.boxAt[1] === -195, J);
       check('[guard] a modal part whose data throws leaves no hold', r.title.threw && !r.title.open && r.title.top === null, J);
       check('[guard] mergeColored flat leaves a non-indexed input alone', r.input, J);

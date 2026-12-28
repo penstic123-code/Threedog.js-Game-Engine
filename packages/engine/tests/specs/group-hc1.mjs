@@ -27,17 +27,18 @@ export const specs = [
     name: '[guard] group HC1b: an atomic rollback that cannot restore a part reports through the error path (engine.dev.error + engine:error), not soft',
     url: PAGE,
     async run({ check, ev }) {
-      const r = await ev(async BOOT_SRC => {
-        const E = await (0, eval)(BOOT_SRC)('hc1b', null);
+      const r = await ev(async () => {
+        const E = threedogThreads.mk(threedogThreads.all.createEngine, 'hc1b', {});
         let bare = null; const seen = []; E.events.on('engine:error', x => seen.push(x.code));
         E.saves.define('hcBare', { atomic: true, save: () => bare, load: d => { bare = d; } });
+        await E.start(); E.dev.halt();
         E.ops.define('hc.bare', { atomic: true, run: () => { bare = ['written']; return { ok: false, code: 'nope' }; } });
         const quiet = console.error; console.error = () => {};
         let res; try { res = E.ops.run('hc.bare'); } finally { console.error = quiet; }
         const out = { code: res.code, error: E.dev.error?.code ?? null, seen };
         E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
-      }, BOOT);
+      });
       check('the failed op reports rollback-incomplete as an engine error that fired engine:error', r.code === 'nope' && r.error === 'rollback-incomplete' && r.seen.includes('rollback-incomplete'), JSON.stringify(r));
     },
   },
@@ -162,11 +163,12 @@ export const specs = [
     name: '[guard] group HC1b: a part the failed load never reached is not reported as an incomplete rollback',
     url: PAGE,
     async run({ check, ev }) {
-      const r = await ev(async BOOT_SRC => {
-        const E = await (0, eval)(BOOT_SRC)('hc1b2', null);
+      const r = await ev(async () => {
+        const E = threedogThreads.mk(threedogThreads.all.createEngine, 'hc1b2', {});
         let a = 'a', b = null;   // the later part has no new-game state either
         E.saves.define('hcFirst', { first: true, save: () => a, load: () => { throw new Error('first refuses'); } });
         E.saves.define('hcLater', { save: () => b, load: d => { b = d; } });
+        await E.start(); E.dev.halt();
         a = 'a1'; b = 'b1';
         const data = JSON.parse(JSON.stringify(E.saves.collect()));
         b = null;   // no baseline for the later part
@@ -177,7 +179,7 @@ export const specs = [
         const out = { ok, codes };
         E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
-      }, BOOT);
+      });
       check('only the load error is reported, no rollback-incomplete', r.ok === false && r.codes.length >= 1 && !r.codes.includes('rollback-incomplete'), JSON.stringify(r));
     },
   },
@@ -192,7 +194,7 @@ export const specs = [
         await E.saves.apply(data);
         const codes = []; E.events.on('engine:error', x => codes.push(x.code));
         const quiet = console.warn; console.warn = () => {};
-        try { E.saves.define('hcNewer', { version: 1, save: () => null, load: () => {} }); await E.loading.wait(); } finally { console.warn = quiet; }
+        try { E.saves.define('hcNewer', { version: 1, initial: { x: 0 }, save: () => null, load: () => {} }); await E.loading.wait(); } finally { console.warn = quiet; }
         const out = { codes, error: E.dev.error?.code ?? null, kept: E.saves.collect().parts.hcNewer?.x ?? null };
         E.dispose();
         return out;

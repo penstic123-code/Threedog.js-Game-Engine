@@ -1,7 +1,10 @@
 // Apartment block: a shared acceptance scene, written as an ordinary game. Three storeys (0, 3.5, 7 m) joined by ramps, a cellar at -4 that runs on under a lake,
 // a bumpy yard, hills outside. Everything goes through public names; the spec reads window.game and engine, and a private field in here is a finding.
 //   plan:  yard x -30..-10 | house x -10..10 | lake x 10..30 (pier along z = 0), cellar under the house and the lake
-import { createEngine, presets, world, colliders, followRig, characters, terrain, level, compositeGround, nav, triggers, quests, water, calendar, interactions, rigid, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, level, compositeGround, nav, rigid, THREE } from '../../index.js';
+import { characters, triggers, quests, interactions } from '@threedog/kits/rpg';
+import { terrain, water, calendar } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 
 const RAPIER = new URLSearchParams(location.search).has('rapier');   // ?rapier: the same block with real physics (the first player then walks with the Rapier controller, which the engine picks)
 const FLOOR = { cellar: -4, ground: 0, first: 3.5, second: 7 };

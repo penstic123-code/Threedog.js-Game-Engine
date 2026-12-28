@@ -39,7 +39,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function make(rightMaterial, o = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'faults-'));
   const fatals = [];
-  const engine = createEngine({ title: 'fault-exit', name: 'fault-exit', width: W, height: H, headless: true, lights: false, warp: true, quality: 'low', saveDir: dir, onFatal: info => { fatals.push(info); }, ...o });
+  const engine = createEngine({ tools: true, state: { files: true }, title: 'fault-exit', name: 'fault-exit', width: W, height: H, headless: true, lights: false, warp: true, quality: 'low', saveDir: dir, onFatal: info => { fatals.push(info); }, ...o });
   await engine.start();
   const shown = [], getUi = engine.ui.get.bind(engine.ui);
   engine.ui.get = name => (name === 'toast' ? { show: t => shown.push(t) } : getUi(name));
@@ -124,16 +124,27 @@ async function make(rightMaterial, o = {}) {
 
 // ---- fatal 1: device removed, found by the clock's catch (present / poll) ----
 {
-  const t = await make(null);
+  const t = await make(null, { actions: true, threads: 0 });
   try {
     await steps(t.engine, 3);
+    let live;
+    const written = [];
+    t.engine.events.on('save:written', slot => written.push(slot));
     hush();
-    t.engine.host.frames.request(() => { throw tagNativeError(new Error('NativeBackend: device-removed: DXGI_ERROR_DEVICE_HUNG')); });
-    await sleep(120);
+    t.engine.host.frames.request(() => {
+      t.engine._runtime.halted = false;
+      t.engine._loop();
+      t.engine.saves.save('manual');
+      live = !!t.engine.saves._live;
+      throw tagNativeError(new Error('NativeBackend: device-removed: DXGI_ERROR_DEVICE_HUNG'));
+    });
+    for (let i = 0; i < 100 && !t.fatals.length; i++) await sleep(20);
     loud();
     const e = lines(t.file).find(l => l.level === 'fatal');
     check(!!e && e.code === 'native-device-removed' && e.fix?.length > 20, `log has the fatal entry with code and fix (${e?.code})`);
     check(t.shown.some(s => /closes|退出/.test(s.text)), 'the player is told the game closes');
+    check(!t.shown.some(s => /was saved|已保存/.test(s.text)), 'the first fatal toast never promises a successful write');
+    check(live && written.join() === 'manual,auto', 'the live save and fatal autosave finish in order without another gameplay frame');
     check(!!t.engine.faults.describe().stopped && t.engine.dev.halted, 'the loop is stopped');
     check(t.fatals.length === 1 && t.fatals[0].code === 'native-device-removed', 'onFatal ran once');
     check(lines(t.file).some(l => l.final && l.saved === true) && existsSync(join(t.dir, 'auto.json')), 'the playthrough was saved before the game closed (final log line, auto slot on disk)');

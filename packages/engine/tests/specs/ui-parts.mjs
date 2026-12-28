@@ -46,8 +46,22 @@ export const specs = [
         engine.ui.define('fadeTest', () => ({ hide: () => new Promise(res => setTimeout(() => { done = true; res(); }, 80)) }));
         engine.ui.get('fadeTest').hide(); const early = done;
         await engine.ui.wait();
-        return { loading, early, done };
+        const part = engine.ui.get('loading');
+        const templates = engine.ui.templates;
+        const prev = templates.loading;
+        let translated;
+        try {
+          templates.loading = (_, { esc, t }) => esc(t('common.loading') + '<test>');
+          part.show({ title: 'test' });
+          translated = engine.ui.root.querySelector('.threedog-loading')?.textContent === engine.i18n.t('common.loading') + '<test>';
+        } finally {
+          if (prev === undefined) delete templates.loading;
+          else templates.loading = prev;
+          await part.hide();
+        }
+        return { loading, early, done, translated };
       });
+      check('加载模板和窗口模板提供同样的翻译与转义工具', fade.translated, JSON.stringify(fade));
       check('settled 返回时加载界面已淡出移除；会等件的淡出 promise', !fade.loading && !fade.early && fade.done, JSON.stringify(fade));
       const r = await ev(() => ({
         parts: engine.ui.describe(), title: engine.ui.isOpen('title'), dom: !!document.querySelector('.threedog-title'),

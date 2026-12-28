@@ -33,13 +33,14 @@ export class TerrainEdits {
     this.t = new Map();     // cell key -> ground type of cell [i, i + 1) x [j, j + 1)
     this.ver = new Map();   // chunk key 'cx,cz' -> edit version (jobs carry it; an older result is stale)
     this.attach();
-    ctx.saves.define('terrain', { notAtomic: 'height data is too large to copy for each atomic run, and its load rebuilds meshes', save: () => this.save(), load: d => this.load(d) });
+    ctx.saves?.define('terrain', { notAtomic: 'height data is too large to copy for each atomic run, and its load rebuilds meshes',
+      initial: () => ({ h: [], t: [] }), save: () => this.save(), load: d => this.load(d) });
   }
   /** Point the main-thread generator at the edit maps (again after the generator is rebuilt, e.g. a height map finished loading) */
   attach() { this.mgr.generator.useEdits(this.h, this.t); }
 
   edit(position, o = {}) {
-    DEV && this.e.ops.guard('terrain.edit');
+    DEV && this.e.ops?.guard('terrain.edit');
     readParams('terrain.edit()', keysSchema(EDIT_KEYS), o);
     const ops = ['raise', 'lower', 'flatten'].filter(k => o[k] != null);
     if (!ops.length && !('paint' in o)) throw codedError('terrain-option', STRINGS.none);

@@ -1,8 +1,8 @@
 // Collision, real physics, camera.
-import type { Object3D, Vector3, DirXZ, Vec3Like, Ease, Handle, PositionLike } from './common';
-import type { Engine, ModuleDef } from './core';
-import type { Input } from './generated/core/input/Input';
-import type { Character } from './gameplay';
+import type { Object3D, Vector3, DirXZ, Vec3Like, Ease, Handle, PositionLike } from './common.js';
+import type { Engine, ModuleDef } from './core.js';
+import type { Input } from './generated/core/input/Input.js';
+import type { Character } from './gameplay.js';
 
 // ======================================================================
 // The collider registry and its queries: colliders() → engine.colliders
@@ -87,7 +87,7 @@ export interface Colliders {
 // ======================================================================
 
 export interface RigidOptions {
-  /** How many rings of chunks around the player get terrain colliders, default 1. A body outside them freezes until the player comes near (entry.enabled false, describe().rigid.frozen), because it would fall through the ground: raise this for a car or ball that must keep moving far away */
+  /** How many rings of chunks around each physics stream source get terrain colliders, integer 0 to 32, default 1. A body outside them freezes until the player comes near (entry.enabled false, describe().rigid.frozen), because it would fall through the ground: raise this for a car or ball that must keep moving far away */
   terrainRing?: number;
   /** Whether there is buoyancy, default true */
   buoyancy?: boolean;
@@ -362,9 +362,11 @@ export interface AnimatorInfo {
   /** Share of each fading state (sums to 1) */
   weights: Record<string, number>;
   /** Active masked animation layers (anim.addLayer) */
-  layers?: { name: string; state: string | null; weight: number; bones: number }[];
-  /** Active IK layers (anim.addAim / addFeet / addLimb) */
+  layers?: { name: string; state: string | null; weight: number; bones: number; blendMode?: 'override' | 'additive' }[];
+  /** Active IK layers (anim.addAim / addFeet / addLimb / addChain / addSpring) */
   ik?: IkLayerInfo[];
+  /** Active morph target weight overrides (anim.setMorph) */
+  morphs?: Record<string, number>;
 }
 /** Animation state machine parameters */
 export interface AnimatorOptions {
@@ -391,6 +393,8 @@ export type BoneMaskSpec = 'upper' | 'lower' | string | string[] | { include: st
 export interface MaskLayerOptions {
   name?: string;
   mask?: BoneMaskSpec;
+  /** How the layer composes onto the base pose: 'override' (default) slerps/lerps to the clip pose; 'additive' adds rotation/position/scale deltas relative to the bind pose */
+  blendMode?: 'override' | 'additive';
   states?: Record<string, AnimatorState>;
   transitions?: Record<string, number>;
   weight?: number;
@@ -404,9 +408,9 @@ export interface MaskLayer extends Handle {
   action(name: string, opts?: { fade?: number }): any;
   sync(state: string | null, t?: number): any;
   set(opts: { weight?: number; fade?: number }): MaskLayer;
-  describe(): { name: string; state: string | null; weight: number; bones: number };
+  describe(): { name: string; state: string | null; weight: number; bones: number; blendMode?: 'override' | 'additive' };
 }
-/** What an IK layer reports (anim.addAim / addFeet / addLimb handles) */
+/** What an IK layer reports (anim.addAim / addFeet / addLimb / addChain / addSpring handles) */
 export interface IkLayerInfo { kind: string; bones: string[]; weight: number }
 /** A look-at layer (anim.addAim): set() takes what addAim took except bones, weights and forward, which are fixed when it is made; remove() puts the pose back at once */
 export interface AimLayer {
@@ -423,6 +427,20 @@ export interface FeetLayer {
 /** A two-bone limb IK layer (anim.addLimb): reaches a hand or foot toward target */
 export interface LimbLayer {
   set(opts: { target?: AimTarget; pole?: AimTarget; alignRotation?: boolean | import('three').Quaternion | [number, number, number, number]; weight?: number; fade?: number; speed?: number }): LimbLayer;
+  remove(): void;
+  describe(): IkLayerInfo;
+}
+/** A multi-bone FABRIK IK layer (anim.addChain): reaches an N-bone chain (bones.length >= 2) toward target */
+export interface ChainLayer {
+  set(opts: { target?: AimTarget; pole?: AimTarget; iterations?: number; tolerance?: number; weight?: number; fade?: number; speed?: number }): ChainLayer;
+  remove(): void;
+  describe(): IkLayerInfo;
+}
+/** A Verlet spring-bone secondary dynamics layer (anim.addSpring): trails parent bone motion for hair, capes, tails, and ribbons */
+export interface SpringLayer {
+  set(opts: { stiffness?: number; damping?: number; gravity?: Vec3Like; drag?: number; maxAngle?: number; weight?: number; fade?: number }): SpringLayer;
+  /** Snap spring bone tips immediately back to the current animated pose (e.g. after a teleport) */
+  reset(): SpringLayer;
   remove(): void;
   describe(): IkLayerInfo;
 }
@@ -491,7 +509,27 @@ export declare class Animator {
    */
   addLimb(opts: { bones?: (string | Object3D)[]; limb?: 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'; target?: AimTarget; pole?: AimTarget; alignRotation?: boolean | import('three').Quaternion | [number, number, number, number]; weight?: number; fade?: number; speed?: number }): LimbLayer;
   /**
-   * Bone-mask animation layer (e.g. mask: 'upper' to swing a sword or aim while legs keep running/strafing).
+   * Multi-bone FABRIK IK chain (tails, tentacles, spines, mechanical arms): solves bones (length >= 2) toward target with optional pole bias.
+   * @example const tail = anim.addChain({ bones: ['Tail.001', 'Tail.002', 'Tail.003', 'Tail.004'], target: [0.5, 1.2, 0.5] });
+   */
+  addChain(opts: { bones: (string | Object3D)[]; target?: AimTarget; pole?: AimTarget; iterations?: number; tolerance?: number; weight?: number; fade?: number; speed?: number }): ChainLayer;
+  /**
+   * Verlet spring-bone secondary dynamics (hair, capes, tails, ribbons): trails parent motion with stiffness, damping, gravity and maxAngle clamp.
+   * @example const hair = anim.addSpring({ bones: ['Hair.001', 'Hair.002', 'Hair.003'], stiffness: 20, damping: 0.35 });
+   */
+  addSpring(opts: { bones: (string | Object3D)[]; stiffness?: number; damping?: number; gravity?: Vec3Like; drag?: number; maxAngle?: number; weight?: number; fade?: number }): SpringLayer;
+  /**
+   * Set or smoothly fade a morph target weight (0..1) across every matching mesh under this model; pass null to release back to baseline/clip.
+   * Returns false (with a dev warning) if the morph target name does not exist on the model.
+   * @example anim.setMorph('smile', 0.8, { fade: 0.2 }); anim.setMorph('smile', null);
+   */
+  setMorph(name: string, weight: number | null, opts?: { fade?: number }): boolean;
+  /** Read the current weight of a morph target by name (active override or live mesh influence, 0 when absent) */
+  getMorph(name: string): number;
+  /** Return sorted unique morph target names found on meshes under this model */
+  morphNames(): string[];
+  /**
+   * Bone-mask animation layer (e.g. mask: 'upper' to swing a sword or aim while legs keep running/strafing; blendMode: 'additive' stacks bind-relative deltas).
    * @example const upper = anim.addLayer({ mask: 'upper', states: { slash: { clip: 'Sword_Slash', loop: false } } });
    */
   addLayer(opts?: MaskLayerOptions): MaskLayer;
@@ -618,7 +656,7 @@ export interface FollowRigOptions {
   /** Layer used to hide the followed object (0-31), default 30 */
   hideLayer?: number;
   /** Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 21 section 4b */
-  pixelSnap?: { pixelsPerMeter: number; bounds?: import('./pixel').PixelBounds | null };
+  pixelSnap?: { pixelsPerMeter: number; bounds?: import('./pixel.js').PixelBounds | null };
 }
 /** What a followRig({ ground: fn }) function receives each frame */
 export interface FollowCameraGroundFacts {
@@ -730,7 +768,7 @@ export interface FixedRigOptions extends Partial<CameraShot> {
   target?: Object3D | (() => Object3D | null);
   player?: string;
   /** Art-pixel rounding, orthographic only: rounds the camera on screen axes, clamps to bounds there first, and decides the view height (buffer height / pixelsPerMeter), so no size with it. Recipe 21 section 4b */
-  pixelSnap?: { pixelsPerMeter: number; bounds?: import('./pixel').PixelBounds | null };
+  pixelSnap?: { pixelsPerMeter: number; bounds?: import('./pixel.js').PixelBounds | null };
   /** Shots: name → shot */
   shots?: Record<string, CameraShot>;
   /** Initial shot name */

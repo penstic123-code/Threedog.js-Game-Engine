@@ -17,6 +17,15 @@ const BLUR_TAPS = { low: 12, medium: 20, high: 32, ultra: 64 };
 /** three's own PCF tap count: a small disk keeps at least these */
 const MIN_TAPS = 5;
 
+// Native sees the light's camera during the depth draw, not the light. Tie
+// the correction to the filter that compiled it, including individual cascades.
+const corrected = new WeakMap();
+/** @internal @param {object} camera */
+export function usesReceiverPlane(camera) {
+  const entry = corrected.get(camera);
+  return !!entry && entry.shadow.filterNode === entry.filter;
+}
+
 /**
  * Exact projective receiver-plane depth slope in shadow (u, v, z) space without screen derivatives (legal inside non-uniform WGSL branches),
  * shared by the held directional blur below and un-held local 2D shadow maps (render/fx/shadowFilter.tsl.js).
@@ -25,6 +34,7 @@ const MIN_TAPS = 5;
  * @param {any} shadow @param {any} shadowCoord @param {boolean} reversed
  */
 export function shadowPlaneSlope(shadow, shadowCoord, reversed) {
+  if (shadow.filterNode) corrected.set(shadow.camera, { shadow, filter: shadow.filterNode });
   const radius = reference('radius', 'float', shadow).setGroup(renderGroup);
   const mapSize = reference('mapSize', 'vec2', shadow).setGroup(renderGroup);
   const bias = reference('bias', 'float', shadow).setGroup(renderGroup);

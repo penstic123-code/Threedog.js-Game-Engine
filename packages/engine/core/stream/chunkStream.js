@@ -14,15 +14,24 @@ import * as THREE from 'three/webgpu';
 import { xzOf, cameraFrustum } from '../base/math.js';
 import { STEP } from '../time/time.js';
 import { reportError } from '../base/errors.js';
+import { codedError } from '../base/errorHints.js';
+import { checkChunkSize } from './streamCells.js';
 
 // Collision of a chunk takes effect when its worker has had time to build it, but before a fast source can reach it. Both are metres and seconds, so the
 // fixed step length and the chunk size change nothing about them: the lag is turned into steps only at the end.
 const BUILD_S = 0.5;        // seconds of worker time per ring a chunk is out (ring r waits BUILD_S * (1 + r))
 const REACH_SPEED = 60;     // m/s of the fastest source the lag keeps ahead of (a car); a chunk is solid by the time one at this speed arrives
 const VIEW_MARGIN = 0.3;    // chunks of ground past the view distance, so the edge of the loaded ring stays beyond the fog
+const plantsOnly = c => c.grow === 'queued' && (!c.remesh || c.remesh.sent);
 
 /** Rings of chunks (size m) a view distance in metres needs @param {number} meters @param {number} size */
-export const ringsFor = (meters, size) => Math.max(1, Math.ceil(meters / size + VIEW_MARGIN - 1e-9));
+export function ringsFor(meters, size) {
+  const rings = Math.max(1, Math.ceil(meters / checkChunkSize(size) + VIEW_MARGIN - 1e-9));
+  // follow walks the square from -rings to +rings. Even two finite distances can overflow their ratio.
+  if (!Number.isFinite(meters) || !Number.isSafeInteger((2 * rings + 1) ** 2))
+    throw codedError('stream-option', 'viewDistance must be finite and fit the chunk grid. Reduce viewDistance or increase chunkSize');
+  return rings;
+}
 /** The view distance in metres that `rings` rings of chunks (size m) show: the inverse of ringsFor */
 export const viewMeters = (rings, size) => (rings - VIEW_MARGIN) * size;
 
@@ -39,19 +48,51 @@ export const colliderLag = (table, ring, step = STEP) => !table.engine.ready && 
 /**
  * Book the tick a queued chunk's collision takes effect (engine._commits): set from gameplay alone, so machine speed never changes it. Ring 1, which the
  * loading screen waits for, counts the moment play starts. A table gives gen (bumped on a rebuild), so a ticket of a replaced chunk does nothing.
- * @param {any} table @param {any} c @param {number} ring @param {{ apply: Function, fallback: Function }} steps
+ * @param {any} table @param {any} c @param {number} ring @param {{ apply: Function, fallback: Function, lag?: number }} steps
  */
-export function bookCollision(table, c, ring, { apply, fallback }) {
+export function bookCollision(table, c, ring, { apply, fallback, lag = colliderLag(table, ring) }) {
   c.ticket = table.engine._commits.request({
-    lag: colliderLag(table, ring),
-    apply, fallback,
+    lag, apply, fallback,
     valid: () => table.chunks.get(c.key) === c && c.gen === table.gen,
   });
 }
 
+// Every loop below advances by one integer. Guard both its endpoints and the total span before touching the table.
+function checkSpan(x0, x1, z0, z1) {
+  if (!Number.isSafeInteger(x0) || !Number.isSafeInteger(x1) || !Number.isSafeInteger(z0) || !Number.isSafeInteger(z1) ||
+      x0 > x1 || z0 > z1 || !Number.isSafeInteger((x1 - x0 + 1) * (z1 - z0 + 1)))
+    throw codedError('stream-option', 'Source position and range must fit the chunk grid');
+}
+
+// Packed circles are replaced as a unit. Cache the largest radius per buffer and per table,
+// so both navigation stamps and exact collision queries include overhanging neighbours.
+const circleRadii = new WeakMap(), tableRadii = new WeakMap();
+export function collidersChanged(chunks) { tableRadii.delete(chunks); }
+function colliderRadius(chunks) {
+  const cached = tableRadii.get(chunks);
+  if (cached !== undefined) return cached;
+  let max = 0;
+  for (const c of chunks.values()) {
+    for (const name in c.colliders) {
+      const circles = c.colliders[name];
+      let radius = circleRadii.get(circles);
+      if (radius === undefined) {
+        radius = 0;
+        for (let i = 2; i < circles.length; i += 3) radius = Math.max(radius, circles[i]);
+        circleRadii.set(circles, radius);
+      }
+      max = Math.max(max, radius);
+    }
+  }
+  tableRadii.set(chunks, max);
+  return max;
+}
+
 /** fn(chunk or undefined) for every chunk a circle of this range around (x, z) touches @param {Map<string, any>} chunks @param {number} size chunk size */
 function chunksNear(chunks, size, x, z, range, fn) {
+  range += colliderRadius(chunks);
   const x0 = Math.floor((x - range) / size), x1 = Math.floor((x + range) / size), z0 = Math.floor((z - range) / size), z1 = Math.floor((z + range) / size);
+  checkSpan(x0, x1, z0, z1);
   for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) fn(chunks.get(cx + ',' + cz));
 }
 
@@ -89,6 +130,7 @@ export const sameStamp = (a, b) => a.length === b.length && a.every((v, i) => v 
 /** Does ok(chunk or undefined, cx, cz) hold for every chunk within `rings` rings of a position? @param {Map<string, any>} chunks @param {number} size chunk size */
 export function ringsReady(chunks, size, position, rings, ok) {
   const [x, z] = xzOf(position), pcx = Math.floor(x / size), pcz = Math.floor(z / size);
+  checkSpan(pcx - rings, pcx + rings, pcz - rings, pcz + rings);
   for (let cz = pcz - rings; cz <= pcz + rings; cz++) for (let cx = pcx - rings; cx <= pcx + rings; cx++)
     if (!ok(chunks.get(cx + ',' + cz), cx, cz)) return false;
   return true;
@@ -97,7 +139,7 @@ export function ringsReady(chunks, size, position, rings, ok) {
 /** @internal Shared viewDistance (metres) / density accessor definitions for chunk tables (terrain & ground vegetation). A table has chunkMeters; _viewChunks is the rings the distance needs */
 export function defineChunkSettings(proto, { onView, onDensity }) {
   Object.defineProperties(proto, {
-    viewDistance: { get() { return this._viewDistance; }, set(m) { this._viewDistance = m; this._viewChunks = ringsFor(m, this.chunkMeters); onView.call(this, m); }, configurable: true },
+    viewDistance: { get() { return this._viewDistance; }, set(m) { this._viewChunks = ringsFor(m, this.chunkMeters); this._viewDistance = m; onView.call(this, m); }, configurable: true },
     density: { get() { return this._density; }, set(d) { this._density = d; onDensity.call(this, d); }, configurable: true },
   });
 }
@@ -124,7 +166,7 @@ export class ChunkStream {
     this.ver = 0;             // +1 whenever the table is cleared: the next follow() plans again
     this._frustum = new THREE.Frustum();
     this._d2 = c => { let m = Infinity; for (const s of this.centers) m = Math.min(m, (c.cx - s.cx) ** 2 + (c.cz - s.cz) ** 2); return m; };
-    this._byDist = (a, b) => this._d2(a) - this._d2(b);
+    this._byDist = (a, b) => Number(plantsOnly(a)) - Number(plantsOnly(b)) || this._d2(a) - this._d2(b);
   }
 
   /**
@@ -132,9 +174,11 @@ export class ChunkStream {
    * nearest source over the view distance, the same ruler as a stream entry's (its priority minus distance / radius), so a house beside the player is
    * built before a far chunk's plants and the jobs heap does the ordering. what names the work in an error report.
    */
-  step(c, fn, what) {
+  step(c, fn, what = null) {
     const T = this.table;
-    T.engine.jobs.add(fn, { priority: this.priority(c) }).catch(err => reportError(T.engine, err, what, { soft: true }));
+    const job = T.engine.jobs.add(fn, { priority: this.priority(c) });
+    if (what) job.catch(err => reportError(T.engine, err, what, { soft: true }));
+    return job;   // a caller awaiting completion reports its own errors
   }
   /** The jobs priority of work for chunk c: step() uses it, and a table that starts background work for the chunk (a generator instance) hands it on, so that work keeps the same order */
   priority(c) { return -Math.sqrt(this._d2(c)) / Math.max(1, this.table._viewChunks); }
@@ -156,7 +200,13 @@ export class ChunkStream {
     C.length = sources.length;
     for (let i = 0; i < sources.length; i++) {
       const s = sources[i], cx = Math.floor(s.x / chunkSize), cz = Math.floor(s.z / chunkSize), simple = s.detail === 'simple';
-      const R = s.radius == null ? V : Math.min(V, Math.max(1, Math.ceil(s.radius / chunkSize))), c = C[i] ??= { cx: NaN, cz: 0, R: 0, simple: false };
+      const view = viewMeters(V, chunkSize), range = s.reach?.(view) ?? Math.max(view, s.cover ?? 0);
+      // Radius caps the load radius even when cover expands the view. Do not add a fog margin past that cap.
+      const capped = s.radius != null && s.radius <= range;
+      const R = capped ? Math.max(1, Math.ceil(s.radius / chunkSize)) : range === view ? V : ringsFor(range, chunkSize);
+      try { checkSpan(cx - R, cx + R, cz - R, cz + R); }
+      catch (err) { this._for[0] = NaN; throw err; }   // no partial plan can be reused
+      const c = C[i] ??= { cx: NaN, cz: 0, R: 0, simple: false };
       if (c.cx !== cx || c.cz !== cz || c.R !== R || c.simple !== simple) { c.cx = cx; c.cz = cz; c.R = R; c.simple = simple; changed = true; }
     }
     if (!changed) return false;
@@ -174,11 +224,11 @@ export class ChunkStream {
     // the chunk leaves the table and its tickets at once (gameplay and queries must not see it); dropping its picture is real work (meshes, instance
     // buffers) and a source crossing a chunk border releases a whole row, so that part is a release job: behind the builds, one at least each frame
     for (const [key, c] of T.chunks) if (!kept(c)) {
-      c.ticket?.remove(); T._release?.(c); T.chunks.delete(key);
+      c.ticket?.remove(); T._release?.(c); T.chunks.delete(key); collidersChanged(T.chunks);
       T.engine.jobs.add(() => T._dispose(c), { release: true }).catch(err => reportError(T.engine, err, 'chunk release', { soft: true }));
     }
-    // queued chunks still wanted plus the new ones, nearest source first (a loaded chunk waiting to be built again, c.remesh, keeps its place too)
-    T._want = T._want.filter(c => (c.state === 'queued' || c.remesh) && T.chunks.get(c.key) === c).concat(fresh).sort(this._byDist);
+    // Keep queued remeshes and planting work too. Ground goes first, so repeated density changes cannot starve a new chunk.
+    T._want = T._want.filter(c => (c.state === 'queued' || c.remesh || c.grow === 'queued') && T.chunks.get(c.key) === c).concat(fresh).sort(this._byDist);
     return true;
   }
 
@@ -189,7 +239,7 @@ export class ChunkStream {
   drop(before) {
     const T = this.table;
     for (const c of T.chunks.values()) { c.ticket?.remove(); before?.(c); T._release?.(c); T._dispose(c); }   // a pending commit ticket is withdrawn with its chunk
-    T.chunks.clear(); T._want = []; this.ver++;
+    T.chunks.clear(); collidersChanged(T.chunks); T._want = []; this.ver++;
   }
 
   /**

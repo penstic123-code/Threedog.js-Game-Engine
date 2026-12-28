@@ -5,12 +5,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isolateTestSession } from './fixtures/tempProject.mjs';
 
+isolateTestSession();
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 const { toast } = await import('../../engine/ui/UI.js');
 const { hud } = await import('../../engine/modules/hud/index.js');
 const { dialogue } = await import('../../engine/modules/gameplay/Dialogue.js');
+const { quests } = await import('../../engine/modules/gameplay/Quests.js');
 const { settings } = await import('../../engine/modules/settings/Settings.js');
 
 const tempDir = mkdtempSync(join(tmpdir(), 'native-ui-bridge-'));
@@ -31,7 +34,7 @@ try {
   );
 
   const engine = track(createEngine({
-    title: 'Bridge Game',
+    title: 'Bridge Game', gameplay: true, state: true, audio: {}, tools: true,
     name: 'bridge-game',
     width: 640,
     height: 360,
@@ -53,6 +56,7 @@ try {
   // 2. Title screen + WebView2 pixels + choice cursor + fn handle release
   engine.use(hud());
   engine.use(dialogue());
+  engine.use(quests({ notify: false }));
   engine.use(settings({ sections: ['game', 'graphics', 'audio', 'controls'], freezeWorld: true }));
 
   engine.scene.background = new THREE.Color(0x0044cc);
@@ -89,6 +93,20 @@ try {
   assert.equal(engine.ui.isOpen('title'), false, 'title screen should close after Start');
   assert.equal(engine.ui._fnCount(), 0, 'title function handles must be freed on close');
 
+  // The WebView hosts the quest painter. Input and modal registration stay in the game.
+  engine.quests.define('q1', { title: 'Find a map', steps: [{ text: 'Reach the hill', done: () => false }] });
+  engine.quests.start('q1');
+  await engine.ui.wait();
+  await engine.dev.step(1 / 60);
+  const closed = Uint8Array.from(engine.renderer.readPixels());
+  assert.equal(engine.ui.open('questLog'), true);
+  await engine.ui.wait();
+  await engine.dev.step(1 / 60);
+  const opened = engine.renderer.readPixels();
+  assert.ok(opened.some((v, i) => Math.abs(v - closed[i]) > 80), 'questLog must change the captured page');
+  engine.ui.close('questLog');
+  await engine.ui.wait();
+
   // 3. Toast + HUD counter & button + fn handle release
   toast(engine, 'Hello Native', { ms: 500 });
   engine.hud.add({ kind: 'counter', id: 'gold', label: 'Gold', value: 42 });
@@ -104,6 +122,13 @@ try {
 
   // 4. Dialogue with 2 choices + typewriter + cursor selection + fn handle release
   let picked = null;
+  // A click can cross several typewriter or cursor redraws in the WebView queue.
+  const overlay = engine.ui._overlay, send = overlay.send;
+  const choices = [];
+  overlay.send = function (msg) {
+    if (msg.type === 'part:update' && msg.data?.choose?.$fn) choices.push(msg.data.choose.$fn);
+    return send.call(this, msg);
+  };
   const dlgDone = engine.dialogue.say({
     start: {
       speaker: 'Guide',
@@ -130,6 +155,8 @@ try {
 
   await dlgDone;
   await engine.ui.wait();
+  overlay.send = send;
+  assert.ok(choices.length > 1 && new Set(choices).size === 1, 'redrawing a question must preserve queued clicks');
   assert.equal(picked, 'Beta', 'ArrowDown + Enter should pick Beta');
   assert.equal(engine.dialogue.speaking, null, 'dialogue should end after picking choice');
   assert.equal(engine.ui._fnCount(), 0, 'dialogue hide must free its function handles');
@@ -166,6 +193,9 @@ try {
     saveDir: tempDirHw,
   }));
   hw1.use(settings());
+  assert.equal(hw1.saves, undefined);
+  assert.equal(hw1.settings.sections.has('saves'), false);
+  assert.equal(hw1.settings.sections.has('audio'), !!hw1.audio);
   await hw1.start();
   if (hw1.quality.caps.ceiling !== 'low') {
     hw1.settings.applyPreset('low');
@@ -196,6 +226,7 @@ export default function myToast(engine) {
   let el = null;
   return {
     show(d) {
+      if (d.fail) throw Error('part failure');
       if (!el) {
         el = document.createElement('div');
         el.style.cssText = 'position:fixed;left:0;top:0;width:160px;height:80px;background:#00ff00;color:#000;';
@@ -217,7 +248,7 @@ export default function myToast(engine) {
     height: 180,
     headless: true,
     warp: true,
-    devRoot: tempDir,
+    devRoot: tempDir, tools: true,
     saveDir: tempDir,
     ui: { toast: { module: './myPart.js' } },
   }));
@@ -226,6 +257,16 @@ export default function myToast(engine) {
   e2.camera.position.set(0, 0, 3);
 
   await e2.start();
+  e2.ui.get('toast').show({ fail: true });
+  const failedShow = () => assert.rejects(e2.ui.wait(), err => err.code === 'native-ui-init' && /part failure/.test(err.message));
+  await Promise.all([failedShow(), failedShow()]);
+  await failedShow();
+  e2.ui.get('toast').show({ text: 'Recovered' });
+  await e2.ui.wait();
+  e2.ui.set('toast', { module: './myPart.js', export: 'absent' });
+  e2.ui.get('toast').show({});
+  await assert.rejects(e2.ui.wait(), /must export a function named absent/);
+  e2.ui.set('toast', { module: './myPart.js' });
   toast(e2, 'Custom Module Toast');
   await e2.ui.wait();
   await e2.dev.step(1 / 60);

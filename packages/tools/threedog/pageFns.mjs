@@ -230,7 +230,7 @@ const PAGE = {
       toBe: (x, m) => rec(Object.is(v, x), m ?? em, `expected ${show(x)}, got ${show(v)}`),
       toEqual: (x, m) => rec(show(v) === show(x), m ?? em, `expected ${show(x)}, got ${show(v)}`),
       // the message may stand where the tolerance goes, as on every other matcher
-      toBeCloseTo: (x, tol = 0.01, m) => { if (typeof tol === 'string') [tol, m] = [0.01, tol]; rec(Math.abs(v - x) <= tol, m ?? em, `expected ${x} ± ${tol}, got ${show(v)}`); },
+      toBeCloseTo: (x, tol = 0.01, m) => { if (typeof tol === 'string') [tol, m] = [0.01, tol]; rec(Number.isFinite(v) && Number.isFinite(x) && Number.isFinite(tol) && Math.abs(v - x) <= tol, m ?? em, `expected ${x} ± ${tol}, got ${show(v)}`); },
       toBeGreaterThan: (x, m) => rec(v > x, m ?? em, `expected > ${show(x)}, got ${show(v)}`),
     });
     const step = (s = 1 / 60) => { e.dev.halt('threedog'); e.dev.step(s, { render: false }); e.dev.step(1 / 60); };

@@ -36,7 +36,6 @@ const NEAR_RADIUS = 30, NEAR_MAX = 15;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];           // north = -Z, east = +X
 const RELATIVE = ['front', 'front-right', 'right', 'back-right', 'back', 'back-left', 'left', 'front-left'];   // relative to the camera heading
 // the core's own fields
-const STANDARD = new Set(['gfx', 'unhandled', 'warnings', 'holds', 'input', 'wraps', 'slots', 'threads', 'threePatches', 'renderer', 'vars', 'ready', 'error', 'disabledModules', 'moduleStates', 'loading', 'audio', 'time', 'player', 'spatial', 'camera', 'nearbyRadius', 'nearby', 'actions', 'ui', 'cutscene', 'modules', 'perf', 'scene', 'render', 'picture', 'owned', 'shared', 'changed', 'control', 'saves']);
 const ACTIONS_MAX = 8;   // what the player can do now, with why not: saves the AI a guess for a few dozen characters
 const sector = a => Math.round(((a % (Math.PI * 2)) + Math.PI * 2) / (Math.PI / 4)) % 8;
 
@@ -85,7 +84,8 @@ export function describeApi(e) {
   // game: the describe.add names, so the summary lists the game's own state before engine tables (it is what the game author asked to see)
   const text = ({ full, path, ...opts } = {}) => describeText(api(opts), { full, path, game: [...extras.keys()] });
   api.text = text;
-  return { describe: api, explain: q => explain(e, q) };
+  // Normalize the Native (kind, id) signature at the same boundary as object queries.
+  return { describe: api, explain: (q, id = undefined) => explain(e, typeof q === 'string' ? { [q]: id } : q) };
 }
 
 /** describe('gfx'): the core wheels there are, and each mounted module by its place -> module name (engine.gfx.sky -> 'sky') */
@@ -107,7 +107,21 @@ function pendingModules(e) {
 // Engine tables no module hook writes into (hooks add to time / player / camera / ui / perf / cutscene / nearby): a describe({ only }) that asks
 // for nothing else skips the hooks, describe.add and the action list
 const TABLES = new Set(['gfx', 'ready', 'error', 'softErrors', 'warnings', 'disabledModules', 'loading', 'audio', 'holds', 'input', 'control', 'shared', 'modules', 'slots', 'scene', 'threads', 'threePatches', 'owned', 'render', 'picture', 'renderer', 'spatial', 'page', 'saves']);
+const STANDARD = new Set([...TABLES, 'unhandled', 'wraps', 'vars', 'moduleStates', 'time', 'player', 'camera', 'nearbyRadius', 'nearby', 'actions', 'ui', 'cutscene', 'perf', 'changed', 'cameras']);
 const NONE = Symbol('none');   // a conditional section that is absent this time
+
+// Share the lazy section mechanism for core tables and project projections.
+// A consumed getter must be gone before its callback can read the same key.
+function lazySection(out, key, read) {
+  const put = value => {
+    if (value === NONE) delete out[key];
+    else Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
+  };
+  Object.defineProperty(out, key, {
+    get() { delete out[key]; put(read()); return out[key]; },
+    set: put, enumerable: true, configurable: true,
+  });
+}
 
 /**
  * Build the state object. radius: how far counts as "nearby"; extras: those registered by describe.add; only: build just these top-level
@@ -116,20 +130,20 @@ const NONE = Symbol('none');   // a conditional section that is absent this time
  */
 function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
   checkWrittenOnce(e);
-  const me = e.players.local?.character, p = me?.position, center = at || p || e.view.focus, cam = e.camera;
+  const me = e.players?.local?.character, p = me?.position, center = at || p || e.view.focus, cam = e.camera;
   let snap = null;   // one snapshot of the shared points' rows for both `changed` and `shared`
   const rows = () => (snap ??= e.mod._rows());
   /** @type {Record<string, () => any>} the core's sections in output order; NONE = left out */
   const core = {
     ready: () => e.ready,
-    error: () => e.dev.error,                                    // gameplay error in dev / tests (gameplay is frozen)
+    error: () => e._runtime.error,                                    // gameplay error in dev / tests (gameplay is frozen)
     softErrors: () => e._softErrors?.length ? e._softErrors : NONE,   // dev: core steps that threw and the engine carried on (render, stream, dispose...), first 20 { where, message, code, fix, docs } (errors.js)
     unhandled: () => e._unhandled || NONE,                   // dev: first promise rejection nobody caught, and how many followed (errors.js)
-    warnings: () => warningsSaid() ?? NONE,                  // dev: what warnOnce said on this page (a fallback, a clamp, a misspelled name), { count, list: first 20 { code, text, fix } }
+    warnings: () => warningsSaid() ?? NONE,                  // dev: what warnOnce said on this page (a fallback, a clamp, a misspelled name), { count, repeats, overflow?, list: first 20 { code, text, fix, count }, recent?: last 5 { code, text, fix } }
     disabledModules: () => Object.entries(e.moduleStates).filter(([, s]) => s === 'disabled').map(([n]) => n),   // picture / ui modules switched off after an error
     moduleStates: () => pendingModules(e) ?? NONE,           // while a module is initializing or failed
     loading: () => e.loading.view(),                         // what is pending / failed and whether it blocks the start (Loading.js)
-    time: () => ({ tick: e.time.tick, real: r1(e.time.now('real')), ambient: r1(e.time.now('ambient')), calendar: r1(e.time.now('calendar')), halted: e.dev.halted, frozen: e.time.frozen, ...(e.time.frozen ? { frozenBy: e.mod.get('freeze').names() } : {}), headless: e.dev.headless, run: e.dev.runState,
+    time: () => ({ tick: e.time.tick, real: r1(e.time.now('real')), ambient: r1(e.time.now('ambient')), calendar: r1(e.time.now('calendar')), halted: e._runtime.halted, frozen: e.time.frozen, ...(e.time.frozen ? { frozenBy: e.mod.get('freeze').names() } : {}), headless: e._runtime.headless, run: e.dev?.runState,
       channels: e.time.describe(), rate: e.time.rate }),
     audio: () => { const i = e.audio?.info; return i && (Object.values(i.ducks).some(v => v !== 1) || Object.keys(i.voices).length) ? { ducks: i.ducks, voices: i.voices, state: i.state } : NONE; },   // only while a duck or a voice is active; ducks = target level per bus (Audio.info)
     gfx: () => gfxView(e),                                // the picture wheels and which picture modules are mounted on engine.gfx / engine.audio (render/gfx.js)
@@ -151,7 +165,7 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
     spatial: () => ({ groundHolder: e.mod.has('ground') ? e.mod.get('ground').value() : null, voidY: e.ground.voidY(), waterLevel: e.ground.waterLevel,
       waterBodies: e.ground.waterBodies.length, ownWater: e.ground.waterBodies.filter(b => b.query).length,
       ...(p ? { under: { ground: r1(e.ground.height(p.x, p.z, p.y)), water: r1(e.ground.water(p.x, p.z, p.y)) } } : {}) }),
-    camera: () => ({ type: null, ...e.cameras.liveState(), projection: cam.isOrthographicCamera ? 'orthographic' : 'perspective', ...(cam.isOrthographicCamera ? { orthoSize: r1(cam.top - cam.bottom) } : {}), x: r1(cam.position.x), y: r1(cam.position.y), z: r1(cam.position.z),
+    camera: () => ({ type: null, ...e.cameras?.liveState(), projection: cam.isOrthographicCamera ? 'orthographic' : 'perspective', ...(cam.isOrthographicCamera ? { orthoSize: r1(cam.top - cam.bottom) } : {}), x: r1(cam.position.x), y: r1(cam.position.y), z: r1(cam.position.z),
       focus: { x: r1(e.view.focus.x), z: r1(e.view.focus.z) } }),
     cameras: () => e.cameras.describe(),                     // the virtual cameras: stack, priority, which is live (cameras.js)
     nearbyRadius: () => radius,
@@ -171,25 +185,24 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
     renderer: () => describeBackend(e),                      // asked for, drawing, why not WebGPU and what that backend can run (describeRender.js)
     // cpuMs: the median of the last cpuFrames real-time frames, the reading the perf notice, inspect.perf() and the F3 panel use (0 before the first, as in 1.1);
     // cpu: the last frame by phase (the 1.1 key)
-    perf: (budget = e.dev.budget.report(), fm = e.dev.halted ? null : e.dev.budget._frameMs()) => ({
-      fps: e.dev.halted ? null : Math.round(e.dev.fps), gameSpeed: Math.round(e.dev.budget.gameSpeed() * 100) / 100, cpuMs: e.dev.halted ? null : fm?.ms ?? 0, cpuFrames: fm?.n ?? 0,
-      cpu: e.dev.halted ? null : Object.fromEntries(Object.entries(e._cpuPhases).map(([k, v]) => [k, r1(v)])),
+    perf: (budget = e.dev.budget.report(), fm = e._runtime.halted ? null : e.dev.budget._frameMs()) => ({
+      fps: e._runtime.halted ? null : Math.round(e.dev.fps), gameSpeed: Math.round(e.dev.budget.gameSpeed() * 100) / 100, cpuMs: e._runtime.halted ? null : fm?.ms ?? 0, cpuFrames: fm?.n ?? 0,
+      cpu: e._runtime.halted ? null : Object.fromEntries(Object.entries(e._cpuPhases).map(([k, v]) => [k, r1(v)])),
       apply: e.dev.budget.cost.report(),
       ...drawStats(e.renderer), pixelRatio: renderRatio(e),
-      // GPU ms per compute pass (core/scene/adaptive.js WebGpuTimer); null when the renderer keeps no timestamps (createEngine makes it with trackTimestamp only with adaptive resolution)
-      compute: e.renderer.backend?.trackTimestamp ? { ...e.dev.computeMs } : null,
+      // GPU ms per compute pass (core/scene/adaptive.js WebGpuTimer); null when the renderer keeps no timestamps
+      compute: e._gpu?.supported ? { ...e.dev.computeMs } : null,
       ...(gpuMemoryMB(e.renderer) != null && { gpuMemory: { mb: gpuMemoryMB(e.renderer), is: GPU_MEMORY } }),   // WebGPU only: WebGL keeps no byte counts
-      budget, notice: e.dev.budget._notice(budget), startup: e.dev.startup, compiles: describeCompiles(e), stream: e.stream.stats, batching: e.gfx.batching.stats, jobs: e.jobs.pending, commits: { pending: e._commits.pending, ...e._commits.stats },
+      budget, notice: e.dev.budget._notice(budget), startup: e.dev.startup, compiles: describeCompiles(e), stream: e.stream?.stats, batching: e.gfx.batching.stats, jobs: e.jobs?.pending, commits: { pending: e._commits.pending, ...e._commits.stats },
     }),
   };
+  for (const [field, section] of [['control','control'],['vars','vars'],['cameras','cameras'],['saves','saves'],['saves','slots'],['_things','scene'],['threads','threads'],['dev','perf']]) {
+    if (!e[field]) delete core[section];
+  }
   const out = {};
   if (!only) for (const k in core) { const v = core[k](); if (v !== NONE) out[k] = v; }
-  else for (const k in core) {
-    // built on first read; a hook's plain write (ctx.out.cutscene = ...) replaces it the same way
-    const put = v => { if (v === NONE) delete out[k]; else Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true }); };
-    Object.defineProperty(out, k, { get: () => (put(core[k]()), out[k]), set: put, enumerable: true, configurable: true });
-  }
-  if (!only || !only.every(k => TABLES.has(k) && !e._modules.has(k) && !extras.has(k))) hooks(e, out, radius, center, extras);
+  else for (const k in core) lazySection(out, k, core[k]);
+  if (!only || !only.every(k => TABLES.has(k) && !e._modules.has(k) && !extras.has(k))) hooks(e, out, radius, center, extras, only);
   if (!only) return out;
   const picked = {};
   for (const k of only) {
@@ -202,7 +215,7 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
 }
 
 /** Module describe hooks and describe.add, then the nearby list and the player's actions, into out */
-function hooks(e, out, radius, center, extras) {
+function hooks(e, out, radius, center, extras, only) {
   const dir = e.camera.getWorldDirection(new Vector3()), camYaw = Math.atan2(dir.x, -dir.z);
   // Nearby things: collect first, then sort and truncate once at the end
   const found = new Map(), v = new Vector3();
@@ -229,11 +242,19 @@ function hooks(e, out, radius, center, extras) {
       warnOnce(coded('describe-threw', `describe(): module '${m.name}' describe hook threw: ${msg}`), 'describe-threw:' + m.name);
     }
   }
+  // A standard section (time, nearby...) can be enriched by any hook. Only
+  // defer unrelated extras when the request is for project sections alone.
+  const projectOnly = only?.every(key => extras.has(key));
   for (const [name, fn] of extras) {
-    try { const part = fn(e, ctx); if (part !== undefined) out[name] = part; } catch (err) { out[name] = { error: String(err.message || err) }; }   // an error in the game's own description must not take down the whole describe
+    const read = () => {
+      try { const value = fn(e, ctx); return value === undefined ? NONE : value; }
+      catch (err) { return { error: String(err?.message || err) }; }
+    };
+    if (projectOnly && !only.includes(name)) lazySection(out, name, read);
+    else { const value = read(); if (value !== NONE) out[name] = value; }
   }
   out.nearby = [...found.values()].sort((a, b) => a.dist - b.dist).slice(0, NEAR_MAX);
   // ops on offer for the player (engine.ops.list({ available: true })): possible ones first; omitted when the game has none
-  const acts = e.ops.list({ available: true }).sort((a, b) => b.ok - a.ok).slice(0, ACTIONS_MAX);
-  if (acts.length) out.actions = acts.map(a => ({ op: a.name, args: a.args, ok: a.ok, ...(a.ok ? {} : { code: a.code, facts: a.facts, nextActions: a.nextActions }) }));
+  const acts = e.ops?.list({ available: true }).sort((a, b) => b.ok - a.ok).slice(0, ACTIONS_MAX);
+  if (acts?.length) out.actions = acts.map(a => ({ op: a.name, args: a.args, ok: a.ok, ...(a.ok ? {} : { code: a.code, facts: a.facts, nextActions: a.nextActions }) }));
 }

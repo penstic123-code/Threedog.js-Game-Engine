@@ -1,7 +1,9 @@
 // Gen world test page: engines with terrain + world + gen (+ content) over the procedural town or a small test kind, for specs/gen-world.mjs: generated gameplay entities as world records,
 // release / rebase / orphans, designer overrides.
 import gens from 'virtual:threedog-gen';
-import { createEngine, terrain, gen, world, content, THREE } from '../../index.js';
+import { createEngine, gen, world, THREE } from '../../index.js';
+import { content } from '@threedog/kits/rpg';
+import { terrain } from '@threedog/kits/open-world';
 import packs from '../../examples/procedural-town/models.js';
 
 /**

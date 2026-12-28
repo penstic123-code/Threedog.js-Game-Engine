@@ -13,6 +13,12 @@ struct Log : IMessageCallback {
 
 static Log g_log;
 static int g_initRefCount = 0;
+static bool g_requestedWarp = false;
+
+bool nativeEnvEnabled(const char* name) {
+    const char* value = getenv(name);
+    return value && *value && strcmp(value, "0") != 0;
+}
 DeviceHandle g_nv;
 CommandListHandle g_cl;
 FrameSlot g_frames[kFramesInFlight];
@@ -21,16 +27,34 @@ uint64_t g_frameId = 1;
 uint32_t g_passCountInCl = 0;
 bool g_open = false;
 bool g_isSoftware = false;
+uint64_t g_deviceGen = 0;
 
-// THREEDOG_NATIVE_DEBUG 的值里含 clobber：别名贴图每次激活先填垃圾（graph_alias.cpp）。值只在这里解析；
-// 别的地方只看这个变量有没有设（调试层、DRED、Streamline 日志、JS 单步和标记），所以 clobber 会把它们一起打开
+// THREEDOG_NATIVE_DEBUG containing "clobber" fills newly activated alias textures with garbage (graph_alias.cpp).
+// Keep native diagnostic env-var parsing in this file; each mode is verified in an isolated process.
 bool debugClobber() {
     static const bool v = [] { const char* e = getenv("THREEDOG_NATIVE_DEBUG"); return e && strstr(e, "clobber") != nullptr; }();
+    return v;
+}
+// THREEDOG_NATIVE_ALIAS=off forces safe isolated mode (also the default under ADR-004 P0-2 safety isolation).
+bool debugAliasOff() {
+    static const bool v = [] { const char* e = getenv("THREEDOG_NATIVE_ALIAS"); return e && strcmp(e, "off") == 0; }();
+    return v;
+}
+// THREEDOG_NATIVE_ALIAS=experimental|on opts into experimental transient RT memory aliasing.
+bool debugAliasExperimental() {
+    static const bool v = [] {
+        const char* e = getenv("THREEDOG_NATIVE_ALIAS");
+        return e && (strcmp(e, "experimental") == 0 || strcmp(e, "on") == 0);
+    }();
     return v;
 }
 LUID g_adapterLuid = {};
 std::string g_adapterName;
 std::filesystem::path g_dir;
+std::string g_addonPath;
+bool g_slProxyRequested = false;
+bool g_slFrameGenLoaded = false;
+bool g_slDlssRRLoaded = false;
 
 static EventQueryHandle g_lastQuery;   // 最近一次提交的完成点（没有新提交时 submit 返回它）
 static constexpr size_t kInitialUploadRingBytes = 4 * 1024 * 1024;
@@ -206,13 +230,20 @@ void flushAndWait() {
         return;
     }
     fsCountFlush();
-    EventQueryHandle q = submit();
-    if (q) waitQuery(q);
-    static const bool gbv = getenv("THREEDOG_NATIVE_GBV") != nullptr;   // GPU 校验的消息执行完才进队列，等完就打出来
+    // A replay error can be reported *after* submission. A drain still has
+    // to cover that submission and any later DXGI work before owners release.
+    std::exception_ptr replayErr;
+    try { submit(); } catch (...) {
+        if (g_open || d3d12DeviceLost()) throw;
+        replayErr = std::current_exception();
+    }
+    if (!d3d12DrainPresents() && g_lastQuery) waitQuery(g_lastQuery);
+    static const bool gbv = nativeEnvEnabled("THREEDOG_NATIVE_GBV");   // GPU 校验的消息执行完才进队列，等完就打出来
     if (gbv) dumpDebug();
     for (uint32_t k = 0; k < kFramesInFlight; k++) reclaimSlot(g_frames[k], k);
     g_nv->runGarbageCollection();
     g_frameId++;
+    if (replayErr) std::rethrow_exception(replayErr);
 }
 
 // draw / dispatch 解析绑定前先保证环里还有 n 个位置：环满要提交换帧，不能发生在一次 draw 录到一半时
@@ -257,8 +288,10 @@ uint32_t uploadUniform(UniformEntry& u) {
     size_t sz = std::max<size_t>(256, (u.data.size() + 255) & ~255ull);
     size_t off = allocUploadSpace(r, sz, 256);
     memcpy(r.mapped + off, u.data.data(), u.data.size());
-    g_nv->writeDescriptorTable(g_resTable, BindingSetItem::ConstantBuffer(
-        heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, BufferRange(off, sz)));
+    if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::ConstantBuffer(
+        heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, BufferRange(off, sz)))) {
+        fail("writeDescriptorTable(ConstantBuffer) failed");
+    }
     u.lastFrameId = g_frameId;
     u.lastVersion = u.version;
     u.lastHeapIdx = heapIdx;
@@ -273,8 +306,10 @@ void uploadArgs(const uint32_t* args, uint32_t count, uint32_t& outSrvHeapIdx, u
     size_t off = allocUploadSpace(r, sz, sizeof(uint32_t));
     if (r.argSrvHeapIdx == UINT32_MAX) {
         uint32_t heapIdx = allocDynResHeapIdx();
-        g_nv->writeDescriptorTable(g_resTable, BindingSetItem::StructuredBuffer_SRV(
-            heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, Format::UNKNOWN, BufferRange(0, r.cap)));
+        if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::StructuredBuffer_SRV(
+            heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, Format::UNKNOWN, BufferRange(0, r.cap)))) {
+            fail("writeDescriptorTable(Args_SRV) failed");
+        }
         r.argSrvHeapIdx = heapIdx;
     }
     memcpy(r.mapped + off, args, sz);
@@ -299,15 +334,32 @@ Napi::Value BeginFrame(const Napi::CallbackInfo& i) {
 
 static void teardownDevice();
 
-static Napi::Value initDevice(const Napi::CallbackInfo& i);
+static Napi::Value initDevice(const Napi::CallbackInfo& i, bool warp, bool windowed, bool wantStreamline, bool wantFrameGen);
 
 Napi::Value Init(const Napi::CallbackInfo& i) {
+    bool warp = i[0].As<Napi::Boolean>().Value();
+    // Normalize vendor runtime request BEFORE device creation: Streamline/DXGI proxy swapchain is only initialized when explicitly requested.
+    bool windowed = i.Length() > 1 && i[1].IsBoolean() && i[1].As<Napi::Boolean>().Value();
+    bool wantStreamline = windowed;
+    bool wantFrameGen = windowed;
+    if (i.Length() > 2 && i[2].IsObject()) {
+        auto opts = i[2].As<Napi::Object>();
+        auto slv = at(opts, "streamline");
+        auto fgv = at(opts, "frameGen");
+        wantStreamline = slv.IsBoolean() ? slv.As<Napi::Boolean>().Value() : false;
+        wantFrameGen = fgv.IsBoolean() ? fgv.As<Napi::Boolean>().Value() : false;
+    }
     if (g_nv) {
+        // Reject incompatible acquisitions before touching a sibling's device or refcount.
+        if (warp != g_requestedWarp) fail("shared device: conflicting WARP request");
+        if (!warp && windowed && wantFrameGen && (!g_slProxyRequested || !g_slFrameGenLoaded))
+            fail("shared device: frame generation requires a compatible primary swapchain");
         g_initRefCount++;
         return Napi::String::New(i.Env(), g_adapterName);
     }
     try {
-        return initDevice(i);
+        g_requestedWarp = warp;
+        return initDevice(i, warp, windowed, wantStreamline, wantFrameGen);
     } catch (...) {
         // 半初始化的设备不留：下一次 init 看 g_nv 为空才会重建，而不是「已初始化」直接返回成功
         teardownDevice();
@@ -319,18 +371,120 @@ Napi::Value Init(const Napi::CallbackInfo& i) {
 void setAddonDir() {
     HMODULE self; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&Init, &self);
     wchar_t path[MAX_PATH]; GetModuleFileNameW(self, path, MAX_PATH);
-    g_dir = std::filesystem::path(path).parent_path();
+    std::filesystem::path p(path);
+    g_dir = p.parent_path();
+    int len = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+    if (len > 1) {
+        g_addonPath.resize((size_t)len - 1);
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, g_addonPath.data(), len, nullptr, nullptr);
+    }
 }
 
-static Napi::Value initDevice(const Napi::CallbackInfo& i) {
-    bool warp = i[0].As<Napi::Boolean>().Value();
-    // Frame generation needs Streamline loaded before the device exists: windowed runs wait here for slInit (started early by slStart, or run now);
-    // headless binds it on first DLSS use.
-    bool windowed = i.Length() > 1 && i[1].IsBoolean() && i[1].As<Napi::Boolean>().Value();
-    if (!warp && windowed) slInitEarly();
+struct ShutdownLeakSnapshot {
+    bool captured = false;
+    size_t resHandles = 0;
+    size_t uniforms = 0;
+    size_t readbacks = 0;
+    size_t texReadbacks = 0;
+    size_t asyncPipelines = 0;
+};
+static ShutdownLeakSnapshot g_lastShutdownSnap{};
+
+static size_t liveJsResHandles() {
+    uint32_t tlas = tlasHandle();
+    size_t n = g_res.size() - cullStandInCount();
+    if (tlas != 0 && g_res.count(tlas) > 0 && n > 0) n--;
+    return n;
+}
+
+Napi::Value GpuValidationReceiptFn(const Napi::CallbackInfo& i) {
+    auto env = i.Env();
+    bool drain = i.Length() == 0 || !i[0].IsBoolean() || i[0].As<Napi::Boolean>().Value();
+    if (drain && g_nv) {
+        if (g_passes.empty()) flushAndWait();
+        else g_nv->waitForIdle();
+        d3d12DrainValidationMessages();
+    } else if (drain) {
+        d3d12DrainValidationMessages();
+    }
+    const auto& r = d3d12ValidationReceipt();
+    auto out = Napi::Object::New(env);
+    out.Set("addonPath", Napi::String::New(env, g_addonPath));
+    out.Set("deviceGen", Napi::Number::New(env, (double)g_deviceGen));
+    out.Set("adapter", Napi::String::New(env, g_adapterName));
+    out.Set("software", Napi::Boolean::New(env, g_isSoftware));
+
+    auto req = Napi::Object::New(env);
+    req.Set("debug", Napi::Boolean::New(env, r.requestedDebug));
+    req.Set("gbv", Napi::Boolean::New(env, r.requestedGbv));
+    req.Set("dred", Napi::Boolean::New(env, r.requestedDred));
+    req.Set("clobber", Napi::Boolean::New(env, debugClobber()));
+    req.Set("aliasOff", Napi::Boolean::New(env, debugAliasOff()));
+    out.Set("requested", req);
+
+    auto obs = Napi::Object::New(env);
+    obs.Set("debugInterfaceAcquired", Napi::Boolean::New(env, r.debugInterfaceAcquired));
+    obs.Set("debugLayer", Napi::Boolean::New(env, r.debugLayerEnabled));
+    obs.Set("gbv", Napi::Boolean::New(env, r.gbvEnabled));
+    obs.Set("enabledBeforeDeviceCreate", Napi::Boolean::New(env, r.enabledBeforeDeviceCreate));
+    obs.Set("infoQueue", Napi::Boolean::New(env, r.infoQueueAvailable));
+    obs.Set("deviceLost", Napi::Boolean::New(env, r.deviceLost));
+    out.Set("observed", obs);
+
+    auto counts = Napi::Object::New(env);
+    counts.Set("corruption", Napi::Number::New(env, (double)r.corruptionCount));
+    counts.Set("error", Napi::Number::New(env, (double)r.errorCount));
+    counts.Set("warning", Napi::Number::New(env, (double)r.warningCount));
+    counts.Set("info", Napi::Number::New(env, (double)r.infoCount));
+    out.Set("counts", counts);
+
+    auto errs = Napi::Array::New(env, r.sampleErrors.size());
+    for (size_t k = 0; k < r.sampleErrors.size(); k++) errs.Set((uint32_t)k, Napi::String::New(env, r.sampleErrors[k]));
+    out.Set("sampleErrors", errs);
+
+    size_t rb = readbackCount(), trb = texReadbackCount(), ap = asyncPsoPendingCount();
+    auto outst = Napi::Object::New(env);
+    outst.Set("readbacks", Napi::Number::New(env, (double)rb));
+    outst.Set("texReadbacks", Napi::Number::New(env, (double)trb));
+    outst.Set("asyncPipelines", Napi::Number::New(env, (double)ap));
+    outst.Set("total", Napi::Number::New(env, (double)(rb + trb + ap)));
+    out.Set("outstanding", outst);
+
+    size_t jsRes = liveJsResHandles(), jsUni = g_uniforms.size();
+    out.Set("liveHandles", Napi::Number::New(env, (double)(jsRes + jsUni)));
+
+    auto caches = Napi::Object::New(env);
+    uint32_t tlas = tlasHandle();
+    caches.Set("framebuffers", Napi::Number::New(env, (double)g_fbCache.size()));
+    caches.Set("scratch2d", Napi::Number::New(env, (double)scratch2DCount()));
+    caches.Set("mipBindings", Napi::Number::New(env, (double)mipBindingCount()));
+    caches.Set("standIns", Napi::Number::New(env, (double)cullStandInCount()));
+    caches.Set("tlas", Napi::Number::New(env, (double)(tlas != 0 && g_res.count(tlas) > 0 ? 1 : 0)));
+    caches.Set("dlssViewports", Napi::Number::New(env, (double)dlssViewportCount()));
+    caches.Set("fsr3Contexts", Napi::Number::New(env, (double)fsr3ContextCount()));
+    out.Set("persistentCaches", caches);
+
+    auto unrel = Napi::Object::New(env);
+    unrel.Set("captured", Napi::Boolean::New(env, g_lastShutdownSnap.captured));
+    unrel.Set("handles", Napi::Number::New(env, (double)(g_lastShutdownSnap.resHandles + g_lastShutdownSnap.uniforms)));
+    unrel.Set("resHandles", Napi::Number::New(env, (double)g_lastShutdownSnap.resHandles));
+    unrel.Set("uniforms", Napi::Number::New(env, (double)g_lastShutdownSnap.uniforms));
+    unrel.Set("readbacks", Napi::Number::New(env, (double)g_lastShutdownSnap.readbacks));
+    unrel.Set("texReadbacks", Napi::Number::New(env, (double)g_lastShutdownSnap.texReadbacks));
+    unrel.Set("asyncPipelines", Napi::Number::New(env, (double)g_lastShutdownSnap.asyncPipelines));
+    unrel.Set("total", Napi::Number::New(env, (double)(
+        g_lastShutdownSnap.resHandles + g_lastShutdownSnap.uniforms +
+        g_lastShutdownSnap.readbacks + g_lastShutdownSnap.texReadbacks + g_lastShutdownSnap.asyncPipelines)));
+    out.Set("unreleasedAtShutdown", unrel);
+    return out;
+}
+
+static Napi::Value initDevice(const Napi::CallbackInfo& i, bool warp, bool windowed, bool wantStreamline, bool wantFrameGen) {
+    g_slProxyRequested = !warp && windowed && (wantStreamline || wantFrameGen);
+    if (!warp && (wantStreamline || wantFrameGen)) slInitEarly();
 
     g_lastQuery = nullptr;
-    g_nv = d3d12CreateDevice(warp, getenv("THREEDOG_NATIVE_DEBUG") != nullptr, kTotalResTableCap + 4096, &g_log,
+    g_nv = d3d12CreateDevice(warp, nativeEnvEnabled("THREEDOG_NATIVE_DEBUG"), kTotalResTableCap + 4096, &g_log,
                              g_isSoftware, g_adapterLuid, g_adapterName);
     if (!g_nv->queryFeatureSupport(Feature::HeapDirectlyIndexed)) {
         fail("SM 6.6 HeapDirectlyIndexed (ResourceDescriptorHeap / SamplerDescriptorHeap) not supported by adapter");
@@ -375,6 +529,9 @@ static Napi::Value initDevice(const Napi::CallbackInfo& i) {
     g_frameId = 1;
     g_cl = g_frames[0].cl;
     g_initRefCount = 1;
+    g_deviceGen++;
+    g_lastShutdownSnap = ShutdownLeakSnapshot{};
+    pipelinePoolInit(g_deviceGen);
     if (slReady()) { std::string slErr; slBindDevice(slErr); }
     return Napi::String::New(i.Env(), g_adapterName);
 }
@@ -382,11 +539,21 @@ static Napi::Value initDevice(const Napi::CallbackInfo& i) {
 // 窗口、WebView、交换链、设备的整套拆除；也用于 init 中途失败。设备丢失时 flush / 等待会抛，照样往下拆
 static void teardownDevice() {
     g_initRefCount = 0;
+    g_slProxyRequested = false;
     if (!g_nv) {   // 设备没建成：只剩 ext 里可能已经建了一半的原生对象
+        shutdownDlss();
         d3d12DestroyDevice();
         return;
     }
+    // Snapshot unreleased JS-owned handles and in-flight requests BEFORE teardown clears the tables.
+    g_lastShutdownSnap.captured = true;
+    g_lastShutdownSnap.resHandles = liveJsResHandles();
+    g_lastShutdownSnap.uniforms = g_uniforms.size();
+    g_lastShutdownSnap.readbacks = readbackCount();
+    g_lastShutdownSnap.texReadbacks = texReadbackCount();
+    g_lastShutdownSnap.asyncPipelines = asyncPsoPendingCount();
     // Flush first: a replay error is swallowed here, so the frame-gen flush below finds nothing pending and cannot throw past the teardown
+    pipelinePoolShutdown();
     try { flushAndWait(); } catch (...) {}
     ShutdownWebView();
     shutdownFrameGen();
@@ -415,6 +582,7 @@ static void teardownDevice() {
     g_slotNum.clear();
     g_slotKind.clear();
     g_indirectIds.clear();
+    g_indirectParents.clear();
     g_indirectDirty = false;
     g_cl = nullptr;
     g_open = false;   // a device-lost flush returns without closing the command list; a re-init in this process starts closed

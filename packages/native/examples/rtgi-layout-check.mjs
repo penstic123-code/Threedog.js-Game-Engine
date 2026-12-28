@@ -1,14 +1,16 @@
 // Exercise the extra render-group control that previously broke metal-gi high.
 import '../src/register.js';
 import assert from 'node:assert/strict';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
+isolateTestSession();
 const { uniform, vec3 } = await import('three/tsl');
 const { renderGroup } = await import('three/src/nodes/core/UniformGroupNode.js');
 const { createEngine } = await import('../src/engine.js');
 const { runFrames } = await import('../src/scripted.js');
 const { build } = await import('../scene/metal-gi.js');
-const e = createEngine({ headless: true, lights: false, width: 640, height: 360, quality: { preset: 'high' } });
-await e.start();
+const e = createEngine({ headless: true, lights: false, width: 640, height: 360, saveDir: tempProject('3dog-rtgi-layout-'), quality: { preset: 'high', rt: true } });
 try {
+  await e.start();
   const { scene, camera } = build();
   e.scene = scene;
   e.camera = camera;

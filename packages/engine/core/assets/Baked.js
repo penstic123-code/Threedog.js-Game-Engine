@@ -56,7 +56,7 @@ export async function toGLB(value, name = 'model') {
 }
 
 /** The part of a GLTFLoader result that toGLB exported: restores shadow flags, visibility and materials in place (other glTF files are unaffected). Returns the gltf. */
-export function restoreBaked(gltf) {
+export function restoreBaked(gltf, created = null) {
   const mats = new Map();
   const rebuild = m => {
     const spec = m.userData.threedogMat; if (!spec) return m;
@@ -65,14 +65,18 @@ export function restoreBaked(gltf) {
       for (const k of TEX_KEYS) if (m[k] && k in out) out[k] = m[k];
       out.name = m.name;
       if (purpose) { out.userData.purpose = purpose; markEngineMade(out); }   // inspect.scene names it, and the fog / shadow walks count it as the engine's
+      created?.(out);
       mats.set(m, out);
     }
     return mats.get(m);
   };
   gltf.scene.traverse(o => {
     const t = o.userData.threedog;
-    if (!t) return;
-    o.castShadow = t.cast; o.receiveShadow = t.receive; o.visible = !t.hidden; delete o.userData.threedog;
+    if (t) {
+      o.castShadow = t.cast; o.receiveShadow = t.receive; o.visible = !t.hidden; delete o.userData.threedog;
+      // GLTFLoader splits a multi-material mesh into a Group + child primitive Meshes that lack userData.threedog
+      if (!o.isMesh) for (const c of o.children) if (c.isMesh && !c.userData.threedog) { c.castShadow = t.cast; c.receiveShadow = t.receive; }
+    }
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(rebuild) : rebuild(o.material);
   });
   return gltf;

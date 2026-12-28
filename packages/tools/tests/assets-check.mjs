@@ -11,7 +11,9 @@ import { ROOT } from '../paths.mjs';
 import { checkModel, runCheck } from '../assets-check/cli.mjs';
 import { checkGame } from '../content-check.mjs';
 import { declaredNeeds } from '../assets-check/needs.mjs';
+import { declaredAnimations } from '../assets-check/character.mjs';
 import { assetFiles, isFileOf } from '../lib/asset-url.mjs';
+import { levelManifest } from '../assets-check/level.mjs';
 import { loaderNames, partNode } from '../assets-check/names.mjs';
 import { needsProblems, readNeeds } from 'threedog/model-needs';
 
@@ -141,6 +143,14 @@ export async function run({ check }) {
       post.addChild(kid); os.addChild(top); os.addChild(post);
       const names = loaderNames(od);
       check('node names follow the loader order (scene roots in order, depth first), not the file index', names.get(top) === 'Fence' && names.get(kid) === 'Fence_1' && partNode(od, 'Fence').node === top, JSON.stringify([...names.values()]));
+      const second = od.createScene(), fence = od.createNode('Fence');
+      os.addChild(od.createNode('trigger_gate'));
+      second.addChild(fence).addChild(od.createNode('trigger_gate'));
+      check('without a default scene only the first is loaded', !partNode(od, 'Fence_2') && levelManifest(od, ff).triggers.length === 1);
+      od.getRoot().setDefaultScene(second);
+      const triggers = levelManifest(od, ff).triggers;
+      check('an explicit default scene keeps file-wide suffixes but excludes other scenes', !partNode(od, 'Fence') && partNode(od, 'Fence_2')?.node === fence
+        && triggers.length === 1 && triggers[0].tag === 'gate_1');
       const gone = (await checkModel(ff, {}, declaredNeeds([{ models: { f: { url: '/models/fence.glb', node: 'Fenc', needs: { nodes: ['a'], clips: ['b'] } } } }], dir))).level.issues.filter(i => i.code === 'model-needs');
       check('a missing part node is one message with the closest name, not every need', gone.length === 1 && /part node "Fenc" is not in the file \(closest in the file: "Fence"\)/.test(gone[0].msg) && !/clip/.test(gone[0].msg), JSON.stringify(gone));
       // runCheck as the CLI calls it: the needs are read from the served file public/models/x.glb (not the source in art/models), for a folder run only
@@ -169,5 +179,58 @@ export async function run({ check }) {
     check('content-check: glb marker is a valid place (no description file)', !/marker_chest/.test(text), text);
     check('content-check: fromLevel trigger with no node in the glb is an error, one with a node is fine', /trigger zone lost/.test(text) && !/trigger zone gate/.test(text), text);
     check('content-check: template named in the glb but undefined is an error', /town\/well.*template "well"/.test(text), text);
+
+    writeFileSync(join(dir, 'main.js'), "level({ url: '/models/missing.glb' });");
+    const missing = await checkGame(dir);
+    check('unrelated models cannot verify a missing level', missing.warnings.some(w => w.includes('cannot verify')) &&
+      !missing.errors.some(e => /marker_chest|trigger zone|town\/well/.test(e)), missing.errors.join('\n'));
+    // Character rig checks: static town.glb is untouched (character === undefined)
+    check('static level model produces no character report', r.character === undefined);
+    {
+      const makeRig = async (fileName, { minY = 0, height = 1.75, toeDz = 0.14, clips = ['Idle', 'Walk', 'Run'], dotBone = true, clash = false } = {}) => {
+        const d = new Document(), b = d.createBuffer(), sc = d.createScene();
+        const hips = d.createNode('Hips').setTranslation([0, minY + height * 0.55, 0]);
+        const spine = d.createNode('Spine').setTranslation([0, height * 0.15, 0]);
+        const chest = d.createNode('Chest').setTranslation([0, height * 0.15, 0]);
+        const head = d.createNode('Head').setTranslation([0, height * 0.15, 0]);
+        const wrist = d.createNode(dotBone ? 'Wrist.R' : 'WristR').setTranslation([0.3, 0, 0]);
+        const footL = d.createNode(clash ? 'FootL' : 'Foot.L').setTranslation([-0.1, -height * 0.5, 0]);
+        const footR = d.createNode(clash ? 'Foot.L' : 'Foot.R').setTranslation([0.1, -height * 0.5, 0]);
+        const toeL = d.createNode('Toe.L').setTranslation([0, -0.05, toeDz]);
+        const toeR = d.createNode('Toe.R').setTranslation([0, -0.05, toeDz]);
+        footL.addChild(toeL); footR.addChild(toeR);
+        chest.addChild(head); chest.addChild(wrist); spine.addChild(chest);
+        hips.addChild(spine); hips.addChild(footL); hips.addChild(footR);
+        const skin = d.createSkin('heroSkin');
+        for (const j of [hips, spine, chest, head, wrist, footL, footR, toeL, toeR]) skin.addJoint(j);
+        const mesh = d.createMesh('body').addPrimitive(d.createPrimitive().setAttribute('POSITION',
+          d.createAccessor().setType('VEC3').setArray(new Float32Array([-0.2, minY, -0.1, 0.2, minY, 0.1, 0, minY + height, 0])).setBuffer(b)));
+        sc.addChild(hips);
+        sc.addChild(d.createNode('body').setMesh(mesh).setSkin(skin));
+        for (const c of clips) d.createAnimation(c).addChannel(d.createAnimationChannel().setTargetNode(hips).setTargetPath('translation'));
+        const p = join(dir, fileName);
+        await new NodeIO().write(p, d);
+        return p;
+      };
+      const goodFile = await makeRig('public/models/rig_ok.glb');
+      const animOk = declaredAnimations([{ models: { rigOk: { url: '/models/rig_ok.glb', animation: { states: { idle: { clip: 'Idle' }, walk: { clip: 'Walk' }, run: { clip: 'Run' } } } } } }], dir);
+      const rcOk = (await checkModel(goodFile, {}, [], animOk)).character;
+      check('character check: valid skinned humanoid passes with 0 errors/warnings and detects +Z facing and dotted bones',
+        rcOk && rcOk.bones === 9 && rcOk.clips.length === 3 && rcOk.facing === '+Z' && rcOk.dottedBones.some(x => x.includes('Wrist.R -> WristR'))
+        && !rcOk.issues.some(i => i.severity !== 'info'), JSON.stringify(rcOk));
+
+      const badPosFile = await makeRig('public/models/rig_bad.glb', { minY: 0.25, height: 175, toeDz: -0.14, clips: ['Idle'] });
+      const animBad = declaredAnimations([{ models: { rigBad: { url: '/models/rig_bad.glb', animation: { states: { idle: { clip: 'Idle' }, walk: { clip: 'Walk' } } } } } }], dir);
+      const rcBad = (await checkModel(badPosFile, {}, [], animBad)).character;
+      const codes = new Set(rcBad.issues.map(i => i.code));
+      check('character check: flags ungrounded, wrong scale, -Z facing, and missing manifest animation clip',
+        codes.has('character-not-grounded') && codes.has('character-scale') && codes.has('character-facing-backward') && codes.has('missing-anim-clip'), JSON.stringify([...codes]));
+
+      const clashFile = await makeRig('public/models/rig_clash.glb', { clash: true, clips: [] });
+      const rcClash = (await checkModel(clashFile, {}, [], [])).character;
+      const clashCodes = new Set(rcClash.issues.map(i => i.code));
+      check('character check: flags bone name clash and skinned model without clips',
+        clashCodes.has('bone-name-clash') && clashCodes.has('skinned-no-clips'), JSON.stringify([...clashCodes]));
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

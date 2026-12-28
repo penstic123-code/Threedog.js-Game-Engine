@@ -62,7 +62,7 @@ export function bakeIndexBounce(b) { return b.cold ? BAKE_DARK : 1; }
 
 /** @internal applied to one brick: redo visibility and probe positions, restart cold, reset this signature's pass count. The generation gen goes up: a batch running now (visibility or SH)
  *  sees the changed generation when it finishes and drops its result instead of writing needVis / cold / pending (otherwise a batch sampled before the door opened would overwrite the refresh; see startBatch, finishBatch) @param {any} b */
-export function refreshBrick(b) { b.needVis = true; b.cold = true; b.pending = MAX_PASSES; b.sigPasses = 0; b.refinedSig = false; b.gen++; }
+export function refreshBrick(b) { b.failed = null; b.needVis = true; b.cold = true; b.pending = MAX_PASSES; b.sigPasses = 0; b.refinedSig = false; b.gen++; }
 
 /** A brick's mean irradiance (mean luminance of the probes' SH constant terms x 0.886227 = the constant term after cosine convolution, as the first term of three's getShIrradianceAt): per-pass diagnostics and convergence tests read it (a volume's passes use the mean over its bricks) */
 export function meanIrradiance(sh) {
@@ -81,26 +81,27 @@ const record = () => ({ e: [0, 0, 0, 0, 0, 0], p: [0, 0, 0], d: [0, 0, 0], u: [0
  * area light: its -z face normal, u its x axis), range (0 = unlimited, three's distance), decay, angle, penumbra, w, h. all = the light reaches every brick (directional, rect
  * area, hemisphere, environment: no finite cutoff), spot = the cone limits it. Only compared (lightWakes), never a physical quantity.
  * `out` is filled in place (records reused) and returned: a caller that compares every frame passes its own map, one that keeps the signature clones it (structuredClone)
- * @param {any} scene @param {Map<number | string, any>} [out] @returns {Map<number | string, any>}
+ * @param {any} scene @param {Map<number | string, any>} [out] @param {any} [areas] @returns {Map<number | string, any>}
  */
-export function lightSignature(scene, out = new Map()) {
+export function lightSignature(scene, out = new Map(), areas = null) {
   for (const r of out.values()) r.seen = false;
   // the scene's tracked lights (render/backend.js sceneLights), read live; one whose own flag or any ancestor's is off does not shine (what traverseVisible skipped)
   for (const l of sceneLights(scene)) {
     // userData.static = false (on the light or a parent: a carried torch) keeps a light out of the bake, as for lightmaps: captureScene turns it off for each capture
-    if (l.isLightProbe || l.isLightProbeGrid || l.isGIPool || l.isAmbientLight || staticFlag(l) === false) continue;
+    if (l.isLightProbe || l.isLightProbeGrid || l.isGIPool || staticFlag(l) === false) continue;
     let shown = true;
     for (let a = l; a; a = a.parent) if (!a.visible) { shown = false; break; }
     if (!shown) continue;
     let r = out.get(l.id);
     if (!r) out.set(l.id, r = record());
     r.seen = true;
-    const I = l.userData.steadyIntensity ?? l.intensity, e = r.e;   // lightPool lights give the level without flicker
+    const I = l.userData.steadyIntensity ?? areas?.worldIntensity(l) ?? l.intensity, e = r.e;   // lightPool lights give the level without flicker
     e[0] = l.color.r * I; e[1] = l.color.g * I; e[2] = l.color.b * I;
     const g = l.isHemisphereLight ? l.groundColor : null;
     e[3] = g ? g.r * I : 0; e[4] = g ? g.g * I : 0; e[5] = g ? g.b * I : 0;
-    // a directional or hemisphere light shines the same from wherever it stands: only its direction counts, not its position
-    l.getWorldPosition(SIG_P); put(r.p, l.isDirectionalLight || l.isHemisphereLight ? SIG_Q.set(0, 0, 0) : SIG_P);
+    // Ambient emission is position independent. Directional and hemisphere lights use direction only.
+    if (!l.isAmbientLight) l.getWorldPosition(SIG_P);
+    put(r.p, l.isAmbientLight || l.isDirectionalLight || l.isHemisphereLight ? SIG_Q.set(0, 0, 0) : SIG_P);
     r.spot = !!l.isSpotLight; r.all = !l.isPointLight && !l.isSpotLight;
     r.range = r.all ? 0 : l.distance; r.decay = r.all ? 0 : l.decay; r.angle = r.spot ? l.angle : 0; r.penumbra = r.spot ? l.penumbra : 0;
     r.w = l.isRectAreaLight ? l.width : 0; r.h = l.isRectAreaLight ? l.height : 0;
@@ -114,7 +115,14 @@ export function lightSignature(scene, out = new Map()) {
   }
   let env = out.get('env');
   if (!env) out.set('env', env = Object.assign(record(), { all: true }));
-  env.seen = true; env.e[0] = scene.environmentIntensity ?? 1; env.tex = scene.environment?.id ?? 0;
+  env.seen = true; env.e[0] = areas?.worldIntensity(scene) ?? scene.environmentIntensity ?? 1; env.tex = scene.environment?.id ?? -1;
+  // Two axes also catch roll about the viewing direction. Reuse the record and the light turn threshold.
+  if (scene.environment && scene.environmentRotation) {
+    put(env.d, SIG_Q.set(0, 0, -1).applyEuler(scene.environmentRotation));
+    put(env.u, SIG_Q.set(1, 0, 0).applyEuler(scene.environmentRotation));
+  } else {
+    env.d.fill(0); env.u.fill(0);
+  }
   for (const [k, r] of out) if (!r.seen) out.delete(k);
   return out;
 }
@@ -138,7 +146,8 @@ function lightMoved(was, now, s) {
 }
 /** A light's record reaches the brick bounds (box, enclosing sphere): within the range sphere (0 = unlimited) and, for a spot, the cone widened by the sphere's angular radius (conservative) */
 function reaches(r, box, sphere) {
-  if (!r || r.all) return true;
+  if (!r) return false;
+  if (r.all) return true;
   SIG_P.fromArray(r.p);
   if (r.range && box.distanceToPoint(SIG_P) > r.range) return false;
   if (!r.spot) return true;
@@ -239,7 +248,7 @@ export class Volume {
   /** The level the box uses: spacing rounds to the nearest level (s or 2s, only these two); finer than the tier spacing is placed at the tier spacing, which info reports */
   get lvl() { const s0 = this.gi.pool?.spacing ?? 1; return this.spec.spacing !== undefined && this.spec.spacing >= 1.5 * s0 ? 1 : 0; }
   info() {
-    let inactive = 0, relocated = 0, baked = 0, failed = null, stale = false, bakes = Infinity, covered = 0, open = 0, eaveFlips = 0, overGuard = 0, snapped = 0, ties = 0, refined = Infinity, captured = 0;
+    let inactive = 0, relocated = 0, baked = 0, failed = this.gi.pool?.cover.failed, stale = false, bakes = Infinity, covered = 0, open = 0, eaveFlips = 0, overGuard = 0, snapped = 0, ties = 0, refined = Infinity, captured = 0;
     const K = this.gi.tierInfo.refine;
     for (const b of this.bricks) {
       refined = Math.min(refined, b.refine > 0 ? b.refine : b.m ? K : b.ref0 ? 1 : 0);   // how many captures went into this brick's mean (an early stop counts as done)
@@ -263,7 +272,11 @@ export class Volume {
       lastBakeMs: Math.round(this.lastBakeMs), lastVisMs: Math.round(this.lastVisMs), ...(failed ? { failed: String(failed.message ?? failed) } : {}) };
   }
   set(patch) {
-    for (const k of ['bounce', 'priority']) if (patch?.[k] !== undefined) this.spec[k] = this.gi.num(k, patch[k]);
+    const { bounce, priority } = patch ?? {};
+    if (bounce !== undefined) this.gi.num('bounce', bounce);
+    if (priority !== undefined) this.gi.num('priority', priority);
+    if (bounce !== undefined) this.spec.bounce = bounce;
+    if (priority !== undefined) this.spec.priority = priority;
     this.gi.dirty = true;
   }
   /** The door opened or furniture moved: visibility and probe positions are redone, so these bricks restart cold (the previous light no longer belongs to these probes) */

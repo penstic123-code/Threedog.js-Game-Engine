@@ -107,7 +107,7 @@ export const specs = [
           ctx.input.define('shopAct', { context: 'gameplay' }); ctx.input.bind('shopAct', ['KeyZ']);
           ctx.borrow(e.renderer, { toneMappingExposure: 9 });
           ctx.track(e.events.on('audit:late', () => { seen.staleListener = true; }));
-          try { ctx.saves.define('shopSave', { save: () => ({ who: 'stale' }), load() {} }); ctx.ui.define('shopPart', () => ({ el: document.createElement('div') })); } catch (err) { seen.threw = err.message; }
+          try { ctx.saves.define('shopSave', { initial: { who: 'stale' }, save: () => ({ who: 'stale' }), load() {} }); ctx.ui.define('shopPart', () => ({ el: document.createElement('div') })); } catch (err) { seen.threw = err.message; }
           throw new Error('late failure of the old install');
         } };
         const v2 = { name: 'shop', provides: ['shopSlot'], install(e, ctx) {
@@ -115,7 +115,7 @@ export const specs = [
           ctx.control.take('npc1', { layer: 'script' });
           ctx.input.define('shopAct', { context: 'gameplay' }); ctx.input.bind('shopAct', ['KeyX']);
           ctx.borrow(e.renderer, { toneMappingExposure: 2 });
-          ctx.saves.define('shopSave', { save: () => ({ who: 'new' }), load() {} });
+          ctx.saves.define('shopSave', { initial: { who: 'new' }, save: () => ({ who: 'new' }), load() {} });
           ctx.ui.define('shopPart', () => ({ el: document.createElement('div') }));
         } };
         E.use(v1);
@@ -145,7 +145,7 @@ export const specs = [
         E.unuse('inventory'); E.dev.step(1 / 30, { render: false });
         out.modal = { opened, frozen: E.time.frozen, holders: E.input.holders.filter(h => h.context !== 'dialog').length, open: [...E._openWindows] };
         // a timeline running when its module goes: the promise ends, the hold goes
-        const npc = E.world.add({ id: 'walker', kind: 'npc', position: { x: 0, y: 0, z: 0 } });
+        E.ops.allow(() => E.characters.npcs.add({ id: 'walker', name: 'Walker', position: [0, 0, 0] }));
         let tl = 'pending';
         E.timeline.play?.(async () => { await E.timeline.wait?.(50); }).then?.(() => { tl = 'done'; }, () => { tl = 'rejected'; });
         E.unuse('timeline');
@@ -506,10 +506,11 @@ export const specs = [
         E.dev.step(1 / 60, { render: false });
         out.control = { moved, where: E.dev.error?.where ?? null }; E.dispose();
         // an atomic part with nothing to save at the start: run writes, then fails
-        E = await fresh('audit-e4');
+        E = threedogThreads.mk(T.createEngine, 'audit-e4', {});
         let list = ['new game'], bare = null;
         E.saves.define('auditPart', { atomic: true, save: () => list, load: d => { list = d; } });
         E.saves.define('auditBare', { atomic: true, save: () => bare, load: d => { bare = d; } });
+        await E.start();  // the opening save contains auditPart but no auditBare
         list = null;
         E.ops.define('bad.atomic', { atomic: true, run: () => { list = ['written']; bare = ['written']; return { ok: false, code: 'nope' }; } });
         out.atomic = { r: E.ops.run('bad.atomic').code, list, said: errs.some(s => s.includes("'auditBare' keeps what the op wrote") && s.includes('[rollback-incomplete]')) }; E.dispose();
@@ -588,7 +589,7 @@ export const specs = [
       check('the game\'s row stays, and an open menu leaves the gone tab', r.left.game && r.left.showing !== 'auditTab', show);
       check('a gone row calls nothing, limits nothing and says so', r.deadRow.calls === 0 && !r.deadRow.held && r.deadRow.refused === 'settings-row', show);
       check('back again it has the player\'s choice, and applies it', r.back.row && r.back.tab && r.back.value === false && r.back.held, show);
-      check('a row the game defined over it stays', r.takenOver.row, show);
+      check('the game takes the name without inheriting the module limit', r.takenOver.row && !r.takenOver.held, show);
     },
   },
 ];

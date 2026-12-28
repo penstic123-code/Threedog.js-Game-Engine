@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>E6 @threedog/synth WebAudio integration test</title>
+<style>html,body{margin:0;background:#111}canvas{display:block;width:320px;height:200px}</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<script>
+// Instrument AudioContext creation before any module loads to enforce the Single AudioContext Iron Law.
+window.__e6AudioCtxCount = 0;
+window.__e6AudioCtxList = [];
+(() => {
+  const NativeAC = window.AudioContext || window.webkitAudioContext;
+  if (!NativeAC) return;
+  const WrappedAC = function (...args) {
+    const inst = new NativeAC(...args);
+    window.__e6AudioCtxCount++;
+    window.__e6AudioCtxList.push(inst);
+    return inst;
+  };
+  WrappedAC.prototype = NativeAC.prototype;
+  Object.setPrototypeOf(WrappedAC, NativeAC);
+  if (window.AudioContext) window.AudioContext = WrappedAC;
+  if (window.webkitAudioContext) window.webkitAudioContext = WrappedAC;
+})();
+</script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -1,6 +1,8 @@
 // Four game shapes on the real engine, each installing only what it needs (tests/specs/shapes.mjs): ?scene=explore | strategy | puzzle | procedural, plus ?scene=bare and ?scene=clear
 // for what an engine adds by itself. Public names only: a private field in here is a finding, and so is a module a shape had to install without wanting it.
-import { createEngine, presets, world, colliders, followRig, fixedRig, characters, interactions, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, fixedRig, THREE } from '../../index.js';
+import { characters, interactions } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 import { vignette } from '@threedog/post-effects';
 
 const scene = new URLSearchParams(location.search).get('scene');

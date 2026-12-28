@@ -83,10 +83,70 @@ export const specs = [
         await __t.warns(() => { for (let i = 0; i < 40; i++) T.checkOptions(`gvList${i}()`, { [`colour${i}`]: 1 }, [`color${i}`]); });
         const w = E.describe('warnings').warnings;
         E.dispose();
-        return { count: w?.count, n: w?.list?.length, first: w?.list?.find(x => x.text.includes('gvList0()')) };
+        return { count: w?.count, n: w?.list?.length, first: w?.list?.find(x => x.text.includes('gvList0()')), recentLen: w?.recent?.length, lastRecent: w?.recent?.[w.recent.length - 1]?.text };
       });
       check('the count holds every warning, the list is capped', r.count >= 40 && r.n === 20, J(r));
       check('an entry carries code, text and fix', r.first?.code === 'unknown-option' && /colour0/.test(r.first.text) && typeof r.first.fix === 'string', J(r.first));
+      check('recent tails the last 5 distinct warnings past SAID_MAX', r.recentLen === 5 && /gvList39\(\)/.test(r.lastRecent ?? ''), J(r));
+    },
+  },
+  {
+    name: '[guard] Given values: repeats count per entry and globally, overflow warns once and tails recent, validate: false mutes',
+    url: PAGE,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { mk, all: T } = threedogThreads;
+        // Dispose the page's default live engine so a single validate: false engine mutes page-wide warnOnce.
+        if (window.engine?.dispose) window.engine.dispose();
+        const M = mk(T.createEngine, 'gv-mute', { validate: false });
+        await M.start(); M.dev.halt();
+        const beforeMute = M.describe('warnings').warnings ?? null;
+        const muted = await __t.warns(() => {
+          T.checkOptions('gvMuted()', { colour: 1 }, ['color']);
+        });
+        const afterMute = M.describe('warnings').warnings ?? null;
+        M.dispose();
+
+        const E = mk(T.createEngine, 'gv-diag');
+        await E.start(); E.dev.halt();
+        const beforeDup = E.describe('warnings').warnings ?? null;
+        const dup = await __t.warns(() => {
+          for (let i = 0; i < 3; i++) T.checkOptions('gvDup()', { colour: 1 }, ['color']);
+        });
+        const afterDup = E.describe('warnings').warnings;
+        const dupEntry = afterDup?.list?.find(x => x.text.includes('gvDup()')) ?? null;
+
+        // Push past WARNED_MAX (2000), then emit 3 distinct tail warnings and verify only one overflow notice fires.
+        const cap = await __t.warns(() => {
+          for (let i = 0; i < 2005; i++) T.checkOptions(`gvOv${i}()`, { colour: 1 }, ['color']);
+        });
+        const beforeTail = E.describe('warnings').warnings;
+        const tail = await __t.warns(() => {
+          T.checkOptions('gvTailA()', { colour: 1 }, ['color']);
+          T.checkOptions('gvTailB()', { colour: 1 }, ['color']);
+          T.checkOptions('gvTailC()', { colour: 1 }, ['color']);
+        });
+        const afterTail = E.describe('warnings').warnings;
+        E.dispose();
+
+        return {
+          mutedWarns: muted.warns.length,
+          muteCountSame: (beforeMute?.count ?? 0) === (afterMute?.count ?? 0),
+          muteOverflowSame: (beforeMute?.overflow ?? 0) === (afterMute?.overflow ?? 0),
+          dupWarns: dup.warns.length,
+          dupEntryCount: dupEntry?.count ?? null,
+          dupRepeatDelta: (afterDup?.repeats ?? 0) - (beforeDup?.repeats ?? 0),
+          capNotices: cap.warns.filter(w => /dedupe cap \(2000\) reached/.test(w)).length,
+          tailWarns: tail.warns.length,
+          tailOverflowDelta: (afterTail?.overflow ?? 0) - (beforeTail?.overflow ?? 0),
+          tailRecentLen: afterTail?.recent?.length ?? 0,
+          tailRecentTexts: (afterTail?.recent ?? []).map(x => x.text),
+        };
+      });
+      check('validate: false mutes warnOnce and leaves describe().warnings unchanged', r.mutedWarns === 0 && r.muteCountSame && r.muteOverflowSame, J(r));
+      check('repeated warnings print once and increment entry.count and repeats', r.dupWarns === 1 && r.dupEntryCount === 3 && r.dupRepeatDelta === 2, J(r));
+      check('reaching WARNED_MAX emits exactly one overflow console warning and silences later distinct spam', r.capNotices === 1 && r.tailWarns === 0, J(r));
+      check('distinct warnings past WARNED_MAX increment overflow and tail into recent (max 5)', r.tailOverflowDelta === 3 && r.tailRecentLen === 5 && /gvTailC\(\)/.test(r.tailRecentTexts[4] ?? ''), J(r));
     },
   },
 ];

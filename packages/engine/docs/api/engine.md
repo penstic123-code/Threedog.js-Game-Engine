@@ -2,6 +2,8 @@
 
 - `createEngine(opts: EngineOptions) → Engine` — Create an engine (core only). canvas is required
 - Options `EngineOptions`:
+  - `scene?: import('three').Scene` Use this tree directly. Keep its background, fog and lighting unless explicitly requested.
+  - `camera?: import('three').Perspec… | import('three').Orthogr…` Start from this camera and lens. The surface controls the aspect by default.
   - `canvas?: HTMLCanvasElement | HTMLElement` Canvas element (required unless renderer is given), e.g. document.getElementById('view')
   - `renderer?: 'webgpu' | EngineRenderer` 'webgpu' (default): the engine builds three's WebGPURenderer (with automatic WebGL2 fallback when WebGPU is unavailable) and start() awaits its init(). Or a ready WebGPURenderer used as is; canvas then defaults to renderer.domElement. The engine configures (pixel ratio, size, tone mapping, shadows) only a renderer it created itself.
   - `host?: EngineHost` What the engine runs on (renderer, frames, window, page, devices, audio, storage, fetch, UI root). Default: the browser. See EngineHost
@@ -31,11 +33,13 @@
   - `urlState?: boolean` (experimental) Set up a scenario from URL parameters (?time=18:30&weather=rain&pos=40,-20), default on only in development
   - `seed?: number` Seed for engine.random; default 1 in headless mode (reproducible), the current time for live runs (different every game)
   - `movement?: Partial<MovementProfile>` Shared "can walk there" parameters (meters / degrees): collision, the Rapier capsule, navigation and level steps all read them by default. Default { radius: 0.4, height: 1.8, maxSlope: 48, stepHeight: 0.45 }
-  - `threads?: 'auto' | number | false` (experimental) Worker pool size for engine.threads: 'auto' (default: cores - 1, at most 4), a worker count, or false (all on the main thread, same results, no workers created)
+  - `threads?: 'auto' | number | false` (experimental) Worker pool size for engine.threads: 'auto' (default: cores - 1, at most 4), a worker count, or false for local lane execution. Decoders and Native host workers can still use threads.
   - `pauseOnBlur?: boolean` Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page). Drawing is separate: an unfocused window keeps drawing, a hidden tab or minimised native window draws nothing (recipe 05 section 7)
   - `autoFullscreen?: boolean` The first click or key press on the game enters fullscreen (once; a refusal is silent, describe().page.fullscreenError says why); default false. The settings row 'autoFullscreen' is the player's copy (engine.page)
   - `lights?: boolean` false: no default lights in the scene at all (engine.gfx.lights.sun still exists, detached, so sky and describe never see undefined; no default ambient map is baked); the game adds its own. No light of the engine's reaches the picture. Default true
   - `picture?: boolean` false: the game draws the whole picture (the one switch for it). The engine adds no default lights, no default environment, no scene.background, no auto exposure and no FXAA; loop, input and saves stay. describe().render.picture is 'game'. lights: false is the light-only part of it. Default true
+  - `renderProfile?: 'pbr-daylight' | 'unlit-flat' | 'stylized-toon' | RenderProfileOptions` Declarative render pipeline preset applied when creating the engine (default 'pbr-daylight'; conflicts with picture: false). - 'pbr-daylight': default PBR Neutral tone curve, auto exposure, GTAO, placeholder sun/ambient, shadows, neutral gray background.
+  - `quality?: 'auto' | 'low' | 'medium' | 'high' | 'ultra' | Record<string, any>` Graphics quality preset ('auto' / 'low' / 'medium' / 'high' / 'ultra') or options object { preset, rt, ddgi, upscaler, ... } (native-only keys are accepted on Web)
   - `batching?: false | BatchingOptions` Automatic instancing of repeated static models the engine places (engine.gfx.batching; your own meshes opt in with userData.batch = true): false turns it off; default { minCount: 8, cell: 4 * engine.stream.cellSize }
 
 ## engine methods
@@ -77,9 +81,9 @@
 - `picture: any` The API of the module holding the 'picture' slot (recipe 21), undefined when no look is installed: engine.use(next(), { replaces: 'picture' }) changes it, so read it again after a switch
 - `loading: Loading` Observable loading: every asset load, module init / isReady and track() step as a task (phase, error, source manifest)
 - `ui: UIParts` UI parts: every piece of screen UI is replaceable or off (see recipes/11-ui.md)
-- `mod: ((name, opts) => import('./gameplay'…) & import('./gameplay').St…` The one way several systems change a shared quantity: an entry per owner, combined by layer, ended by its handle; nothing remembers an old value. Example: `engine.time.channel('enemies'); engine.mod('time.enemies', { owner: 'bullet-time', mul: 0.35, for: 2 })   // bullet time on a channel the game made`
+- `mod: ((name, opts) => import('./gameplay.…) & import('./gameplay.js')…` The one way several systems change a shared quantity: an entry per owner, combined by layer, ended by its handle; nothing remembers an old value. Example: `engine.time.channel('enemies'); engine.mod('time.enemies', { owner: 'bullet-time', mul: 0.35, for: 2 })   // bullet time on a channel the game made`
 - `control: Control` Who decides where each character goes: one holder in charge per character, layers base < script < cutscene < physics < net; a higher one pauses the lower until it ends. engine.control.take(ch, { owner, layer, step }) / .of(ch). Recipe 06. Example: `const h = engine.control.take(npc, { owner: 'escort', layer: 'script', step: () => ({ x: 0, z: 1 }) }); ... h.remove();`
-- `time: import('./gameplay').Time` Time channels: read seconds with time.now('real' / 'ambient' / 'calendar' / a channel such as 'world'), speeds with scale(ch, id?)
+- `time: import('./gameplay.js').Time` Time channels: read seconds with time.now('real' / 'ambient' / 'calendar' / a channel such as 'world'), speeds with scale(ch, id?)
 - `vars: Vars` Story flags and counters (autosaved)
 - `rays: Rays` Ray registry (what engine.rays.cast hits)
 - `jobs: Jobs` Frame-spread job scheduler
@@ -178,3 +182,4 @@
   - `phases: { script, construct, setup, init, preload, world, … }` (experimental) 
   - `initParts: { saves, boot, modules, host }` (experimental) phases.init split: saves (save index read), boot (host.boot), modules (module init waves); host: the host's own boot steps in ms (native: device, upscalerProbe, ...), null when it reports none
   - `programs: { beforeCompile, compiled, ready, firstFrame }` (experimental) 
+<!-- Generated by apidoc.mjs: engine.md -->

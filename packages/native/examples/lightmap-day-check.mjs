@@ -11,20 +11,21 @@
 //     region (box faces, the ground around each box, the open ground) with a pt bake of one key at that very time and day: the same tracer, so what differs is what the blend and
 //     the seasons cost. Line: middle times 0.85-1.15; the seasons are reported (beyond 0.8-1.2 the design asks for keys along more tracks)
 // Needs DX12 ray tracing hardware (the bake). One heavy test: run it alone.
-//   node examples/lightmap-day-check.mjs
+//   node examples/lightmap-day-check.mjs [--keep]
 import '../src/register.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
-import { rmSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 
-
-const HERE = import.meta.dirname, OUT = resolve(HERE, '../out/lmday'), GAME = join(HERE, 'lightmap-game'), BIN = resolve(HERE, '../bin/bakeLightmap.mjs');
+isolateTestSession();
+const work = tempProject('3dog-lmday-', { keep: process.argv.includes('--keep') });
+const HERE = import.meta.dirname, OUT = join(work, 'day'), GAME = join(HERE, 'lightmap-game'), BIN = resolve(HERE, '../bin/bakeLightmap.mjs');
 const fails = [];
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fails.push(msg); };
 
 // ---- the bake
-rmSync(OUT, { recursive: true, force: true });
 const t0 = performance.now();
 const baked = spawnSync(process.execPath, [BIN, GAME, '--quality', 'preview', '--page', '1024', '--spp', '32', '--keys', '3', '--out', OUT], { env: { ...process.env, LM_VARIANT: 'day' }, encoding: 'utf8' });
 check(baked.status === 0, `bake --keys 3: exit ${baked.status}, ${((performance.now() - t0) / 1000).toFixed(1)} s${baked.status ? '\n' + (baked.stderr || baked.stdout).slice(-800) : ''}`);
@@ -45,8 +46,8 @@ const { poolShape, POOL_CEILING_MB, keyBlend } = await import('../../engine/rend
 const { LightmapPool } = await import('../../engine/render/lightmapComposite.js');
 const { buildScene, useDay } = await import('./lightmap-game/scene.mjs');
 const run = async level => {
-  const engine = createEngine({ title: 'lmday', name: 'lmday', width: 64, height: 64, headless: true, picture: false, lightmap: OUT, quality: { preset: level, rt: false, exposure: { ev100: exposureToEv100(1) } },
-    assets: { root: dirname(HERE), cacheDir: resolve(HERE, '../out/lucent-cache') } });
+  const engine = createEngine({ tools: true, title: 'lmday', name: 'lmday', width: 64, height: 64, headless: true, picture: false, lightmap: OUT, quality: { preset: level, rt: false, exposure: { ev100: exposureToEv100(1) } },
+    assets: { root: dirname(HERE), cacheDir: join(work, 'cache') } });
   engine.gfx.gi.set({ auto: false });
   buildScene(engine);
   await useDay(engine);
@@ -116,12 +117,11 @@ for (const level of ['high', 'low']) {
 
 // ---- section 8 item 9: the blend against pt at the very time
 const bake = (out, extra, env = {}) => {
-  rmSync(out, { recursive: true, force: true });
   const t = performance.now(), r = spawnSync(process.execPath, [BIN, GAME, '--quality', 'preview', '--page', '1024', ...extra, '--out', out], { env: { ...process.env, LM_VARIANT: 'day', ...env }, encoding: 'utf8' });
   check(r.status === 0, `bake ${extra.join(' ')} ${JSON.stringify(env)}: exit ${r.status}, ${((performance.now() - t) / 1000).toFixed(1)} s${r.status ? '\n' + (r.stderr || r.stdout).slice(-800) : ''}`);
   return JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
 };
-const AUTO = resolve(HERE, '../out/lmday-auto'), auto = bake(AUTO, ['--keys', 'auto']);
+const AUTO = join(work, 'auto'), auto = bake(AUTO, ['--keys', 'auto']);
 const dayTimes = auto.keys.filter(k => k.sunIlluminance > 0).map(k => k.time).sort((a, b) => a - b);
 console.log(`  auto keys: ${auto.keys.map(k => `${k.id} ${k.time.toFixed(4)} sun ${k.sunIlluminance.toFixed(2)}`).join(', ')}`);
 /** the middle of the widest pair of neighbouring day keys on one side of noon */
@@ -136,7 +136,7 @@ const cases = [
   { name: 'winter solstice, same morning time', t: morning, day: 274, report: [0.8, 1.2] },
 ];
 for (const [i, c] of cases.entries()) {
-  c.dir = resolve(HERE, `../out/lmday-ref${i}`);
+  c.dir = join(work, `ref${i}`);
   const m = bake(c.dir, ['--keys', '1'], { LM_TIME: String(c.t), LM_DAY: String(c.day) });
   c.t = m.keys[0].time; c.day = m.keys[0].day;   // the clock moved a little while the game settled: the reference's own time is the one compared at
 }
@@ -148,8 +148,8 @@ for (const [i, c] of cases.entries()) {
 /** One unsigned small float: a 5-bit exponent (bias 15) over m mantissa bits @param {number} bits @param {number} m */
 const unpackSmallFloat = (bits, m) => { const e = bits >>> m, f = bits & ((1 << m) - 1); return e === 0 ? f * 2 ** (-14 - m) : e === 31 ? (f ? NaN : Infinity) : (1 + f / 2 ** m) * 2 ** (e - 15); };
 const readPool = async (dir, at) => {
-  const engine = createEngine({ title: 'lmday9', name: 'lmday9', width: 64, height: 64, headless: true, picture: false, lightmap: dir, quality: { preset: 'high', rt: false, exposure: { ev100: exposureToEv100(1) } },
-    assets: { root: dirname(HERE), cacheDir: resolve(HERE, '../out/lucent-cache') } });
+  const engine = createEngine({ tools: true, title: 'lmday9', name: 'lmday9', width: 64, height: 64, headless: true, picture: false, lightmap: dir, quality: { preset: 'high', rt: false, exposure: { ev100: exposureToEv100(1) } },
+    assets: { root: dirname(HERE), cacheDir: join(work, 'cache') } });
   engine.gfx.gi.set({ auto: false });
   buildScene(engine);
   await useDay(engine);

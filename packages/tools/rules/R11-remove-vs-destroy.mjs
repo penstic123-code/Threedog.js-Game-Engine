@@ -10,7 +10,7 @@
 // Limitation: a purely textual heuristic with no data-flow tracking: if X is an object handed in by the game (the game releases it), it is a false positive (use the allowlist);
 //      releasing in another function (e.g. a separate dispose() method after detaching) is also a false positive.
 import { esc } from '../lib/text.mjs';
-import { ts, parse, visit, engineFiles, lineOf, read, E, P } from './_lib.mjs';
+import { ts, parse, visit, initializer, strValue, engineFiles, lineOf, read, E, P } from './_lib.mjs';
 
 // Allowlist: [file, removed expression, reason]
 const ALLOW = [
@@ -19,11 +19,29 @@ const ALLOW = [
   [E('modules/level/nodes.js'), 'o', 'a level record node is only taken off when its record streams out: it is re-added from the nodes map on approach, so geometry and material must stay'],
   [E('modules/hlod/cells.js'), 'this.group', 'the group is only a container: dispose() released every proxy under it one by one (dispose1 / lease release) before taking the empty group off'],
 ];
-const ENGINE_RECV = /^(e|engine|this\.engine|this\.e|[\w.]+\.engine)$/;
+const ENGINE_RECV = /^(?:[\w.]+\.)?(?:e|engine)$/;
 const OBJ_RECV = /(scene|group|Group|parent|object|root)\??$/;
 
 function enclosingFn(n) { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionLike(p) && p.body && !ts.isArrowFunction(p)) return p; return n.getSourceFile(); }
 function isParam(n, name) { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionLike(p) && p.parameters.some(x => x.name.getText() === name)) return true; return false; }
+
+// Follow one same-class helper with the detached value, including a Three dispose event on that value.
+export function releasedIn(fn, target, follow = true) {
+  let released = false;
+  visit(fn, n => {
+    if (released || !ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || enclosingFn(n) !== fn) return;
+    const method = n.expression.name.text, recv = n.expression.expression, arg = n.arguments[0];
+    if (method === 'dispose') { released = follow || recv.getText() === target; return; }
+    if (method === 'dispatchEvent' && recv.getText() === target && arg && ts.isObjectLiteralExpression(arg)
+        && strValue(initializer(arg, 'type')) === 'dispose') { released = true; return; }
+    if (arg?.getText().replace(/\?/g, '') !== target) return;
+    if (method === 'remove' && ENGINE_RECV.test(recv.getText())) { released = true; return; }
+    if (!follow || recv.kind !== ts.SyntaxKind.ThisKeyword || !ts.isMethodDeclaration(fn) || !ts.isClassLike(fn.parent)) return;
+    const helper = fn.parent.members.find(m => ts.isMethodDeclaration(m) && m.name.getText() === method);
+    if (helper?.parameters[0] && ts.isIdentifier(helper.parameters[0].name)) released = releasedIn(helper, helper.parameters[0].name.text, false);
+  });
+  return released;
+}
 
 export default {
   id: 'R11', title: 'Detaching a self-built mesh without releasing it (should be engine.remove)',
@@ -40,8 +58,7 @@ export default {
           if (!ENGINE_RECV.test(recv) && OBJ_RECV.test(recv)) { X = n.arguments[0].getText(); how = `${recv}.remove(${X})`; }
         }
         if (!X || ALLOW.some(([af, x]) => af === f && x === X)) return;
-        const body = enclosingFn(n).getText(), x = esc(X.replace(/\?/g, ''));
-        if (new RegExp(`\\.dispose\\(|\\.remove\\([^)]*${x}`).test(body.replace(/\?/g, ''))) return;
+        if (releasedIn(enclosingFn(n), X.replace(/\?/g, ''))) return;
         const last = X.replace(/\?/g, '').split('.').pop();
         const meshy = /^_?(mesh|root|object|obj|model|visual|points|helper|group|debugGroup|line|sprite)$/i.test(last);
         const created = meshy || new RegExp(`\\b${esc(last)}\\s*(=(?!=)|:)\\s*[^,;\\n]*?(new\\s|\\w\\()`).test(text);

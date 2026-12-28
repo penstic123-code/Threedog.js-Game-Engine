@@ -19,8 +19,17 @@ export async function readKtx2Header(path) {
     if (bytesRead < 80 || head.readUInt32LE(0) !== 0x58544BAB) throw codedError('asset-load-failed', `${path}: not a KTX2 file`);
     const vk = head.readUInt32LE(12), width = head.readUInt32LE(20), height = head.readUInt32LE(24), count = head.readUInt32LE(40);
     if (!(vk in FORMATS) || head.readUInt32LE(44) !== 0) throw codedError('asset-load-failed', `${path}: unsupported KTX2 (vkFormat ${vk}, supercompression ${head.readUInt32LE(44)}): only raw BC4/BC5/BC7 from the bake`);
+    const invalid = msg => codedError('asset-load-failed', path + ': invalid KTX2 ' + msg);
+    if (!width || !height || width > 16384 || height > 16384 || !count || count > 1 + Math.floor(Math.log2(Math.max(width, height)))
+        || bytesRead < 80 + 24 * count) throw invalid('dimensions or level index');
+    let end = (await fh.stat()).size;
     const levels = [];
     for (let i = 0; i < count; i++) levels.push({ offset: Number(head.readBigUInt64LE(80 + i * 24)), length: Number(head.readBigUInt64LE(88 + i * 24)), width: Math.max(1, width >> i), height: Math.max(1, height >> i) });
+    for (const level of levels) {
+      const bytes = Math.ceil(level.width / 4) * Math.ceil(level.height / 4) * (vk === 139 ? 8 : 16);
+      if (level.length !== bytes || level.offset < 80 + 24 * count || level.offset + bytes > end) throw invalid('level extent');
+      end = level.offset;
+    }
     return { format: FORMATS[vk], srgb: vk === 146, width, height, levels };
   } finally { await fh.close(); }
 }
@@ -35,7 +44,13 @@ export const residentBytes = (info, top) => { let n = 0; for (let i = top; i < i
 export async function readLevels(path, info, top) {
   const last = info.levels.length - 1, lo = info.levels[last].offset, hi = info.levels[top].offset + info.levels[top].length;
   const buf = new Uint8Array(hi - lo), fh = await open(path, 'r');
-  try { await fh.read(buf, 0, buf.length, lo); } finally { await fh.close(); }
+  try {
+    for (let read = 0; read < buf.length;) {
+      const { bytesRead } = await fh.read(buf, read, buf.length - read, lo + read);
+      if (!bytesRead) throw codedError('asset-load-failed', path + ': truncated KTX2 mip data');
+      read += bytesRead;
+    }
+  } finally { await fh.close(); }
   const out = [];
   for (let i = top; i <= last; i++) { const l = info.levels[i]; out.push({ data: buf.subarray(l.offset - lo, l.offset - lo + l.length), width: l.width, height: l.height }); }
   return out;

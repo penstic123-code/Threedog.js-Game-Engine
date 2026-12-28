@@ -24,6 +24,7 @@ import { defineSkyPoints } from './tint.js';
 import { environmentMethods } from './environment.js';
 import { updateSky, watchOwned } from './frame.js';
 import { prepareDome, domeEntries } from './dome.js';
+import { skyRadianceColor } from '../../render/skyRadiance.js';
 import { parseClock, sunHeightAt } from '../../core/time/dayTime.js';
 // sky({ dim }) (SkyPictureOptions.dim in types/world.d.ts): each picture decision the sky makes for every game, on unless the game turns it off (engine.gfx.sky.dim is the live value)
 const DIM_PARAMS = {
@@ -55,18 +56,14 @@ export class Sky {
      * @type {import('../../types/world').SeasonTints | null}
      */
     this.seasonTints = null;
-    /** @internal the physical light environment: the atmosphere, the sun's values, the sky-view table, the overrides (light.js) */
-    this.light = new SkyLight(this, st.atmosphere);
+    /** @internal the light environment: analytic stylized 0..4 sky (default) or Hillaire 2020 physical atmosphere (light.js) */
+    this.light = new SkyLight(this, st);
     /** @internal the sky.tint color dimmed by the sky's light this frame (frame.js) */ this._tintLit = new THREE.Color();
     /**
      * What the sky dims for every game, plain fields read each frame (a fantasy sky can stay bright at night, keep its stars through clouds):
      * tint false keeps a sky.tint color at full strength at any hour, stars false keeps the stars through the weather's cover @type {{ tint: boolean, stars: boolean }}
      */
     this.dim = readParams('sky.dim', DIM_PARAMS, st.dim ?? {});
-    /** Zenith color over the sky's own, any THREE.Color input (null = the sky's); read each frame @type {any} */
-    this.top = null;
-    /** Horizon color over the sky's own, any THREE.Color input (null = the sky's); read each frame. The color drawn: engine.gfx.uniforms.uSkyHorizon @type {any} */
-    this.horizon = null;
     const scene = engine.scene;
 
     const domeParts = prepareDome(this, st);   // backdrop, dome layers (dome.js)
@@ -93,7 +90,9 @@ export class Sky {
     // last, what the scene and the sun show: a throw above leaves nothing drawn (a dome in the scene with no sky behind it is a black sky)
     // the sun: the sky only gives it a direction (frame.js); its shadow is the engine's cascades (render/shadows.js sunPolicy). createEngine({ lights: false }) keeps
     // the engine sun out of the scene (the game brings its own lights), so only a named warning says there is no sun shadow
-    if (!engine.gfx.lights.sun.parent) warnOnce(coded('sky-no-sun', "sky(): the engine sun is not in the scene, so there is no sun shadow. Fix: createEngine({ lights: true }), or add the engine sun yourself (engine.scene.add(engine.gfx.lights.sun, engine.gfx.lights.sun.target)); your own lights also need engine.gfx.sky.environment(). docs: recipes 18, 23"));
+    if (!engine.gfx.lights.sun.parent) {
+      warnOnce(coded('sky-no-sun', 'sky() drives the engine sun, which is absent. To use it pass createEngine({ lights: true }). If you light the scene yourself, keep your lights. For a sky reflection map use engine.gfx.sky.addEnvironment({ into: engine.scene }). Recipes 18 and 23.'));
+    }
     scene.add(engineOwned('sky', this.dome));
   }
 
@@ -105,6 +104,22 @@ export class Sky {
    */
   get atmosphere() { return this.light.planet; }
   set atmosphere(planet) { this.light.setPlanet(planet); }
+
+  /**
+   * Update stylized sky palette & night dome parameters live without rebuilding the dome.
+   * Pass `null` for any palette key (`zenith`, `mid`, `horizon`, `glow`, `mie`, `sunIntensity`, `ambient`) to restore the automatic time-of-day curve.
+   * @param {Partial<{ zenith: any, mid: any, horizon: any, glow: any, mie: number | null, sunIntensity: number | null, ambient: number | null, starDensity: number, moonColor: any, moonBrightness: number }>} spec
+   * @example engine.gfx.sky.set({ zenith: 0x0a1020, horizon: 0x263448, starDensity: 0.008 });
+   * @returns {void}
+   */
+  set(spec) {
+    if (!spec || typeof spec !== 'object') return;
+    this.light.setStylized(spec);
+    const u = this.uniforms;
+    if (spec.starDensity != null) u.uStars.value = spec.starDensity;
+    if (spec.moonColor != null) u.uMoonColor.value.set(spec.moonColor);
+    if (spec.moonBrightness != null) u.uMoonBrightness.value = spec.moonBrightness;
+  }
 
   /**
    * Put your own values over the physical sky, for a stylized game; the model stays the default and the rest of its values stay. Each part is optional:
@@ -140,9 +155,9 @@ export class Sky {
    * Recompiles the dome once: a scene change, not every frame.
    * @example engine.gfx.sky.clouds({ tsl: c => c.tsl.vec4(c.lit, c.tsl.step(0.5, c.tsl.mx_noise_float(c.dir.xz.mul(4), 1, 0.5)).mul(c.cover)) });
    * @param {{ tsl?: Function, uniforms?: object } | null} spec
-   * @returns {void}
+   * @returns {{remove: () => boolean}} Restores the previous cloud hook if this installation still owns the dome.
    */
-  clouds(spec) { this._entries.clouds(spec); }
+  clouds(spec) { return this._entries.clouds(spec); }
 
   /**
    * Add, change or remove (null) a named dome layer drawn after the clouds and stars: tsl is (ctx) => vec4 node (rgb, amount),
@@ -199,6 +214,13 @@ export class Sky {
    * @returns {{ readonly texture: import('three/webgpu').Texture | null, remove(): void }}
    */
   addEnvironment(options) { return environmentMethods._envStart.call(this, options); }
+
+  /**
+   * Live GPU TSL `vec3` color scaled to this physical sky's radiance (keeps unlit clouds/particles/emissives from turning gray under auto-exposure).
+   * @param {any} [tint=0xffffff]
+   * @param {{ mode?: 'sunlit' | 'sky' | 'emissive', boost?: number, tintBySky?: number }} [opts]
+   */
+  radianceColor(tint = 0xffffff, opts) { return skyRadianceColor(this.engine, tint, opts); }
 }
 // Mixed in from environment.js; methods the class already defines are kept
 for (const [k, f] of Object.entries(environmentMethods)) if (!Object.hasOwn(Sky.prototype, k)) Sky.prototype[k] = f;

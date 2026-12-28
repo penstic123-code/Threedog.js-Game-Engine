@@ -29,10 +29,13 @@ export const specs = [
         E.flow.define('boss', { music: 'boss' }); E.flow.go('boss'); await wait();
         await E.flow.transition(() => {}, { fade: 0 }); await wait();
         o.during = { current: m.current, override: m.state.override };
+        try { await E.flow.transition(() => { throw new Error('failed swap'); }, { fade: 0 }); }
+        catch (err) { o.recovered = err.message === 'failed swap' && m.current === 'boss' && !E.flow.transitioning; }
         E.flow.go('playing'); await wait();
         o.after = { current: m.current, override: m.state.override };
         return o;
       });
+      check('a failed swap releases the transition and resumes its track', r.recovered, JSON.stringify(r));
       check('the state track and its hold survive the transition', r.during.current === 'boss' && r.during.override === 'boss', JSON.stringify(r.during));
       check('leaving the state hands the rules back', r.after.current === 'field' && r.after.override === null, JSON.stringify(r.after));
     },

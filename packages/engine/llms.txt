@@ -1,22 +1,24 @@
 # threedog
 
-> A web 3D game engine on three.js 0.187 (plain three.js, no React): core and modules installed with engine.use. It ships no art: each game draws its own picture (plain three.js in its picture/ folder, and assets).
+> A web 3D game engine on three.js 0.188 (plain three.js, no React): core and modules installed with engine.use. It ships no art: each game draws its own picture (plain three.js in its picture/ folder, and assets).
 
-## Start a game (the one way, in an empty folder)
+## Start a Web game in an empty folder
 
 ```sh
-npm install threedog three@~0.187.0
+npm install threedog three@~0.188.0
 npm install -D @threedog/tools       # the threedog commands: init, shot, check, how, dev, play, test
 npx playwright install chromium      # once per machine: the headless browser behind shot, play and test
-npx threedog init                    # writes the game (main.js, picture/, content/) and AGENTS.md / CLAUDE.md; never overwrites a file
+npx threedog init                    # writes the game (main.js, picture/) and AGENTS.md; never overwrites a file
 npm install
 npx threedog play                    # runs the game and reports it (--stop ends it); npm run dev opens it for a person
 ```
 
-The code, in short (init writes it with index.html, vite.config.js, picture/ and content/; do not hand-write the project):
+Optional example with terrain and a player. The default starter leaves the scene empty.
 
 ```js
-import { createEngine, presets, openWorld } from 'threedog';   // WebGPU with TSL is what a new game starts on; nothing else to import first
+import { createEngine } from 'threedog';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';   // WebGPU with TSL is what a new game starts on; nothing else to import first
 import { terrainPreset } from '@threedog/terrain-noise';   // the noise terrain generator (`npm install @threedog/terrain-noise`; without one the ground is flat)
 
 const engine = createEngine({ canvas: document.getElementById('view'), renderer: 'webgpu' });   // no picture code yet: gray placeholders
@@ -25,54 +27,47 @@ engine.players.add({ body: { ...presets.player.thirdPerson } });
 engine.start();
 ```
 
-## Read next
+## Web projects
 
-1. The game's AGENTS.md / CLAUDE.md (init writes both): what the engine already has, the loop, the checklist before calling it done.
-2. `npx threedog how "<task words>"` prints the recipe section for a task. Taking over a game: its STATUS.md first.
-3. The picture: docs/recipes/21-picture-code.md (code), docs/recipes/26-judge-picture.md (judge it with `npx threedog shot`), `bloom()`, `lut()`, `outline()`, `dof()` of @threedog/post-effects (AO is on by default) added with `engine.gfx.post.add`. Speed: `npx threedog perf -w .` (average FPS, 1% low). shot and perf use the discrete GPU and say GPU or software.
-4. [AI.md](docs/AI.md): entry table, commands, verification rules, conventions. [API.md](docs/API.md): one page per module in docs/api/.
+Start with the game's AGENTS.md and main.js. Keep project rules on upgrades.
+Use `npx threedog how "<English task>"` for one section or `npx threedog how --browse` for current topics.
+Optional [Web index](docs/AI.md) and [module signatures](docs/API.md).
 
 The rest of this file maps tasks to recipe sections.
 
-## Services
+## L1 Core
+
+- Test in Node: docs/recipes/01-start.md §5
+- New game project: init, start, ready, dispose: docs/recipes/01-start.md §1
+- Events, random, each frame, after delay (timer), skip time: docs/recipes/02-time-events.md §1
+- Save game, load game, autosave, flags, counters: docs/recipes/04-content-save.md §5
+- New game, continue, pause menu, scenes, fades, cutscenes: docs/recipes/05-flow.md §6
+- Keys, gamepad, rebinding, fullscreen: docs/recipes/06-control-input.md §7, §2
+- A value several systems change: slow motion, bullet time on enemies, speed up: docs/recipes/03-shared-ops.md §"The rules in full", 02-time-events.md §"Time channels"
+- Player actions, UI buttons (can refuse): docs/recipes/03-shared-ops.md §2
+- Install a module: docs/recipes/29-modules.md §1
+- State and why: describe, explain: docs/recipes/28-dev-tools.md §18
+
+## L2 Primitives
 
 - Renderer, render hook, WebGPU, TSL, toon bands outline, pixel art perfect: docs/recipes/21-picture-code.md, 22-shaders.md
-- Test in Node: docs/recipes/01-start.md §5
 - Put objects in the scene; what is it: docs/recipes/04-content-save.md §15
 - Camera: third person, followRig, firstPersonRig, fixedRig, topDownRig, shotRig: docs/recipes/07-camera.md §1
 - Picture wheels: post, shadows, lights, particles, sky, water: docs/recipes/21-picture-code.md
 - Ground height, water level, terrain, grass, trees: docs/recipes/17-terrain-plants.md §3
-- Third-person start: walking player, player walks, players.add: docs/recipes/01-start.md §7, 06-control-input.md §"Who takes what"
-- New game project: init, start, ready, dispose: docs/recipes/01-start.md §1
-- Events, random, each frame, after delay (timer), skip time: docs/recipes/02-time-events.md §1
-- UI, menus, languages, settings, photo mode: docs/recipes/11-ui.md §1
-- Save game, load game, autosave, flags, counters: docs/recipes/04-content-save.md §5
-- New game, continue, pause menu, scenes, fades, cutscenes: docs/recipes/05-flow.md §6
-- Keys, gamepad, rebinding, fullscreen: docs/recipes/06-control-input.md §7, §2
 - Sound, music, ambience, reverb, filter: docs/recipes/12-audio.md, §4, §3
 - Models, asset packs, loading: docs/recipes/20-models-assets.md §9
-- A value several systems change: slow motion, bullet time on enemies, speed up: docs/recipes/03-shared-ops.md §"The rules in full", 02-time-events.md §"Time channels"
 - Rays, mouse picking, shooting: docs/recipes/15-combat.md §1
-- Player actions, UI buttons (can refuse): docs/recipes/03-shared-ops.md §2
 - Stream the world; teleport the player far away; saved things: docs/recipes/16-world.md §7
-- Install a module: docs/recipes/29-modules.md §1
-- State and why: describe, explain: docs/recipes/28-dev-tools.md §18
-
-## Modules (`engine.use`)
-
 - Time of day, day / night, seasons, weather: docs/recipes/18-sky-weather-water.md §4
 - Multiplayer: docs/recipes/30-net.md §1
 - Placement grids, build on cells: docs/recipes/16-world.md §13
 - Physics, collision, vehicles: docs/recipes/13-physics.md §3
 - Blender level: docs/recipes/19-level-blender.md §1
-- Prompts, trigger zones: docs/recipes/04-content-save.md §4
 - Many bullets, debris, enemy crowds: docs/recipes/15-combat.md §"Which tool for many things"
-- NPC conversation: talk to an NPC, bubbles: docs/recipes/09-npc-dialogue.md §1
-- Items, pickups, pick up, shops, quests, markers: docs/recipes/10-items-quests.md §"Items and pickups"
 - Pathfinding, navmesh, NPC gaps: docs/recipes/14-nav.md §2
-- Items, NPCs, places as data: docs/recipes/04-content-save.md §2
 
-## Wheels (`engine.gfx`)
+## L2 Wheels (`engine.gfx`)
 
 - Post passes: grading, bloom, outline, AO: docs/recipes/24-post.md §"Post effect chain"
 - Slow or low fps: spread work: docs/recipes/27-perf.md §1
@@ -93,6 +88,15 @@ The rest of this file maps tasks to recipe sections.
 - Many lights: torches, street lamps: docs/recipes/23-lighting.md §2
 - Far buildings as merged meshes: docs/recipes/27-perf.md
 
+## L3 Optional Presets (`engine.use`, replaceable)
+
+- Third-person start: walking player, player walks, players.add: docs/recipes/01-start.md §7, 06-control-input.md §"Who takes what"
+- UI, menus, languages, settings, photo mode: docs/recipes/11-ui.md §1
+- Prompts, trigger zones: docs/recipes/04-content-save.md §4
+- NPC conversation: talk to an NPC, bubbles: docs/recipes/09-npc-dialogue.md §1
+- Items, pickups, pick up, shops, quests, markers: docs/recipes/10-items-quests.md §"Items and pickups"
+- Items, NPCs, places as data: docs/recipes/04-content-save.md §2
+
 ## Dev (`engine.dev`)
 
 - Look: what exists, errors, why not: docs/recipes/28-dev-tools.md §21, 27-perf.md §1
@@ -100,9 +104,15 @@ The rest of this file maps tasks to recipe sections.
 - Stop, step; scenarios, pose, save/skip checks: docs/recipes/28-dev-tools.md §1
 - Picture views, overrides, watch a value: docs/recipes/26-judge-picture.md §"How to judge", 21-picture-code.md §"Who writes it"
 
-## Imports (`threedog/tsl`)
+## Imports
 
-- Draw only the visible part of a huge InstancedMesh: docs/recipes/15-combat.md §"Pure picture: GPU compute"
+- GPU-cull InstancedMesh: docs/recipes/15-combat.md §"Pure picture: GPU compute"
+- TSL textures/FX/LUT, clouds: docs/recipes/22-shaders.md §2, 18-sky-weather-water.md §8
+- Flora: trees, shrubs: docs/recipes/17-terrain-plants.md §14
+- WFC, buildings, dungeons, roads: docs/recipes/16-world.md §21
+- CSG, fracture, VFX, cloth: docs/recipes/25-particles-decals.md §"VFX"
+- VRM, 3D text, panels: docs/recipes/08-animation.md §13, 11-ui.md §8
+- Synth SFX, foley, music: docs/recipes/12-audio.md §11
 
 ## Recipes
 
@@ -136,4 +146,4 @@ The rest of this file maps tasks to recipe sections.
 - [28-dev-tools](docs/recipes/28-dev-tools.md): Dev tools: the dev bridge, `engine.dev`, the capability catalog
 - [29-modules](docs/recipes/29-modules.md): Your own modules: the module contract and replacing a module
 - [30-net](docs/recipes/30-net.md): Multiplayer
-- [31-deploy](docs/recipes/31-deploy.md): Deploy
+- [31-deploy](docs/recipes/31-deploy.md): Browser deploy

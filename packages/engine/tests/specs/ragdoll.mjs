@@ -46,6 +46,19 @@ export const specs = [
         const V = THREE.Vector3;
         engine.dev.step(0.5);
         out.base = base();
+        const clean = () => !p.limp && !p.anim.held && JSON.stringify(base()) === JSON.stringify(out.base);
+        let nested;
+        const task = engine.control.take(p, { owner: 'walk', layer: 'script', task: why => {
+          task.remove();
+          if (why === 'physics') nested = R.ragdoll(p);
+        } });
+        out.rollback = [{ limits: { lowerLegL: { bend: 1 } } }, { impulse: [NaN, 0, 1] }].map(options => {
+          try { R.ragdoll(p, options); return false; }
+          catch { return clean() && engine.control.of(p).owner === 'walk' && rig().target === p.root; }
+        });
+        const outer = R.ragdoll(p);
+        outer.remove();
+        out.reentry = nested === outer && clean() && engine.control.of(p).owner === 'player-input';
         // hips 的位置本来就由物理写，它到父骨的距离不算骨长
         const lengths = hips => { p.root.updateMatrixWorld(true); return skin.skeleton.bones.filter(b => b.parent?.isBone).map(b => (b === hips ? 0 : b.getWorldPosition(new V()).distanceTo(b.parent.getWorldPosition(new V())))); };
         const rd0 = R.ragdoll(p), hipsBone = rd0.parts.hips.object; rd0.remove();
@@ -115,7 +128,7 @@ export const specs = [
         await engine.session.load('rd');
         engine.dev.halt(); engine.dev.step(0.1);
         out.loadedAt = p.root.position.distanceTo(at);
-        out.loaded = { limp: !!p.limp, active: r3.active, owner: engine.control.of(p)?.owner, state: p.state, joints: R.world.impulseJoints.len(), held: !!p.anim._held };
+        out.loaded = { limp: !!p.limp, active: r3.active, owner: engine.control.of(p)?.owner, state: p.state, joints: R.world.impulseJoints.len(), held: p.anim.held };
 
         const r4 = R.ragdoll(p); engine.dev.step(0.2); await engine.saves.load('rd'); out.plainLoad = !r4.active && !p.limp;
         engine.dev.step(0.1);
@@ -137,6 +150,11 @@ export const specs = [
         const r6 = R.ragdoll(c), offNpc = !c.mover.collider.isEnabled(); engine.dev.step(0.3);
         r6.remove(); engine.dev.step(0.1);
         out.npc = { offNpc, back: c.mover.collider.isEnabled(), owner: engine.control.of(c)?.owner };
+        const detached = R.ragdoll(c);
+        c.root.removeFromParent();
+        engine.dev.step(0.05);
+        out.detached = !detached.active && !c.limp && !c.anim.held && c.mover.collider.isEnabled() && engine.control.of(c)?.owner === 't';
+        engine.add(c.root);
         const r7 = R.ragdoll(c); engine.dev.step(0.1); h.remove(); c.dispose(); engine.dev.step(0.05);
         out.npcGone = { active: r7.active, ...base() };
 
@@ -177,6 +195,9 @@ export const specs = [
       });
       console.log('  ragdoll numbers:', JSON.stringify(r));
       check('ragdoll() twice returns the same ragdoll', r.again);
+      check('invalid joint limits and impulses leave physics and the running task intact', r.rollback.every(Boolean), JSON.stringify(r.rollback));
+      check('a hit from the cancelled task reuses the same ragdoll', r.reentry);
+      check('temporary detachment restores animation, movement and control', r.detached);
       check('while limp: control is the ragdoll\'s, the camera moved off the root, 11 parts, 10 joints', r.during.owner === 'ragdoll' && r.during.camera && r.during.parts === 11 && r.during.joints === 10 && r.during.state === 'ragdoll', JSON.stringify(r.during));
       check('a direct move() while limp is a control-bypass', /control-bypass/.test(String(r.bypass)), String(r.bypass));
       check('the player capsule is off while limp', r.capsuleOff);

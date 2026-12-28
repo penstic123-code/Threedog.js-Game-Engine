@@ -8,11 +8,11 @@
 /** Runs in the page (self-contained, sent as source). Reads only public engine fields, never waits, never throws. */
 const RUNTIME_FN = () => {
   const e = window.engine;
-  if (!e) return { attached: false };
+  if (!e) return { attached: false, error: window.__threedogUncaught?.at(-1) };
   let run = null;
   try { run = e.dev.runState ?? null; } catch { /* runState can throw before start() finishes */ }
   const lv = e.loading?.view?.();
-  return { attached: true, ready: !!e.dev.state.applied, halted: !!e.dev.halted, frozen: !!e.time.frozen, headless: !!e.dev.headless, tick: e.time?.tick ?? null, blockedModules: Object.entries(e.moduleStates ?? {}).filter(([, s]) => s === 'blocked').map(([n]) => n), blockedBy: run?.blockedBy ?? [], run,
+  return { attached: true, error: e.dev.error?.message, ready: !!e.dev.state.applied, halted: !!e.dev.halted, frozen: !!e.time.frozen, headless: !!e.dev.headless, tick: e.time?.tick ?? null, blockedModules: Object.entries(e.moduleStates ?? {}).filter(([, s]) => s === 'blocked').map(([n]) => n), blockedBy: run?.blockedBy ?? [], run,
     loading: lv ? { done: lv.done, waiting: lv.waiting, failed: lv.failed.length, blocked: !!lv.blocked } : null, page: location.pathname + location.search };
 };
 
@@ -27,10 +27,12 @@ function toRuntime(raw) {
 
 /** Read it through a driver; a driver that cannot answer (page reloading, bridge down) gives the empty runtime, never an exception */
 export async function readRuntime(driver, ms = 5000) {
+  let timer;
   try {
-    const raw = await Promise.race([driver.evaluate(RUNTIME_FN.toString()), new Promise((_, no) => setTimeout(no, ms).unref())]);
+    const raw = await Promise.race([driver.evaluate(RUNTIME_FN.toString()), new Promise((_, no) => { timer = setTimeout(no, ms).unref(); })]);
     return { runtime: toRuntime(raw), raw };
-  } catch { return { runtime: NONE, raw: null }; }
+  } catch (error) { return { runtime: NONE, raw: null, error }; }
+  finally { clearTimeout(timer); }
 }
 
 /** What each blocker means for the player and how to clear it */

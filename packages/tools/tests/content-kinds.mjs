@@ -44,7 +44,7 @@ async function listedCases(dir, check) {
     !ok.all.some(e => /enemies\.js/.test(e)) && ok.warnings.filter(w => /enemies\.js/.test(w)).length === 1, [...ok.all, ...ok.warnings].join('\n'));
   const listsIt = await try_("import enemies from './enemies.js';\nexport default { enemies };\n");
   check('[guard] the same file listed in the index is the unknown-content error', listsIt.all.some(e => /enemies\.js: unknown content "enemies"/.test(e)), listsIt.all.join('\n'));
-  const glob = await try_("import { contentParts } from 'threedog';\nconst props = contentParts(import.meta.glob('./props/*.js', { eager: true }));\nexport default { props, /* waves, */ waves2: 1 };\n");
+  const glob = await try_("import { contentParts } from '@threedog/kits/rpg';\nconst props = contentParts(import.meta.glob('./props/*.js', { eager: true }));\nexport default { props, /* waves, */ waves2: 1 };\n");
   check('index.js is read as source, so import.meta.glob is fine, comments are skipped, and an unknown name is the loader\'s error',
     glob.errors.some(e => /unknown content "waves2"/.test(e)) && !glob.errors.some(e => /waves"/.test(e)), glob.errors.join('\n'));
   const short = await try_("import items from './items.js';\nimport rules from './rules.js';\nexport default { items, rules };\n");

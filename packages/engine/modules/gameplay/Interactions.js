@@ -45,7 +45,7 @@ const W = new THREE.Vector3();
 const bindLine = action => action === 'interact'
   ? 'createEngine({ bindings: { ...presets.bindings.interact } }), or engine.input.bind(presets.bindings.interact) (E / gamepad X)'
   : `engine.input.bind('${action}', ['KeyX'])`;
-const SETUP_FIX = "e.g. engine.use(world(), interactions({ ...presets.interactions.nearest })) (import { presets } from 'threedog'), or interactions({ pick: 'nearest' | 'facing' | 'aim' | fn })";
+const SETUP_FIX = "e.g. engine.use(world(), interactions({ ...presets.interactions.nearest })) (import { presets } from '@threedog/kits/presets'), or interactions({ pick: 'nearest' | 'facing' | 'aim' | fn })";
 
 export class Interactions {
   constructor(engine, { action, promptHeight, radius, pick } = {}, ctx) {
@@ -82,7 +82,9 @@ export class Interactions {
     /** @internal action -> how many records use it, derived from the part's records: a pass does not walk every record to list them */
     this._actions = new Map();
     ctx.track(engine.input.addTouchButton(action, 'input.interact'));
-    ctx.ui.define('prompt', promptPart);
+    ctx.ui.define('prompt', e => promptPart(e, down => {
+      if (this.current?.hold > 0 && !this._hold && engine.input.enabled) this._beginHold(this.current, { down }, engine.players.localId);
+    }));
     /** @internal clicking the prompt: the same op as the interact key */
     this._use = () => { if (this.current) engine.ops.run('interaction.use', { id: this.current.id }, { source: 'player' }); };
     this._shown = false;
@@ -96,7 +98,7 @@ export class Interactions {
     // the part's records are kept by the world (definePart); a change in who carries it or in its field only makes the derived summary stale
     const stale = () => { this._dirty = true; };
     ctx.track(w.definePart('interact', { byKind: true, check: checkPart, attach: stale, detach: stale }));
-    ctx.track(engine.events.on('world:load', () => { if (engine.saves.replacing) this._waiting.clear(); }));   // a load, not an atomic rollback: what was waiting belongs to the state just left
+    ctx.track(engine.events.on('world:load', () => { if (engine.saves?.replacing) this._waiting.clear(); }));   // a load, not an atomic rollback: what was waiting belongs to the state just left
   }
 
   /**
@@ -107,18 +109,18 @@ export class Interactions {
     const e = this.engine;
     const r = it.onUse(actor);
     if (typeof r?.then !== 'function') return this._judge(it, r);
-    const state = e.saves.generation;
+    const state = e.saves?.generation;
     this._waiting.add(it.id);   // a record removed while it waited spends nothing below: that one is gone
     return r
       .then(
-        v => (e.saves.generation === state && e.world.get(it.id) === it.rec ? e.ops.allow(() => this._judge(it, v)) : v),
+        v => (e.saves?.generation === state && e.world.get(it.id) === it.rec ? e.ops.allow(() => this._judge(it, v)) : v),
         err => {
           reportError(e, err, `interaction '${it.id}' onUse`, { soft: true });
           return failure('error');
         },
       )
       .finally(() => {
-        if (e.saves.generation === state) this._waiting.delete(it.id);
+        if (e.saves?.generation === state) this._waiting.delete(it.id);
       });
   }
 
@@ -163,13 +165,18 @@ export class Interactions {
         continue;
       }
       if (b.hold > 0) {
-        this._hold = { it: b, action: a, t: 0, input, actor };
-        this._holdView();
-        this.engine.events.emit('interaction:hold', { id: b.id, action: a, seconds: b.hold });
+        this._beginHold(b, input, actor);
       } else {
         this.engine.ops.run('interaction.use', { id: b.id }, { source: 'player', actor });
       }
     }
+  }
+
+  /** @internal Keyboard, seat and prompt share a single fixed-step hold. */
+  _beginHold(it, input, actor) {
+    this._hold = { it, action: it.action, t: 0, input, actor };
+    this._holdView();
+    this.engine.events.emit('interaction:hold', { id: it.id, action: it.action, seconds: it.hold });
   }
 
   /** @internal One fixed step of the hold: released / removed / disabled / out of reach interrupts it, else it counts; complete = the op interaction.use */
@@ -180,7 +187,7 @@ export class Interactions {
     const p = e.control.position(h.actor);
     const why = !h.input.down(h.action)
       ? 'released'
-      : !it
+      : !it || !e.world.inZone(it.rec)
         ? 'removed'
         : !it.enabled(h.actor)
           ? 'disabled'
@@ -322,7 +329,7 @@ export function interactions(opts) {
     skipKind: 'none',
     type: 'rules',
     provides: ['interactions'],
-    requires: ['world'],
+    requires: ['world', '@gameplay'],
     label: 'Interactions',
     params: INTERACTION_PARAMS,
     options: o,
@@ -376,12 +383,13 @@ function defineUse(e, ctx, i) {
     net: 'local',   // the prompt and reach are this player's; game ops inside onUse are routed to the host (net: 'peer' ones) or refused
     can(e, { id, action }, ctx) {
       const it = find(id, action, ctx);
-      if (!it) return id === undefined ? 'nothingNear' : 'unknown';
+      if (!it || !e.world.inZone(it.rec)) return id === undefined ? 'nothingNear' : 'unknown';
       if (!it.enabled(ctx.actor)) return 'disabled';
       if (ctx.actor === e.players.localId && !e.input.enabled) return { code: 'inputLocked', facts: lockFacts(e) };
       if (it.approach && !walkerOf(e, ctx.actor)) return 'cannotWalk';
       const p = e.control.position(ctx.actor);
-      if (it.approach || !p) return true;
+      if (!p) return 'nothingNear';
+      if (it.approach) return true;
       // tooFar names the distance, the radius and where to stand: a bridge / test call (threedog op interaction.use) with the player elsewhere
       // got a bare 'tooFar' and the AI guessed; applyState({ pos }) next to `at` first
       const d = V.copy(it.rec.position).distanceTo(W.set(p.x, p.y ?? 0, p.z));

@@ -5,6 +5,9 @@
 //   and nothing is reported on the console meanwhile (a pool built late must not touch a destroyed or released GPU handle).
 // Raster path (rt off): the path where auto GI lays bricks; on the ray path auto GI is off anyway (gi-auto-path-check --path rays).
 import '../src/register.js';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
+isolateTestSession();
+const root = tempProject('gi-nopool-');
 const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
 let failed = 0;
@@ -15,12 +18,17 @@ const reported = [];
 for (const k of ['error', 'warn']) { const was = console[k]; console[k] = (...a) => { reported.push(a.map(String).join(' ')); was.apply(console, a); }; }
 process.on('unhandledRejection', err => reported.push(`unhandled rejection: ${err?.stack ?? err}`));
 
-const engine = createEngine({ title: 'gi-nopool', name: 'gi-nopool-check', width: 320, height: 180, headless: true, lights: true, quality: { preset: 'low', log: false, rt: false } });
+const engine = createEngine({ tools: true, dev: false, saveDir: root, devRoot: root, title: 'gi-nopool', name: 'gi-nopool-check', width: 320, height: 180, headless: true, lights: true, quality: { preset: 'low', log: false, rt: false } });
 engine.camera.position.set(0, 1.6, 9); engine.camera.lookAt(0, 1.2, 0); engine.camera.updateMatrixWorld(true);
 const gi = engine.gfx.gi;
-gi.set({ auto: true });
-
 try {
+  check(gi.windowSync()?.synced && gi.pool === null, 'the inactive GI window needs no synchronization or pool');
+  gi.set({ auto: true });
+  const real = engine.gfx.gi;
+  gi.set({ auto: false });
+  check(!real.autoOn && !gi.autoOn, 'the original handle can disable auto GI after activation');
+  gi.set({ auto: true });
+  check(real === engine.gfx.gi && real.autoReady === gi.autoReady, 'the original handle reuses one pool owner and readiness promise');
   await engine.start();
   const resolved = await Promise.race([gi.autoReady.then(() => true), new Promise(r => setTimeout(() => r(false), 2000))]);
   const pending = engine.loading.view().pending.map(t => t.name);

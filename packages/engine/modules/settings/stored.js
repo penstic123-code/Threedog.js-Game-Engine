@@ -3,19 +3,28 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
 
-// Graphics rows a game may leave out besides any 'gfx.<name>' level and its switch
+// Graphics rows a game may leave out besides any 'gfx.<name>' level and any 'post.<name>.enabled' switch
 const GRAPHICS_ROWS = ['quality', 'fullscreen', 'autoFullscreen', 'renderScale', 'viewDistance', 'density', 'shadows', 'lightShadows', 'antialias', 'rayTracing', 'upscaler'];
+const isOmitKey = k => GRAPHICS_ROWS.includes(k) || k.startsWith('gfx.') || (k.startsWith('post.') && k.endsWith('.enabled'));
 /**
- * The graphics rows a game left out: the { id: 'graphics', omit } entry of sections. An omitted row is the game's value: no control, and no preset or stored value moves it.
+ * The graphics rows a game left out: any { id: 'graphics', omit } entry of sections. An omitted row is the game's value: no control, and no preset or stored value moves it.
  * @param {any} sections @returns {Set<string>}
  */
 export function omittedRows(sections) {
-  const entry = Array.isArray(sections) ? sections.find(s => s && typeof s === 'object') : null;
-  if (!entry) return new Set();
-  readParams('settings sections', keysSchema(['id', 'omit']), entry);
-  const bad = (entry.omit ?? []).filter(k => !GRAPHICS_ROWS.includes(k) && !k.startsWith('gfx.'));
-  if (entry.id !== 'graphics' || bad.length) throw codedError('settings-tab', `settings({ sections }): an entry with omit is { id: 'graphics', omit: [...] } with rows from ${GRAPHICS_ROWS.join(', ')} or a level 'gfx.<name>'; got ${JSON.stringify(entry)}`);
-  return new Set(entry.omit);
+  if (!Array.isArray(sections)) return new Set();
+  const out = new Set();
+  for (const entry of sections) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (!('omit' in entry) && entry.id !== 'graphics') continue;
+    readParams('settings sections', keysSchema(['id', 'omit']), entry);
+    const bad = (entry.omit ?? []).filter(k => typeof k !== 'string' || !isOmitKey(k));
+    if (entry.id !== 'graphics' || bad.length) throw codedError('settings-tab', `settings({ sections }): an entry with omit is { id: 'graphics', omit: [...] } with rows from ${GRAPHICS_ROWS.join(', ')}, a level 'gfx.<name>', or a switch 'post.<name>.enabled'; got ${JSON.stringify(entry)}`);
+    for (const k of entry.omit ?? []) {
+      out.add(k);
+      if (k.startsWith('post.')) out.add(k.slice(5, -8));   // switch rows persist under the effect name
+    }
+  }
+  return out;
 }
 
 /**

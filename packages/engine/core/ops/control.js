@@ -24,7 +24,7 @@ import { DEV } from '../base/validate.js';
 import { callerAt } from './stackFrames.js';
 import { STEP } from '../time/time.js';   // the fixed step: handle.move()'s dt when none is given
 import { reportError } from '../base/errors.js';
-import { DEFAULT_PLAYER_ID } from './players.js';
+import { DEFAULT_PLAYER_ID } from '../scene/viewDefaults.js';
 
 /** Control layers, lowest first (see the header) */
 const CONTROL_LAYERS = { base: 0, script: 1, cutscene: 2, physics: 3, net: 4 };
@@ -74,7 +74,7 @@ export class Control {
     const id = idOf(who), { owner, layer = 'script', step = null, task = null } = o;
     if (!id || typeof id !== 'string') throw codedError('control-layer', `engine.control.take(character, { owner }): pass a character, an NPC handle or an id like 'player', got ${String(who)}`);
     if (!owner || typeof owner !== 'string') throw codedError('control-layer', `engine.control.take('${id}', { owner }): owner is a non-empty string naming who drives it, e.g. 'escort-quest', got ${JSON.stringify(owner)}`);
-    if (!(layer in CONTROL_LAYERS)) throw codedError('control-layer', `engine.control.take('${id}', { layer }): layer is one of ${LAYER_NAMES.join(' < ')}, got ${JSON.stringify(layer)}`);
+    if (!Object.hasOwn(CONTROL_LAYERS, layer)) throw codedError('control-layer', `engine.control.take('${id}', { layer }): layer is one of ${LAYER_NAMES.join(' < ')}, got ${JSON.stringify(layer)}`);
     if (step != null && typeof step !== 'function') throw codedError('control-layer', `engine.control.take('${id}', { step }): step is (dt, character) => ({ x, z, run }) or left out (then move with handle.move()), got ${typeof step}`);
     let m = this._by.get(id);
     if (!m) this._by.set(id, m = new Map());
@@ -89,9 +89,14 @@ export class Control {
         + `Rule: one owner per layer, so nothing silently decides which one steers. Fix, one of: (1) end the old one first (its handle.remove()); `
         + `(2) take another layer: engine.control.take(ch, { owner: '${owner}', layer: '${layer === 'cutscene' ? 'script' : 'cutscene'}' }) (higher pauses lower)`);
     }
-    if (layer === 'physics') this.endTasks(id, 'physics');
+    if (layer === 'physics') {
+      this.endTasks(id, 'physics');
+      // Cancelling the last walk can detach its empty map from the registry.
+      m = this._by.get(id) ?? new Map();
+      this._by.set(id, m);
+    }
     const old = m.get(owner);
-    if (old?.hold) this.engine.session.release(old.hold);
+    if (old?.hold) this.engine._runtime.release(old.hold);
     m.delete(owner);   // a new object: the old handle goes stale, so its remove() cannot end the new hold
     const ent = { id, owner, layer, step, task, at: old ? old.at : at, ch: typeof who === 'object' && who?.move ? who : null, hold: null };
     m.set(owner, ent);
@@ -111,16 +116,17 @@ export class Control {
         self._drive(ent, () => ch.move(x, z, run, dt, y));
         return true;
       },
-      remove() { const mm = self._by.get(id); if (mm?.get(owner) === ent) { mm.delete(owner); if (!mm.size) self._by.delete(id); self._syncStep(id); ent.task?.('replaced'); } },   // a task's own ending removes its hold too and ignores this; here the playthrough ended the hold first
+      remove() { self.engine._runtime.release(hold); const mm = self._by.get(id); if (mm?.get(owner) === ent) { mm.delete(owner); if (!mm.size) self._by.delete(id); self._syncStep(id); ent.task?.('replaced'); } },   // a task's own ending removes its hold too and ignores this; here the playthrough ended the hold first
     };
     ent.hold = hold;
     // a hold taken during play is not saved and what ends it (a timer, a callback) dies with the playthrough, so it ends there too. Base and net holds stand for a character's whole life, not a move in it
-    if (layer !== 'base' && layer !== 'net') this.engine.session.adopt(hold);
+    if (layer !== 'base' && layer !== 'net') this.engine._runtime.adopt(hold);
     return hold;
   }
   /**
    * Who controls a character now: { owner, layer, at?, waiting: [{ owner, layer }] } (waiting = paused below, highest first), or null.
    * @param {any} who a Character, an NPC handle or an id
+   * @returns {{ owner: string, layer: string, at?: string, waiting: { owner: string, layer: string }[] } | null}
    */
   of(who) {
     const id = idOf(who), top = this._top(id);
@@ -130,7 +136,7 @@ export class Control {
   }
   /** @internal Tell every task on a slot (who null: on every slot) that the ground under it changed. Each decides what that means for it @param {any} who @param {keyof typeof TASK_ENDS} why */
   endTasks(who, why) {
-    if (!(why in TASK_ENDS)) throw codedError('control-layer', `control.endTasks: '${why}' is not in TASK_ENDS (core/ops/control.js)`);
+    if (!Object.hasOwn(TASK_ENDS, why)) throw codedError('control-layer', `control.endTasks: '${why}' is not in TASK_ENDS (core/ops/control.js)`);
     for (const m of who == null ? [...this._by.values()] : [this._by.get(idOf(who))]) for (const ent of m ? [...m.values()] : []) ent.task?.(why);
   }
   /**
@@ -155,7 +161,7 @@ export class Control {
   forget(id) {
     this.endTasks(id, 'gone');
     const m = this._by.get(id);
-    if (m) for (const ent of m.values()) if (ent.hold) this.engine.session.release(ent.hold);
+    if (m) for (const ent of m.values()) if (ent.hold) this.engine._runtime.release(ent.hold);
     this._by.delete(id);
     this._stepIds.delete(id);
     this._ver++;

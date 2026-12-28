@@ -1,4 +1,5 @@
-// Particles module: dust, falling leaves, splashes, chimney smoke, sparks... one effect = one THREE.Points (one draw call).
+import { adoptTransient, releaseTransient } from '../../core/engine/runtime.js';
+// Particles module: dust, falling leaves, splashes, chimney smoke, sparks... one effect = instanced sprites (one draw call).
 // Particles live in a ring buffer (the oldest are overwritten when full), updated on the CPU every frame with fixed-length arrays; no object per particle.
 // Particles are affected by fog and do not write depth (they do not hide translucent objects behind); an effect with no live particles is not drawn at all.
 //
@@ -19,7 +20,7 @@
 //   area 0          radius the spawn point is randomly spread over (meters); a box [x,y,z] also works
 //   gravity -2      vertical acceleration (negative falls, positive rises, e.g. smoke)
 //   drag 0.5        air drag (speed falls as exp(-drag * t), the same at any frame rate)
-//   wind 0          how much wind pushes it (follows engine.gfx.uniforms.uWind strength, direction windDir); windDir [1,0,0.3]
+//   wind 0          how much wind pushes it (follows engine.gfx.uniforms.uWind strength, direction uWindDir); windDir overrides the world direction
 //   size [0.3,0.3]  size (meters) at birth / at death
 //   color [0xcccccc,0xcccccc]  color at birth / at death
 //   opacity [0.8,0] opacity at birth / at death
@@ -45,6 +46,7 @@
 import * as THREE from 'three/webgpu';
 import { vec3 } from '../../core/base/math.js';
 import { Effect, NEUTRAL, KEYS, OVER_LIFE, curve } from './effect.js';
+import { RibbonTrail, DEFAULT_TRAIL_MAX } from './trail.js';
 import { warnMissing } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { isOptions, isUnder } from '../../core/base/util.js';
@@ -71,7 +73,7 @@ const ATTACH_PARAMS = { rate: { type: 'number', optional: true, min: 0, desc: 'p
 const _vs = new THREE.Vector2();   // canvas CSS size (particle point scale follows the canvas height, not the window)
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { Object3D, PositionLike } from '../../types/common' */
-/** @import { ParticleEffect, ParticleEmitter, ParticleOptions, ParticlesOptions } from '../../types/gameplay' */
+/** @import { ParticleEffect, ParticleEmitter, ParticleOptions, ParticlesOptions, TrailHandle, TrailOptions } from '../../types/gameplay' */
 
 /** engine.gfx.particles */
 export class Particles {
@@ -87,6 +89,7 @@ export class Particles {
     /** Defined effects @type {Map<string, ParticleEffect>} @experimental @internal */
     this.effects = new Map();
     /** @internal */ this.emitters = new Set();
+    /** @internal */ this.trails = new Set();
     /** @internal */ this._dir = new THREE.Vector3(); this._up = new THREE.Vector3(); this._t1 = new THREE.Vector3(); this._t2 = new THREE.Vector3();
     /** @internal */ this._q = new THREE.Quaternion();
     /** @internal */ this._o = new THREE.Vector3();
@@ -121,8 +124,13 @@ export class Particles {
   }
   /** @internal the default max: half on 'gfx.particles' low */
   _levelMax() { return this.engine.mod.get('gfx.particles').value() === 'low' ? NEUTRAL.max / 2 : NEUTRAL.max; }
+  /** @internal the default trail point cap: half on 'gfx.particles' low */
+  _trailLevelMax() { return this.engine.mod.get('gfx.particles').value() === 'low' ? DEFAULT_TRAIL_MAX / 2 : DEFAULT_TRAIL_MAX; }
   /** @internal the level changed (a preset, often a stored one arriving after the effects are defined): a default max follows it in place (Effect._resize), a max the game gave stays */
-  _levelChanged() { for (const fx of this.effects.values()) if (fx._maxFollows) fx._resize(this._levelMax()); }
+  _levelChanged() {
+    for (const fx of this.effects.values()) if (fx._maxFollows) fx._resize(this._levelMax());
+    for (const tr of this.trails) if (tr._maxFollows) tr._resize(this._trailLevelMax());
+  }
   /**
    * Whether this effect has been defined
    * @param {string} name
@@ -165,10 +173,25 @@ export class Particles {
     if (!(Array.isArray(offset) && offset.length === 3 && offset.every(Number.isFinite))) throw codedError('module-params', `particles.attach('${name}', { offset }): [x, y, z] in meters, got ${JSON.stringify(offset)}`);
     if (overrides) readFx(`particles.attach('${name}') overrides`, overrides);
     const fx = this._get(name); if (!fx) return { remove() {}, rate: 0, ratePerMeter: 0, active: false };
-    const h = { fx, object: object3d, rate: rate ?? fx.o.rate, ratePerMeter: ratePerMeter ?? fx.o.ratePerMeter, last: null, offset, overrides, active: true, acc: 0, remove: () => { h.active = false; this.emitters.delete(h); } };
+    const h = { fx, object: object3d, rate: rate ?? fx.o.rate, ratePerMeter: ratePerMeter ?? fx.o.ratePerMeter, last: null, offset, overrides, active: true, acc: 0, remove: () => { h.active = false; releaseTransient(this.engine, h); this.emitters.delete(h); } };
     this.emitters.add(h);
-    this.engine.session.adopt(h);   // an emitter the game attached in play stops with the playthrough (session.js scope)
+    adoptTransient(this.engine, h);   // an emitter the game attached in play stops with the playthrough (session.js scope)
     return h;
+  }
+
+  /**
+   * Attach a ribbon trail (camera-facing billboard or two-point blade slash via offsetA + offsetB) to an Object3D.
+   * Zero per-frame allocations; follows particles.enabled, gfx.particles quality budget, time.still freeze, and session scope.
+   * @param {Object3D} object3d
+   * @param {TrailOptions} [opts]
+   * @returns {TrailHandle}
+   * @experimental
+   */
+  addTrail(object3d, opts = {}) {
+    const tr = new RibbonTrail(this, object3d, opts);
+    this.trails.add(tr);
+    adoptTransient(this.engine, tr.handle);
+    return tr.handle;
   }
 
   /**
@@ -186,7 +209,10 @@ export class Particles {
    * @param {string} [name]
    * @returns {void}
    */
-  clear(name) { for (const fx of name ? [this.effects.get(name)].filter(Boolean) : this.effects.values()) { fx.life.fill(0); fx.aAlpha.array.fill(0); fx.alive = 0; fx._stale = fx.cap; fx.points.visible = false; } }
+  clear(name) {
+    for (const fx of name ? [this.effects.get(name)].filter(Boolean) : this.effects.values()) { fx.life.fill(0); fx.aAlpha.array.fill(0); fx.alive = 0; fx._stale = fx.cap; fx.points.visible = false; }
+    if (name === undefined) for (const tr of this.trails) tr.clear();
+  }
 
   /** @internal Where the emitter is in the world (written into this._o) */
   _at(h) {
@@ -217,11 +243,13 @@ export class Particles {
    */
   update(dt) {
     if (this.engine.time.still) dt = 0;   // freeze(owner, { still: true }): sparks hold in the air
-    const cam = this.engine.camera, pr = renderRatio(this.engine), scale = this.engine.renderer.getSize(_vs).y * pr / (cam.isOrthographicCamera ? 2 / cam.projectionMatrix.elements[5] : 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));   // orthographic: pixels per world unit
+    const cam = this.engine.camera, pr = renderRatio(this.engine), scale = this.engine.renderer.getSize(_vs).y * pr * Math.abs(cam.projectionMatrix.elements[5]) / 2;   // includes zoom and view offset for both camera types
     for (const h of this.emitters) {
-      if (!h.active) { h.last = null; continue; }   // a pause leaves no line from where it stopped to where it starts again
       if (!isUnder(h.object, this.engine.scene) && !isUnder(h.object, cam)) { h.remove(); continue; }   // object left the scene (it or any group above it was removed; one carried by the camera counts): stop automatically
-      const path = h.ratePerMeter > 0 ? this._walked(h, dt) : null;
+      if (!h.active) { h.last = null; continue; }   // pause emission, never ownership checks
+      let path = null;
+      if (h.ratePerMeter > 0) path = this._walked(h, dt);
+      else h.last = null;
       h.acc += dt * h.rate;
       const n = Math.floor(h.acc);
       if (n <= 0) continue;
@@ -235,7 +263,12 @@ export class Particles {
     }
     for (const fx of this.effects.values()) { fx.uniforms.uScale.value = scale; fx.update(dt); }
     // the particles row's switch (particles.enabled): off draws none; they keep living, so on shows them where they are now
-    if (!this.engine.mod.get('particles.enabled').value()) for (const fx of this.effects.values()) fx.points.visible = false;
+    const enabled = !!this.engine.mod.get('particles.enabled').value();
+    if (!enabled) for (const fx of this.effects.values()) fx.points.visible = false;
+    for (const tr of this.trails) {
+      if (!isUnder(tr.object, this.engine.scene) && !isUnder(tr.object, cam)) { tr.dispose(); continue; }
+      tr.update(dt, cam, enabled);
+    }
   }
 }
 
@@ -260,13 +293,13 @@ export function particles(opts = {}) {
     // stays (attached in boot or by the load) starts its path anew, or ratePerMeter would lay a trail from where its object was to where the load put it.
     // Run as the rebuild step, so a load that an afterLoad later fails leaves the old playthrough without its live particles: only a moment of smoke, nothing saved
     afterLoad() { p.clear(); for (const h of p.emitters) { h.last = null; h.acc = 0; } },
-    dispose() { for (const h of [...p.emitters]) h.remove(); for (const fx of p.effects.values()) fx.dispose(); p.effects.clear(); },
-    counts() { return { alive: p.count(), emitters: p.emitters.size }; },   // engine.dev.counts().particles
+    dispose() { for (const h of [...p.emitters]) h.remove(); for (const tr of [...p.trails]) tr.dispose(); for (const fx of p.effects.values()) fx.dispose(); p.effects.clear(); },
+    counts() { return { alive: p.count(), emitters: p.emitters.size, trails: p.trails.size }; },   // engine.dev.counts().particles
     // "did the dust burst fire": live particles in total and per effect that has any (idle effects left out to stay short). Kept under `alive`
     // because the numbers change every frame (an emitter's smoke): state comparisons (the session spec) skip that key as presentation, not game state
     describe() {
       const each = {}; for (const [name, fx] of p.effects) if (fx.alive) each[name] = fx.alive;
-      return { effects: p.effects.size, emitters: p.emitters.size, alive: { total: p.count(), effects: each } };
+      return { effects: p.effects.size, emitters: p.emitters.size, trails: p.trails.size, alive: { total: p.count(), effects: each } };
     } };
 }
 

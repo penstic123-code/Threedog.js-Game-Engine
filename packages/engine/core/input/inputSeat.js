@@ -1,6 +1,7 @@
 // A seat: one local player's share of the keyboard and gamepads, on a shared screen. It reads like engine.input (axis, down, value, pressed, released), through the same key sets,
 // fixed-step snapshot and contexts, so a control function can't tell them apart. Only the routing differs: a seat hears its own keys and its own pad, nothing else.
 // A pad's buttons come in as 'PadA@1' (inputPad.js), so a seat with a pad uses the game's pad bindings without binding anything itself, and that pad leaves engine.input.
+import { releasePad } from './inputPad.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { codedError } from '../base/errorHints.js';
 
@@ -62,6 +63,7 @@ export class Seat {
     const I = this.input, at = I.seats.indexOf(this);
     if (at < 0) return;
     I.seats.splice(at, 1);
-    if (this.pad !== undefined) for (const k of [...I.keys]) if (k.endsWith(`@${this.pad}`)) I._keyUp(k);
+    I._readable?.delete(this);
+    if (this.pad !== undefined) releasePad(I, `@${this.pad}`, true);
   }
 }

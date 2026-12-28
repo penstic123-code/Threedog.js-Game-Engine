@@ -181,6 +181,22 @@ export async function run({ check }) {
     check('[guard] picture: pulling a lone .glsl brings that file only, not entry.json', !existsSync(join(d, 'picture', 'shaders', 'entry.json')), readdirSync(join(d, 'picture', 'shaders')).join());
     check('picture: pull puts the file back under picture/ (.glsl under picture/shaders/), not plugins/ or art/',
       readFileSync(join(d, 'picture', 'lights.js'), 'utf8').includes('makeLights') && existsSync(join(d, 'picture', 'shaders', 'flat.glsl')) && !existsSync(join(d, 'plugins')) && !existsSync(join(d, 'art')), [existsSync(join(d,'picture','lights.js')), existsSync(join(d,'picture','shaders','flat.glsl')), existsSync(join(d,'plugins')), existsSync(join(d,'art')), existsSync(join(d,'picture','flat.glsl'))].join());
+    // A standalone Native generator can import helpers with their own exports.
+    // Only the selected factory belongs in the destination model manifest.
+    const native = join(tmp, 'native');
+    put(join(native, 'package.json'), '{"type":"module"}');
+    put(join(native, 'main.mjs'), "import { runGame } from 'threedog-native/core'; runGame({}, () => {});");
+    put(join(a, 'lamp.mjs'), "import { profile } from './section.mjs'; export function lamp(){ return profile(); }");
+    put(join(a, 'section.mjs'), 'export function profile(){return 1;}');
+    const saved = await addEntry('lamp.mjs', { game: a, cwd: tmp, lib, kind: 'model', noPreview: true, noProof: true });
+    const lampCopy = await pullEntry('lamp', { game: native, cwd: tmp, lib });
+    check('Native pulls dependencies without registering them as factories',
+      existsSync(join(native, 'art', 'section.mjs')) && !saved.entry.use.includes('profile') &&
+      lampCopy.register.some(l => l.includes('models: { lamp }')) && !lampCopy.register.join('').includes('profile'), lampCopy.register.join(' '));
+    put(join(a, 'art', 'tools.mjs'), 'export function dockLamp(){}\nexport function getRadius(){}');
+    await addEntry('dockLamp', { game: a, cwd: tmp, lib, kind: 'model', noPreview: true, noProof: true });
+    const chosen = await pullEntry('dockLamp', { game: native, cwd: tmp, lib });
+    check('A named model excludes sibling exports in the same file', chosen.register.some(l => l.includes('models: { dockLamp }')) && !chosen.register.join('').includes('getRadius'), chosen.register.join(' '));
     // [guard] R20-8: a folder with no entry.json is not ours: lib add refuses and the user's files stay (a failed copy used to rmSync it)
     put(join(lib, 'notes', 'mine.txt'), 'keep');
     let notEntry = ''; try { await addEntry('sparks', { game: a, cwd: tmp, lib, noPreview: true, name: 'notes' }); } catch (e) { notEntry = e.message; }

@@ -55,9 +55,11 @@ const RC_SLOT_BYTES = 36;
 const pathsCap = down => Math.ceil(RC_PATHS_REF[0] / down) * Math.ceil(RC_PATHS_REF[1] / down);
 /** Seed the same world-space cells on small views during warmup. Keep the
  *  tier's 1080p cap and return to its usual pixel cost once history builds. */
-function pathTile(w, h, down, warming) {
-  const ratio = warming ? Math.min(1, Math.sqrt(w * h / (1280 * 720))) : 1;
-  let d = Math.max(1, Math.round(down * ratio));
+function pathTile(w, h, down, age) {
+  // An empty table cannot supply a bounce anywhere. Seed it up to the tier's
+  // existing path cap, then use the lighter warmup and steady-state budgets.
+  const ratio = age < FRAMES_MAX ? Math.min(1, Math.sqrt(w * h / (1280 * 720))) : 1;
+  let d = age === 0 ? Math.max(1, Math.floor(Math.sqrt(w * h / pathsCap(down)))) : Math.max(1, Math.round(down * ratio));
   while (Math.ceil(w / d) * Math.ceil(h / d) > pathsCap(down)) d++;
   return d;
 }
@@ -81,12 +83,12 @@ static const float RC_REACH = 1e4;
 
 struct _RCFrame {
 \tuint frame; uint dimsX; uint dimsY; uint down; float radScale;
-\tfloat3 camR; float3 camU; float3 camB;   // camR / camU already scaled by tan( fov / 2 ) ( and aspect ), as the path tracer's
+\tfloat3 camR; float3 camU; float3 camB; float3 projection;   // camR / camU already scaled by tan( fov / 2 ) ( and aspect ), as the path tracer's
 };
 
-_RCFrame _rcMakeFrame( uint frame, uint dimsX, uint dimsY, uint down, float radScale, float3 camR, float3 camU, float3 camB ) {
+_RCFrame _rcMakeFrame( uint frame, uint dimsX, uint dimsY, uint down, float radScale, float3 camR, float3 camU, float3 camB, float3 projection ) {
 \t_RCFrame f;
-\tf.frame = frame; f.dimsX = dimsX; f.dimsY = dimsY; f.down = down; f.radScale = radScale; f.camR = camR; f.camU = camU; f.camB = camB;
+\tf.frame = frame; f.dimsX = dimsX; f.dimsY = dimsY; f.down = down; f.radScale = radScale; f.camR = camR; f.camU = camU; f.camB = camB; f.projection = projection;
 \treturn f;
 }
 
@@ -135,8 +137,11 @@ void tsl_rcUpdate( _RTScene s, _RTEmit emit, _RCFrame f, uint i, RWStructuredBuf
 \tuint seed = _rtPcg( i ^ _rtPcg( f.frame * 2654435761u + 0x3C6EF372u ) );
 \tfloat2 px = ( float2( float( i % tx ), float( i / tx ) ) + float2( _rtRand( seed ), _rtRand( seed ) ) ) * float( f.down );
 \tfloat2 ndc = float2( px.x / float( f.dimsX ) * 2.0 - 1.0, 1.0 - px.y / float( f.dimsY ) * 2.0 );
-\tfloat3 dir = normalize( f.camR * ndc.x + f.camU * ndc.y - f.camB );
-\tfloat3 org = s.rcCam;
+\tfloat2 plane = ndc + f.projection.xy;
+\tfloat3 delta = f.camR * plane.x + f.camU * plane.y;
+\tbool ortho = f.projection.z != 0.0;
+\tfloat3 dir = ortho ? -f.camB : normalize( delta - f.camB );
+\tfloat3 org = ortho ? s.rcCam + delta : s.rcCam;
 \tStructuredBuffer<uint4> vals = ResourceDescriptorHeap[s.rcVals];
 \t// the vertices behind the current one, newest first: their slot and the throughput from each of them to the current vertex
 \tuint slot[RC_DEPTH];
@@ -238,7 +243,7 @@ class RadianceCachePassNode extends Node {
       const i = b(instanceIndex, 'uint');
       if (this.kind === 'update') {
         const frame = `_rcMakeFrame( ${b(getRTUniforms().frameIndex, 'uint')}, ${b(u.dimsX, 'uint')}, ${b(u.dimsY, 'uint')}, ${b(u.down, 'uint')}, ${b(u.radScale, 'float')}, `
-          + `${b(u.camR, 'vec3')}, ${b(u.camU, 'vec3')}, ${b(u.camB, 'vec3')} )`;
+          + `${b(u.camR, 'vec3')}, ${b(u.camU, 'vec3')}, ${b(u.camB, 'vec3')}, ${b(u.projection, 'vec3')} )`;
         return `tsl_rcUpdate( ${rtSceneArg(builder)}, ${rtEmitArg(builder)}, ${frame}, ${i}, ${buf(a.keys)}, ${buf(a.accum)}, ${buf(a.stats)} )`;
       }
       return `tsl_rcResolve( ${i}, ${b(u.cap, 'uint')}, ${b(u.clear, 'uint')}, ${b(u.radScale, 'float')}, ${b(u.framesMax, 'uint')}, ${b(u.staleMax, 'uint')}, ${buf(a.keys)}, ${buf(a.accum)}, ${buf(a.vals)} )`;
@@ -248,7 +253,7 @@ class RadianceCachePassNode extends Node {
 
 const _size = new Vector2();
 
-/** One table of the cache: key, sum and resolved buffers of capacity slots and the two compute nodes over them ('rc.update', 'rc.resolve'). */
+/** One table of the cache: key, sum and resolved buffers of capacity slots and their clear, update and resolve passes. */
 function createTable(capacity, maxPaths, u) {
   const keys = instancedArray(capacity, 'uint');
   const accum = instancedArray(capacity * 4, 'uint');
@@ -259,11 +264,17 @@ function createTable(capacity, maxPaths, u) {
     If(instanceIndex.lessThan(u.count), () => { nodeObject(new RadianceCachePassNode('update', args)).toStack(); });
   })().compute(maxPaths, [64]);
   update.name = 'rc.update';   // describe().frame's pass names
-  const resolve = Fn(() => { nodeObject(new RadianceCachePassNode('resolve', args)).toStack(); })().compute(capacity, [64]);
-  resolve.name = 'rc.resolve';
+  // Two dispatches can be recorded in one frame. Keep their uniform bindings distinct.
+  const resolvePass = clear => {
+    const passArgs = { ...args, u: { ...u, clear: uniform(clear, 'uint') } };
+    const pass = Fn(() => { nodeObject(new RadianceCachePassNode('resolve', passArgs)).toStack(); })().compute(capacity, [64]);
+    pass.name = clear ? 'rc.clear' : 'rc.resolve';
+    return pass;
+  };
+  const clear = resolvePass(1), resolve = resolvePass(0);
   return {
-    capacity, maxPaths, keys, accum, vals, stats, update, resolve, heap: null,
-    dispose() { update.dispose(); resolve.dispose(); for (const x of [keys, accum, vals, stats]) x.value.dispose(); },
+    capacity, maxPaths, keys, accum, vals, stats, update, clear, resolve, heap: null,
+    dispose() { update.dispose(); clear.dispose(); resolve.dispose(); for (const x of [keys, accum, vals, stats]) x.value.dispose(); },
   };
 }
 
@@ -273,11 +284,11 @@ function createTable(capacity, maxPaths, u) {
  *  its attribute and pipeline caches would otherwise keep the buffers and the passes' bindings per Quality ever built). */
 export function createRadianceCache() {
   const u = {
-    cap: uniform(0, 'uint'), clear: uniform(0, 'uint'), radScale: uniform(RC_RADIANCE_SCALE, 'float'), framesMax: uniform(FRAMES_MAX, 'uint'), staleMax: uniform(STALE_MAX, 'uint'),
+    cap: uniform(0, 'uint'), radScale: uniform(RC_RADIANCE_SCALE, 'float'), framesMax: uniform(FRAMES_MAX, 'uint'), staleMax: uniform(STALE_MAX, 'uint'),
     dimsX: uniform(1, 'uint'), dimsY: uniform(1, 'uint'), down: uniform(4, 'uint'), count: uniform(0, 'uint'),
-    camR: uniform(new Vector3()), camU: uniform(new Vector3()), camB: uniform(new Vector3()),
+    camR: uniform(new Vector3()), camU: uniform(new Vector3()), camB: uniform(new Vector3()), projection: uniform(new Vector3()),
   };
-  let table = null, frames = 0, age = 0;
+  let table = null, frames = 0, age = 0, pendingClear = false;
   const state = { scale: 0, down: 0, tile: 0, paths: 0, capped: false, clears: 0, rebuilds: 0 };
 
   return {
@@ -289,35 +300,42 @@ export function createRadianceCache() {
       const rt = getRTUniforms();
       renderer.getDrawingBufferSize(_size);
       const w = Math.max(1, _size.x), h = Math.max(1, _size.y);
-      const tile = pathTile(w, h, down, age < FRAMES_MAX), paths = Math.ceil(w / tile) * Math.ceil(h / tile);
       const capacity = radianceCacheCapacity(tableDown, native.queryAdapter().vramMB);
-      if (table?.capacity !== capacity || table.maxPaths < paths) {
-        // the readers hold heap indices of the old buffers until the lines below point them at the new ones, all before this frame's scene pass
-        table?.dispose();
+      if (table?.capacity !== capacity || table.maxPaths < pathsCap(down)) {
+        // Disable readers before freeing their slots, even if replacement allocation or view creation fails.
+        if (table) this.dispose();
         table = createTable(capacity, pathsCap(tableDown), u);
         age = 0;
         state.capped = capacity < radianceCacheCapacity(tableDown, 0);
-        u.cap.value = capacity; u.clear.value = 0;   // new buffers start zeroed: nothing to clear
+        u.cap.value = capacity; pendingClear = false;   // new buffers start zeroed: nothing to clear
         if (frames) state.rebuilds++;
+      } else if (state.scale && state.scale !== scale && !pendingClear) {
+        // Cell coordinates only identify a world-space location at the scale that wrote them.
+        this.clear();
       }
+      const tile = pathTile(w, h, down, age), paths = Math.ceil(w / tile) * Math.ceil(h / tile);
       if (!table.heap) {
         // SRV views for the readers (the scene pass, and the update pass reading the resolved values): the render graph puts the UAV -> SRV barriers in
         // (addon graph.cpp rgIndirectRefs), as for the ReGIR grid (regir.js heapIndex)
-        const view = (attr, stride) => { backend.createStorageAttribute(attr); return native.getHeapIndex(backend._storageView(attr, { readOnly: true, elemStride: stride })); };
-        table.heap = { keys: view(table.keys.value, 4), vals: view(table.vals.value, 16) };
+        table.heap = { keys: backend._storageReadIndex(table.keys.value, 4), vals: backend._storageReadIndex(table.vals.value, 16) };
       }
       rt.rcKeysIdx.value = table.heap.keys; rt.rcValsIdx.value = table.heap.vals; rt.rcCap.value = capacity; rt.rcScale.value = scale;
       rt.rcCam.value.setFromMatrixPosition(camera.matrixWorld);
       const sun = rt.sunColor.value, sunLum = 0.2126 * sun.x + 0.7152 * sun.y + 0.0722 * sun.z;
       u.radScale.value = RC_RADIANCE_SCALE / Math.max(1, sunLum);
-      const tanY = 1 / camera.projectionMatrix.elements[5], tanX = 1 / camera.projectionMatrix.elements[0];
+      const p = camera.projectionMatrix.elements, ortho = camera.isOrthographicCamera;
+      u.projection.value.set(ortho ? -p[12] : p[8], ortho ? -p[13] : p[9], ortho ? 1 : 0);
       camera.matrixWorld.extractBasis(u.camR.value, u.camU.value, u.camB.value);
-      u.camR.value.multiplyScalar(tanX); u.camU.value.multiplyScalar(tanY);
+      u.camR.value.normalize().multiplyScalar(1 / p[0]);
+      u.camU.value.normalize().multiplyScalar(1 / p[5]);
+      u.camB.value.normalize();
       u.dimsX.value = w; u.dimsY.value = h; u.down.value = tile;
       u.count.value = paths; table.update.count = paths;
       // Early cache entries have not seen the longer indirect paths yet.
       // Let new samples replace them quickly, then grow the history for stability.
       u.framesMax.value = Math.min(FRAMES_MAX, 1 + Math.max(0, age - FRAMES_MAX));
+      // Retire invalid keys before tracing, so the scene reads fresh samples even on a lighting or tier change.
+      if (pendingClear) renderer.compute(table.clear);
       renderer.compute(table.update);
       renderer.compute(table.resolve);
       if (!table.freed) {
@@ -327,13 +345,13 @@ export function createRadianceCache() {
         for (const x of [table.keys, table.accum, table.vals]) x.value.array = new Uint32Array(0);
         table.freed = true;
       }
-      age = u.clear.value ? 0 : age + 1;
-      u.clear.value = 0;
+      age++;
+      pendingClear = false;
       Object.assign(state, { scale, down, tile, paths });
       frames++;
     },
-    /** Empty every cell at the next resolve (the lighting jumped: the light in the cache belongs to the old lighting). */
-    clear() { u.clear.value = 1; state.clears++; },
+    /** Empty every cell before the next update (the lighting jumped: the light in the cache belongs to the old lighting). */
+    clear() { pendingClear = true; age = 0; state.clears++; },
     /** The readers see no cache (the hook returns 0) until the next update. */
     off() { getRTUniforms().rcCap.value = 0; },
     /** capacity and bytes (GPU; no CPU copy): the table built by the last update (0 before the first); capped: the video-memory cap made it smaller than its tier asks. */

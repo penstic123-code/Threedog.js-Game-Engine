@@ -3,7 +3,9 @@
 // On top of city.js it has real lights (lightPool) and real NPCs (engine.characters.npcs), and one page runs entry, standing still, walking, then save and load with everything still moving.
 // Frames go into preallocated arrays, so the measuring itself adds nothing to the memory it reports.
 import * as THREE from 'three';
-import { swarm, sky, world, colliders, characters, lightPool } from '../../index.js';
+import { swarm, world, colliders, lightPool } from '../../index.js';
+import { characters } from '@threedog/kits/rpg';
+import { sky } from '@threedog/kits/open-world';
 import { kit, makeBlock, makeTraffic, route, pct, P } from './city.js';
 
 const MAX = 400000, PHASES = ['entry', 'stand', 'walk', 'save'];

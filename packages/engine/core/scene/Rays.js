@@ -12,12 +12,12 @@
 /** @import { Handle, Vec3Like } from '../../types/common' */
 /** @import { RaycastOptions, RayHit, RayProvider } from '../../types/core' */
 import * as THREE from 'three/webgpu';
+import { faceNormal } from './hitNormal.js';
 import { vec3 } from '../base/math.js';
 import { isUnder } from '../base/util.js';
-import { acceleratedRaycast, computeBoundsTree } from 'three-mesh-bvh';
+import { acceleratedRaycast, computeBoundsTree, ObjectBVH } from 'three-mesh-bvh';
 import { thingOf } from '../inspect/Inspect.js';
 import { RESERVED_LAYERS } from '../../render/layers.js';
-import { DEV, warnOnce } from '../base/validate.js';
 import { notePatch, patchOn } from './threePatches.js';
 
 // No three.js prototype is changed: a registered static mesh gets its own BVH and its own raycast (an own property on that mesh), so the engine's
@@ -35,11 +35,18 @@ function accelerate(m) {
   const f = fast.get(m); if (f) { f.users++; return; }
   if (!patchOn(PATCH)) return;
   const g = m.geometry;
-  if (!g.boundsTree && triangles(g) >= BVH_MIN) { computeBoundsTree.call(g); built.set(g, { users: 0, tree: g.boundsTree }); }
+  if (!plainMesh(m) || m.raycast !== THREE.Mesh.prototype.raycast) return;
+  // An indirect tree leaves both indexed and non-indexed geometry intact.
+  if (!g.boundsTree && triangles(g) >= BVH_MIN) {
+    computeBoundsTree.call(g, { indirect: true });
+    built.set(g, { users: 0, tree: g.boundsTree });
+  }
   const b = built.get(g); if (b) b.users++;
   // a game's own raycast override wins: only the class's own method is replaced
-  if (g.boundsTree && m.raycast === THREE.Mesh.prototype.raycast) { fast.set(m, { users: 1, own: Object.hasOwn(m, 'raycast'), prev: m.raycast, geometry: g }); m.raycast = acceleratedRaycast; }
-  else if (b) fast.set(m, { users: 1, own: null, prev: null, geometry: g });   // holds the tree it uses, no raycast to give back
+  if (g.boundsTree) {
+    fast.set(m, { users: 1, own: Object.hasOwn(m, 'raycast'), prev: m.raycast, geometry: g });
+    m.raycast = acceleratedRaycast;
+  }
 }
 function decelerate(m, g, all = false) {
   const f = fast.get(m); if (!f || (--f.users > 0 && !all)) return;
@@ -55,12 +62,45 @@ notePatch(PATCH, 'geometry.boundsTree (three-mesh-bvh) and an own mesh.raycast =
 
 // Meshes under this many triangles get no BVH (blocky buildings etc.: the per-triangle check is faster)
 const BVH_MIN = 256;
+const OBJECT_MIN = 128;
+
+// Use the library's world index only for stationary leaves. Gather candidates
+// before invoking callbacks so nested pick/cast stays outside shapecast.
+// Only an ordinary, unmodified mesh has its complete extent in geometry.boundingSphere.
+// Let Three handle instances, skins, morphs and author raycasts with their own bounds.
+function plainMesh(m) {
+  return !m.isInstancedMesh && !m.isBatchedMesh && !m.isSkinnedMesh && !m.morphTargetInfluences?.length &&
+    (m.raycast === THREE.Mesh.prototype.raycast || m.raycast === acceleratedRaycast);
+}
+
+function partition(statics) {
+  if (statics.size < OBJECT_MIN) return null;
+  const fixed = [], others = new Map();
+  for (const [m, s] of statics) {
+    if (s.fixed === s.refs && m.geometry === s.geometry && !m.children.length && plainMesh(m)) fixed.push(m);
+    else others.set(m, s);
+  }
+  if (fixed.length < OBJECT_MIN || others.size > fixed.length) return null;
+  for (const m of fixed) m.updateWorldMatrix(true, false);
+  return { tree: new ObjectBVH(fixed), others };
+}
+
+function candidates(index, ray, far, statics) {
+  const list = Array.from(index.others.values());
+  const point = new THREE.Vector3();
+  index.tree.shapecast({
+    intersectsBounds: box => box.containsPoint(ray.origin) ||
+      (ray.intersectBox(box, point) !== null && point.distanceToSquared(ray.origin) <= far * far),
+    intersectsObject: m => { list.push(statics.get(m)); },
+  });
+  // Preserve tie-breaking and filter order across fixed and editable targets.
+  return list.sort((a, b) => a.order - b.order);
+}
 const triangles = g => (g.index ? g.index.count : g.attributes.position.count) / 3;
-const _v = new THREE.Vector3(), _d = new THREE.Vector3(), _ndc = new THREE.Vector2(), _sph = new THREE.Sphere(), _m = new THREE.Matrix4(), _i = new THREE.Matrix4(), _n = new THREE.Matrix3();
+const _v = new THREE.Vector3(), _d = new THREE.Vector3(), _ndc = new THREE.Vector2(), _sph = new THREE.Sphere();
 
 /** Cheap broadphase per static: does the ray pass the mesh's world bounding sphere within far? (the same test Mesh.raycast starts with, done before the parent walk) */
-// Measured (5000 statics, 4 casts a frame, node): about 12 ms -> 3-5 ms per frame; caching the world sphere per static was slower than recomputing it.
-// Still O(statics): a spatial grid over statics is the next step if a game registers tens of thousands.
+// Ordinary registrations deliberately stay editable between two calls.
 function mayHit(ray, m, far) {
   const g = m.geometry;
   if (!g.boundingSphere) g.computeBoundingSphere();
@@ -77,8 +117,12 @@ export class Rays {
     /** @internal { fn, static } in the order added */ this.providers = [];
     /** @internal how many providers have static: true (the default cast checks this, not the list) */ this._staticProviders = 0;
     /** @internal the tick the statics' world matrices were last brought up to date; -1 = refresh at the next ray (a registration, a new frame) */ this.fresh = -1;
-    /** Registered mesh -> { refs: registration count, occ: camera-blocker registration count } @type {Map<THREE.Object3D, { refs: number, occ: number }>} @experimental */
-    this.statics = new Map();
+    /** @internal @type {Map<THREE.Object3D, { mesh: any, refs: number, occ: number, fixed: number, geometry: any, order: number, onDispose: () => void }>} */
+    this._statics = new Map();
+    /** Registered meshes and reference counts. @type {Map<THREE.Object3D, { refs: number, occ: number }>} @experimental */
+    this.statics = this._statics;
+    /** @internal */ this._index = undefined;
+    /** @internal */ this._order = 0;
     /** The three.js Raycaster (firstHitOnly is on) @type {any} @experimental */
     this.ray = new THREE.Raycaster();
     this.ray.firstHitOnly = true;       // only the nearest hit per mesh (faster with a BVH)
@@ -89,58 +133,69 @@ export class Rays {
     this._po = new THREE.Vector3(); this._pd = new THREE.Vector3(); this._so = new THREE.Vector3(); this._sd = new THREE.Vector3();
   }
   /**
-   * Register a static object and every mesh under it (an array also works; meshes over 256 triangles get a BVH); occluder: true also blocks the camera. Returns a handle { remove() }. Matrices are read once per tick and frame: a registered mesh moved between two rays of one step needs updateMatrixWorld() first.
+   * Register a static object and its meshes (or an array). Plain meshes with 256+ triangles can get a BVH. Instanced, batched and skinned meshes use Three's own raycast, including instanceId or batchId. After changing instance matrices or poses, update bounds as for Three. Set occluder: true also blocks the camera. Returns a handle { remove() }. Matrices are read once per tick and frame: a registered mesh moved between two rays of one step needs updateMatrixWorld() first.
    * Only visible objects are hit. Something that is merely not drawn is still hit: batched originals, far hlod originals and the full model of a far assets.lod sit on a reserved layer, with their visible true.
+   * For many fixed buildings, fixed: true permits a shared spatial index. Keep geometry and world transforms fixed until remove(), then register again after editing. Visibility and filters stay live.
    * Unregisters automatically on geometry dispose or engine.remove.
    * @param {THREE.Object3D | THREE.Object3D[]} obj
-   * @param {{ occluder?: boolean }} [opts]
+   * @param {{ occluder?: boolean, fixed?: boolean }} [opts]
    * @returns {Handle}
    * @example engine.rays.addStatic(house, { occluder: true });
    */
   addStatic(obj, opts = {}) {
-    const { occluder = false } = opts;
+    const { occluder = false, fixed = false } = opts;
     const added = [];
     this.fresh = -1;
     for (const o of [].concat(obj)) o.traverse(m => {
-      if (DEV && (m.isInstancedMesh || m.isSkinnedMesh)) warnOnce(`engine.rays.addStatic: skipped ${m.isInstancedMesh ? 'an InstancedMesh' : 'a SkinnedMesh'} ("${m.name}"): rays do not hit these and they do not block the camera. Use a collider, or register a plain stand-in mesh.`, 'rays-skip-' + m.type);
-      if (!m.isMesh || m.isInstancedMesh || m.isSkinnedMesh || m.userData.lodLevel || !m.geometry?.attributes.position) return;   // a low level stands in on screen only: rays use the full model
-      let s = this.statics.get(m);
+      if (!m.isMesh || m.userData.lodLevel || !m.geometry?.attributes?.position || this._proxy(m)) return;   // a low level stands in on screen only: rays use the full model
+      let s = this._statics.get(m);
       if (!s) {
-        s = { refs: 0, occ: 0, geometry: m.geometry, onDispose: () => m.geometry === s.geometry ? this._drop(m) : this._rebind(m, s) };
+        s = { mesh: m, refs: 0, occ: 0, fixed: 0, order: this._order++, geometry: m.geometry, onDispose: () => m.geometry === s.geometry ? this._drop(m) : this._rebind(m, s) };
         m.geometry.addEventListener('dispose', s.onDispose);
+        if (m.isInstancedMesh || m.isBatchedMesh) m.addEventListener('dispose', s.onDispose);
         accelerate(m);
       }
-      s.refs++; if (occluder) s.occ++;
-      this.statics.set(m, s); added.push([m, s]);
+      s.refs++; if (fixed) s.fixed++; if (occluder) s.occ++;
+      this._statics.set(m, s); added.push([m, s]);
+      if (s.fixed) this._index = undefined;
+      else this._index?.others.set(m, s);
     });
     return { remove: () => {
       for (const [m, mine] of added.splice(0)) {
-        const s = this.statics.get(m); if (s !== mine) continue;   // forgotten, or registered again since: that count is not this handle's
-        s.refs--; if (occluder) s.occ--;
+        const s = this._statics.get(m); if (s !== mine) continue;   // forgotten, or registered again since: that count is not this handle's
+        if (s.fixed) this._index = undefined;
+        s.refs--; if (fixed) s.fixed--; if (occluder) s.occ--;
         if (s.refs <= 0) this._drop(m);
       }
     } };
   }
   /** Unregister every mesh under the object (engine.remove calls this) @param {THREE.Object3D} obj @internal */
-  forget(obj) { if (!this.statics.size) return; obj.traverse(m => this._drop(m)); }
+  forget(obj) { if (!this._statics.size) return; obj.traverse(m => this._drop(m)); }
   /** @internal The mesh got another geometry (mesh.geometry = ...) and the old one was disposed: the mesh stays registered, and now follows the new one (listener and BVH) */
+  _proxy(m) { return m.isInstancedMesh && this.engine.gfx?.batching?.byMesh?.has(m); }
+  /** @internal */
   _rebind(m, s) {
+    if (s.fixed) this._index = undefined;
+    if (!m.geometry?.attributes?.position) { this._drop(m); return false; }
     s.geometry.removeEventListener('dispose', s.onDispose);
     decelerate(m, s.geometry);
     s.geometry = m.geometry;
-    if (!s.geometry?.attributes.position) return this._drop(m);   // nothing to hit any more
     s.geometry.addEventListener('dispose', s.onDispose);
     accelerate(m);
+    return true;
   }
   /** @internal */
   _drop(m) {
-    const s = this.statics.get(m); if (!s) return;
+    const s = this._statics.get(m); if (!s) return;
     s.geometry.removeEventListener('dispose', s.onDispose);
-    this.statics.delete(m);
+    if (m.isInstancedMesh || m.isBatchedMesh) m.removeEventListener('dispose', s.onDispose);
+    if (s.fixed) this._index = undefined;
+    else this._index?.others.delete(m);
+    this._statics.delete(m);
     decelerate(m, s.geometry);
   }
   /** @internal Clear all registrations (called by engine.dispose) */
-  dispose() { for (const m of [...this.statics.keys()]) this._drop(m); this.providers = []; this._staticProviders = 0; }
+  dispose() { for (const m of [...this._statics.keys()]) this._drop(m); this.providers = []; this._staticProviders = 0; }
   /**
    * A module merges its own hits (rigid adds rigid bodies). Asked when targets is 'all'; with static: true also by the default 'static' cast, for hits that stand
    * for static things (world's records that have no model built: what a player can hit must not depend on what is loaded). An occluders cast asks none: a camera
@@ -165,6 +220,7 @@ export class Rays {
     const o = vec3(origin, reentrant ? new THREE.Vector3() : _v);
     const d = vec3(dir, reentrant ? new THREE.Vector3() : _d).normalize();
     const caster = reentrant ? new THREE.Raycaster() : this.ray;
+    if (reentrant) caster.layers.mask = this.ray.layers.mask;
     caster.set(o, d); caster.near = 0; caster.far = far;
     return this._cast(o, d, far, targets, filter, occluders, caster);
   }
@@ -180,6 +236,7 @@ export class Rays {
     const reentrant = this._hitsBusy;
     const caster = reentrant ? new THREE.Raycaster() : this.ray;
     this.engine.camera.updateWorldMatrix(true, false);   // moved in this step: the matrix is only refreshed by the render
+    if (reentrant) caster.layers.mask = this.ray.layers.mask;
     caster.setFromCamera(_ndc.set(ndcX, ndcY), this.engine.camera);
     caster.near = 0; caster.far = far;
     return this._cast(caster.ray.origin, caster.ray.direction, far, targets, filter, occluders, caster);
@@ -204,7 +261,9 @@ export class Rays {
         caster.firstHitOnly = false;
         try {
           for (const h of caster.intersectObjects(targets, true)) {
-            if (!shown(h.object)) continue;
+            const m = h.object;
+            // Explicit targets need not be in the scene. Camera blockers are registered independently of visibility.
+            if (this._proxy(m) || (occluders ? !this._statics.get(m)?.occ || m.userData.lodLevel : !shown(m))) continue;
             if (h.distance > far || (hasBest && h.distance >= limit)) break;
             if (!filter) { bestRaw = h; hasBest = true; limit = h.distance; break; }
             if (takeHit(toHit(h, this.engine))) break;
@@ -214,14 +273,22 @@ export class Rays {
         const ray = caster.ray, tick = this.engine.time.tick, amb = this.engine.time._amb;
         // matrices are refreshed by the render, and a fixed step runs before it: what moved or was added since would answer from where it was.
         // Once per tick or frozen ambient step, not per ray: a static moved between two rays of one step needs updateMatrixWorld() on it first (docs/api/rays.md)
-        if (this.fresh !== tick || this._freshAmb !== amb) { this.fresh = tick; this._freshAmb = amb; for (const m of this.statics.keys()) m.updateWorldMatrix(true, false); }
+        if (this._index === undefined) this._index = partition(this._statics);
+        const index = this._index;
+        if (this.fresh !== tick || this._freshAmb !== amb) {
+          this.fresh = tick; this._freshAmb = amb;
+          for (const m of (index?.others ?? this._statics).keys()) m.updateWorldMatrix(true, false);
+        }
         caster.firstHitOnly = !filter;   // BVH keeps one hit per mesh: a filter running after that would lose the hit it accepts behind the one it refuses
         try {
-          for (const [m, s] of this.statics) {
+          for (const s of (index ? candidates(index, ray, far, this._statics) : this._statics.values())) {
+            const m = s.mesh;
+            if (index && this._statics.get(m) !== s) continue;
             if (occluders && !s.occ) continue;   // first: a camera ray then pays one flag check for every mesh that is no blocker
-            if (m.geometry !== s.geometry) this._rebind(m, s);
-            if (!mayHit(ray, m, limit)) continue;   // most statics are nowhere near the ray: skip them before walking parents
+            if (m.geometry !== s.geometry && !this._rebind(m, s)) continue;
+            if (plainMesh(m) && !mayHit(ray, m, limit)) continue;   // most statics are nowhere near the ray: skip them before walking parents
             if (occluders ? !isUnder(m, scene) : !shown(m, scene)) continue;
+            if (!m.layers.test(caster.layers)) continue;
             hits.length = 0; m.raycast(caster, hits);
             for (let i = 0; i < hits.length; i++) {
               const h = hits[i];
@@ -272,14 +339,7 @@ function shown(o, scene) {
 }
 /** three's hit as it came (instanceId, batchId, uv stay on it), with the normal in the world: an instance has a matrix of its own, and an uneven scale needs the normal matrix */
 function toHit(h, engine) {
-  const o = h.object;
-  let normal = null;
-  if (h.face) {
-    _m.copy(o.matrixWorld);
-    const id = o.isInstancedMesh ? h.instanceId : o.isBatchedMesh ? h.batchId : undefined;
-    if (id !== undefined) { o.getMatrixAt(id, _i); _m.multiply(_i); }
-    normal = h.face.normal.clone().applyNormalMatrix(_n.getNormalMatrix(_m));
-  }
+  const normal = faceNormal(h);
   const hit = Object.assign(new HitResult(), h);
   hit.normal = normal;
   hit[_hitEngine] = engine;

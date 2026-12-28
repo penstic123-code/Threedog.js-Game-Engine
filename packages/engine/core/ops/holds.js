@@ -7,7 +7,7 @@
 // One entry per mechanism: the handle's remove() ends a halt / freeze (there is no engine.resume / engine.time.unfreeze).
 import { readParams, keysSchema } from '../base/params.js';
 import { ownerArgs } from './sharedPoint.js';
-import { DEFAULT_PLAYER_ID } from './players.js';
+import { DEFAULT_PLAYER_ID } from '../scene/viewDefaults.js';
 
 const FREEZE_KEYS = keysSchema(['owner', 'kind', 'still']);   // an unknown key (the old ambient) throws in dev with a did-you-mean
 // The halt / freeze handle is { owner, remove() } only: no chaining, so each is ended in exactly one way.
@@ -26,7 +26,7 @@ export function defineHoldStacks(engine) {
     // the last holder leaving gives back what was there before the first: a headless page (tests, shots) stays stepped by hand, and an engine not
     // started yet gets no loop (start() begins it). Setting false and looping here made a halt taken and removed on such a page run in real time
     const P = engine.mod.get('halt');
-    const dev = engine.dev;
+    const dev = engine._runtime;
     if (P.size()) { if (!dev.halted) engine._haltBase = false; else engine._haltBase ??= true; dev.halted = true; engine.saves?._endLive(false); }   // a live save's jobs stop with the loop: it takes the rest of its parts now (a fatal error's save queues behind it)
     else if (engine.phase !== 'disposed') { dev.halted = engine._haltBase ?? false; engine._haltBase = null; if (!dev.halted && engine.phase !== 'constructed') engine._loop(); }
     engine.page._sync();   // a page hold is about the real-time loop: there is none while the loop is stopped (core/engine/page.js)

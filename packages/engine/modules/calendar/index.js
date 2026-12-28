@@ -1,3 +1,4 @@
+import { defineMeasure } from '../../core/base/measures.js';
 // calendar() hooks, saves, scenario time.
 // The calendar() module definition: install, the clock channel's moves, engine.time.skip, saves, scenario time / season, describe. engine.calendar API: Calendar.js.
 // Stage 'environment' before sky: the sky reads the calendar each frame to draw, so the time it draws is this step's.
@@ -7,6 +8,8 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { parseClock } from '../../core/time/dayTime.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { saveValues, SAVE_MAX_SECONDS } from '../../core/base/saveValues.js';
+import { CAP_CONTRACTS } from '../../core/engine/moduleSlots.js';
+import calendarContract from './contract.js';
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { CalendarOptions } from '../../types/world' */
 
@@ -19,6 +22,7 @@ const CALENDAR_PARAMS = keysSchema(CALENDAR_OPTIONS);   // keys only: time takes
  * @returns {ModuleDef<Calendar>}
  */
 export function calendar(opts = {}) {
+  if (!CAP_CONTRACTS.has(calendarContract.name)) CAP_CONTRACTS.set(calendarContract.name, calendarContract);
   readParams('calendar', CALENDAR_PARAMS, opts);
   let c = null;
   return {
@@ -27,9 +31,9 @@ export function calendar(opts = {}) {
       c = new Calendar(e, opts);
       // audio rule condition { time: 'day' | 'night' | ['18:00', '06:00'] } and measure { daylight: { gt: 0.15 } } for music / ambience rule lists:
       // from the clock, so an indoor game without a sky still switches its night music
-      ctx.track(e.audio.condition('time', timeCondition(c)));
-      ctx.track(e.audio.measure('daylight', () => c.daylight));
-      ctx.track(e.audio.measure('timeOfDay', () => c.timeOfDay));   // render/daylight.js writes uTimeOfDay from it
+      if (e.audio) ctx.track(e.audio.condition('time', timeCondition(c)));
+      ctx.track(defineMeasure(e, 'daylight', () => c.daylight));
+      ctx.track(defineMeasure(e, 'timeOfDay', () => c.timeOfDay));   // render/daylight.js writes uTimeOfDay from it
       // between() ranges re-check whether they are inside after anything that moves the clock without stepping
       c._sched.rebase();   // a calendar installed after start: its first step already counts the marks it crosses
       // before the first step every write to the clock (setup, engine:ready, the first state door, applyState below) is a set, not elapsed time: re-base so only time that elapses fires alarms.
@@ -38,7 +42,9 @@ export function calendar(opts = {}) {
       // the day and time of day are views of the 'calendar' channel: its events and clock timers run right after the channel moves (a step or a skip segment)
       ctx.track(e.time.onMove(() => c.moved()));
       // at: the calendar channel second the time and day belong to, so the origin is right whichever part (calendar or time) loads first
-      ctx.saves.define('calendar', { notAtomic: 'the clock moves it every step, and an op that sets the time means it to stay', save: () => ({ time: c.timeOfDay, day: c.day, at: e.time.now('calendar') }),
+      ctx.saves?.define('calendar', { notAtomic: 'the clock moves it every step, and an op that sets the time means it to stay',
+        initial: { time: c._tod0, day: c._day0, at: 0 },
+        save: () => ({ time: c.timeOfDay, day: c.day, at: e.time.now('calendar') }),
         // saved numbers pass saveValues as clock / random / time do: a time 'abc' showed clock 'NaN:NaN' and a day -5 broke seasons (one warning per part)
         load: d => {
           if (d) {

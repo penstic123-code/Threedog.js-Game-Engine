@@ -20,7 +20,7 @@ import { item, result, startJson } from './lib/result.mjs';
 import { KEYBOARD_CODE, gameCodeFiles, read } from './lib/text.mjs';
 import { actionUsed } from './gamemap/codeScan.mjs';
 import { noComments } from './gamemap/text.mjs';
-import { rel, findGames, loadGame, dupKeys, gameAssets, missingAssetFiles, levelIsFile, mergeRules, CLOCK_RE, NO_GAME_EFFECTS } from './content-check/load.mjs';
+import { rel, findGames, loadGame, dupKeys, gameAssets, assetWinners, missingAssetFiles, levelUrls, mergeRules, CLOCK_RE, NO_GAME_EFFECTS } from './content-check/load.mjs';
 
 // Mouse buttons and gamepad buttons are keys too (core/input/inputPointer.js, core/input/inputPad.js): an attack on Mouse0 or PadX is a normal content action
 const KEY_RE = new RegExp(`^(${KEYBOARD_CODE}|Mouse[0-4]|Pad(A|B|X|Y|LB|RB|LT|RT|Select|Start|L3|R3|Up|Down|Left|Right))$`);
@@ -56,25 +56,27 @@ export async function checkGame(dir, { write = true } = {}) {
   }
   // The id index (.threedog/content-index.json) that content write-back uses to open only the one file it edits; cross-file duplicate ids land here.
   // Built either way: its errors and warnings are findings of the check. write only decides whether the file is saved
-  const index = write ? writeIndex(dir, c, parts) : buildIndex(dir, c, parts);
+  const index = write ? writeIndex(dir, c, parts, !errors.length) : buildIndex(dir, c, parts);
   errors.push(...index.errors); warnings.push(...index.warnings);
 
   // The game's code outside content/ (main.js, game/, picture/): what "used in code" and "set in code" below read
-  const code = gameCodeFiles(dir).filter(f => !within(f, join(dir, 'content'))).map(f => noComments(read(f))).join('\n');
+  const sources = gameCodeFiles(dir).filter(f => !within(f, join(dir, 'content'))).map(f => read(f));
+  const code = sources.map(src => noComments(src)).join('\n');
   const items = c.items || {}, quests = c.quests || {}, dialogues = c.dialogues || {}, npcs = c.npcs || {};
   const { conditions: CONDITIONS, effects: EFFECTS } = mergeRules(c.rules);
   if (c.rules?.effects) err('rules', NO_GAME_EFFECTS);
   const markers = c.level?.markers || {};
-  const glb = await glbLevels(dir, c);   // markers read from the level .glb
+  const assets = await gameAssets(dir), winners = assetWinners(assets);
+  const glb = await glbLevels(dir, c, sources.flatMap(levelUrls), winners);
+  if (glb.incomplete) warn('level', 'cannot verify all level markers and triggers: a level URL is dynamic, missing or unreadable');
   errors.push(...glb.errors);
   const places = { ...(c.places || {}), ...markers, ...glb.places };
   const flagsSet = new Set([...code.matchAll(/flags\.(\w+)\s*=(?!=)|setFlag\('(\w+)'/g)].map(m => m[1] ?? m[2]));
   const countersBumped = new Set([...code.matchAll(/bump\('(\w+)'/g)].map(m => m[1]));
   const flagsUsed = [], countersUsed = [];
   // Model / sound names: the asset packs the game exports from assets.js and registers at run time (one source, no scanning of source text)
-  const assets = await gameAssets(dir), levelFile = levelIsFile(code);
   if (assets.error) errors.push(assets.error);
-  errors.push(...missingAssetFiles(dir, assets));
+  errors.push(...missingAssetFiles(dir, assets, winners));
   let noAssetsNoted = false;
   // Content is data that names assets: a file path or a function in a model field is an error (the file / generator belongs in an asset pack)
   const checkModel = (kind, what, m) => {
@@ -88,11 +90,12 @@ export async function checkGame(dir, { write = true } = {}) {
 
   // Collect the flags/counters set by effects (scan once first, to later judge "only checked, never set")
   const walkEffects = (fn) => {
-    for (const d of Object.values(dialogues)) for (const n of Object.values(d?.nodes || {})) { fn(n?.do); for (const ch of n?.choices || []) fn(ch?.do); }
+    for (const d of Object.values(dialogues)) for (const n of Object.values(d?.nodes || {})) { fn(n?.do); for (const ch of Array.isArray(n?.choices) ? n.choices : []) fn(ch?.do); }
     for (const q of Object.values(quests)) { fn(q?.reward); fn(q?.onUnpaid); fn(q?.onFail); }
     for (const t of Object.values(c.triggers || {})) { fn(t?.onEnter); fn(t?.onExit); }
   };
-  walkEffects(a => { for (const x of [a].flat()) if (isObj(x)) { if (x.setFlag) flagsSet.add(x.setFlag); if (x.bump) countersBumped.add(x.bump); } });
+  const started = new Set();
+  walkEffects(a => { for (const x of [a].flat()) if (isObj(x)) { if (x.startQuest) started.add(x.startQuest); if (x.setFlag) flagsSet.add(x.setFlag); if (x.bump) countersBumped.add(x.bump); } });
 
   // Every word in conditions / effects and the ids it references
   const checkRefs = (kind, where, v, vocab, what) => {
@@ -100,19 +103,19 @@ export async function checkGame(dir, { write = true } = {}) {
     for (const x of [v].flat()) {
       if (!isObj(x)) { err(kind, `${what} of ${where} must look like { word: value }, got ${JSON.stringify(x)}`); continue; }
       for (const [word, val] of Object.entries(x)) {
-        const spec = vocab[word];
+        const spec = Object.hasOwn(vocab, word) ? vocab[word] : undefined;
         if (!spec) { err(kind, `${what} of ${where} has an unknown word "${word}" (available: ${Object.keys(vocab).join(', ')})`); continue; }
         const type = spec.ref;
         if (type === 'itemCounts' || type === 'counterCounts') {
           if (!isObj(val)) { err(kind, `"${word}" of ${where} must be written as { name: count }`); continue; }
           for (const [id, n] of Object.entries(val)) {
-            if (typeof n !== 'number' || n <= 0) err(kind, `the count of ${id} in "${word}" of ${where} must be positive, got ${JSON.stringify(n)}`);
-            if (type === 'itemCounts' && !items[id]) err(kind, `${where} needs item ${id}, which does not exist (existing items: ${known(items)}${ITEM_HINT})`);
+            if (!Number.isFinite(n) || n <= 0) err(kind, `the count of ${id} in "${word}" of ${where} must be positive, got ${JSON.stringify(n)}`);
+            if (type === 'itemCounts' && !Object.hasOwn(items, id)) err(kind, `${where} needs item ${id}, which does not exist (existing items: ${known(items)}${ITEM_HINT})`);
             if (type === 'counterCounts') countersUsed.push([kind, where, id]);
           }
         } else if (type === 'flag') { if (word !== 'setFlag') flagsUsed.push([kind, where, val, word]); }
-        else if (type === 'quest' && !quests[val]) err(kind, `${where} names quest ${val}, which does not exist (existing quests: ${known(quests)})`);
-        else if (type === 'particles' && !(isObj(val) && val.name && Array.isArray(val.at) && val.at.length === 3))
+        else if (type === 'quest' && !Object.hasOwn(quests, val)) err(kind, `${where} names quest ${val}, which does not exist (existing quests: ${known(quests)})`);
+        else if (type === 'particles' && !(isObj(val) && val.name && Array.isArray(val.at) && val.at.length === 3 && val.at.every(Number.isFinite) && (val.count === undefined || Number.isFinite(val.count))))
           err(kind, `particles of ${where} must be written as { name: 'particleName', at: [x, y, z], count: number }`);
         else if (type === 'clock' && !(typeof val === 'string' && CLOCK_RE.test(val))) err(kind,
           `"${word}" of ${where} must be 'HH:MM' (24-hour), got ${JSON.stringify(val)}`);
@@ -124,17 +127,17 @@ export async function checkGame(dir, { write = true } = {}) {
   };
   const checkPos = (kind, where, p) => {
     if (!isObj(p)) { err(kind, `${where} has no position (write { place: 'placeName', x, z } or { x, z })`); return; }
-    if (p.place !== undefined && !places[p.place]) err(kind,
+    if (p.place !== undefined && !glb.incomplete && !Object.hasOwn(places, p.place)) err(kind,
       `${where} uses place ${p.place}, which does not exist (existing places: ${known(places)}; places are written in places.js or in the markers of level.js)`);
-    if (p.place === undefined && (typeof p.x !== 'number' || typeof p.z !== 'number')) err(kind, `${where} has no place, so it must have numeric x and z`);
-    for (const k of ['y', 'floor']) if (p[k] !== undefined && typeof p[k] !== 'number') err(kind,
+    if (p.place === undefined && (!Number.isFinite(p.x) || !Number.isFinite(p.z))) err(kind, `${where} has no place, so it must have numeric x and z`);
+    for (const k of (p.place === undefined ? ['y', 'floor'] : ['x', 'y', 'z', 'floor'])) if (p[k] !== undefined && !Number.isFinite(p[k])) err(kind,
       `${k} of ${where} must be a number (floor: reference height of the storey it stands on; y: meters above that ground)`);
   };
 
   // 2. Items
   for (const [id, it] of Object.entries(items)) if (!it?.name) err('items', `item ${id} has no name (the displayed name)`);
   for (const [id, n] of Object.entries(c.startItems || {})) {
-    if (items[id] && !(n > 0)) err('startItems', `the count of starting item ${id} must be positive`);
+    if (Object.hasOwn(items, id) && (!Number.isFinite(n) || n <= 0)) err('startItems', `the count of starting item ${id} must be positive`);
   }
 
   // 3. Pickups
@@ -149,7 +152,7 @@ export async function checkGame(dir, { write = true } = {}) {
     const nodes = d?.nodes;
     if (!isObj(nodes)) { err('dialogues', `dialogue ${id} has no nodes (the node table)`); continue; }
     if (!nodes.start) err('dialogues', `dialogue ${id} has no start node (a dialogue always begins at start)`);
-    const goTo = (where, next) => { if (next !== undefined && next !== 'end' && !nodes[next]) err('dialogues',
+    const goTo = (where, next) => { if (next !== undefined && next !== 'end' && !Object.hasOwn(nodes, next)) err('dialogues',
       `dialogue ${id} ${where} goes to node ${next}, which does not exist (existing nodes: ${known(nodes, 12)}, or write 'end' to finish)`); };
     for (const [nid, n] of Object.entries(nodes)) {
       if (!isObj(n)) { err('dialogues', `node ${nid} of dialogue ${id} must be an object { text, choices, next }`); continue; }
@@ -163,7 +166,8 @@ export async function checkGame(dir, { write = true } = {}) {
       }
       checkRefs('dialogues', where, n.do, EFFECTS, 'effect do');
       goTo(`of node ${nid}`, n.next);
-      (n.choices || []).forEach((ch, i) => {
+      if (n.choices !== undefined && !Array.isArray(n.choices)) { err('dialogues', `choices of ${where} must be a list`); continue; }
+      n.choices?.forEach((ch, i) => {
         const w = `option #${i + 1} of ${where}`;
         if (!isObj(ch)) { err('dialogues', `${w} must be an object { text, next }`); return; }
         if (!ch.text) err('dialogues', `${w} has no text`);
@@ -181,7 +185,7 @@ export async function checkGame(dir, { write = true } = {}) {
     if (!n?.name) err('npcs', `${where} has no name (the displayed name)`);
     // dialogue is the interact op npc.talk; its script defaults to the NPC id
     const talk = n?.interact?.op === 'npc.talk' ? n.interact.args?.script ?? id : undefined;
-    if (talk !== undefined) { talked.add(talk); if (!dialogues[talk]) err('npcs',
+    if (talk !== undefined) { talked.add(talk); if (!Object.hasOwn(dialogues, talk)) err('npcs',
       `the dialogue ${talk} that ${where} talks with (interact: { op: 'npc.talk' }) does not exist (existing dialogues: ${known(dialogues)})`); }
     if (n?.start) checkPos('npcs', `start of ${where}`, n.start);
     if ((n?.behavior ?? 'schedule') !== 'schedule') { if (!n.start) err('npcs', `${where} does not follow a schedule, so it needs start`); continue; }
@@ -203,7 +207,7 @@ export async function checkGame(dir, { write = true } = {}) {
     `dialogue ${id} is used by no NPC (talk in npcs.js) and is not mentioned in the code, so it may be unused`);
 
   // 6. Quests
-  checkQuests({ c, items, npcs, code, err, warn, checkRefs, checkPos, isObj, known, CONDITIONS, EFFECTS });
+  checkQuests({ c, started, items, npcs, code, err, warn, checkRefs, checkPos, isObj, known, CONDITIONS, EFFECTS });
 
   // 7. Key actions
   for (const [name, a] of Object.entries(c.actions || {})) {
@@ -216,12 +220,12 @@ export async function checkGame(dir, { write = true } = {}) {
   }
 
   // 8. Level markers, trigger zones
-  for (const [name, m] of Object.entries(markers)) if (typeof m?.x !== 'number' || typeof m?.z !== 'number') err('level',
+  for (const [name, m] of Object.entries(markers)) if (!Number.isFinite(m?.x) || !Number.isFinite(m?.z)) err('level',
     `marker ${name} needs numeric x and z`);
   for (const [tag, t] of Object.entries(c.triggers || {})) {
     const where = `trigger zone ${tag}`;
     // trigger_ nodes of .glb levels come from glb.mjs; with no readable file, level.js need not have them
-    if (t?.fromLevel) { if (!(glb.levels.length ? glb.tags.has(tag) : levelFile) && !markers['trigger_' + tag]) err('triggers',
+    if (t?.fromLevel) { if (!glb.incomplete && !glb.tags.has(tag) && !markers['trigger_' + tag]) err('triggers',
       `${where} says it comes from the level, but level.js has no marker trigger_${tag} (existing markers: ${known(markers)})`); }
     else checkPos('triggers', `position of ${where}`, t?.position);
     checkRefs('triggers', `onEnter of ${where}`, t?.onEnter, EFFECTS, 'effect');
@@ -229,7 +233,7 @@ export async function checkGame(dir, { write = true } = {}) {
   }
 
   // Ids the sections name that name nothing: each section's own `references` (startItems, containers, pickups, quest targets), read once for every tool
-  for (const r of await sectionRefs(c)) if (!c[r.names]?.[r.id]) err(r.at.split(/[.[]/)[0], `${r.at} names ${r.names.replace(/s$/, '')} ${r.id}, which does not exist (existing ${r.names}: ${known(c[r.names] || {})}${r.names === 'items' ? ITEM_HINT : ''})`);
+  for (const r of await sectionRefs(c, err)) if (!Object.hasOwn(c[r.names] ?? {}, r.id)) err(r.at.split(/[.[]/)[0], `${r.at} names ${r.names.replace(/s$/, '')} ${r.id}, which does not exist (existing ${r.names}: ${known(c[r.names] || {})}${r.names === 'items' ? ITEM_HINT : ''})`);
 
   // 9. Containers, vegetation, props
   checkWorldData({ c, items, err, warn, checkModel, checkPos, isObj, known });

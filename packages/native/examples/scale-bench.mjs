@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Minimal layered benchmark separating independent Mesh objects (100/1000/10000) from InstancedMesh (50000).
+// Compare separate and instanced boxes. CPU includes beginFrame, render excludes it.
 // Usage: node examples/scale-bench.mjs [--warmup 20] [--frames 60] [--warp]
 import '../src/register.js';
 const T = await import('three');
@@ -9,6 +9,13 @@ const { native } = await import('../src/addon.js');
 const argv = process.argv.slice(2);
 const flag = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? Number(argv[i + 1]) : d; };
 const warmup = flag('--warmup', 15), frames = flag('--frames', 60);
+if (!Number.isSafeInteger(warmup) || warmup < 0 || !Number.isSafeInteger(frames) || frames < 1)
+  throw new RangeError('Expected integer --warmup >= 0 and --frames >= 1');
+function percentiles(samples) {
+  if (!samples.length) return '- | -';
+  const sorted = samples.slice().sort((a, b) => a - b);
+  return [0.5, 0.95].map(p => sorted[Math.ceil(sorted.length * p) - 1].toFixed(2)).join(' | ');
+}
 const warp = argv.includes('--warp');
 const W = 960, H = 540;
 const now = () => Number(process.hrtime.bigint()) / 1e6;
@@ -53,32 +60,37 @@ const cases = [
   { label: '100 static meshes', kind: 'static', count: 100 },
   { label: '1000 static meshes', kind: 'static', count: 1000 },
   { label: '10000 static meshes', kind: 'static', count: 10000 },
+  { label: '10000 instanced', kind: 'instanced', count: 10000 },
   { label: '50000 instanced', kind: 'instanced', count: 50000 },
 ];
 
 const renderer = await new NativeRenderer({ width: W, height: H, warp }).init();
 console.log(`scale-bench on ${renderer.backend.adapter} (${W}x${H}, warmup=${warmup}, frames=${frames})`);
-console.log('case | median ms | p95 ms | gpu ms | draws | fast/js | vram MB');
-console.log('---|---:|---:|---:|---:|---|---:');
+console.log('case | render p50 ms | render p95 ms | CPU p50 ms | CPU p95 ms | GPU p50 ms | GPU p95 ms | gpu n | draws | fast/js | vram MB');
+console.log('---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:');
 
 try {
   for (const c of cases) {
     const { scene, cam, geo, mat } = buildScene(c.kind, c.count);
     for (let f = 0; f < warmup; f++) { renderer.beginFrame(); renderer.render(scene, cam); }
-    const times = [];
+    const times = [], cpu = [], gpu = [];
     for (let f = 0; f < frames; f++) {
+      const start = now();
       renderer.beginFrame();
       const t = now();
       renderer.render(scene, cam);
-      times.push(now() - t);
+      const end = now();
+      times.push(end - t);
+      cpu.push(end - start);
+      const gpuVal = renderer.backend.gpuMs;
+      if (Number.isFinite(gpuVal) && gpuVal > 0) gpu.push(gpuVal);
     }
-    times.sort((a, b) => a - b);
     const fs = renderer.frame.describe();
     const draws = (fs.passes || []).reduce((a, p) => a + (p.draws || 0), 0);
     const sc = fs.scene || { fast: 0, js: 0 };
     const vram = native.queryVideoMemory?.();
-    const gpu = renderer.backend.gpuMs;
-    console.log(`${c.label} | ${times[frames >> 1].toFixed(2)} | ${times[Math.floor(frames * 0.95)].toFixed(2)} | ${gpu != null ? gpu.toFixed(2) : '-'} | ${draws} | ${sc.fast}/${sc.js} | ${vram ? Math.round(vram.usageMB) : '-'}`);
+    console.log(`${c.label} | ${percentiles(times)} | ${percentiles(cpu)} | ${percentiles(gpu)} | ${gpu.length} | ${draws} | ${sc.fast}/${sc.js} | ${vram ? Math.round(vram.usageMB) : '-'}`);
+    for (const object of scene.children) if (object.isInstancedMesh) object.dispose();
     geo.dispose();
     mat.dispose();
   }

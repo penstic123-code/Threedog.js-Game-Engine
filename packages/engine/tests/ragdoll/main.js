@@ -1,5 +1,8 @@
 // Ragdoll test scene (tests/specs/ragdoll.mjs): the real CC0 character of tests/anim on a flat floor with rigid(). ?gpu=1 runs the WebGPU renderer for the screenshot.
-import { createEngine, presets, world, sky, colliders, followRig, characters, rigid, Character, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, rigid, THREE } from '../../index.js';
+import { characters, Character } from '@threedog/kits/rpg';
+import { sky } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { level } from '../../modules/level/index.js';
 import { readBones } from '../../modules/rigid/ragdollBones.js';
 import { backendName } from '../../render/backend.js';

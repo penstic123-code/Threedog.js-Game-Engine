@@ -55,11 +55,13 @@ struct Pass {
     std::vector<nvrhi::ITexture*> rts;
     nvrhi::ITexture* depth = nullptr;
     nvrhi::ITexture* resolveDepth = nullptr;
+    uint32_t resolveDepthId = 0;
+    std::vector<uint32_t> resolveColorIds;
     nvrhi::Viewport vp;
     nvrhi::Rect sc;
     std::vector<Slice3DCopy> copies3d;
     std::vector<ResolveCopy> resolves;
-    size_t node = 0;                     // 这个 pass 的图节点在节点栈里的深度（rgDepth），出错时只在它在栈顶时作废
+    size_t node = 0;
 };
 
 enum class HandleKind : uint8_t {
@@ -113,10 +115,18 @@ extern uint64_t g_frameId;
 extern uint32_t g_passCountInCl;
 extern bool g_open;
 extern bool g_isSoftware;
-bool debugClobber();                   // THREEDOG_NATIVE_DEBUG 的值里含 clobber（device.cpp 解析）
+extern uint64_t g_deviceGen;
+bool nativeEnvEnabled(const char* name);
+bool debugClobber();                   // THREEDOG_NATIVE_DEBUG contains "clobber" (parsed in device.cpp)
+bool debugAliasOff();                  // THREEDOG_NATIVE_ALIAS=off forces safe isolated mode
+bool debugAliasExperimental();         // THREEDOG_NATIVE_ALIAS=experimental|on opts into experimental transient aliasing
 extern LUID g_adapterLuid;
 extern std::string g_adapterName;
 extern std::filesystem::path g_dir;
+extern std::string g_addonPath;
+extern bool g_slProxyRequested;
+extern bool g_slFrameGenLoaded;
+extern bool g_slDlssRRLoaded;
 
 // Bindless global layouts & descriptor tables (device.cpp)
 extern nvrhi::BindingLayoutHandle g_pushLayout;
@@ -138,8 +148,12 @@ extern std::unordered_map<uint32_t, uint32_t> g_slotNum;
 extern std::unordered_map<uint32_t, uint8_t> g_slotKind;   // 1 = resource table, 2 = sampler table
 extern std::vector<uint32_t> g_resFree, g_sampFree;
 extern std::unordered_set<uint32_t> g_indirectIds;
+extern std::unordered_map<uint32_t, uint32_t> g_indirectParents;
 extern bool g_indirectDirty;
 extern uint32_t g_next;
+void markIndirectAdded(uint32_t id);
+void markIndirectRemoved(uint32_t id);
+void touchIndirectParent(uint32_t resId);
 
 // Pass stack & framebuffer cache (commands.cpp)
 extern std::vector<Pass> g_passes;
@@ -237,10 +251,11 @@ template <class T> inline T* get(uint32_t id) {
 enum class SlotTable : uint8_t { Res = 1, Samp = 2 };   // 数值同 g_slotKind
 using SlotWriter = std::function<void(uint32_t slot, uint32_t heapIdx)>;
 uint32_t registerHandle(nvrhi::ResourceHandle r, HandleKind kind, SlotTable table, const SlotWriter& write);
-// 句柄背后的资源换了（别名搬家）：描述符写进新槽，旧槽等本帧栅栏过了再回收（在途帧还在按旧槽读）
-void replaceSlot(uint32_t id, const SlotWriter& write);
-// 同上但原槽重写：JS 存过堆索引的句柄（g_indirectIds）不能换槽。调用方先保证 GPU 空闲（没有在途帧读旧描述符）
 void rewriteSlot(uint32_t id, const SlotWriter& write);
+// Staged descriptor slot allocation for atomic multi-texture swaps (graph_alias.cpp).
+uint32_t stageResSlot(const SlotWriter& write);
+void cancelStagedResSlot(uint32_t slot);
+void commitStagedResSlot(uint32_t id, uint32_t newSlot);
 SlotWriter textureSrvWriter(nvrhi::ITexture* tex);
 SlotWriter textureUavWriter(nvrhi::ITexture* tex, uint32_t mip);
 uint32_t tlasHandle();                        // accel.cpp：引擎自己持有的 TLAS 句柄（0 = 还没建），JS 不能 release
@@ -260,6 +275,24 @@ void* d3d12GetNativeCommandList(nvrhi::ICommandList* cl);
 uint32_t d3d12ResourceStateSrv();
 uint32_t d3d12ResourceStateUav();
 uint32_t d3d12DxgiFormatBgra8Unorm();
+struct GpuValidationReceipt {
+    bool requestedDebug = false;
+    bool requestedGbv = false;
+    bool requestedDred = false;
+    bool debugInterfaceAcquired = false;
+    bool debugLayerEnabled = false;
+    bool gbvEnabled = false;
+    bool enabledBeforeDeviceCreate = false;
+    bool infoQueueAvailable = false;
+    bool deviceLost = false;
+    uint64_t corruptionCount = 0;
+    uint64_t errorCount = 0;
+    uint64_t warningCount = 0;
+    uint64_t infoCount = 0;
+    std::vector<std::string> sampleErrors;
+};
+void d3d12DrainValidationMessages();
+const GpuValidationReceipt& d3d12ValidationReceipt();
 void d3d12DumpDebug();
 void d3d12SetMarker(nvrhi::ICommandList* cl, const std::string& text);
 void d3d12ClearMarkers(nvrhi::ICommandList* cl);
@@ -282,6 +315,7 @@ void d3d12DestroySwapChain(void*& sc);
 // 无头时替 SL 的延迟释放跑 presentCommon（隐藏的 8x8 代理交换链 Present count 次）；有真交换链时什么也不做。失败返回 false（显存回收不了，不影响画面）
 bool d3d12SlPresentPump(uint32_t count);
 void d3d12DestroySlPresentPump();
+bool d3d12DrainPresents();
 void d3d12ResizeSwapChain(void* sc, bool tearing, uint32_t bufferCount, uint32_t w, uint32_t h);
 uint32_t d3d12SwapChainCurrentIndex(void* sc);
 void d3d12Present(void* sc, bool tearing, bool vsync);
@@ -311,6 +345,7 @@ void fsPoll();
 void fsCountFlush();
 void fsShutdown();
 nvrhi::ITimerQuery* fsPassBegin(const std::string& name, const char* kind);   // 返回要在节点开头打的计时器（可能为空）
+void fsPassAbandon();
 nvrhi::ITimerQuery* fsPassEnd(std::vector<uint64_t>& acc, bool insideParent);   // acc：(id << 3) | 1 读 | 2 写 | 4 几何
 extern uint64_t g_dynResAllocTotal;   // device.cpp：累计分配过的动态描述符数
 std::string fsOpenPassInfo();
@@ -357,6 +392,7 @@ void rgUseBuf(uint32_t id, nvrhi::IBuffer* b, nvrhi::ResourceStates st);
 void rgUseAccel(uint32_t id, nvrhi::rt::IAccelStruct* as, nvrhi::ResourceStates st);
 void rgBinding(uint32_t id);                  // 绑定表里的句柄：按种类定读写和状态
 void rgIndirectRefs();                        // 光追间接引用的资源（g_indirectIds）脏了就补状态
+void rgSetActiveDrawFb(nvrhi::IFramebuffer* fb); // 当前正在录制绑定的 draw 帧缓冲（仅本层 pass 有效）
 void rgAttachment(uint32_t id);               // render pass 的颜色 / 深度 / resolve 目标：整个节点期间都算写
 void rgPassFramebuffer(nvrhi::IFramebuffer* fb);     // render pass 的帧缓冲：附件状态，切开后的新段自动重新声明
 void rgUseFramebuffer(nvrhi::IFramebuffer* fb);      // 某个 draw 换了帧缓冲（数组的别的层）：只声明这一次
@@ -388,6 +424,7 @@ bool aliasPinned(uint32_t id);                 // 钉住过（不看别名开没
 bool aliasEnabled();
 uint32_t aliasClearTarget(nvrhi::ITexture* t, const nvrhi::TextureSubresourceSet& s, bool allAspects);   // 整张清除的候选贴图 id，否则 0
 void aliasNoteChunk(const std::vector<uint64_t>& acc, const std::vector<uint32_t>* clears);   // 一段按回放顺序交出
+void aliasPreReplayCheck();            // Validate placed layouts before replayEmitted() so violating textures are excluded/flagged pre-replay
 void aliasSegmentEnd();
 uint32_t aliasPickActivations(nvrhi::ITexture* tex, nvrhi::ITexture** out, uint32_t n, uint32_t cap);   // 本帧第一次用的别名贴图
 void aliasInitialize(nvrhi::ICommandList* cl, nvrhi::ITexture* const* texs, uint32_t n);
@@ -399,6 +436,7 @@ uint32_t rgStandIn(uint32_t id);               // 绑定的贴图被换成替身
 void cullNotePass(const std::string& name, const std::vector<uint32_t>& reads, const std::vector<uint32_t>& writes);
 void cullFrameEnd();
 void cullForget(uint32_t id);
+size_t cullStandInCount();
 void cleanupCull();
 void cullStats(Napi::Env env, Napi::Object& out);
 Napi::Value RgGates(const Napi::CallbackInfo& i);
@@ -407,9 +445,11 @@ void cleanupAlias();
 void evictFramebuffers(uint32_t id);
 void readbackOnSubmit(nvrhi::IEventQuery* q);
 void cleanupReadbacks();
-size_t readbackCount();   // async readbacks queued and not yet polled or cancelled
+size_t readbackCount();   // async buffer readbacks queued and not yet polled or cancelled
 void texReadbackOnSubmit(nvrhi::IEventQuery* q);
 void cleanupTexReadbacks();
+size_t texReadbackCount();
+size_t asyncPsoPendingCount();
 void advanceFrame();
 void reclaimCompletedSlots();
 void reclaimOldestInFlightSlot();
@@ -440,7 +480,7 @@ struct FullscreenPass {
     std::map<int, nvrhi::GraphicsPipelineHandle> pso;
 };
 // Returns the PSO for a colour target of `targetFormat` (or a depth-only target when `depthTarget`, depth func Always, write on).
-nvrhi::IGraphicsPipeline* fullscreenPipeline(FullscreenPass& p, const char* name, const nvrhi::BindingLayoutDesc& layoutDesc,
+nvrhi::GraphicsPipelineHandle fullscreenPipeline(FullscreenPass& p, const char* name, const nvrhi::BindingLayoutDesc& layoutDesc,
                                       const char* psSrc, nvrhi::Format targetFormat, bool depthTarget);
 
 void cleanupResources();
@@ -450,6 +490,7 @@ void shutdownAccel();
 void shutdownFsr3();
 void shutdownDlss();
 uint32_t scratch2DCount();
+uint32_t mipBindingCount();
 uint32_t dlssViewportCount();   // 活着的 DLSS 视口数
 uint32_t fsr3ContextCount();    // 活着的 FSR3 上下文数
 void evictScratch2D();   // resources.cpp：每帧开头放掉久未用的临时 RT
@@ -479,6 +520,12 @@ uint32_t swapChainBufferCount();
 Napi::Value Init(const Napi::CallbackInfo& i);
 Napi::Value BeginFrame(const Napi::CallbackInfo& i);
 Napi::Value Shutdown(const Napi::CallbackInfo& i);
+Napi::Value GpuValidationReceiptFn(const Napi::CallbackInfo& i);
+Napi::Value DebugAliasFailStep(const Napi::CallbackInfo& i);
+Napi::Value DebugAsyncPsoHook(const Napi::CallbackInfo& i);
+Napi::Value DebugAsyncPsoStats(const Napi::CallbackInfo& i);
+Napi::Value OnProcessExit(const Napi::CallbackInfo& i);
+Napi::Value DebugReadbackFailNext(const Napi::CallbackInfo& i);
 
 Napi::Value CreateBuffer(const Napi::CallbackInfo& i);
 Napi::Value WriteBuffer(const Napi::CallbackInfo& i);
@@ -496,6 +543,11 @@ Napi::Value Release(const Napi::CallbackInfo& i);
 
 Napi::Value CreateShader(const Napi::CallbackInfo& i);
 Napi::Value CreatePipeline(const Napi::CallbackInfo& i);
+Napi::Value CreatePipelineAsync(const Napi::CallbackInfo& i);
+Napi::Value CreateComputePipelineAsync(const Napi::CallbackInfo& i);
+void pipelinePoolInit(uint64_t devGen);
+void pipelinePoolShutdown();
+void pipelinePoolShutdownForEnvExit();
 
 Napi::Value BeginPass(const Napi::CallbackInfo& i);
 Napi::Value ExecuteStream(const Napi::CallbackInfo& i);
@@ -575,10 +627,27 @@ bool webViewHasVisiblePixels();
 // Records GPU upload of dirty UI pixels (if any) and composites premultiplied BGRA8 UI over `sceneSrc` into `dst`.
 void webViewCompositeOver(nvrhi::ITexture* sceneSrc, uint32_t srcId, nvrhi::ITexture* dst, uint32_t dstId);
 // Routes an SDL mouse event to offscreen WebView2 via CompositionController::SendMouseInput; returns true if UI consumed it.
-bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY);
+bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY, double wheelX = 0.0);
 // Releases any held WebView2 mouse buttons so focus loss or pointer lock cannot strand UI drag state.
 void webViewCancelMouseHold();
 Napi::Value QueryUpscale(const Napi::CallbackInfo& i);
+Napi::Value QueryVendorStats(const Napi::CallbackInfo& i);
 Napi::Value UpscaleFsr3(const Napi::CallbackInfo& i);
 Napi::Value UpscaleDlss(const Napi::CallbackInfo& i);
 Napi::Value ReleaseUpscaleOwner(const Napi::CallbackInfo& i);
+uint32_t slInitCallCount();
+uint32_t slBindCallCount();
+bool dlssQueried();
+bool dlssSupportedCached();
+bool dlssRRQueried();
+bool dlssRRSupportedCached();
+std::string dlssReasonCached();
+std::string dlssRRReasonCached();
+
+// PSO disk cache (pso_cache.cpp) and cache telemetry (shader.cpp)
+void psoCacheInit(void* nativeDevice, uint32_t vendorId, uint32_t deviceId, uint32_t subSysId, uint32_t revision, uint64_t driverVersion);
+void psoCacheFlush();
+void psoCacheShutdown();
+void psoCacheGetStats(uint64_t& hits, uint64_t& misses, uint64_t& fallbacks, uint64_t& writes);
+Napi::Value CacheStats(const Napi::CallbackInfo& i);
+Napi::Value FlushPsoCache(const Napi::CallbackInfo& i);

@@ -25,6 +25,11 @@ export const CHROMIUM_ARGS = {
 };
 /** Renderer strings of software rasterizers (SwiftShader, Mesa llvmpipe, the Windows basic adapter): not a hardware GPU */
 export const SOFTWARE_RENDERER = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i;
+
+export function rendererKind(name) {
+  if (typeof name !== 'string' || !name.trim() || /^unknown$/i.test(name.trim())) return 'unknown';
+  return SOFTWARE_RENDERER.test(name) ? 'software' : 'gpu';
+}
 /** Console noise from software WebGL that is not a page error */
 export const IGNORED_CONSOLE = /GL Driver|GPU stall due to ReadPixels|Automatic fallback to software WebGL/;
 
@@ -81,16 +86,17 @@ let reaped = false, gpuFailed = null;   // why the GPU launch fell back, remembe
  * SwiftShader with a one-line note. The browser gets `render`: { kind: 'gpu' | 'software', renderer?, timer?, fallback? }.
  * A command opens it through withBrowser, which closes it; launching it directly is for callers that keep it open (run.mjs, the dev bridge).
  */
-export async function launchBrowser({ prefer = 'software', ...opts } = {}) {
+export async function launchBrowser({ prefer = 'software', softwareOnly = false, ...opts } = {}) {
   if (!reaped) { reaped = true; reapOrphanBrowsers(); }   // once per process, not awaited: the launch does not wait for the sweep
-  const want = forcedRender() ?? prefer;
+  // A pixel fixture recorded on SwiftShader requires it even in a GPU run.
+  const want = softwareOnly ? 'software' : forcedRender() ?? prefer;
   if (want === 'gpu' && !gpuFailed) {
     let b;
     try {
       b = await launchKind('gpu', opts);
       const r = await probeRenderer(b);
-      if (r && !SOFTWARE_RENDERER.test(r.renderer)) { b.render = { kind: 'gpu', ...r }; return b; }
-      gpuFailed = r ? `the GPU launch got a software renderer (${r.renderer})` : 'the GPU launch has no WebGL2';
+      if (rendererKind(r?.renderer) === 'gpu') { b.render = { kind: 'gpu', ...r }; return b; }
+      gpuFailed = r ? `the GPU launch reported ${rendererKind(r.renderer)} rendering (${r.renderer})` : 'the GPU launch has no WebGL2';
     } catch (e) { if (e?.code === 'no-browser') throw e; gpuFailed = `the GPU launch failed (${e?.why ?? String(e?.message ?? e).split('\n')[0]})`; }
     await b?.close().catch(() => {});
     // stderr: a diagnostic, not output. shot / doctor / stress --json print one JSON object on stdout, and this line in front of it broke the parse
@@ -143,12 +149,30 @@ export async function withBrowser(fn, { prefer = 'software', launch = () => laun
   }
 }
 
+// Inject both functions together. Separate init scripts have no guaranteed order.
+function testWaits() {
+  return {
+    frames: (n = 2) => new Promise(r => { let k = 0; const h = window.engine.onFrame(() => { if (++k >= n) { h.remove(); r(); } }); }),
+    async until(cond, ms = 10000) {
+      const end = performance.now() + ms;
+      while (performance.now() < end) { const v = await cond(); if (v) return v; await new Promise(r => setTimeout(r, 20)); }
+      throw new Error(`__t.until: condition not met within ${ms} ms: ${String(cond).slice(0, 80)}`);
+    },
+  };
+}
+
+export function installTestHelpers(page, setup) {
+  return page.addInitScript({ content: `(${setup})((${testWaits})());` });
+}
+
 /**
  * A new page whose page errors and console errors go into `errors` (array). Options are passed to browser.newPage
  * (default viewport 1280×720). Returns the page.
  */
-export async function newGamePage(browser, { errors = [], ...opts } = {}) {
+export async function newGamePage(browser, { errors = [], webgl = false, ...opts } = {}) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, ...opts });
+  // The renderer defaults to WebGPU. Exercise its WebGL2 fallback before the page imports three.
+  if (webgl) await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true }); });
   trackPageErrors(page);   // from creation, so waitEngine sees an error main.js threw during page.goto (before any wait started)
   trackRequests(page);     // from creation too: the shot's quiet check waits for files the game's code after start() still loads
   page.on('pageerror', e => errors.push(String(e)));
@@ -160,7 +184,7 @@ export async function newGamePage(browser, { errors = [], ...opts } = {}) {
 const TOOL_BUILDS = '.threedog/tool-build';
 let buildSeq = 0;
 /**
- * Delete tool-build folders nobody needs: not named by any last-<kind>.json (what --no-build would pick) and no live serving-<pid> file in them. A folder is
+ * Delete tool-build folders nobody needs: not named by any last-<kind>.json (what --no-build would pick) and no live serving-<pid>-<seq> file in them. A folder is
  * removed only here, never by close(): a server of another process may still be serving it, and Windows refuses to delete a folder in use.
  */
 function sweepToolBuilds(root) {
@@ -170,7 +194,7 @@ function sweepToolBuilds(root) {
   for (const e of names) {
     if (!e.isDirectory() || !/^(plain|real-webgpu)-\d+-\d+$/.test(e.name) || pointed.has(e.name)) continue;
     const dir = join(root, e.name);
-    if (readdirSync(dir).some(f => /^serving-\d+$/.test(f) && pidAlive(+f.slice(8)))) continue;
+    if (readdirSync(dir).some(f => /^serving-\d+(?:-\d+)?$/.test(f) && pidAlive(+f.split('-')[1]))) continue;
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -184,31 +208,47 @@ function sweepToolBuilds(root) {
 export async function buildAndPreview(dir, { build: doBuild = true, kind = 'plain', plugins = [] } = {}) {
   const { build, preview } = await import('vite');
   const root = resolve(dir, TOOL_BUILDS), last = join(root, `last-${kind}.json`);
+  const seq = ++buildSeq;
   let name;
   if (doBuild) {
     sweepToolBuilds(root);
-    name = `${kind}-${process.pid}-${++buildSeq}`;
-    // the serving file goes in first (and emptyOutDir is off for this fresh folder): a sweep by another process during the build must not take it
+    name = `${kind}-${process.pid}-${seq}`;
     mkdirSync(join(root, name), { recursive: true });
-    writeFileSync(join(root, name, `serving-${process.pid}`), '');
-    try { await build(await viteOptions(dir, { logLevel: 'error', plugins, build: { outDir: `${TOOL_BUILDS}/${name}`, emptyOutDir: false } })); }
-    catch (e) { rmSync(join(root, name), { recursive: true, force: true }); throw e; }
-    writeAtomic(last, JSON.stringify({ dir: name }));
   } else {
     if (!existsSync(last)) throw new Error(`no ${kind} tool build in ${dir}: run once without --no-build first`);
     name = JSON.parse(readFileSync(last, 'utf8')).dir;
-    writeFileSync(join(root, name, `serving-${process.pid}`), '');
   }
-  const out = { outDir: `${TOOL_BUILDS}/${name}` };
-  // Serve without compression. vite preview gzips every response on the fly, and the physics library is one 4 MB script (its wasm inlined as
-  //   base64): that was ~250 ms of CPU on the machine for every test page that loads it, and compressing over 127.0.0.1 saves nothing. The hook
-  //   runs before the compression middleware, so dropping Accept-Encoding here switches it off.
-  const noGzip = { name: 'threedog-preview-no-gzip', configurePreviewServer(s) { s.middlewares.use((req, _res, next) => { delete req.headers['accept-encoding']; next(); }); } };
-  const server = await preview(await viteOptions(dir, { plugins: [noGzip], build: out, preview: { port: 0, host: '127.0.0.1', strictPort: false }, logLevel: 'error' }));
-  const base = (server.resolvedUrls?.local?.[0] ?? `http://127.0.0.1:${server.httpServer.address().port}/`).replace(/\/$/, '');
-  // server first, then the serving file: the folder may be swept once nobody serves it
-  // closeAllConnections: a client that never finishes (a hung page, an unread response) must not keep close() waiting forever
-  return { base, close: async () => { await new Promise(r => { server.httpServer.close(() => r()); server.httpServer.closeAllConnections?.(); }); rmSync(join(root, name, `serving-${process.pid}`), { force: true }); } };
+  // Several previews in this process may share the same output directory.
+  const lease = join(root, name, `serving-${process.pid}-${seq}`);
+  writeFileSync(lease, '');
+  let server, closing, unpublished = doBuild;
+  const close = () => closing ??= (async () => {
+    try {
+      if (server) await new Promise(done => {
+        server.httpServer.close(() => done());
+        server.httpServer.closeAllConnections?.();
+      });
+    } finally { rmSync(lease, { force: true }); }
+  })();
+  try {
+    if (doBuild) {
+      await build(await viteOptions(dir, { logLevel: 'error', plugins, build: { outDir: `${TOOL_BUILDS}/${name}`, emptyOutDir: false } }));
+      writeAtomic(last, JSON.stringify({ dir: name }));
+      unpublished = false;
+    }
+    const out = { outDir: `${TOOL_BUILDS}/${name}` };
+    // Serve without compression. vite preview gzips every response on the fly, and the physics library is one 4 MB script (its wasm inlined as
+    //   base64): that was ~250 ms of CPU on the machine for every test page that loads it, and compressing over 127.0.0.1 saves nothing. The hook
+    //   runs before the compression middleware, so dropping Accept-Encoding here switches it off.
+    const noGzip = { name: 'threedog-preview-no-gzip', configurePreviewServer(s) { s.middlewares.use((req, _res, next) => { delete req.headers['accept-encoding']; next(); }); } };
+    server = await preview(await viteOptions(dir, { plugins: [noGzip], build: out, preview: { port: 0, host: '127.0.0.1', strictPort: false }, logLevel: 'error' }));
+    const base = (server.resolvedUrls?.local?.[0] ?? `http://127.0.0.1:${server.httpServer.address().port}/`).replace(/\/$/, '');
+    return { base, close };
+  } catch (e) {
+    await close();
+    if (unpublished) rmSync(join(root, name), { recursive: true, force: true });
+    throw e;
+  }
 }
 
 /**

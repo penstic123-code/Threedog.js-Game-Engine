@@ -1,7 +1,8 @@
 // FBX / OBJ input (asset1d): three's FBXLoader / OBJLoader read the file, GLTFExporter turns it into a glb, and that glb goes through the one bake path (bake.mjs bakeAsset).
 // No second pipeline: this file only produces the glb (`fileToGlb`, used by the bake) or the raw THREE object (`loadLegacy`, the raw stage engine.assets shows before the bake is done).
 // Both need what a browser has and Node lacks (decoded images for textures, a canvas and FileReader for the exporter), so those are small stand-ins here, the texture one goes through a LoadingManager handler, the exporter ones are installed only while one runs.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolveObjectURL } from 'node:buffer';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
@@ -12,12 +13,13 @@ import { codedError } from '../../../engine/core/base/errorHints.js';
 export const isLegacy = file => /\.(fbx|obj)$/i.test(file);
 
 /** Bytes of a texture reference: a blob: URL (embedded in the FBX), a data: URL, or a file next to the model */
-async function textureBytes(url, base) {
+async function textureBytes(url, base, onDependency) {
   if (url.startsWith('blob:')) { const b = resolveObjectURL(url); if (!b) throw new Error('embedded texture is gone'); return new Uint8Array(await b.arrayBuffer()); }
   if (url.startsWith('data:')) return new Uint8Array(Buffer.from(url.slice(url.indexOf(',') + 1), url.includes(';base64') ? 'base64' : 'utf8'));
   const f = decodeURIComponent(url).replace(/\\/g, '/'), p = isAbsolute(f) ? f : resolve(base, f);
+  onDependency?.(p);
   if (!existsSync(p)) throw new Error(`file not found: ${p}`);
-  return new Uint8Array(readFileSync(p));
+  return new Uint8Array(await readFile(p));
 }
 
 /**
@@ -25,12 +27,12 @@ async function textureBytes(url, base) {
  * 两个 loader 都先问 `manager.getHandler()`，所以不用改 TextureLoader.prototype（改全局原型在并发导入时会互相覆盖、出错时留下补丁）。
  * 它们在图片到达前就返回，所以每次读取都被收集，`fn` 之后统一等完；读不了的贴图记在 `failed`（调用方从材质里摘掉）。
  */
-async function withNodeTextures(base, fn) {
+async function withNodeTextures(base, fn, onDependency) {
   const pending = [], failed = new Map();
   class NodeTextureLoader extends Loader {
     load(url, onLoad, _p, onError) {
       const tex = new Texture(), full = /^(blob:|data:)/.test(url) || isAbsolute(url) ? url : (this.path ?? '') + url;
-      pending.push(textureBytes(full, base).then(b => decodeImage(b)).then(img => {
+      pending.push(textureBytes(full, base, onDependency).then(b => decodeImage(b)).then(img => {
         tex.image = { data: img.data, width: img.width, height: img.height };   // picture order, top row first; flipY stays true as for an <img> texture (the exporter undoes it)
         tex.needsUpdate = true; onLoad?.(tex);
       }).catch(e => { failed.set(tex, `${basename(url)}: ${e.message}`); onError?.(e); }));
@@ -44,7 +46,7 @@ async function withNodeTextures(base, fn) {
   return { out, failed };
 }
 
-const bufferOf = file => { const b = readFileSync(file); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
+const bufferOf = async file => { const b = await readFile(file); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 
 /**
  * Phong / Lambert (what FBXLoader and MTLLoader make) -> MeshStandardMaterial, metalness 0, roughness from the Phong shininess. glTF has only metal-rough, so the baked
@@ -69,24 +71,25 @@ function toStandard(m) {
  * so meters and Y-up are assumed and said so.
  * @returns {Promise<{ object: Group, animations: any[], did: {code,what,why}[], problems: {code,msg}[] }>}
  */
-export async function loadLegacy(file) {
+export async function loadLegacy(file, onDependency) {
   file = resolve(file);
   const base = dirname(file) + '/', did = [], problems = [], fbx = /\.fbx$/i.test(file);
   const { out, failed } = await withNodeTextures(base, async manager => {
     if (fbx) {
       const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
-      return new FBXLoader(manager).parse(bufferOf(file), base);
+      return new FBXLoader(manager).parse(await bufferOf(file), base);
     }
     const { OBJLoader } = await import('three/addons/loaders/OBJLoader.js');
-    const text = readFileSync(file, 'utf8'), loader = new OBJLoader(manager);
+    const text = await readFile(file, 'utf8'), loader = new OBJLoader(manager);
     const mtl = /^\s*mtllib\s+(.+?)\s*$/m.exec(text)?.[1];
+    if (mtl) onDependency?.(resolve(base, mtl));
     if (mtl && existsSync(resolve(base, mtl))) {
       const { MTLLoader } = await import('three/addons/loaders/MTLLoader.js');
-      const mats = new MTLLoader(manager).parse(readFileSync(resolve(base, mtl), 'utf8'), base);
+      const mats = new MTLLoader(manager).parse(await readFile(resolve(base, mtl), 'utf8'), base);
       mats.preload(); loader.setMaterials(mats);
     } else if (mtl) problems.push({ code: 'missing-mtl', msg: `${basename(file)} names material library '${mtl}' but it is not next to the file: default gray material` });
     return loader.parse(text);
-  });
+  }, onDependency);
   for (const [tex, why] of failed) {
     out.traverse(o => { for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) for (const [k, v] of Object.entries(m)) if (v === tex) m[k] = null; });
     problems.push({ code: 'missing-texture', msg: `${why}: removed from its material` });
@@ -148,9 +151,9 @@ async function withExporterShims(fn) {
 
  */
 // shortcut: Phong/Lambert become metalness 0 + a roughness guess (toStandard): specular color/maps and bump maps are lost, base color + normal + emissive + AO stay; upgrade when a source needs specular maps.
-export async function fileToGlb(file) {
+export async function fileToGlb(file, onDependency) {
   const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
-  const r = await loadLegacy(file);
+  const r = await loadLegacy(file, onDependency);
   let glb;
   try {
     glb = await withExporterShims(() => new GLTFExporter().parseAsync(r.object, { binary: true, animations: r.animations, onlyVisible: false }));

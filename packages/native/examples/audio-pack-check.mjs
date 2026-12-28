@@ -5,11 +5,13 @@
 //   - the packed exe (no Node on the PATH needed) loads that .node from the package folder and plays a tone (none sink).
 // Needs build/ (pack takes the addon dlls from there); run from a checkout that has built the addon.
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempProject } from './fixtures/tempProject.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..'), out = join(root, 'out/pack-audio-check');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const out = join(tempProject('3dog-pack-audio-'), 'dist');
 let failed = false;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
 
@@ -26,5 +28,4 @@ if (p.status === 0) {
   const r = spawnSync(join(out, exe), [], { cwd: out, encoding: 'utf8', timeout: 60000 });
   check(r.status === 0 && /rms 0\.\d+/.test(r.stdout), `packed exe plays and exits by itself: status ${r.status}, ${r.stdout.trim()}${r.stderr ? ` ${r.stderr.trim().slice(0, 300)}` : ''}`);
 }
-rmSync(out, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

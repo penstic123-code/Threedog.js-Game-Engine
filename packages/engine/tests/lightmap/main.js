@@ -6,7 +6,7 @@
 import * as TG from 'three/webgpu';
 import { createEngine, THREE } from '../../index.js';
 import { QUADS, quadGeometry, ALBEDO, pixel as pixel1, DAY, dayScale, dayLamp } from '../fixtures/lightmap/scene.mjs';
-import { placeOf } from '../../render/lightmapPlace.js';
+import { placeOf, isPlaced } from '../../render/lightmapPlace.js';
 import { checkScene, skySignature, textureSignature, materialsByPage, sceneMeshes } from '../../render/lightmapSign.js';
 import * as TSL from 'three/tsl';
 
@@ -64,7 +64,7 @@ async function pixels() {
   d.sort((a, b) => a - b);
   return { mean: d.reduce((a, v) => a + v, 0) / d.length, p99: d[Math.floor(d.length * 0.99)], max: d[d.length - 1], n: d.length, signed: signed / d.length, sample };
 }
-window.threedogTest = { THREE, engine, meshes, camera, geometry, material, DIR, W, H, shot, under, pixel, pixels, placeOf, checkScene, skySignature, textureSignature, materialsByPage, sceneMeshes, TSL, QUADS, clock };
+window.threedogTest = { THREE, engine, meshes, camera, geometry, material, DIR, W, H, shot, under, pixel, pixels, placeOf, isPlaced, checkScene, skySignature, textureSignature, materialsByPage, sceneMeshes, TSL, QUADS, clock };
 window.engine = engine;
 await engine.start();
 if (withMap && late) window.threedogTest.lm = await engine.gfx.lightmap.load(DIR);

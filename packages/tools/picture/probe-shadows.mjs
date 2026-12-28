@@ -42,7 +42,7 @@ export function shadowView({ e, R, cam, sun, params }, s, key, f) {
 // when shadows are deep. Why not the frame's key / fill: lit ground dominates that mean, and a game whose key is a SpotLight has no 'key' at all
 export function shadowFill({ scene, base, grab }, s, unshadowed) {
   if (!(s.area >= 0.003 && s.depth >= 0.7)) return;
-  const fills = []; scene.traverse(o => { if (o.isAmbientLight || o.isHemisphereLight || o.isLightProbe) fills.push([o, o.intensity]); });
+  const fills = []; scene.traverseVisible(o => { if (o.isAmbientLight || o.isHemisphereLight || o.isLightProbe) fills.push([o, o.intensity]); });
   const envWas = scene.environmentIntensity;
   fills.forEach(([o]) => { o.intensity = 0; }); scene.environmentIntensity = 0;
   let noFill; try { noFill = grab(); } finally { fills.forEach(([o, v]) => { o.intensity = v; }); scene.environmentIntensity = envWas; }
@@ -116,9 +116,9 @@ export function shadowGrid(c, s, casters, full, { on, again, mw, mh }) {
 export function probeShadows(c) {
   const { e, R, scene, sun, base, grab, out } = c, casters = [];
   let nCast = 0, nRecv = 0;
-  scene.traverse(o => {
-    if (o.isLight && o.castShadow && o.visible && o.intensity > 0 && o.shadow) casters.push(o);
-    if (o.isMesh && o.visible) { if (o.castShadow) nCast++; if (o.receiveShadow) nRecv++; }
+  scene.traverseVisible(o => {
+    if (o.isLight && o.castShadow && o.intensity > 0 && o.shadow) casters.push(o);
+    if (o.isMesh) { if (o.castShadow) nCast++; if (o.receiveShadow) nRecv++; }
   });
   if (!(R.shadowMap.enabled && casters.length)) return;
   const was = casters.map(l => l.shadow.intensity);

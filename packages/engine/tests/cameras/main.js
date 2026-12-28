@@ -1,5 +1,8 @@
 // Camera and timeline test page：?cam=follow|first|fixed|rts
-import { createEngine, presets, world, sky, colliders, characters, interactions, dialogue, debug, followRig, firstPersonRig, fixedRig, topDownRig, shotRig, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, firstPersonRig, fixedRig, topDownRig, shotRig, THREE } from '../../index.js';
+import { characters, interactions, dialogue } from '@threedog/kits/rpg';
+import { sky, debug } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { timeline } from '../../modules/timeline/Timeline.js';
 
 const cam = new URLSearchParams(location.search).get('cam') || 'follow';

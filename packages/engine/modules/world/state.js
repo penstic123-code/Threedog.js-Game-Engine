@@ -57,9 +57,17 @@ class Internals {
   /**
    * @internal A generated record's content was made again (the generator changed, or a designer override): the baseline becomes def, the live record takes it for every
    * field play did not change, and play's changes stay. An id the world does not know yet is added as an initial record. Returns the live record, or null (removed in play)
-   * @param {string} id @param {any} def @returns {any}
+   * @param {string} id @param {any} def @param {Function[]} [undo] @returns {any}
    */
-  rebase(id, def) { return rebaseRecord(this, id, def); }
+  rebase(id, def, undo) {
+    // Keep only the old baselines touched by this cell. Rebase on rollback
+    // so changes made in play between two job slices still win.
+    if (undo) {
+      const old = this._base.get(id);
+      undo.push(() => old ? rebaseRecord(this, id, old) : releaseRecord(this, id, { toPending: true }));
+    }
+    return rebaseRecord(this, id, def);
+  }
   /** @internal engine.gen announces a generator kind: ids `kind:cx,cz:anchor` are generated, so they count as orphans only once their cell ran (orphans) @param {string} kind */
   genKind(kind) { this._gen.kinds.add(kind); }
   /**
@@ -71,7 +79,7 @@ class Internals {
   genRan(kind, cell) {
     const key = `${kind}:${cell ? cell.join(',') : '*'}`;
     this._gen.ran.add(key);
-    this.engine.mod.dropUnmade(key + ':', id => this._base.has(id) || this.records.has(id));   // per-id shared values of ids this cell no longer makes
+    this.engine.mod.dropUnmade?.(key + ':', id => this._base.has(id) || this.records.has(id));   // per-id shared values of ids this cell no longer makes
     if (DEV && (this._pending.size || this._removed.size)) {
       const at = key + ':';
       for (const id of [...this._pending.keys(), ...this._removed]) if (id.startsWith(at) && !this._base.has(id) && !this.records.has(id)) { this._warnOrphans?.(); return; }

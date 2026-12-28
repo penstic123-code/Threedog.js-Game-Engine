@@ -34,6 +34,8 @@ export function detailPatch(o, engine, label = 'detail') {
   if (o.noise !== undefined && !NOISES.includes(o.noise)) throw codedError('material-option', `${label}.noise '${o.noise}' is not a built-in noise; use ${NOISES.join(' | ')}`);
   const proj = o.projection ?? 'world';
   if (!PROJECTIONS.includes(proj)) throw codedError('material-option', `${label}.projection '${proj}' must be 'world' (top-down), 'triplanar' (walls, rocks) or 'screen' (screen pixels, same grain size near and far; scale = pixels per cell)`);
+  if (o.octaves !== undefined && (!Number.isInteger(o.octaves) || o.octaves <= 0)) throw codedError('material-option', `${label}.octaves must be a positive integer`);
+  if (o.stretch !== undefined && (!Number.isFinite(o.stretch) || o.stretch <= 0)) throw codedError('material-option', `${label}.stretch must be positive`);
   const src = o.texture ? 'tex' : o.noise ?? 'grain';
   const isStroke = o.noise === 'stroke', ang = (o.direction ?? 0) * Math.PI / 180;
   const colorOn = o.strength !== 0 && (o.strength !== undefined || !(o.normal || o.roughness)), bump = !!o.normal, rough = !!o.roughness;

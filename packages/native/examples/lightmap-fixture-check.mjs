@@ -18,7 +18,7 @@ const fails = [];
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fails.push(msg); };
 
 async function run(withMap) {
-  const engine = createEngine({ title: 'lightmap-fixture', name: 'lightmap-fixture-check', width: W, height: H, headless: true, picture: false, batching: { minCount: 4 },
+  const engine = createEngine({ tools: true, title: 'lightmap-fixture', name: 'lightmap-fixture-check', width: W, height: H, headless: true, picture: false, batching: { minCount: 4 },
     lightmap: withMap ? DIR : false, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
   const geometry = quadGeometry(THREE), material = new THREE.MeshLambertMaterial({ color: new THREE.Color(ALBEDO, ALBEDO, ALBEDO) });
   for (const q of QUADS) {

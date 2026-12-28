@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startRays } from './ray-path.mjs';
 // 发光面 NEE 的 GPU 测量（docs/plans/done/2026-12-05-r4b-emissive-design.md 第 5 节第 0 步第 3、5 条；第 3 步用同一个脚本判「NEE 开」）。
 // 场景是 scene/emissive.js，「视图 A / B 的接收点」是它导出的 REGIONS（地面矩形）：像素中心的相机光线打到 y = 0 平面、落在矩形里的像素，
 // 跟 CPU 预测（examples/emissive-nee-predict.mjs）说的是同一批点。亮度一律是线性亮度 0.2126 r + 0.7152 g + 0.0722 b。
@@ -61,6 +62,7 @@ function halfToFloat(h) {
 }
 /** 回读的 RGBA（half 或 float）→ 每像素线性亮度 */
 function lumOf(px, n) {
+  if (!n || px.length !== n * 4) throw Error('invalid RGBA readback');
   const half = px instanceof Uint16Array, out = new Float32Array(n);
   const v = half ? (k) => halfToFloat(px[k]) : (k) => px[k];
   for (let i = 0; i < n; i++) out[i] = lum(v(i * 4), v(i * 4 + 1), v(i * 4 + 2));
@@ -69,6 +71,10 @@ function lumOf(px, n) {
 
 // ---------------------------------------------------------------- 子进程
 if (process.argv.includes('--child')) {
+  await measure();
+  process.exit(0);
+}
+async function measure() {
   const what = arg('--child'), view = arg('--view', 'A');
   await import('../src/register.js');
   const THREE = await import('three/webgpu');
@@ -100,17 +106,17 @@ if (process.argv.includes('--child')) {
     const { createPathTracer } = await import('../src/pathtrace.js');
     const renderer = await new NativeRenderer({ width, height }).init();
     try {
-      if (!renderer.info.raytracing.supported) { console.log(`skip: raytracing unsupported on ${renderer.backend.adapter}`); process.exit(0); }
+      if (renderer.backend.raytracingSupported === false) { console.log(`skip: raytracing unsupported on ${renderer.backend.adapter}`); return; }
       const { scene, camera } = mod.build({ view });
       renderer.raytracing = { shadows: true, reflections: false, sunAngularSize: 0 };
       const mask = regionMask(mod, camera, width, height);
       const t0 = performance.now();
-      const t1 = createPathTracer(renderer, scene, camera, { width, height });
-      const L1 = lumOf(await t1.render(SPP), width * height);
-      t1.dispose();
-      const t2 = createPathTracer(renderer, scene, camera, { width, height });
-      const L12 = lumOf(await t2.render(2 * SPP), width * height);
-      t2.dispose();
+      const tracer = createPathTracer(renderer, scene, camera, { width, height });
+      let L1, L12;
+      try {
+        L1 = lumOf(await tracer.render(SPP), width * height);
+        L12 = lumOf(await tracer.render(2 * SPP), width * height);
+      } finally { tracer.dispose(); }
       const m1 = regionMean(L1, mask), m12 = regionMean(L12, mask);
       Object.assign(out, { view, spp: SPP, m1, m2: 2 * m12 - m1, seconds: (performance.now() - t0) / 1000 });
     } finally { await renderer.dispose(); }
@@ -121,7 +127,7 @@ if (process.argv.includes('--child')) {
     const { build } = await import('../scene/nightlights.js');
     const renderer = await new NativeRenderer({ width: 640, height: 360 }).init();
     try {
-      if (!renderer.info.raytracing.supported) { console.log(`skip: raytracing unsupported on ${renderer.backend.adapter}`); process.exit(0); }
+      if (renderer.backend.raytracingSupported === false) { console.log(`skip: raytracing unsupported on ${renderer.backend.adapter}`); return; }
       renderer.raytracing = { shadows: true, reflections: true, sunAngularSize: 0 };
       const { scene, camera } = build();
       const mats = new Map();   // 发光材质 → 原强度；网格数按材质数
@@ -161,17 +167,18 @@ if (process.argv.includes('--child')) {
     const { runFrames } = await import('../src/scripted.js');
     const { getRTUniforms } = await import('../src/rtNodes.js');
     const far = what === 'far';
-    const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', exposure: { ev100: exposureToEv100(EXPOSURE) } } });
-    await engine.start();
+    const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, exposure: { ev100: exposureToEv100(EXPOSURE) } } });
     try {
+      if (!await startRays(engine)) return;
       const { scene, camera, step } = far ? farScene(THREE) : mod.build({ view });
       engine.scene = scene; engine.camera = camera;
       const q = engine.quality;
       const noise = what === 'noise' || what === 'noise-nogi';
+      if (noise && (!Number.isSafeInteger(NOISE_FRAMES) || NOISE_FRAMES < 2)) throw Error('--noise-frames must be an integer >= 2');
       if (noise) scene.traverse(o => { if (o.isPointLight) o.intensity = 0; });
       await q.prepare(scene, camera);
       const gi = engine.renderer.engineGI?.perPixel;
-      if (!gi) { console.log(`skip: no per-pixel rtGI at tier high here `); process.exit(0); }
+      if (!gi) throw Error('per-pixel RT GI missing on ray path');
       if (noise) gi.params.bounces.value = 1;
       getRTUniforms().emitNee.value = EMIT_NEE;
       const gateGI = what === 'noise-nogi' || what === 'timing-nogi' ? 0 : 1;
@@ -190,15 +197,15 @@ if (process.argv.includes('--child')) {
           return s / L.length;
         };
         let f = 0;
-        await runFrames(engine, 1, { update: tick(f++) });
+        await runFrames(engine, 1, { update: () => tick(f++) });
         await read();   // 先钉住回读的贴图（同 noise）
-        await runFrames(engine, WARM, { update: tick(f++) });
+        await runFrames(engine, WARM, { update: () => tick(f++) });
         let sum = 0;
-        for (let k = 0; k < 8; k++) { await runFrames(engine, 1, { update: tick(f++) }); sum += await read(); }
+        for (let k = 0; k < 8; k++) { await runFrames(engine, 1, { update: () => tick(f++) }); sum += await read(); }
         Object.assign(out, info, { mean: sum / 8 });
       } else if (what === 'b0') {
         let f = 0;
-        await runFrames(engine, FRAMES, { update: tick(f++) });
+        await runFrames(engine, FRAMES, { update: () => tick(f++) });
         // 放大器输出：显示分辨率、曝光之前的线性 HDR（Quality 的 outputNode 在它之后才乘曝光）
         const target = q._upscale?._outputTarget;
         if (!target) throw new Error('emissive-check: high tier without an upscaler output to read');
@@ -219,10 +226,21 @@ if (process.argv.includes('--child')) {
         const series = [], switches = [], tiers = [];
         let cur = 'high';
         let f = 0;
-        const frame = async () => { await runFrames(engine, 1, { update: tick(f++) }); series.push(await mean()); tiers.push(cur); };
+        const frame = async () => { await runFrames(engine, 1, { update: () => tick(f++) }); series.push(await mean()); tiers.push(cur); };
         await frame();   // 回读过的贴图被钉住，不再参与渲染图别名；之后读到的才是本帧内容（同 noise）
         for (let k = 0; k < WARM; k++) await frame();
-        const move = async (name) => { cur = name; q.settingsSource = () => presetSettings(name); q._apply(); switches.push(series.length); await frame(); for (let k = 0; k < 5; k++) await frame(); };
+        const move = async (name) => {
+          const before = gi.cache.describe();
+          q.settingsSource = () => presetSettings(name);
+          q._apply();
+          cur = q.describe().levels.gi;
+          switches.push(series.length);
+          await frame();
+          const after = gi.cache.describe();
+          if (cur !== name || before.down === after.down) throw Error('GI budget did not switch to ' + name);
+          if (before.rebuilds !== after.rebuilds) throw Error('GI cache rebuilt on tier change');
+          for (let k = 0; k < 5; k++) await frame();
+        };
         for (let k = 0; k < 6; k++) await frame();
         const start = cur;
         await move('medium');
@@ -244,13 +262,13 @@ if (process.argv.includes('--child')) {
           return { L, w, h };
         };
         let f = 0;
-        await runFrames(engine, 1, { update: tick(f++) });
+        await runFrames(engine, 1, { update: () => tick(f++) });
         await read();   // 先回读一次：回读过的贴图被钉住，不再参与渲染图的临时别名（addon/graph_alias.cpp），之后读到的才是本帧的内容
-        await runFrames(engine, WARM, { update: tick(f++) });
+        await runFrames(engine, WARM, { update: () => tick(f++) });
         const frames = [];
         let size;
         for (let k = 0; k < NOISE_FRAMES; k++) {
-          await runFrames(engine, 1, { update: tick(f++) });
+          await runFrames(engine, 1, { update: () => tick(f++) });
           const r = await read();
           frames.push(r.L); size = [r.w, r.h];
         }
@@ -275,7 +293,6 @@ if (process.argv.includes('--child')) {
     } finally { await engine.dispose(); }
   }
   console.log(JSON.stringify(out));
-  process.exit(0);
 }
 
 /** far 一节的场景：地面、墙、150 m 高处朝下的大发光板（单面，castShadow = false），黑背景、没有别的光 */
@@ -304,6 +321,7 @@ function median(a) { const s = [...a].sort((x, y) => x - y); return s.length ? s
 /** 逐像素跨帧方差（K−1 归一）的均值 / 逐像素均值的均值²，只算 mask 里的像素 */
 function relVar(frames, mask) {
   const K = frames.length;
+  if (K < 2 || frames.some(f => f.length !== mask.length)) throw Error('noise needs two or more matching frames');
   let sv = 0, sm = 0, n = 0;
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
@@ -313,7 +331,11 @@ function relVar(frames, mask) {
     sv += Math.max(0, (s2 - K * m * m) / (K - 1)); sm += m; n++;
   }
   const mean = sm / n;
-  return { relVar: sv / n / (mean * mean), mean, pixels: n };
+  // An unlit region can be exactly black. Absolute variance is defined there, relative variance is not.
+  if (mean === 0 && sv === 0) return { variance: 0, mean, pixels: n };
+  const relVar = sv / n / (mean * mean);
+  if (!Number.isFinite(relVar) || !Number.isFinite(mean) || !(mean > 0)) throw Error('invalid noise measurement');
+  return { relVar, variance: sv / n, mean, pixels: n };
 }
 
 // ---------------------------------------------------------------- 父进程
@@ -326,8 +348,16 @@ function child(what, extra = []) {
   if (r.status !== 0) { process.stderr.write(r.stdout + r.stderr); throw new Error(`emissive-check: ${what} ${extra.join(' ')} failed (exit ${r.status})`); }
   const lines = r.stdout.split(/\r?\n/);   // 退出时 DLSS 运行库可能往 stdout 打几行，只认自己那两种行
   const skip = lines.find(l => l.startsWith('skip:'));
-  if (skip) { console.log(skip); process.exit(0); }
+  if (skip) { console.log(what + ': ' + skip); throw unsupported; }
   const res = JSON.parse(lines.find(l => l.startsWith('{')));
+  if (what.startsWith('noise')) {
+    const { region, image } = res;
+    const darkControl = res.gateGI === 0 && region?.pixels > 0 && region.mean === 0 && region.variance === 0;
+    if (res.frames !== NOISE_FRAMES || !Number.isFinite(image?.relVar) || (!darkControl && !Number.isFinite(region?.relVar))) {
+      throw Error('invalid noise samples');
+    }
+  }
+  measured = true;
   res.wall = (performance.now() - t0) / 1000;
   return res;
 }
@@ -337,9 +367,14 @@ const f4 = (v) => (v == null ? 'n/a' : Number(v).toPrecision(4));
 const pct = (v) => `${(v * 100).toFixed(2)} %`;
 
 console.log(`emissive-check: scene/emissive.js, views ${views.join(', ')}`);
-const res = {};
-for (const v of views) {
-  const r = (res[v] = {});
+const unsupported = Symbol('unsupported');
+let measured = false;
+function group(fn) {
+  try { fn(); }
+  catch (e) { if (e !== unsupported) throw e; }
+}
+for (const v of views) group(() => {
+  const r = {};
   if (only.has('ref') || only.has('b0')) {
     r.ref = child('ref', ['--view', v]);
     console.log(`  [${v}] reference ${SPP} spp x2 seeds: m1 ${r.ref.m1.toPrecision(6)}, m2 ${r.ref.m2.toPrecision(6)}, rho ${(Math.abs(r.ref.m1 - r.ref.m2) / r.ref.m1).toExponential(2)} (${r.ref.seconds.toFixed(0)} s)`);
@@ -370,7 +405,8 @@ for (const v of views) {
     r.nf = child('noise-nogi', ['--view', v]);
     const thr = v === 'A' ? r.n0.region.relVar * 0.072 : r.n0.region.relVar * 1.05;
     console.log(`  [${v}] N0 (bounces 1, point lights 0, ${NOISE_FRAMES} f, ${r.n0.size.join('x')}, restir ${r.n0.restir}): region ${f4(r.n0.region.relVar)} (mean ${f4(r.n0.region.mean)}, ${r.n0.region.pixels} px), whole image ${f4(r.n0.image.relVar)}`);
-    console.log(`  [${v}] without rtGI (gateGI 0): region ${f4(r.nf.region.relVar)} (mean ${f4(r.nf.region.mean)}) = ${pct(r.nf.region.relVar / r.n0.region.relVar)} of N0; threshold from this run ${f4(thr)}`);
+    if (r.nf.region.mean === 0) console.log(`  [${v}] without rtGI: black region, variance 0, relative variance undefined`);
+    else console.log(`  [${v}] without rtGI (gateGI 0): region ${f4(r.nf.region.relVar)} (mean ${f4(r.nf.region.mean)}) = ${pct(r.nf.region.relVar / r.n0.region.relVar)} of N0; threshold from this run ${f4(thr)}`);
     if (EMIT_NEE === 1) {
       // NEE 不改期望值：RR 之前、同样帧窗，emitNee 开 / 关的区域均值要相同。场景里的发光条是 castShadow = false 的闭合细盒子，发光棋盘盒是
       // castShadow = true 的闭合盒子：发光面两面都算时（_rtEmitsFrom 之前）NEE 能抽到盒子朝里的那一半面，而不挡光的网格挡不住自己，视图 A 开比关
@@ -382,13 +418,13 @@ for (const v of views) {
     if (THRESHOLD[v] != null && EMIT_NEE === 1) verdict(`[${v}] fixed noise threshold ${f4(THRESHOLD[v])}: this run ${f4(r.n0.region.relVar)}`, r.n0.region.relVar <= THRESHOLD[v]);
     else if (THRESHOLD[v] != null) console.log(`  [${v}] fixed threshold ${f4(THRESHOLD[v])}: this run ${f4(r.n0.region.relVar)} (NEE off, not judged)`);
   }
-}
-if (only.has('far')) {
+});
+if (only.has('far')) group(() => {
   const on = child('far', ['--emit-nee', '1']), off = child('far', ['--emit-nee', '0']);
   const d = (on.mean - off.mean) / off.mean;
   verdict(`emitter 150 m away, before RR: NEE on ${f4(on.mean)} vs off (hits) ${f4(off.mean)}, diff ${pct(d)} within +-10 %`, off.mean > 0 && Math.abs(d) <= 0.1);
-}
-if (only.has('walk')) {
+});
+if (only.has('walk')) group(() => {
   const w = child('walk', ['--view', 'A']), n = w.series.length;
   let bad = 0;
   for (const k of w.switches) {
@@ -399,13 +435,14 @@ if (only.has('walk')) {
     console.log(`  walk switch at frame ${k} (tier ${w.tiers[k - 1]} -> ${w.tiers[k]}): ${f4(w.series[k])} in [${f4(lo)}, ${f4(hi)}] ${ok ? 'ok' : 'SPIKE'}`);
   }
   verdict(`tier walk ${w.from} -> ${w.via} -> ${w.from}: ${w.switches.length} switches, no single-frame spike or dip`, bad === 0 && w.switches.length > 0);
-}
-if (only.has('timing')) {
+});
+if (only.has('timing')) group(() => {
   const on = child('timing', ['--view', 'A']), off = child('timing-nogi', ['--view', 'A']);
   console.log(`  timing (view A, strip moving, ${on.samples} frames): frame GPU ${f4(on.frameGpuMs)} ms, scene pass ${f4(on.sceneMs)} ms; gateGI 0: frame ${f4(off.frameGpuMs)} ms, scene ${f4(off.sceneMs)} ms -> rtGI ~${f4(on.sceneMs - off.sceneMs)} ms`);
-}
-if (only.has('night')) {
+});
+if (only.has('night')) group(() => {
   const n = child('night');
   console.log(`  nightlights: ${n.emissiveMaterials} emissive materials on ${n.emissiveMeshes} meshes; updateRaytracingScene ${f4(n.syncStillMs)} ms still, ${f4(n.syncMovingMs)} ms with every emissive material changing each frame; buildAliasTable(${n.emissiveMeshes}) ${f4(n.aliasBuildMs * 1000)} us`);
-}
+});
 if (failed) { console.error(`emissive-check: ${failed} check(s) failed`); process.exit(1); }
+if (!measured) process.exitCode = 77;

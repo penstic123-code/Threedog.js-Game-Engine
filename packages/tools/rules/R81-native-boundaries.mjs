@@ -5,7 +5,7 @@
 //   3. Dead `setHitRects` / `webviewSetHitRects` shims stay deleted (offscreen WebView2 uses per-pixel alpha hit-testing).
 //   4. Every `createShader` under packages/native/src/ has a matching `release` in the same file, and `raytracing.js` exports `disposeRaytracing` called by `NativeBackend.js`.
 //   5. Template code under packages/tools/templates/ must not branch on `engine.quality` (Quality vs game ownership is resolved inside `gfx.shadows` / `gfx.post`).
-//   6. raytracing.js must cover every lit node-material family (its LIT_MATERIALS table: Standard, Physical, Lambert, Phong, Toon) and `isMeshStandardNodeMaterial`, so TSL node materials get native GI/reflections.
+//   6. ray/lightingModel.js must cover every lit node-material family (LIT_MATERIALS: Standard, Physical, Lambert, Phong, Toon) and ray/materials.js must check `isMeshStandardNodeMaterial`, so TSL node materials get native GI/reflections.
 import { existsSync } from 'node:fs';
 import { ts, parse, visit, walk, strValue, lineOf, abs } from './_lib.mjs';
 
@@ -14,6 +14,8 @@ const NATIVE_SRC = 'packages/native/src';
 const TEMPLATES_DIR = 'packages/tools/templates';
 const POLYFILL_FILE = 'packages/native/src/nodePolyfills.js';
 const RT_FILE = 'packages/native/src/raytracing.js';
+const RT_LIGHTING_FILE = 'packages/native/src/ray/lightingModel.js';
+const RT_MATERIALS_FILE = 'packages/native/src/ray/materials.js';
 const BACKEND_FILE = 'packages/native/src/NativeBackend.js';
 
 function isModuleTopLevel(node) {
@@ -144,17 +146,24 @@ export default {
       }
     }
 
-    // 6. raytracing.js must hook every lit node-material family (the LIT_MATERIALS table) and MeshStandardNodeMaterial alongside MeshStandardMaterial.
-    if (existsSync(abs(RT_FILE))) {
-      const rtText = parse(RT_FILE).text;
+    // 6. ray/lightingModel.js must hook every lit node-material family (LIT_MATERIALS) and ray/materials.js must check MeshStandardNodeMaterial alongside MeshStandardMaterial.
+    if (existsSync(abs(RT_LIGHTING_FILE))) {
+      const lmText = parse(RT_LIGHTING_FILE).text;
       const litFamilies = ['Standard', 'Physical', 'Lambert', 'Phong', 'Toon'];
-      if (!litFamilies.every(f => rtText.includes(`[Mesh${f}NodeMaterial, 'Mesh${f}Material'`)) || !rtText.includes('isMeshStandardNodeMaterial')) {
+      if (!litFamilies.every(f => lmText.includes(`[Mesh${f}NodeMaterial, `))) {
         out.push({
-          level: 'error', file: RT_FILE, line: 1,
-          msg: 'raytracing.js must cover every lit node-material family in LIT_MATERIALS (Standard, Physical, Lambert, Phong, Toon) and check `isMeshStandardNodeMaterial`',
-          fix: 'add the family to LIT_MATERIALS (installRaytracingLibrary hooks its setupLightingModel) and check isMeshStandardNodeMaterial in refreshMaterial',
+          level: 'error', file: RT_LIGHTING_FILE, line: 1,
+          msg: 'ray/lightingModel.js must cover every lit node-material family in LIT_MATERIALS (Standard, Physical, Lambert, Phong, Toon)',
+          fix: 'add the family to LIT_MATERIALS so installRaytracingLibrary hooks its setupLightingModel',
         });
       }
+    }
+    if (existsSync(abs(RT_MATERIALS_FILE)) && !parse(RT_MATERIALS_FILE).text.includes('isMeshStandardNodeMaterial')) {
+      out.push({
+        level: 'error', file: RT_MATERIALS_FILE, line: 1,
+        msg: 'ray/materials.js must check `isMeshStandardNodeMaterial` in refreshMaterial',
+        fix: 'check isMeshStandardNodeMaterial alongside isMeshStandardMaterial in refreshMaterial',
+      });
     }
 
     return out;

@@ -21,10 +21,11 @@ import { buildLampBodies } from './lamps.js';
 import { VIEWS, TIMES, FAR } from './views.js';
 import { expected, fogTransmittance, lightAt, skyOnSurface } from './expect.mjs';
 import { readHdr } from '../../../tools/lib/hdrFile.mjs';
-import { GRID, MIN_CELLS, cellsFromRays, classifyRegions } from '../../../tools/lib/lightRegions.mjs';
+import { checkRegionSize, GRID, MIN_CELLS, cellsFromRays, classifyRegions } from '../../../tools/lib/lightRegions.mjs';
 
 const args = process.argv.slice(2), opt = (k, d) => { const i = args.indexOf(k); return i < 0 ? d : args[i + 1]; };
 const PRESETS = opt('--presets', 'low,medium,high').split(','), [W, H] = opt('--size', '960x540').split('x').map(Number);
+checkRegionSize(W, H);
 const HERE = import.meta.dirname, ENGINE = resolve(HERE, '../..'), CLI = resolve(ENGINE, '../tools/bin/threedog.mjs');
 const OUT = resolve(opt('--out', resolve(ENGINE, '.threedog/inn-gate')));
 mkdirSync(OUT, { recursive: true });

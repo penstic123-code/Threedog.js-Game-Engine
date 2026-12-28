@@ -5,7 +5,6 @@
 import * as THREE from 'three/webgpu';
 import { If, float, vec2, vec4, ivec2, select, min, max, mix, dot, texture } from 'three/tsl';
 import { texelDepthBias } from '../shadowBias.js';
-import { backendName } from '../backend.js';
 import { boxFade, fadesAtEdge } from '../shadowFade.tsl.js';
 
 /** uv inside the open unit square */
@@ -38,7 +37,7 @@ export function sunVisibility(engine, src, { camPos, camForward, uniformOf }) {
   // the maps' 0-1 depth as the plain convention (0 at near): a reversed depth buffer (core/engine/browserHost.js) stores and projects 1 - z, for maps too (three's
   // ShadowNode reverses the shadow camera). Read at build: the backend never changes after init
   const reversed = !!engine.renderer?.reversedDepthBuffer, fwd = z => (reversed ? z.oneMinus() : z);
-  const webgpu = backendName(engine.renderer) === 'webgpu';
+  const webgpu = engine.renderer.backend?.isWebGPUBackend;
 
   // the slots: the current source, read by every uniform at its update, and one texture node per map
   const cur = { shadows: src.shadows.slice(), cascades: src.cascades ?? null };
@@ -58,9 +57,8 @@ export function sunVisibility(engine, src, { camPos, camForward, uniformOf }) {
       // the comparison sampler passes (1) where the reference is on the lit side of the stored depth: the bias moves the reference toward the light as three's
       // ShadowNode does (its sign flips with the reversed buffer, whose compare function three flips too)
       if (compareSampler) return edge(select(inside, depth.sample(uv).compare(reversed ? c.z.sub(bias) : c.z.add(bias)), float(1)), uv);
-      // setUpdateMatrix(false): three's load() is a clone of a node made without a uv, which applies the texture's uv matrix (an object-group uniform) even to
-      // integer texel coordinates; a texel address has no uv transform
-      const d = fwd(depth.load(ivec2(uv.mul(size).floor().clamp(vec2(0), size.sub(1)))).setUpdateMatrix(false).x);
+      // An explicit integer texel address already bypasses the texture UV matrix in r188.
+      const d = fwd(depth.load(ivec2(uv.mul(size).floor().clamp(vec2(0), size.sub(1)))).x);
       return edge(select(inside.and(z.add(bias).greaterThan(d)), float(0), float(1)), uv);
     };
   };

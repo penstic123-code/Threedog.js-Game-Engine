@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { createEngine, world, content, hlod, colliders, threePatches } from '../../index.js';
+import { createEngine, world, hlod, colliders, threePatches } from '../../index.js';
+import { content } from '@threedog/kits/rpg';
 
 const gpu = location.search.includes('r=gpu'), canvas = document.getElementById('view');
 const renderer = gpu ? new TG.WebGPURenderer({ canvas, antialias: false, forceWebGL: true }) : new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
@@ -89,8 +90,12 @@ window.lodRun = async () => {
   r.ownRay = { ...ownRay, full: mine.every(o => fullOf(t).includes(o)) };
 
   // a copy taken far off keeps all of it: a far mask carried over with nobody to restore it would draw nothing when near
+  const builds = t.levels.map(({ object }) => engine.assets._instances.get(object).load);
+  const counts = builds.map(load => load.users);
   const copy = t.clone();
   engine.remove(t);
+  r.cloneHeld = copy.levels.every(({ object }, i) =>
+    engine.assets._instances.get(object)?.load === builds[i] && builds[i].users === counts[i]);
   engine.add(copy); engine.rays.addStatic(copy);
   await lookFrom(copy, 500);
   const copyRay = engine.rays.cast({ x: 0, y: 0, z: 50 }, { x: 0, y: 0, z: -1 });
@@ -105,6 +110,7 @@ window.lodRun = async () => {
   const { objects: _, ...nearOwn } = ownHits(copy);
   r.nearOwn = nearOwn;
   engine.remove(copy);
+  r.cloneReleased = builds.every((load, i) => load.users === counts[i] - 1);
 
   // batching: the same model many times under an engine content owner. Plain copies must batch (or this check proves nothing), LOD copies must not
   const copies = [], lods = [];

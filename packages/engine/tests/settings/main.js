@@ -1,5 +1,8 @@
 // Test scene: settings menu (Esc) + background music (rules: switch track when it rains, duck during dialogue)
-import { createEngine, presets, world, sky, weather, followRig, characters, colliders, dialogue, interactions, debug, THREE } from '../../index.js';
+import { createEngine, world, followRig, colliders, THREE } from '../../index.js';
+import { characters, dialogue, interactions } from '@threedog/kits/rpg';
+import { sky, weather, debug } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { settings } from '../../modules/settings/index.js';
 import { music } from '../../modules/music/index.js';
 

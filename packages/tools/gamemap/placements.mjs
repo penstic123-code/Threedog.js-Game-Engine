@@ -4,25 +4,25 @@
 import { read, cut } from './text.mjs';
 import { scanText } from '../rules/R33-authored-placement.mjs';
 
-const count = (list, key) => Object.entries(list.reduce((a, x) => { const k = key(x); a[k] = (a[k] || 0) + 1; return a; }, {})).map(([k, n]) => `${k}×${n}`).join(', ');
+export const count = (list, key) => Object.entries(list.reduce((a, x) => { const k = key(x); a[k] = (a[k] || 0) + 1; return a; }, Object.create(null))).map(([k, n]) => `${k}×${n}`).join(', ');
 const size = v => Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : 0;
 
 /** Authored placements by content file, then code placements found by R33 in the game's code files (gameFiles: absolute paths; g: path relative to the game) */
-export function placementLines(c, gameFiles, g) {
+export function placementLines(c, gameFiles, g, cfile) {
   const out = [];
   const props = Array.isArray(c.props) ? c.props : [];
   if (props.length) {
     const ids = props.filter(p => p.id).length;
-    out.push(`- content/props.js: ${props.length} (${count(props, p => p.template ? `template ${p.template}` : [p.model].flat()[0])}); ${ids} with an explicit id, places: ${[...new Set(props.map(p => p.place ?? 'world'))].join(', ')}`);
+    out.push(`- ${cfile('props')}: ${props.length} (${count(props, p => p.template ? `template ${p.template}` : [p.model].flat()[0])}); ${ids} with an explicit id, places: ${[...new Set(props.map(p => p.place ?? 'world'))].join(', ')}`);
   }
   const pickups = Array.isArray(c.pickups) ? c.pickups : [];
-  if (pickups.length) out.push(`- content/pickups.js: ${pickups.length} (${count(pickups, p => p.item)})`);
-  for (const k of ['npcs', 'containers', 'triggers']) if (size(c[k])) out.push(`- content/${k}.js: ${size(c[k])} (${cut(Object.keys(c[k]).join(', '), 100)})`);
-  if (size(c.vegetation)) out.push(`- content/vegetation.js: ${size(c.vegetation)} rules (instances generated from each rule)`);
+  if (pickups.length) out.push(`- ${cfile('pickups')}: ${pickups.length} (${count(pickups, p => p.item)})`);
+  for (const k of ['npcs', 'containers', 'triggers']) if (size(c[k])) out.push(`- ${cfile(k)}: ${size(c[k])} (${cut(Object.keys(c[k]).join(', '), 100)})`);
+  if (size(c.vegetation)) out.push(`- ${cfile('vegetation')}: ${size(c.vegetation)} rules (instances generated from each rule)`);
   for (const k of Object.keys(c.rules?.kinds || {})) if (size(c[k])) {
     const v = c[k], kinds = Array.isArray(v) ? v : Object.values(v);
     const by = kinds.every(x => x && typeof x === 'object') ? count(kinds, x => x.shape ?? x.kind ?? x.type ?? k) : '';
-    out.push(`- content/${k}.js (game kind): ${size(v)}${by ? ` (${by})` : ''}`);
+    out.push(`- ${cfile(k)} (game kind): ${size(v)}${by ? ` (${by})` : ''}`);
   }
   if (!out.length) out.push('- none in content yet: place things with a template (content/templates.js) and a placement (content/props.js)');
   const found = [];

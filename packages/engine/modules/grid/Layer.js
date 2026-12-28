@@ -96,7 +96,7 @@ export class Layer {
     this._guard('set');
     checkPlain(`layer ${this.name}.set`, patch);
     const k = key(i, j), d = { ...this._cells.get(k) };
-    for (const [f, v] of Object.entries(patch)) { if (v == null) delete d[f]; else d[f] = v; }
+    for (const [f, v] of Object.entries(patch)) { if (v == null) delete d[f]; else d[f] = typeof v === 'object' ? structuredClone(v) : v; }
     if (Object.keys(d).length) this._cells.set(k, seal(d)); else this._cells.delete(k);
     this._notifyCells(i, j);
     return this._cells.get(k);
@@ -132,10 +132,10 @@ export class Layer {
   updateAll(fn) {
     this._guard('updateAll');
     for (const [k, d] of [...this._cells]) {
-      const copy = { ...d }, r = fn(copy, /** @type {[number, number]} */ (k.split(',').map(Number)));
+      const copy = structuredClone(d), r = fn(copy, /** @type {[number, number]} */ (k.split(',').map(Number)));
       const v = r === undefined ? copy : r;
       if (v == null || !Object.keys(v).length) this._cells.delete(k);
-      else { checkPlain(`layer ${this.name}.updateAll`, v); this._cells.set(k, seal(v === d ? { ...v } : v)); }
+      else { checkPlain(`layer ${this.name}.updateAll`, v); this._cells.set(k, seal(v === copy ? copy : structuredClone(v))); }
     }
     this._notifyCells();
     return this._cells.size;
@@ -160,9 +160,9 @@ export class Layer {
   fromJSON(d) {
     const rows = l => l == null || (Array.isArray(l) && l.every(c => Array.isArray(c) && saveNumberOk(c[0]) && saveNumberOk(c[1])));
     if (d != null && !(isPlainObject(d) && rows(d.set) && rows(d.clear) && (d.set ?? []).every(c => isPlainObject(c[2])))) refuseSave('grids', `layer '${this.name}'`, 'must be { set: [[i, j, data], ...], clear: [[i, j], ...] }', d);
-    this._diff = d ?? null;
+    this._diff = structuredClone(d ?? null);
     this._cells = new Map(d?.whole ? [] : this._base);
-    for (const [i, j, v] of d?.set ?? []) this._cells.set(key(i, j), seal(v));
+    for (const [i, j, v] of this._diff?.set ?? []) this._cells.set(key(i, j), seal(v));
     for (const [i, j] of d?.clear ?? []) this._cells.delete(key(i, j));
     this._notifyCells();
   }

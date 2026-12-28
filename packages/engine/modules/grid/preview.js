@@ -41,9 +41,9 @@ function boxPart(e, st) {
 function target(e, from, g) {
   if (typeof from === 'function') return from(e);
   if (from === 'front') {
-    const p = e.control.position(); if (!p) return null;   // where the local player's body is
-    const me = e.players.local, f = me?.character?.facing ?? e.world?.get(me?.body)?.facing ?? 0, d = g.cell;
-    return g.plane === 'xy' ? { x: p.x + Math.sin(f) * d, y: p.y } : { x: p.x + Math.sin(f) * d, z: p.z + Math.cos(f) * d };
+    const p = e.control?.position(); if (!p) return null;   // where the local player's body is
+    const me = e.players?.local, f = me?.character?.facing ?? e.world?.get(me?.body)?.facing ?? 0, d = g.cell;
+    return g.plane === 'xy' ? { x: p.x + Math.sin(f) * d, y: p.y } : { x: p.x + Math.sin(f) * d, z: p.z + Math.cos(f) * g.cellDepth };
   }
   const ptr = e.input.pointer;
   if (g.plane === 'xy') {
@@ -96,7 +96,7 @@ export function makePreview(e, grids, opts) {
       h.ok = h.code == null;
       const [w, d] = h.rotation & 1 ? [rule.size[1], rule.size[0]] : rule.size;
       part?.update?.({ plane: g.plane, grid, item, cell: h.cell, rotation: h.rotation, cells: g.footprint(h.cell, rule.size, h.rotation),
-        center: g.toWorld(h.cell, rule.size, h.rotation), size: [w * g.cell, d * g.cell], ok: h.ok, code: h.code });
+        center: g.toWorld(h.cell, rule.size, h.rotation), size: [w * g.cell, d * g.cellDepth], ok: h.ok, code: h.code });
     },
   };
   grids._previews.add(h);

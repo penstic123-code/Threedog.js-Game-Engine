@@ -60,7 +60,7 @@ export class Page {
     engine.input.define('fullscreen', { label: 'page.fullscreen', optional: true, owner: 'page' });
     // Before the headless return: a headless or automated page has no user gesture, so a request there fails into fullscreenError instead of throwing (the safe fallback tests rely on)
     this._watchFullscreen(engine.signal);
-    if (engine.dev.headless) return;   // headless advances only through step(); there is no real-time play to hold
+    if (engine._runtime.headless) return;   // headless advances only through step(); there is no real-time play to hold
     const signal = engine.signal, canvas = engine.renderer.domElement, host = engine.host.page;
     host.listen('blur', () => this._set('focused', false), { signal });
     host.listen('focus', () => this._set('focused', true), { signal });
@@ -90,8 +90,10 @@ export class Page {
     // WebGPU fires no canvas event, three calls this hook. Its WebGL2 backend calls it too, but there the listeners above report the loss and its return
     const r = engine.renderer, threeLost = r.onDeviceLost;
     if (patchOn('device-lost-hook')) {
-      r.onDeviceLost = info => { threeLost.call(r, info); if (engine.phase !== 'disposed' && info?.api !== 'WebGL') this._lost(DEV.gone, 'page.gpuGone'); };
-      signal.addEventListener('abort', () => { r.onDeviceLost = threeLost; }, { once: true });
+      let owner = this;
+      const lost = info => { threeLost?.call(r, info); if (owner && owner.engine.phase !== 'disposed' && info?.api !== 'WebGL') owner._lost(DEV.gone, 'page.gpuGone'); };
+      r.onDeviceLost = lost;
+      signal.addEventListener('abort', () => { owner = null; if (r.onDeviceLost === lost) r.onDeviceLost = threeLost; }, { once: true });
     }
   }
 
@@ -156,7 +158,7 @@ export class Page {
 
   /** @internal take or drop the 'page' freeze to match the page. Called on every change it depends on, so nothing asks each frame */
   _sync() {
-    const want = !this.engine.dev.halted && ((this._pauseOnBlur && this.away) || this.contextLost);
+    const want = !this.engine._runtime.halted && ((this._pauseOnBlur && this.away) || this.contextLost);
     if (want === !!this._hold) return;
     if (want) this._hold = this.engine.time.freeze('page', { still: true });
     else { this._hold.remove(); this._hold = null; }

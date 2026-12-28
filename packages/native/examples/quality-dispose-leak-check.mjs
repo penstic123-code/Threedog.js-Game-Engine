@@ -4,6 +4,7 @@
 // 判据：每轮 dispose 之后 describe().frame.memory 的句柄数、各类显存（buffer / texture / render target MB）、DLSS 视口数、FSR3 上下文数都回到同一水平
 // （头一轮建好 pipeline 会留下一次性的东西——着色器缓存、全局 uniform——所以和第 2 轮比，不和第 1 轮比）。不支持光追的适配器上跳过。
 import '../src/register.js';
+import { raySkipReason } from './ray-path.mjs';
 import { exposureToEv100 } from '../../engine/render/units.js';
 const THREE = await import('three');
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
@@ -11,9 +12,13 @@ const { Quality, presetSettings } = await import('../src/quality.js');
 const { describeRaytracingScene } = await import('../src/raytracing.js');
 
 const ri = process.argv.indexOf('--rounds'), N = ri > 0 ? +process.argv[ri + 1] : 5;
+if (!Number.isSafeInteger(N) || N < 3) throw Error('--rounds must be an integer >= 3 (warmup, baseline, comparison)');
 const W = 640, H = 360;
-const renderer = await new NativeRenderer({ width: W, height: H, headless: true }).init();
-if (!renderer.backend.raytracingSupported) { console.log('skipped (ray tracing unavailable)'); await renderer.dispose(); process.exit(0); }
+const renderer = await new NativeRenderer({ width: W, height: H, headless: true, streamline: true }).init();
+const skip = raySkipReason(renderer);
+if (skip) { console.log('skip: ' + skip); await renderer.dispose(); process.exit(77); }
+const fsr3 = renderer.backend.probeUpscale({ fsr3: true }).fsr3;
+if (typeof fsr3 !== 'boolean') throw Error('FSR3 not probed');
 
 const scene = new THREE.Scene();
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(20, 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x888888 }));
@@ -32,12 +37,13 @@ const fmt = m => `handles ${m.handles}  buf ${m.bufMB} MB  tex ${m.texMB} MB  rt
 
 // 一遍 = 一种配置反复建 / 拆 Quality。fsr: 光栅路径 + FSR3 超分（medium 预设；光追路径只能 DLSS-RR）
 async function pass(label, { preset, fsr = false }) {
-  if (fsr && !renderer.info.upscale.fsr3) { console.log(`${label}: skipped (no FSR3)`); return []; }
-  const rows = [], bad = [];
+  if (fsr && !fsr3) { console.log(`${label}: skipped (no FSR3)`); return []; }
+  const rows = [];
   for (let k = 0; k < N; k++) {
-    const q = new Quality(renderer, { settings: () => presetSettings(preset), restir: preset === 'high' ? 'on' : 'auto', ...(fsr ? { rt: false, upscaler: 'fsr3' } : {}), log: false, exposure: { ev100: exposureToEv100(1) } });
+    const q = new Quality(renderer, { settings: () => presetSettings(preset), restir: preset === 'high' ? 'on' : 'auto', ...(fsr ? { rt: false, upscaler: 'fsr3' } : { rt: true }), log: false, exposure: { ev100: exposureToEv100(1) } });
     await q.prepare(scene, camera);
     frames(q, 6);
+    if (fsr ? q.upscaleMode !== 'fsr3' : q.caps.path !== 'rays' || !q.restir) throw Error(label + ': requested pipeline not active');
     if (k === 0) console.log(`${label}: levels ${JSON.stringify(q.describe().levels)}, upscaler ${q.upscaler?.mode ?? 'none'}, restir ${!!q.restir}; alive: ${fmt(mem())}`);
     if (k === 1) {   // 最高 -> 最低 -> 回来，在同一个 Quality 里：运行时改 settings 源
       q.settingsSource = () => presetSettings('low');
@@ -55,6 +61,9 @@ async function pass(label, { preset, fsr = false }) {
 
 // 判据：第 2 轮之后任何一项都不能比第 2 轮高；最后一轮不剩放大器状态
 function judge(label, rows) {
+  for (const row of rows) for (const [key, value] of Object.entries(row)) {
+    if (!Number.isFinite(value) || value < 0) throw Error(label + ': invalid metric ' + key);
+  }
   const bad = [], base = rows[1];
   for (let k = 2; k < rows.length; k++) for (const key of Object.keys(base)) if (rows[k][key] > base[key] + (key.endsWith('MB') ? 1 : 0)) bad.push(`${label} round ${k + 1}: ${key} ${rows[k][key]} > ${base[key]}`);
   const last = rows.at(-1);
@@ -64,13 +73,16 @@ function judge(label, rows) {
 
 // 路径与放大器切换：一圈里每种方法各建一次、先 dispose 旧的再建新的，圈与圈之间记显存与句柄
 async function switchPass() {
-  const label = 'switch', cycle = [{ rt: true }, { rt: false }, ...(renderer.info.upscale.fsr3 ? [{ rt: false, upscaler: 'fsr3' }] : []), { rt: false, upscaler: 'off' }];
+  const label = 'switch', cycle = [{ rt: true }, { rt: false }, ...(fsr3 ? [{ rt: false, upscaler: 'fsr3' }] : []), { rt: false, upscaler: 'off' }];
   const rows = [];
   for (let k = 0; k < N; k++) {
     for (const m of cycle) {
       const q = new Quality(renderer, { settings: () => presetSettings('high'), ...m, log: false, exposure: { ev100: exposureToEv100(1) } });
       await q.prepare(scene, camera);
       frames(q, 4);
+      if (q.caps.path !== (m.rt ? 'rays' : 'raster') || (m.upscaler && (q.upscaleMode ?? 'off') !== m.upscaler)) {
+        throw Error('unexpected quality path for ' + JSON.stringify(m));
+      }
       if (k === 0) console.log(`${label}: ${JSON.stringify(m)} -> path ${q.caps.path}, upscaler ${q.upscaleMode ?? 'none'}`);
       q.dispose();
       frames({ render: () => renderer.render(scene, camera) }, 3);
@@ -81,7 +93,9 @@ async function switchPass() {
   return judge(label, rows);
 }
 
-const bad = [...await pass('high', { preset: 'high' }), ...await pass('medium+fsr3', { preset: 'medium', fsr: true }), ...await switchPass()];
-await renderer.dispose();
+let bad;
+try {
+  bad = [...await pass('high', { preset: 'high' }), ...await pass('medium+fsr3', { preset: 'medium', fsr: true }), ...await switchPass()];
+} finally { await renderer.dispose(); }
 if (bad.length) { console.error(`FAIL: ${bad.join('; ')}`); process.exit(1); }
 console.log('ok');

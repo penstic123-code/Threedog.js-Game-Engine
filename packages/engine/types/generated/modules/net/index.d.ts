@@ -18,7 +18,7 @@
  *   avatarFields: own-avatar record fields sent with client position updates; interpolate: record kinds smoothed on clients between diffs (default player);
  *   avatar: automatically create a player world record and bag per joining peer (default true);
  *   onJoin: host callback fired after a peer joins; onLeave: host callback fired before a peer leaves.
- * @returns {import('../../../core').ModuleDef<Net>}
+ * @returns {import('../../../core.js').ModuleDef<Net>}
  * @example
  * // host
  * engine.ops.define('chest.take', { net: 'peer', args: { chest: 'id', item: 'string' },
@@ -30,7 +30,7 @@
  * engine.ops.run('chest.take', { chest: 'chest-1', item: 'apple' });   // -> { ok: true, pending: true, seq: 1 }
  * @experimental
  */
-export function net(opts?: {
+export function net(opts: {
     role: "host" | "client";
     transport: any;
     sync?: "auto" | string[];
@@ -53,6 +53,6 @@ export function net(opts?: {
         id: number;
         actor: string;
     }) => void;
-}): import("../../../core").ModuleDef<Net>;
+}): import("../../../core.js").ModuleDef<Net>;
 import { Net } from './Net.js';
 export { fakeNetwork, webSocket } from "./transports.js";

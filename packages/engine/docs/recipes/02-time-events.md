@@ -2,8 +2,8 @@
 
 > **Covers:** timers on game time, the time table, smooth movement between steps, skipping time, time channels, the fixed-step order.
 > **Use when:** something happens later, repeatedly, or at an hour of the day.
-> **Shortest:** `engine.time.after(seconds, fn)`.
-> **Sections:** Changing how fast time runs: `engine.mod`; · The time table: read the current · 1 Where to write it · 2 Smooth movement between fixed steps: `engine.time.stepBlend` · 3 Skipping time (sleep until morning, wait · 4 Verify · Time channels · Fixed-step order: `onFixed(fn, { phase })`
+> **Shortest:** `engine.time.after(seconds, fn, { channel: 'real' })` for a delay in play seconds (stops while frozen). Omit `channel` only for calendar seconds, which follow `time.rate`; use a named channel for bullet-time delays.
+> **Sections:** Changing how fast time runs: `engine.mod`; · The time table: read the current · 1 Timers, events and calendar actions · 2 Smooth movement between fixed steps: `engine.time.stepBlend` · 3 Skipping time (sleep until morning, wait · 4 Verify · Time channels · Fixed-step order: `onFixed(fn, { phase })`
 
 ## Changing how fast time runs: `engine.mod`; does a timed modifier (`for: seconds`) keep running while frozen
 ```js
@@ -70,8 +70,8 @@ the sun, moon, colors and season tint. So each kind of game installs what it nee
 - an arena or a level at one frozen hour: `sky({ time: '18:30' })` alone (no calendar: the sky draws that fixed time; nothing has a schedule).
 A game's own calendar (turns, a lunar calendar) replaces the module by meeting `modules/calendar/contract.js` (recipe 03 "Replacing a module").
 
-## 1. Where to write it
-Game logic goes in `main.js` or the game's own module.
+## 1. Timers, events and calendar actions
+Run a callback after a delay with `engine.time.after` in your game code. Use a named event if the timer should survive a save. Choose the clock from the table above.
 
 ```js
 import { parseClock, formatClock } from 'threedog';

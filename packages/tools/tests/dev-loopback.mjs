@@ -24,6 +24,15 @@ export async function run({ check }) {
     const refused = await diagnose(dir, new Error('x'), await probe(dir));
     check('nothing accepts the port: the message says it could not connect, with the system code', refused?.kind === 'unreachable' && /(E[A-Z]+)/.test(refused.text) && !/probably busy/.test(refused.text), JSON.stringify(refused));
 
+    let body = '<html>preview</html>';
+    const web = createServer((_req, res) => res.end(body));
+    record(await listen(web));
+    try {
+      check('a reused port serving HTML is not a ready bridge', (await probe(dir)).state === 'missing');
+      body = '{"ok":true,"value":{"live":false,"headless":false}}';
+      check('a ready bridge need not have an attached page', (await probe(dir)).state === 'ok');
+    } finally { web.closeAllConnections(); web.close(); }
+
     const slow = createServer(() => {}), held = await listen(slow);   // accepts and never answers
     record(held);
     const busy = await diagnose(dir, new Error('x'), await probe(dir));

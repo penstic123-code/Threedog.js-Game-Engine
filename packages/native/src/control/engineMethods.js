@@ -1,6 +1,12 @@
 // engine.* control methods: lifecycle, stepping, waiting, capabilities, logs, errors, sessions, reload.
+import { isNativeError } from 'node:util/types';
+import { relative, resolve } from 'node:path';
 import { STEP } from '../../../engine/core/time/time.js';
 import { PROTOCOL_VERSION, RpcError, frameMeta, readSessions } from './index.js';
+import { invalidateScreen } from '../host/devBridge.js';
+import { describeCapabilities } from '../capabilities.js';
+import { sourceStatus } from './devSources.js';
+import { startupTimings } from '../frameMeter.js';
 
 const MAX_LOGS = 512;
 
@@ -10,7 +16,7 @@ export function registerEngineMethods(reg, engine, ctx) {
   let aiHalt = null;
 
   // Lightweight console tap while dev bridge is active; restored on close.
-  const orig = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+  const orig = ctx.schemaOnly ? {} : { log: console.log, info: console.info, warn: console.warn, error: console.error };
   for (const level of Object.keys(orig)) {
     console[level] = (...args) => {
       logs.push({ id: nextLogId++, level, time: Date.now(), text: args.map(a => typeof a === 'string' ? a : safeJson(a)).join(' ') });
@@ -24,24 +30,46 @@ export function registerEngineMethods(reg, engine, ctx) {
     aiHalt = null;
   });
 
-  async function stepOne() {
-    if (!engine.ready) throw new RpcError('state', 'engine is still starting (ready=false); call engine.wait({ ready: true }) before stepping');
-    const flight = engine.dev.step(STEP, { describe: false });
-    if (flight) await flight;
+  function assertRunning() {
+    if (engine.phase === 'disposed' || engine._runtime?.closed) throw new RpcError('state', 'engine disposed during control operation');
     const stop = engine.faults?.describe().stopped;
     if (stop) throw new RpcError('state', `engine stopped: ${stop}`);
   }
 
+  // One fixed step per call preserves input polling and frame hooks even without drawing.
+  async function advance(count, render, remaining) {
+    assertRunning();
+    if (!engine.ready) throw new RpcError('state', 'engine is still starting (ready=false); call engine.wait({ ready: true }) before stepping');
+    const tempHalt = engine.dev.halted ? null : engine.dev.halt('ai-step');
+    const before = frameMeta(engine);
+    try {
+      for (let i = 0; i < count; i++) {
+        const flight = engine.dev.step(STEP, { render, describe: false });
+        if (flight) await flight;
+        assertRunning();
+        remaining?.();
+      }
+      const after = frameMeta(engine);
+      const result = { stepped: after.simTick - before.simTick, rendered: after.frame - before.frame, before, after };
+      if (result.stepped !== count) throw new RpcError('state', `expected ${count} fixed steps, observed ${result.stepped}; check session changes`, result);
+      return result;
+    } finally {
+      tempHalt?.remove();
+    }
+  }
+
   reg.register('engine.status', {
-    summary: 'Concise runtime status (pass detail=true for fuller info).',
-    params: { detail: { type: 'boolean' } },
-    handler({ detail = false }) {
+    summary: 'Check live session status and loaded code for a mismatch between runtime and disk with sources:true. Use detail:true for full diagnostics. Omit both for a lightweight heartbeat.',
+    params: { detail: { type: 'boolean' }, sources: { type: 'boolean' } },
+    handler({ detail = false, sources = false }) {
       const faults = engine.faults?.describe();
+      const swap = engine.hot?.lastSwap;
       const base = {
         protocolVersion: PROTOCOL_VERSION,
         backend: engine._backend?.backend ?? 'native-d3d12',
         pid: process.pid,
         sessionId: ctx.sessionId,
+        ...(sources || detail ? { root: ctx.root, sources: sourceStatus(engine.hot, ctx.root), startup: startupTimings(engine) } : {}),
         name: ctx.name,
         phase: engine.phase,
         ready: !!engine.ready,
@@ -54,16 +82,19 @@ export function registerEngineMethods(reg, engine, ctx) {
         errors: faults?.count ?? 0,
         lastError: faults?.last?.at(-1)?.message ?? null,
         stopped: faults?.stopped ?? null,
+        lastInstallFailure: engine.hot?._lastInstallFailure ?? null,
+        lastSwap: swap ? { kind: swap.kind, file: swap.file, ms: swap.ms, version: swap.version, replaced: swap.replaced } : null,
       };
       if (!detail) return base;
+      const quality = engine.quality?.describe?.() ?? null;
       return {
         ...base,
-        root: ctx.root,
         nodeVersion: process.version,
-        raytracing: !!engine.renderer?.raytracing,
+        raytracing: quality?.path?.path ? quality.path.path === 'rays' : null,
+        rayUse: quality?.path?.rayUse ?? 'unknown',
         method: engine._backend?.method ?? null,
         vram: engine.describe?.().vram ?? null,
-        quality: engine.quality?.describe?.() ?? null,
+        quality,
         memoryMB: {
           rss: +(process.memoryUsage().rss / 1048576).toFixed(1),
           heapUsed: +(process.memoryUsage().heapUsed / 1048576).toFixed(1),
@@ -75,14 +106,15 @@ export function registerEngineMethods(reg, engine, ctx) {
   });
 
   reg.register('engine.capabilities', {
-    summary: 'Discover registered control methods and optional schema.',
+    summary: 'Discover registered control methods, active engine capabilities, chainable APIs, and live hints.',
     params: { prefix: { type: 'string' }, detail: { type: 'boolean' } },
     handler({ prefix = '', detail = false }) {
       const list = reg.listMethods(prefix);
       return {
         protocolVersion: PROTOCOL_VERSION,
         count: list.length,
-        methods: detail ? list : list.map(m => ({ name: m.name, summary: m.summary })),
+        methods: detail ? list : list.map(({ name, summary, available, reason }) => ({ name, summary, available, reason })),
+        engine: describeCapabilities(engine),
       };
     },
   });
@@ -108,7 +140,7 @@ export function registerEngineMethods(reg, engine, ctx) {
   });
 
   reg.register('engine.step', {
-    summary: 'Advance the simulation by N fixed frames (1/60 s each).',
+    summary: 'Advance simulation by fixed steps (1/60 s), using render:false to simulate without drawing. Input and frame hooks still run. Check stepped and rendered counts.',
     mutates: true,
     advances: true,
     params: {
@@ -118,15 +150,7 @@ export function registerEngineMethods(reg, engine, ctx) {
     },
     async handler({ frames, seconds, render = true }) {
       const count = frames ?? (seconds !== undefined ? Math.max(1, Math.round(seconds / STEP)) : 1);
-      const tempHalt = engine.dev.halted ? null : engine.dev.halt('ai-step');
-      const before = frameMeta(engine);
-      try {
-        for (let i = 0; i < count && engine.phase !== 'disposed'; i++) await stepOne();
-        if (render && count === 0) engine._tools.render();
-      } finally {
-        tempHalt?.remove();
-      }
-      return { stepped: count, before, after: frameMeta(engine) };
+      return advance(count, render);
     },
   });
 
@@ -140,59 +164,79 @@ export function registerEngineMethods(reg, engine, ctx) {
       timeoutMs: { type: 'number', integer: true, min: 50, max: 120000 },
     },
     async handler({ ready = false, frames, ms, timeoutMs = 15000 }) {
+      assertRunning();
       const deadline = Date.now() + timeoutMs;
+      const remaining = () => {
+        const left = deadline - Date.now();
+        if (left <= 0) throw new RpcError('timeout', `engine.wait timed out after ${timeoutMs} ms`);
+        return left;
+      };
+      const pause = async duration => {
+        const end = Date.now() + duration;
+        do {
+          const delay = Math.min(end - Date.now(), remaining());
+          await new Promise(r => setTimeout(r, delay));
+          assertRunning();
+          remaining();
+        } while (Date.now() < end);
+      };
       if (ready) {
         while (!engine.ready && engine.phase !== 'disposed') {
-          if (Date.now() > deadline) throw new RpcError('timeout', `engine.wait({ ready: true }) timed out after ${timeoutMs} ms`);
-          await new Promise(r => setTimeout(r, 25));
+          await pause(25);
         }
+        assertRunning();
         if (frames === undefined && ms === undefined) return { ready: !!engine.ready, ...frameMeta(engine) };
       }
       if (ms !== undefined && frames === undefined) {
-        await new Promise(r => setTimeout(r, ms));
+        await pause(ms);
         return { waitedMs: ms, ...frameMeta(engine) };
       }
       const need = frames ?? 1;
       if (engine.dev.halted || engine.dev.headless) {
-        for (let i = 0; i < need && engine.phase !== 'disposed'; i++) await stepOne();
-        return { waitedFrames: need, mode: 'step', ...frameMeta(engine) };
+        const { rendered, after } = await advance(need, true, remaining);
+        if (rendered < need) throw new RpcError('state', `expected ${need} rendered frames, observed ${rendered}`);
+        return { waitedFrames: rendered, mode: 'step', ...after };
       }
       const target = (engine.renderCount ?? 0) + need;
       while ((engine.renderCount ?? 0) < target && engine.phase !== 'disposed') {
-        if (Date.now() > deadline) throw new RpcError('timeout', `engine.wait timed out waiting for ${need} frames`);
-        await new Promise(r => setTimeout(r, 8));
+        await pause(8);
       }
+      assertRunning();
       return { waitedFrames: need, mode: 'live', ...frameMeta(engine) };
     },
   });
 
   reg.register('engine.reload', {
-    summary: 'Trigger asset/module/material hot reload if supported.',
+    summary: 'Hot reload a loaded model by path or swap a registered material or system module. Without a path, assets and all return reloaded:false. Check engine.status with sources:true for edits needing a restart.',
     mutates: true,
     params: {
       kind: { type: 'string', enum: ['assets', 'module', 'material', 'all'] },
       path: { type: 'string' },
     },
+    anyOf: [
+      { properties: { kind: { enum: ['assets', 'all'] } } },
+      { required: ['path'], properties: { path: { minLength: 1 } } },
+    ],
     async handler({ kind = 'assets', path }) {
       if (kind === 'module') {
-        if (!path) throw new RpcError('arg.missing', 'engine.reload kind=module requires path');
-        await engine.hot.loadModule(path);
+        const file = engine.hot._scriptPath(resolve(ctx.root, path));
+        if (ctx.entry && !relative(engine.hot._scriptPath(ctx.entry), file)) throw new RpcError('state', 'Restart for entry edits. Only reload modules exporting install(engine).');
+        if (engine.hot._modules.has(file)) await engine.hot._reloadSystemModule(file);
+        else await engine.hot.loadModule(file);
         return { reloaded: true, kind, path };
       }
       if (kind === 'material') {
-        if (!path) throw new RpcError('arg.missing', 'engine.reload kind=material requires path');
-        await engine.hot.loadMaterial(path);
-        return { reloaded: true, kind, path };
+        const result = await engine.hot._reloadMaterial(engine.hot._scriptPath(resolve(ctx.root, path)));
+        if (!result.applied) throw new RpcError('state', 'Material was not replaced: ' + result.reason + (result.detail ? '. ' + result.detail : ''), result);
+        return { reloaded: true, kind, path, replaced: result.replaced, version: result.version };
       }
       if (path) {
         const ok = await engine.assets.reload(path);
+        if (ok) invalidateScreen(engine);
         return { reloaded: !!ok, kind: 'assets', path };
       }
-      if (typeof engine.dev.reloadAssets === 'function') {
-        await engine.dev.reloadAssets();
-        return { reloaded: true, kind };
-      }
-      return { reloaded: false, kind, reason: 'pass path for a specific asset/module/material reload' };
+      // dev.reloadAssets expects a replacement manifest from Vite. Native owns file-backed models.
+      return { reloaded: false, kind, reason: 'Pass the path of a loaded model. Native does not bulk reload assets.' };
     },
   });
 
@@ -207,7 +251,7 @@ export function registerEngineMethods(reg, engine, ctx) {
   });
 
   reg.register('engine.errors', {
-    summary: 'Read deduplicated runtime faults and gameplay error.',
+    summary: 'Inspect runtime errors and gameplay faults. Repeated entries are deduplicated.',
     params: { limit: { type: 'number', integer: true, min: 1, max: 200 } },
     handler({ limit = 20 }) {
       const f = engine.faults?.describe() ?? { count: 0, last: [], stopped: null, log: null };
@@ -232,9 +276,9 @@ export function registerEngineMethods(reg, engine, ctx) {
   });
 
   reg.register('engine.sessions', {
-    summary: 'List live native dev sessions registered under devRoot.',
+    summary: 'List live Native dev sessions and process IDs registered under devRoot.',
     handler() {
-      return { root: ctx.root, currentPid: process.pid, sessions: readSessions(ctx.root) };
+      return { root: ctx.root, currentPid: process.pid, sessions: readSessions(ctx.root).map(({ token, ...session }) => session) };
     },
   });
 
@@ -253,5 +297,8 @@ export function registerEngineMethods(reg, engine, ctx) {
 }
 
 function safeJson(v) {
-  try { return JSON.stringify(v); } catch { return String(v); }
+  try {
+    if (isNativeError(v)) return v.stack || String(v);
+    return JSON.stringify(v);
+  } catch { return String(v); }
 }

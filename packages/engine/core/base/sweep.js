@@ -4,7 +4,7 @@
 // y along the segment is linear in t, so a shape with a height blocks where the segment's y range over its xz span overlaps [bottom, top].
 
 /** Where the last circleSpan / boxSpan call left the segment: it is inside the shape for t0 <= t <= t1 (t = 0 at a, 1 at b) */
-export const SPAN = { t0: 0, t1: 0 };
+export const SPAN = { t0: 0, t1: 0, ny: 0 };
 
 /** One axis of the slab test: narrows S.t0 / S.t1 to where the ray is inside |o + d t| <= h; false when it misses */
 function slab(S, o, d, h) {
@@ -19,7 +19,15 @@ function yOverlaps(ay, dy, t0, t1, bottom, top) {
   t0 = Math.max(t0, 0); t1 = Math.min(t1, 1);
   if (t0 > t1) return false;
   const y0 = ay + dy * t0, y1 = ay + dy * t1;
-  return Math.max(y0, y1) > bottom && Math.min(y0, y1) < top;
+  if (!(bottom < top && Math.max(y0, y1) > bottom && Math.min(y0, y1) < top)) return false;
+  SPAN.ny = 0;
+  if (dy !== 0) {
+    const enter = ((dy > 0 ? bottom : top) - ay) / dy;
+    const leave = ((dy > 0 ? top : bottom) - ay) / dy;
+    if (enter >= t0) { SPAN.t0 = enter; SPAN.ny = -Math.sign(dy); }
+    SPAN.t1 = Math.min(t1, leave);
+  }
+  return true;
 }
 
 /** The xz part of the segment (from (ax, az), direction (dx, dz) = b - a) inside the circle (cx, cz, R), clamped to [0, 1] in SPAN. False when it misses */

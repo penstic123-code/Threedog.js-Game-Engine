@@ -24,8 +24,9 @@ function reads(sf) {
       const p = n.parent;
       if (p && ts.isTypeReferenceNode(p)) return;                                                           // type-only reference
       if (p && ts.isPropertyAccessExpression(p) && p.name === n) return;                                   // x.location
-      if (p && (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p)) && p.name === n) return;   // { document: 1 }
-      if (p && ts.isShorthandPropertyAssignment(p)) return;
+      if (p && p.name === n && (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p)
+        || ts.isPropertyDeclaration(p) || ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p))) return;
+      if (p && ts.isBindingElement(p) && p.propertyName === n) return;   // { fetch: doFetch } reads the host's property
       if (p && (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p)) && p.name === n) return;   // a local named document
       if (n.text === 'addEventListener' && !(p && ts.isCallExpression(p) && p.expression === n)) return;   // only the bare call is the window's
       out.push({ name: n.text, node: n });
@@ -46,6 +47,11 @@ export default {
     const files = [
       ...['core', 'render', 'ui', 'modules'].flatMap(d => walk(`${P.ENGINE_REL}/${d}`)),
       `${P.ENGINE_REL}/index.js`,
+      `${P.ENGINE_REL}/core-entry.js`,
+      `${P.ENGINE_REL}/kits-rpg-internal.js`,
+      `${P.ENGINE_REL}/kits-open-world-internal.js`,
+      `${P.ENGINE_REL}/kits-photo-internal.js`,
+      `${P.ENGINE_REL}/kits-presets-internal.js`,
       `${P.ENGINE_REL}/presets.js`,
     ];
     for (const f of files) {

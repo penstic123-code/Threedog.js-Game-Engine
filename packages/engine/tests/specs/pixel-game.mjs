@@ -40,6 +40,8 @@ function setup() {
     }
     return { W, H, at: (x, y) => out[y * W + x], count: c => out.filter(v => v === c).length, cells: c => out.flatMap((v, i) => (v === c ? [[i % W, Math.floor(i / W)]] : [])) };
   };
+  // Read ungraded palette bytes. The renderer's output transform also affects unlit sprites.
+  engine.renderer.toneMapping = THREE.NoToneMapping;
   engine.scene.background = new THREE.Color(0);
   /** A sheet of one 16 x 32 frame: columns alternate yellow and green, so a texel that is not one art pixel shows as a wider or missing stripe */
   window.stripes = () => {
@@ -58,6 +60,9 @@ function setup() {
 
 async function open(browser, origin, query, size = ODD) {
   const ctx = await browser.newContext({ viewport: size, deviceScaleFactor: 1 });
+  if (new URLSearchParams(query).get('route') === 'webgl') {
+    await ctx.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+  }
   const page = await ctx.newPage();
   await page.goto(`${origin}${PAGE}?k=${K}&pixel=1&${query}`);
   await page.waitForFunction(() => window.ready === true, null, { timeout: 90000 });
@@ -95,6 +100,7 @@ async function headCheck(check, browser, origin, route) {
   check(`${route} (${backend}): every texel of the upright sprite shows, one art pixel each, the wall on screen behind it`, a.y === 256 && a.g === 256 && a.blue > 1000, J(a));
   check(`${route} (${backend}): control, the same plane tilted to the camera loses its head in that wall`, c.y + c.g < 512, J(c));
   check(`${route} (${backend}): the documented limit is real, feet closer than (w / 2) |sin| to the wall lose an edge`, n < 512 && n > 256, J(n));
+  if (route === 'webgl') check('fallback actually exercised WebGL2', backend === 'webgl2', backend);
   if (route === 'webgpu' && backend !== 'webgpu') console.log('  NOT real WebGPU: this browser fell back');
   await p.context().close();
 }

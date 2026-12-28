@@ -8,12 +8,12 @@
  *   farEvery: seconds between far-record simulation ticks (default 1);
  *   farMaxPerTick: maximum far records updated per simulation tick (default 500).
  *   Models are built in engine.jobs steps, in the one per-frame budget shared with stream entries (engine.jobs.budgetShare).
- * @returns {import('../../../core').ModuleDef<World>}
+ * @returns {import('../../../core.js').ModuleDef<World>}
  */
 export function world(opts?: {
     cellSize?: number;
     radius?: number;
     farEvery?: number;
     farMaxPerTick?: number;
-}): import("../../../core").ModuleDef<World>;
+}): import("../../../core.js").ModuleDef<World>;
 import { World } from './World.js';

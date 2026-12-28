@@ -1,3 +1,5 @@
+import { collidersChanged } from '../../core/stream/chunkStream.js';
+import { ownedResult } from '../../core/base/ownedResult.js';
 // Vegetation data part: what grows where. Species definitions (placement rule, positions, densityMap, rings), placement per chunk
 // (c.plants[name]: matrices, colors, stable ids), tree collision circles (c.colliders), felled-tree records (saved) and instanceAt.
 // Data only: this file makes no mesh and touches no material. Draw parts subscribe with watch({ species, change, ring, show, drop })
@@ -17,6 +19,7 @@ import { modelHeight } from './modelGeometry.js';
 import { fadeBand } from './nearFade.js';
 import { makeDensity, thin } from './densityMap.js';
 import { coded, codedError } from '../../core/base/errorHints.js';
+import { assertVegetationOptions } from './options.js';
 // parameters read by vegetation.define(); keys inside rule (sent to the worker thread)
 const ADD_KEYS = ['geometry', 'model', 'lodGeometry', 'rule', 'positions', 'densityMap', 'wind', 'nearOnly', 'maxRing', 'lodDistance', 'lodBand', 'castShadow', 'shadowRing', 'receiveShadow', 'material', 'effects', 'doubleSided', 'fade', 'impostor'];
 /**
@@ -50,7 +53,7 @@ function checkPositions(label, list, rule) {
 // Single-instance removal/restore (chop a tree, mine a rock): records are owned by vegetation and saved with the save (save key 'vegetation', entry
 // 'veg:<name>:<cx>,<cz>:<id>'), and reapplied when a chunk reloads.
 // The id is this tree's stable number (independent of quality and vegetation density), not its index in the instance array.
-//   const hit = engine.vegetation.instanceAt(position, { radius: 2, species: '松树' });   // → { species, cx, cz, id, position } or null
+//   const hit = engine.vegetation.instanceAt(position, { radius: 2, species: 'Pine' });   // → { species, cx, cz, id, position } or null
 //   engine.vegetation.cut(hit.species, hit.cx, hit.cz, hit.id, { regrowSeconds: 300 });  // grows back after 300 calendar seconds
 //   engine.vegetation.regrow(...)   // restore immediately
 // Hiding: the slot goes into c.hidden[name] (the draw part draws it at zero scale, count unchanged) and out of the chunk's collision circles.
@@ -85,7 +88,9 @@ export class Vegetation {
     this._gone = () => ctx.signal?.aborted || engine.phase === 'disposed';
     // where it grows: on terrain chunks when the terrain module is installed (placed in its workers), else on vegetation's own chunks over
     // whatever provides the ground (a level, a code-built ground, flat). Both hosts keep chunks of one shape, so everything below is shared
-    if (engine.terrain && Object.keys(opts).length) throw codedError('vegetation-option', `vegetation({ ${Object.keys(opts).join(', ')} }): with terrain() installed vegetation grows on the terrain chunks, and density / view distance are terrain options (terrain({ density, viewDistance })). The vegetation() options are for ground without terrain (a level, a code-built ground)`);
+    assertVegetationOptions(opts, !!engine.terrain);
+    /** @internal vegetation-only density multiplier when mounted alongside terrain() */
+    this._densityMul = (engine.terrain && typeof opts.density === 'number' && Number.isFinite(opts.density)) ? Math.max(0, opts.density) : 1;
     /** @internal the draw parts drawing the plants (watch()) */ this.views = new Set();
     /** @internal the chunk table vegetation lives in: engine.terrain, or its own GroundChunks */
     /** @internal what its chunks live on: terrain, or its own ground chunks. The settings menu sizes the view through it */
@@ -98,12 +103,14 @@ export class Vegetation {
     }
     this._removed = new Map();   // 'name:cx,cz' -> Map(id -> regrow time (calendar seconds), null = permanent)
     this._acc = 0;
+    /** @internal Only the latest named model request may publish a species. */ this._models = new Map();
     this._pending = [];   // density images still loading (densityMap.url); the module's init waits for them
     this._initDone = false;   // set when init has waited for _pending: an image of a species added later is not awaited, so its error is caught where it is added
     // dev asset hot swap (core/assets/assetHot.js): a species made from a swapped model is added again with the new geometry / materials. Why here and
     // not in the generic scene walk: a species' materials are patched copies (wind, season) and its geometry may be merged from a model
     ctx.track(engine.assets.onSwap(s => this._swapped(s)));
-    ctx.saves.define('vegetation', { notAtomic: 'its load redraws the instances it hides: not plain data a rollback restores by itself',
+    ctx.saves?.define('vegetation', { notAtomic: 'its load redraws the instances it hides: not plain data a rollback restores by itself',
+      initial: () => ({ removed: {} }),
       save: () => {
         const removed = {};
         for (const [ck, m] of this._removed) { for (const [id, until] of m) removed[`veg:${ck}:${id}`] = until; }
@@ -158,17 +165,19 @@ export class Vegetation {
     // a model name ('pine' / ['flower', color]) means what it means in content: resolved through the same vegetationModel (cache, bake, file or
     // generator), then defined as if the geometry / Object3D had been passed. The handle's ready is that Promise; start waits for it like a density image
     if (isModelName(o.model) || isModelName(o.lodGeometry)) {
-      let inner = null, removed = false;   // the species the model name resolved to; a remove() before it arrives takes it out on arrival
-      const p = Promise.all([isModelName(o.model) ? vegetationModel(this.engine, o.model) : { model: o.model }, isModelName(o.lodGeometry) ? vegetationModel(this.engine, o.lodGeometry) : null])
-        .then(([main, low]) => {
-          if (this._gone()) return;
+      let inner = null;
+      const request = {};
+      this._models.set(name, request);
+      const current = () => this._models.get(name) === request;
+      const p = ownedResult(Promise.all([isModelName(o.model) ? vegetationModel(this.engine, o.model) : { model: o.model }, isModelName(o.lodGeometry) ? vegetationModel(this.engine, o.lodGeometry) : null]),
+        () => !this._gone() && current(), ([main, low]) => {
           const { model: _m, ...rest } = o;
           inner = this.define(name, { ...rest, ...(main.model ? { model: main.model } : { geometry: main.geometry ?? o.geometry }), ...(low && { lodGeometry: low.model ?? low.geometry }) });
-          if (removed) inner.remove();
-        });
+        })
+        .finally(() => { if (current()) this._models.delete(name); });
       if (!this._initDone) this._pending.push(p);
       else p.catch(err => reportError(this.engine, err, `vegetation.define('${name}') model`, { soft: true }));
-      return { name, ready: p, remove: () => { removed = true; inner?.remove(); } };
+      return { name, ready: p, remove: () => { if (current()) this._models.delete(name); inner?.remove(); } };
     }
     readParams(`vegetation.define('${name}').rule`, keysSchema(RULE_KEYS), o.rule);
     if (o.positions != null) checkPositions(`vegetation.define('${name}')`, o.positions, o.rule);
@@ -186,20 +195,30 @@ export class Vegetation {
       name,
       // random seed from the name: placement is unaffected by registration order. positions rides inside the rule because the rule is what
       // reaches the placer (terrain worker or ground chunks), and a list of numbers travels as plain data
-      rule: { salt: hashName(name), ...(o.rule || {}), ...(o.positions != null ? { positions: o.positions } : {}), ...colliderHeightOf(name, o) },
+      rule: {
+        salt: hashName(name),
+        ...(o.rule || {}),
+        ...(o.positions == null && this._densityMul !== 1
+          ? { perChunk: Math.max(0, Math.round((o.rule?.perChunk ?? RULE.perChunk) * this._densityMul)) }
+          : {}),
+        ...(o.positions != null ? { positions: o.positions } : {}),
+        ...colliderHeightOf(name, o),
+      },
       density,   // densityMap sampler (main thread only: a function may read game state), applied in mount()
       nearOnly: !!o.nearOnly, maxRing, lodDistance, lodBand, fade: o.effects === false ? null : fadeBand(o.fade, !!o.nearOnly, maxRing, this.host.chunkSize),
       castShadow: o.castShadow ?? !o.nearOnly, shadowRing: o.shadowRing ?? 1, receiveShadow: o.receiveShadow ?? true,
     };
     sp.source = o;   // what it was made from: the draw part reads geometry / model / material / wind from it, a hot swap adds it again (_swapped)
     this._emit('species', sp);   // the draw part builds geometry and materials now, so a bad model throws here, before anything is registered
+    this._models.delete(name);
     this.species.set(name, sp);
     this.host.registerSpecies(name, sp.rule);
-    // a density image still loading: this species places nothing until it is in, then every chunk is placed again. The module's init waits
+    // a density image still loading: this species places nothing until it is in, then only this species is placed again. The module's init waits
     // for those added before start, so a game never opens on a bare map; one added later fills in when its image arrives
     if (density?.pending) {
       // the image may arrive after this instance was removed (or engine.dispose()): the terrain may stay and be another instance's, so no rebuild
-      const p = density.pending.then(() => { if (!this._gone() && this.species.get(name) === sp) this.host.rebuild(); });
+      const current = () => !this._gone() && this.species.get(name) === sp;
+      const p = ownedResult(density.pending, current, () => this.host.registerSpecies(name));
       // only species added before init took _pending are awaited by init (a failure fails start); later ones nobody awaits, so report once
       // (soft: the species just stays empty, gameplay is not frozen for a missing image)
       if (!this._initDone) this._pending.push(p);
@@ -384,6 +403,7 @@ export class Vegetation {
    * colliders, treeToken so physics drops the trunks) through unmount, then let go of the terrain. The own ground chunks go with the module
    */
   detach() {
+    this._models.clear();
     if (this._planter) for (const c of this.host.chunks.values()) for (const n in c.plants) this.unmount(c, n);
     this._view?.remove(); this._planter?.remove();
   }
@@ -409,7 +429,7 @@ export class Vegetation {
     // physics rebuilds this chunk's trunks (only them: the ground triangles keep their own token) when the circles really changed. A placement asked
     // again with the same circles (a density change: blocking plants are placed in full at every quality) keeps the token: a rebuild drops and re-adds
     // the trunk colliders at whatever tick the worker's reply lands, and that changed the walked path, a game fact, with a picture setting
-    if (!sameCircles(before, c.colliders[name])) c.treeToken = {};
+    if (!sameCircles(before, c.colliders[name])) { c.treeToken = {}; collidersChanged(this.host.chunks); }
     this._emit('change', c, name);
   }
 

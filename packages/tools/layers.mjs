@@ -2,9 +2,10 @@
 // another. Read from the syntax tree of every source file, once per process. Two users: R25 (the gate, with the one allowlist) and layer-scan.mjs (the report).
 // A private member is `x._name` with `x` not `this`. Its owner is the folder that assigns or declares `_name`; a name declared in several folders counts as
 // "own" when the reader is one of them, so a reach between two same-named privates is missed. Written limit, not a proof of absence.
+import { bindingOf } from './rules/R33-authored-placement.mjs';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { ts, parse, visit, lineOf, walk, abs, resolveImport, isGeneratedFile, P } from './rules/_lib.mjs';
+import { ts, parse, visit, isEngineReceiver, lineOf, walk, abs, resolveImport, isGeneratedFile, P } from './rules/_lib.mjs';
 
 export const E = P.ENGINE_REL, short = f => f.replace(`${E}/`, '');
 const { metadata } = await import(pathToFileURL(abs(P.METADATA_REL)).href);
@@ -49,13 +50,27 @@ for (const [f, sf] of trees) visit(sf, n => {
   }
 });
 
-// 2. Who declares each private name
+// 2. Who declares each private name. Factories also initialize private state on
+// local records, but a module writing into the engine cannot become its owner.
+export function writesEngine(node, follow = true) {
+  while (ts.isPropertyAccessExpression(node)) {
+    if (isEngineReceiver(node)) return true;
+    node = node.expression;
+  }
+  if (isEngineReceiver(node)) return true;
+  const init = follow && ts.isIdentifier(node) && bindingOf(node);
+  return !!init && writesEngine(init, false);
+}
 const declared = new Map();
 const note = (name, f) => { const k = layerOf(f); if (!declared.has(name)) declared.set(name, new Set()); declared.get(name).add(k); };
 for (const [f, sf] of trees) visit(sf, n => {
   if ((ts.isMethodDeclaration(n) || ts.isPropertyDeclaration(n) || ts.isGetAccessor(n) || ts.isSetAccessor(n)) && n.name?.getText().startsWith('_')) note(n.name.getText(), f);
   if (ts.isPropertyAssignment(n) && n.name?.getText().startsWith('_')) note(n.name.getText(), f);
-  if (ts.isBinaryExpression(n) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(n.operatorToken.kind) && ts.isPropertyAccessExpression(n.left) && n.left.name.text.startsWith('_')) note(n.left.name.text, f);
+  if (ts.isBinaryExpression(n) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(n.operatorToken.kind) &&
+      ts.isPropertyAccessExpression(n.left) && n.left.name.text.startsWith('_')) {
+    if (layerOf(f).startsWith('modules/') && writesEngine(n.left.expression)) return;
+    note(n.left.name.text, f);
+  }
 });
 const reaches = [], foreign = [], innerReach = [];
 /** core, render and ui are one layer: they may reach each other, no module */

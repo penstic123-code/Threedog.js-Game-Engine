@@ -87,7 +87,7 @@ export const specs = [
           // the resolution step alone: the default ladder lowers precision points (ao is 'lighting', before the resolution) first, and this item is about the scale
           const a = engine.view.adaptive, steps0 = a.steps; a.steps = ['resolution']; a.on = true; a.target = 60; a.lowered = false; a.from = null; a.age = 10;   // past the startup grace
           const max = a.max; engine.view.setPixelRatio(max);
-          const slow = () => { for (let i = 0; i < 10; i++) engine._adapt(0.1, 60, false, true); };   // 60 ms frames with GPU time known: overload
+          const slow = () => { for (let i = 0; i < 10; i++) engine._adapt(0.1, 60, false, 60); };   // 60 ms frames with GPU time known: overload
           slow(); slow();
           const low = engine.describe().render.scale;
           const text = engine.describe.text({ full: true });

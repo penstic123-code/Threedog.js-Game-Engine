@@ -30,6 +30,11 @@ export async function run({ check }) {
   try {
     const sand = [216, 192, 144], navy = [20, 30, 90], red = [230, 30, 30];
     writeFileSync(join(tmp2, 'ref.png'), png(60, 40, (x, y) => (y < 28 ? sand : y < 36 ? navy : red)));
+    const { pictureCommand } = await import('../threedog/picture-cmd.mjs');
+    const invalidOut = await pictureCommand(tmp2, 'picture-palette', ['ref.png', '--out', 'x.png']);
+    const invalidUI = await pictureCommand(tmp2, 'picture-compare', ['ref.png', 'ref.png', '--ignore-ui']);
+    check('palette rejects compare output', !invalidOut.ok && invalidOut.text.includes('--out'), invalidOut.text);
+    check('compare rejects palette masking', !invalidUI.ok && invalidUI.text.includes('--ignore-ui'), invalidUI.text);
     const p = await paletteOf(join(tmp2, 'ref.png'), 4);
     check('palette: the biggest color is the sand and is the base candidate', near(p.colors[0].hex, sand) && p.colors[0].roles.includes('base') &&
       near(p.roles.base.hex, sand));

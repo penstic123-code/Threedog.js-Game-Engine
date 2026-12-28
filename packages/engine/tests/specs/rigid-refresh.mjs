@@ -4,6 +4,42 @@ const J = o => JSON.stringify(o);
 
 export const specs = [
   {
+    name: '[guard] rigid ground switch: frozen queries discard the old trunks, including reused cell keys',
+    url: THREADS,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { all: T, mk, createEngine } = threedogThreads;
+        const E = mk(createEngine, 'ground-switch', {});
+        E.use(T.colliders(), T.rigid({ terrainRing: 0, fallbackFloor: false }));
+        await E.start();
+        E.dev.halt();
+        const R = E.rigid, out = {};
+        const invalid = [-1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER];
+        const refuses = fn => { try { fn(); return false; } catch (err) { return /terrainRing/.test(err.message); } };
+        out.reject = invalid.every(n => refuses(() => T.rigid({ terrainRing: n })) && refuses(() => { R.terrainRing = n; })) && R.terrainRing === 0;
+        E.stream.addSource([1, 0, 1], { physics: true, name: 'test' });
+        const plain = x => ({ forEachCollider(a, b, radius, add) { add(x, 4, 0.4, 4); } });
+        const tiled = x => ({ chunkSize: 64, chunkCollision(i, j) {
+          return { token: 1, treeToken: 2, ox: i * 64, oz: j * 64, positions: [],
+            circles: { oak: i || j ? [] : [x, 4, 0.4] }, heights: { oak: 4 } };
+        } });
+        const hits = () => {
+          R._current();
+          return [5, 9, 13].filter(x => R.world.castRay(new R.rapier.Ray({ x: x - 1, y: 1, z: 4 }, { x: 1, y: 0, z: 0 }), 2, true));
+        };
+        E.ground.set(plain(5)); out.plain = hits();
+        E.ground.set(tiled(9)); out.tiled = hits();
+        E.ground.set(tiled(13)); out.reused = hits();
+        E.ground.set(plain(5)); E.dev.step(1 / 60); out.back = hits();
+        E.dispose();
+        return out;
+      });
+      check('bad rings are rejected at creation and on assignment without changing the current ring', r.reject, J(r));
+      check('rays follow only the current ground while frozen', J([r.plain, r.tiled, r.reused]) === '[[5],[9],[13]]', J(r));
+      check('the first step back on plain ground removes chunk copies', J(r.back) === '[5]', J(r));
+    },
+  },
+  {
     name: '[guard] refresh while frozen: walls, solids, bodies and moves reach rigid queries, and a step of no time disturbs nothing',
     url: THREADS,
     async run({ check, ev }) {

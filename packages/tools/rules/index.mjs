@@ -53,7 +53,11 @@ export async function runRules({ only = null, all = false, verbose = false, game
     items?.push(...found);
     const es = res.filter(r => r.level === 'error'), warned = res.filter(r => r.level !== 'error'), ws = rule.remind ? [] : warned;
     errors += es.length; warns += warned.length;
-    for (const r of warned) keys.push(warnKey(rule.id, r));
+    for (const r of warned) {
+      const key = warnKey(rule.id, r);
+      keys.push(key);
+      if (known && !known.has(key)) fresh++;
+    }
     // only rules that found something: a "0✗" per clean rule put ✗ on every line of a passing check, so a script or an eye searching for ✗ saw failures
     if (es.length || warned.length) summary.push(`${rule.id}${es.length ? ` ${es.length}✗` : ''}${warned.length ? ` ${warned.length}!` : ''}`);
     // with a baseline the short output shows only the reminders it does not hold; --all / --rule list all of them
@@ -70,19 +74,20 @@ export async function runRules({ only = null, all = false, verbose = false, game
       if (r.fix && r.fix !== lastFix) console.log(`    Fix: ${r.fix}`);
       lastFix = r.fix;
     };
-    if (!full && !es.length) {
+    if (full || es.length) {
+      console.log(`\n── ${rule.id} ${rule.title}: ${es.length} errors, ${ws.length} warnings (${f})`);
+      es.forEach(show);
+    }
+    if (!full) {
       if (ws.length) {
         const nw = known ? ws.filter(r => isNew(rule.id, r)) : list ? ws : [];
         console.log(`${rule.id} ${rule.title}: ${ws.length} warning${ws.length > 1 ? 's' : ''}${known ? `, ${nw.length} new` : ''}`);
         nw.slice(0, WARN_LIMIT).forEach(show);
         if (nw.length > WARN_LIMIT) console.log(`  …${nw.length - WARN_LIMIT} more${known ? ' new' : ''} (npm run check -- --rule ${rule.id} --all shows all)`);
-        hidden += ws.length - Math.min(nw.length, WARN_LIMIT); if (known) fresh += nw.length;
+        hidden += ws.length - Math.min(nw.length, WARN_LIMIT);
       }
       continue;
     }
-    console.log(`\n── ${rule.id} ${rule.title}: ${es.length} errors, ${ws.length} warnings (${f})`);
-    es.forEach(show);
-    if (!full) { if (ws.length) { console.log(`  and ${ws.length} warning${ws.length > 1 ? 's' : ''}`); hidden += ws.length; } continue; }
     (all ? ws : ws.slice(0, WARN_LIMIT)).forEach(show);
     if (!all && ws.length > WARN_LIMIT) console.log(`  …${ws.length - WARN_LIMIT} more warnings (npm run check -- --rule ${rule.id} --all shows all)`);
     if (res.note) console.log(`  (${res.note})`);

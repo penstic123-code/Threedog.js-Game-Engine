@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { noComments } from './text.mjs';
+import { gltfJson } from './gltf-source.mjs';
 
 const CODE = /\.m?js$/, MODEL = /\.(glb|gltf)$/i, TEXTURE = /\.(png|jpe?g|webp|avif|gif|ktx2|basis|hdr|exr)$/i;
 /** File names that hold numbers, not colors: decoding them as sRGB shifts every value */
@@ -24,14 +25,6 @@ const NODE_ONLY = /\b\w*NodeMaterial\b|\bwgsl\b|\bStorageBufferAttribute\b|\bren
 const uniq = l => [...new Set(l)].sort();
 const quoted = s => [...s.matchAll(/['"]([\w.-]+)['"]/g)].map(m => m[1]);
 const hex = (r, g, b) => '#' + [r, g, b].map(v => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('');
-
-/** The JSON of a .glb or .gltf file, or null when it is not one */
-function gltfJson(path) {
-  const b = readFileSync(path);
-  if (/\.gltf$/i.test(path)) { try { return JSON.parse(b.toString('utf8')); } catch { return null; } }
-  if (b.length < 20 || b.readUInt32LE(0) !== 0x46546C67) return null;
-  return JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString('utf8'));
-}
 
 // column-major 4x4, as glTF stores it
 const mul = (a, b) => { const o = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };

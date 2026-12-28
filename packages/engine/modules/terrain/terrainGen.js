@@ -10,6 +10,7 @@ import { addSkirts } from './terrainSkirt.js';
 import { makeShape } from './terrainShape.js';
 import { grayWorld } from '../../core/scene/grayMap.js';
 import { makeNoise } from '../../core/stream/scatter.js';
+import { checkChunkSize } from '../../core/stream/streamCells.js';
 import { compilePure } from '../../core/threads/threadPure.js';
 import { codedError } from '../../core/base/errorHints.js';
 export { DEFAULT_TERRAIN } from './terrainDefaults.js';
@@ -27,7 +28,10 @@ export function createTerrain(userCfg = {}) {
   const cfg = { ...DEFAULT_TERRAIN, ...userCfg, colors: { ...DEFAULT_TERRAIN.colors, ...(userCfg.colors || {}) }, boundsPad: { ...DEFAULT_TERRAIN.boundsPad, ...(userCfg.boundsPad || {}) } };
   for (const [k, ok] of [['shading', SHADINGS], ['diagonal', ['fixed', 'adaptive', 'alternate']], ['normals', [null, ...NORMALS]]])
     if (!ok.includes(cfg[k])) throw codedError('terrain-option', `terrain({ ${k} }) must be ${ok.filter(Boolean).map(v => `'${v}'`).join(' | ')}, got ${JSON.stringify(cfg[k])}`);
-  const SEED = cfg.seed | 0, CHUNK = cfg.chunkSize, RES = cfg.resolution, CELL = CHUNK / RES, WATER = cfg.waterLevel;
+  const SEED = cfg.seed | 0, CHUNK = checkChunkSize(cfg.chunkSize), RES = cfg.resolution, WATER = cfg.waterLevel;
+  if (!Number.isSafeInteger(RES) || RES < 1 || !Number.isSafeInteger((RES + 1) ** 2) || !(CHUNK / RES > 0))
+    throw codedError('terrain-option', 'terrain resolution must be a positive integer that fits the chunk grid');
+  const CELL = CHUNK / RES;
   const PAL = {};
   for (const k in cfg.colors) PAL[k] = hexToLinear(cfg.colors[k]);
 

@@ -9,6 +9,7 @@ import { codedError, coded } from '../base/errorHints.js';
 import { DEV, fmt, missingText, warnOnce } from '../base/validate.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { isObject } from '../base/util.js';
+import { dspInfo } from './audioDsp.js';
 
 const COMPARE = { gt: (x, v) => x > v, gte: (x, v) => x >= v, lt: (x, v) => x < v, lte: (x, v) => x <= v };
 const VOLUME_KEYS = ['base', 'add', 'min', 'max'];
@@ -124,5 +125,6 @@ export function audioInfo(a) {
   // still on a headless page, so the node would read 1 for ever there. The target is what the game asked for, and what the ramp ends at
   for (const b of Object.keys(a._duckNodes)) { let v = 1; for (const d of a._ducks) v *= d.levels[b] ?? 1; ducks[b] = +v.toFixed(3); }
   for (const [name, list] of a._voices) { const n = list.filter(v => v.playing).length; if (n) voices[name] = n; }
-  return { running: a.running, state: a.state, levels: { ...a.levels }, ducks, voices, active, virtual, cap: a.voiceCap, ...(a._reverb ? { reverb: a._reverb.info } : {}) };
+  const dsp = dspInfo(a);
+  return { running: a.running, state: a.state, levels: { ...a.levels }, ducks, voices, active, virtual, cap: a.voiceCap, ...(a._reverb ? { reverb: a._reverb.info } : {}), ...(dsp ? { dsp } : {}) };
 }

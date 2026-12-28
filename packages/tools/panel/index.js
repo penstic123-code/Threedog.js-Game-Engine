@@ -66,6 +66,7 @@ export async function openPanel(engine) {
     const vals = { [key]: color ? '#' + v.getHexString() : v };
     folder.addBinding(vals, key, color ? { label: o.label ?? key } : { step: 0.01, ...o }).on('change', e => {
       const target = read();
+      if (color ? !target?.[key]?.isColor : typeof target?.[key] !== 'number') return;
       if (color) target[key].set(e.value); else target[key] = e.value;
       tune.values[`${path}.${key}`] = e.value;
     });
@@ -199,8 +200,9 @@ export async function openPanel(engine) {
       const { schema, values } = engine.assets.paramsOf(name), f = mf.addFolder({ title: name, expanded: false }), vals = {};
       for (const [k, s] of Object.entries(schema)) {
         const v = values[k];
+        if (v == null) continue;
         if (s.type === 'color') vals[k] = typeof v === 'number' ? hexOf(v) : v;
-        else if (['number', 'int', 'bool', 'string'].includes(s.type) && v !== undefined) vals[k] = v;
+        else if (['number', 'int', 'bool', 'string'].includes(s.type)) vals[k] = v;
         else continue;
         const o = s.type === 'number' || s.type === 'int' ? { min: s.min, max: s.max, step: s.type === 'int' ? 1 : (s.max != null && s.min != null ? (s.max - s.min) / 100 : 0.01) }
           : s.values ? { options: Object.fromEntries(s.values.map(x => [x, x])) } : {};

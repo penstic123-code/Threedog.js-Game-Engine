@@ -59,6 +59,22 @@ function noteMapping(input, gp) {
   if (DEV) warnOnce(coded('input-pad-mapping', `input: the gamepad '${id}' reports mapping '${gp.mapping}', not 'standard': its buttons may not be where PadA / PadB / ... expect them. Fix: let the player rebind its buttons in the settings menu (engine.input.bind(action, keys, { layer: 'settings' }))`), 'input-pad-mapping:' + id);
 }
 
+// A disconnected device releases held keys. A removed seat has no remaining reader:
+// discard its queued edges too, so a new seat on that pad cannot inherit a tap.
+export function releasePad(input, suffix, forget = false) {
+  for (const button of PAD_BUTTONS) {
+    const key = button + suffix;
+    input.analog.delete(key);
+    input._keyUp(key);
+    if (forget) {
+      input.justPressed.delete(key); input.justReleased.delete(key);
+      input._accP.delete(key); input._accR.delete(key);
+      const snap = input._fx;
+      if (snap) { snap.keys.delete(key); snap.pressed.delete(key); snap.released.delete(key); snap.analog.delete(key); }
+    }
+  }
+}
+
 /** The pads seats own, each into its seat's keys ('PadA@1') and stick. No look: a shared screen has one camera */
 function pollSeats(input, pads) {
   const z = input.engine.mod.get('pad.deadzone').value();
@@ -67,7 +83,7 @@ function pollSeats(input, pads) {
     const gp = pads?.[s.pad];
     if (!gp?.connected) {
       s.padStick.x = s.padStick.y = 0;
-      if (s._padOn) { s._padOn = false; for (const b of PAD_BUTTONS) { input._keyUp(`${b}@${s.pad}`); input.analog.delete(`${b}@${s.pad}`); } }
+      if (s._padOn) { s._padOn = false; releasePad(input, `@${s.pad}`); }
       continue;
     }
     s._padOn = true; noteMapping(input, gp);
@@ -84,7 +100,7 @@ export function pollPad(input, dt) {
   if (pads && owns(input)) for (let i = 0; i < pads.length && !gp; i++) if (pads[i]?.connected && !padSeated(i)) gp = pads[i];
   if (!gp) {
     input.padStick.x = input.padStick.y = 0;
-    if (input._padOn) { input._padOn = false; for (const b of PAD_BUTTONS) { input._keyUp(b); input.analog.delete(b); } }   // disconnected (battery died): release what it held, once
+    if (input._padOn) { input._padOn = false; releasePad(input, ''); }   // disconnected (battery died): release what it held, once
     return;
   }
   input._padOn = true; noteMapping(input, gp);

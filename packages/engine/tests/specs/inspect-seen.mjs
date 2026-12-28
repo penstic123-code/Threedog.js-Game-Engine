@@ -56,8 +56,10 @@ export const specs = [
         torch.distance = 1; let s = S(); out.torchFar = { reach: s.lights['seen-torch'], code: s.why['lights.seen-torch']?.code };
         torch.distance = 6; torch.castShadow = true;
         const lid = add('seen-lid', new THREE.Mesh(new THREE.BoxGeometry(3, 0.2, 3), std()), 0, 6.5, 0); lid.castShadow = true; scene.updateMatrixWorld(true);
+        out.noReception = S().lights['seen-torch'];
+        hero.receiveShadow = true;
         s = S(); out.blocked = { reach: s.lights['seen-torch'], code: s.why['lights.seen-torch']?.code, names: /seen-lid/.test(s.why['lights.seen-torch']?.text ?? ''), sun: s.lights['seen-sun'] };
-        G.remove(lid); torch.castShadow = false;
+        G.remove(lid); torch.castShadow = false; hero.receiveShadow = false;
         const m0 = hero.material; hero.material = new THREE.MeshBasicMaterial(); out.unlit = pick(S(), 'lit', 'why.lit'); hero.material = m0;
         // 单张图挂着引擎的框边渐隐节点（或缓存节点）时框仍是死的：框外的投影物不投影；只有级联跟着视野走
         const sc = sun.shadow.camera, box0 = { left: sc.left, right: sc.right, top: sc.top, bottom: sc.bottom };
@@ -81,6 +83,7 @@ export const specs = [
       check('不过：目标 castShadow=false → seen-caster-off；渲染器关阴影 → seen-shadows-off（开关之外还看阴影落没落地）', r.castOff.shadow === 0 && r.castOff['why.shadow'] === 'seen-caster-off' && r.shadowsOff.shadow === 0 && r.shadowsOff['why.shadow'] === 'seen-shadows-off', JSON.stringify([r.castOff, r.shadowsOff]));
       check('不过：下面没有接收面 → shadow 0，原因 seen-shadow-no-receiver', r.noRec.shadow === 0 && r.noRec['why.shadow'] === 'seen-shadow-no-receiver', JSON.stringify(r.noRec));
       check('不过：点光 distance 不够 → lights.seen-torch 0，原因 seen-light-out-of-range', r.torchFar.reach === 0 && r.torchFar.code === 'seen-light-out-of-range', JSON.stringify(r.torchFar));
+      check('不接收阴影的目标仍受到点光照明', r.noReception === 1, String(r.noReception));
       check('不过：投影的盖子挡在点光和目标之间 → 0，原因 seen-light-blocked 并点名盖子；太阳仍照到', r.blocked.reach === 0 && r.blocked.code === 'seen-light-blocked' && r.blocked.names && r.blocked.sun === 1, JSON.stringify(r.blocked));
       check('不过：单张图挂着渐隐节点、目标在阴影框外 → shadow 0，原因 seen-shadow-out-of-range；换成级联节点（跟着视野）则不按框算', r.fadeOut.shadow === 0 && r.fadeOut['why.shadow'] === 'seen-shadow-out-of-range' && r.cascOut.shadow === 1, JSON.stringify([r.fadeOut, r.cascOut]));
       check('不过：不受光的材质 → lit 0，原因 seen-unlit-material', r.unlit.lit === 0 && r.unlit['why.lit'] === 'seen-unlit-material', JSON.stringify(r.unlit));

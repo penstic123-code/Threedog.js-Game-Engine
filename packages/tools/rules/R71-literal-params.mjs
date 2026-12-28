@@ -9,7 +9,7 @@ import { ts, parse, visit, lineOf, engineFiles, dtsFiles } from './_lib.mjs';
 
 /** 'a' | 'b' -> ['a', 'b'] (sorted), null when the text is anything else. Two or more literals: one literal is a tag, not a choice */
 export function literalSet(text) {
-  const parts = text.replace(/^\(|\)$/g, '').split('|').map(s => s.trim()), out = [];
+  const parts = text.trim().replace(/^\(|\)$/g, '').replace(/^\s*\|/, '').split('|').map(s => s.trim()), out = [];
   for (const p of parts) { const m = /^(['"])([^'"]*)\1$/.exec(p); if (!m) return null; out.push(m[2]); }
   return out.length > 1 ? [...new Set(out)].sort() : null;
 }
@@ -32,10 +32,13 @@ export function literalProblems(js, dts) {
 const nameOf = n => n.name && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) ? n.name.text : null;
 
 /** JSDoc @param string choices of every named function / method in one engine file */
-function jsSide(file) {
-  const out = [];
-  visit(parse(file), n => {
-    if (!(ts.isMethodDeclaration(n) || ts.isFunctionDeclaration(n) || ts.isPropertyAssignment(n))) return;
+export function jsSide(sf) {
+  const out = [], file = sf.fileName;
+  visit(sf, n => {
+    // TypeScript also returns the enclosing variable statement's tags on its declaration.
+    const variable = ts.isVariableDeclaration(n) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))
+      && ts.isVariableStatement(n.parent.parent) && ts.isSourceFile(n.parent.parent.parent);
+    if (!(variable || ts.isMethodDeclaration(n) || ts.isFunctionDeclaration(n) || ts.isPropertyAssignment(n))) return;
     const fn = nameOf(n); if (!fn) return;
     for (const tag of ts.getJSDocTags(n)) {
       if (!ts.isJSDocParameterTag(tag) || !tag.typeExpression || !ts.isIdentifier(tag.name)) continue;
@@ -65,7 +68,7 @@ function dtsSide(files) {
 export default {
   id: 'R71', title: 'A parameter of named strings lists the same strings in JSDoc and d.ts', game: false,
   run() {
-    const js = engineFiles().flatMap(jsSide), dts = dtsSide(dtsFiles());
+    const js = engineFiles().flatMap(f => jsSide(parse(f))), dts = dtsSide(dtsFiles());
     return Object.assign(literalProblems(js, dts), { note: `${js.length} JSDoc parameters of named strings, ${dts.length} in the d.ts` });
   },
 };

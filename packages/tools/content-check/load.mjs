@@ -3,7 +3,9 @@ import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, rel, abs, gameDirs, CONTENT_RULES_REL } from '../paths.mjs';
-import { balanced, splitTop } from '../lib/text.mjs';
+import { parseAst } from 'vite';
+import { keyName, literalValue } from '../lib/ast-value.mjs';
+import { exportedLiteral, lineIndex } from '../vite/vite-threedog-content-src.js';
 import { assetFiles } from '../lib/asset-url.mjs';
 import { withDomStub } from './dom-stub.mjs';
 
@@ -27,6 +29,10 @@ function kindParts(cdir, name) {
   return [join(cdir, name + '.js')];
 }
 
+// Dynamic keys can depend on the game. Only literal property names are knowable without running it.
+const staticKey = p => p.type !== 'Property' ? null :
+  p.key.type === 'Literal' && !p.key.regex ? String(p.key.value) : keyName(p);
+
 /**
  * The names `export default { ... }` of content/index.js hands over, or null when it is not an object written out; spread = it also spreads something in.
  * Reads the source, not the module: index.js may use import.meta.glob (recipe 04), which only runs under vite. A computed export is not read.
@@ -34,13 +40,12 @@ function kindParts(cdir, name) {
 export function listedNames(dir) {
   const path = join(dir, 'content', 'index.js');
   if (!existsSync(path)) return null;
-  // the whole object, nested values included: lib pull merges a system in as `items: { ...items, ...tide.items }`, and a spread inside a value hands over no name of its own.
-  // comments are stripped from the object only: a glob string like './props/*.js' reads as the start of one
-  const text = readFileSync(path, 'utf8'), at = [...text.matchAll(/export\s+default\s*\{/g)].at(-1);
-  const body = at && balanced(text, '{', at.index);
-  if (body == null) return null;
-  const parts = splitTop(body.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' '));
-  return { names: new Set(parts.filter(p => !p.startsWith('...')).map(p => p.match(/^['"]?([\w$-]+)/)?.[1]).filter(Boolean)), spread: parts.some(p => p.startsWith('...')) };
+  let object;
+  try { object = exportedLiteral(parseAst(readFileSync(path, 'utf8'))); }
+  catch { return null; }   // a broken index is not evidence that some entries are intentionally omitted
+  if (object?.type !== 'ObjectExpression') return null;
+  const keys = object.properties.map(staticKey);
+  return { names: new Set(keys.filter(k => k !== null)), spread: keys.includes(null) };
 }
 
 /**
@@ -59,7 +64,7 @@ export async function loadGame(dir) {
   for (const name of names) {
     const folder = join(cdir, name), isFolder = existsSync(folder) && statSync(folder).isDirectory();
     if (isFolder && existsSync(folder + '.js')) { errors.push(`${rel(folder)}: both content/${name}.js and the folder content/${name}/ exist: keep one (move the file into the folder)`); continue; }
-    if (!contentFiles(data.rules)[name]) {
+    if (!Object.hasOwn(contentFiles(data.rules), name)) {
       const at = rel(isFolder ? folder : folder + '.js');
       // index.js is what the page loads: a name it leaves out never reaches the loader, so it is the game's own file, not a broken one
       if (listed && !listed.spread && !listed.names.has(name)) warnings.push(`${at}: content/index.js does not load it and it is no content kind, so the engine never reads it: move a game's own data out of content/ (recipe 04), or register a kind in content/rules.js`);
@@ -87,9 +92,14 @@ export async function loadGame(dir) {
     parts[name] = [];
     for (const { path, mod } of list) {
       const d = mod.default ?? (arrays ? [] : {});
-      parts[name].push({ path, from: arrays ? joined.length : 0, count: arrays ? d.length : Object.keys(d).length });
-      if (arrays) { joined = joined.concat(d); continue; }
-      for (const k of Object.keys(d)) {
+      if (arrays) {
+        parts[name].push({ path, from: joined.length, count: d.length });
+        joined = joined.concat(d);
+        continue;
+      }
+      const keys = Object.keys(d);
+      parts[name].push({ path, from: 0, count: keys.length, keys });
+      for (const k of keys) {
         if (owner.has(k)) errors.push(`${rel(path)}: "${k}" is also defined in ${rel(owner.get(k))}; an id must be unique across the files of content/${name}/`);
         else owner.set(k, path);
       }
@@ -106,36 +116,59 @@ export function partOf(parts, name, index) {
   return p ? { path: p.path, index: index - p.from } : null;
 }
 
+function visitSource(src, fn) {
+  const visit = node => {
+    if (!node?.type) return;
+    fn(node);
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) { for (const child of value) visit(child); }
+      else if (value && typeof value === 'object') visit(value);
+    }
+  };
+  visit(parseAst(src));
+}
+
+// A later spread may replace a literal URL. An unresolved URL makes missing markers uncertain.
+export function levelUrls(src) {
+  const urls = [];
+  if (!/\blevel\s*\(/.test(src)) return urls;
+  try {
+    visitSource(src, node => {
+      if (node.type !== 'CallExpression' || (node.callee.name ?? node.callee.property?.name) !== 'level') return;
+      const options = node.arguments[0];
+      if (options?.type !== 'ObjectExpression') return;
+      for (const prop of options.properties.slice().reverse()) {
+        const key = prop.type === 'Property' ? keyName(prop) : null;
+        if (key !== 'url' && key !== null) continue;
+        urls.push(key === 'url' ? literalValue(prop.value) : undefined);
+        break;
+      }
+    });
+  } catch { if (levelIsFile(src)) urls.push(undefined); }
+  return urls;
+}
+
 // Two identical keys in one object (JS silently lets the later one overwrite, so they must be found in the source)
 export function dupKeys(src) {
-  const out = [], stack = [];
-  let i = 0, line = 1, last = '';
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === '\n') { line++; i++; continue; }
-    if (/\s/.test(ch)) { i++; continue; }
-    if (src.startsWith('//', i)) { while (i < src.length && src[i] !== '\n') i++; continue; }
-    if (src.startsWith('/*', i)) { const j = src.indexOf('*/', i) + 2; line += src.slice(i, j).split('\n').length - 1; i = j; continue; }
-    const top = stack[stack.length - 1];
-    if (top?.keys && (last === '{' || last === ',')) {
-      const m = /^(?:([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)|'([^'\\]*)'|"([^"\\]*)")\s*:/.exec(src.slice(i, i + 200));
-      if (m) {
-        const k = m[1] ?? m[2] ?? m[3];
-        if (top.keys.has(k)) out.push({ key: k, line, first: top.keys.get(k) }); else top.keys.set(k, line);
-        i += m[0].length; last = ':'; continue;
+  const out = [], lineOf = lineIndex(src);
+  // Parse with the writer's parser. Regex literals, template expressions and comments
+  // must have the same meaning here and when the content file is actually evaluated.
+  visitSource(src, node => {
+    if (node.type === 'ObjectExpression') {
+      const seen = new Map();
+      for (const p of node.properties) {
+        const key = staticKey(p);
+        if (key == null) continue;
+        const prev = seen.get(key);
+        // A getter and a setter can define the same property together.
+        if (!prev) seen.set(key, p);
+        else if ((p.kind === 'get' && prev.kind === 'set') || (p.kind === 'set' && prev.kind === 'get')) {
+          seen.set(key, { start: prev.start, kind: 'pair' });
+        } else out.push({ key, line: lineOf(p.start), first: lineOf(prev.start) });
       }
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      let j = i + 1;
-      while (j < src.length && src[j] !== ch) { if (src[j] === '\\') j++; if (src[j] === '\n') line++; j++; }
-      i = j + 1; last = 'v'; continue;
-    }
-    if (ch === '{') stack.push({ keys: new Map() });
-    else if (ch === '[' || ch === '(') stack.push({});
-    else if ('}])'.includes(ch)) stack.pop();
-    last = ch; i++;
-  }
-  return out;
+  });
+  return out.sort((a, b) => a.line - b.line);
 }
 
 /**
@@ -159,18 +192,30 @@ export async function gameAssets(dir) {
   return out;
 }
 
+export function assetWinners(assets) {
+  const winners = new Map();
+  for (const pack of assets.packs) for (const kind of ['models', 'textures', 'sounds']) for (const [name, entry] of Object.entries(pack?.[kind] || {})) winners.set(`${kind}/${name}`, { kind, name, entry, base: pack.base });
+  return winners;
+}
+
 /**
  * Files the asset packs name that the project does not have. Why check says so: a pack naming a missing file passes the build too, and the game shows "load failed" to the player.
  * A local path is what the dev server and the build serve from public/; a remote url or inline data has a scheme, and a generator is no path: neither is ours to find.
  * Only the entry the game will load counts: the later pack wins a name, as in the engine, so an original replaced by the optimized pack needs no file.
  * @param {string} dir @param {{ packs: any[] }} assets @returns {string[]}
  */
-export function missingAssetFiles(dir, assets) {
-  const out = [], winners = new Map();
-  for (const pack of assets.packs) for (const kind of ['models', 'textures', 'sounds']) for (const [name, entry] of Object.entries(pack?.[kind] || {})) winners.set(`${kind}/${name}`, { kind, name, entry, base: pack.base });
+export function missingAssetFiles(dir, assets, winners = assetWinners(assets)) {
+  const out = [];
   for (const { kind, name, entry, base } of winners.values()) {
-    const f = assetFiles(dir, typeof entry === 'string' ? entry : entry?.url, base);   // null: remote / inline / a generator
-    if (f && !existsSync(f.served)) out.push(`assets.js: ${kind} "${name}" names ${f.path}, which is not in public/: put the file there or fix the path`);
+    const url = typeof entry === 'string' ? entry : entry?.url;
+    const levels = kind === 'models' && url && Array.isArray(entry.lods) ? entry.lods : [];
+    const seen = new Set();
+    for (const path of [url, ...levels]) {
+      const f = assetFiles(dir, path, base);
+      if (!f || seen.has(f.served)) continue;
+      seen.add(f.served);
+      if (!existsSync(f.served)) out.push(`assets.js: ${kind} "${name}" names ${f.path}, which is not in public/: put the file there or fix the path`);
+    }
   }
   return out;
 }

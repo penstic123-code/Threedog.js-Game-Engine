@@ -2,12 +2,17 @@
 // Each block runs on a fresh #view canvas and builds its own engine, as a game's main.js does; the section's check block then runs through the bridge's own script path.
 import * as THREE from 'three';
 import * as TD from '../../index.js';
+import * as KITS from '@threedog/kits';
+import * as KITS_RPG from '@threedog/kits/rpg';
+import * as KITS_OW from '@threedog/kits/open-world';
+import * as KITS_PHOTO from '@threedog/kits/photo';
+import * as KITS_PRESETS from '@threedog/kits/presets';
 
 const base = { ui: { loading: false }, urlState: false, pixelRatio: 1, adaptiveResolution: false };
 let n = 0, made = null;
 // createEngine as the blocks see it: same function, but the runner keeps the engine and gives each block its own save space
 const createEngine = (o = {}) => (made = TD.createEngine({ ...base, saveKey: `test-recipe-01-${++n}`, ...o }));
-const MODS = { three: THREE, threedog: { ...TD, createEngine } };
+const MODS = { three: THREE, threedog: { ...TD, createEngine }, 'threedog/core': { ...TD, createEngine }, '@threedog/kits': KITS, '@threedog/kits/rpg': KITS_RPG, '@threedog/kits/open-world': KITS_OW, '@threedog/kits/photo': KITS_PHOTO, '@threedog/kits/presets': KITS_PRESETS };
 const mod = name => { if (!(name in MODS)) throw new Error(`recipe 01 block imports '${name}', which the runner does not provide (add it to MODS)`); return MODS[name]; };
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 

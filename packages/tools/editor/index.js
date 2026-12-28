@@ -12,7 +12,7 @@ import { entryAt, thingAt, pickAt, modelOf, previewEntry, moveEntry, fieldsOf, s
 
 const CLICK_PX = 5;   // a press that travels further is a camera move, not a click
 const VIEW = 'threedog-editor-view';   // camera and selection across the reloads of a save that needs one
-const PANEL = 'position:fixed;top:8px;right:8px;width:240px;box-sizing:border-box;max-height:calc(100vh - 16px);overflow:auto;z-index:2147483000;padding:8px 10px;background:#000c;color:#fff;font:12px/1.5 sans-serif;overflow-wrap:anywhere';
+const PANEL = 'position:fixed;top:8px;right:8px;width:260px;max-width:calc(100vw - 16px);box-sizing:border-box;max-height:calc(100vh - 16px);overflow:auto;z-index:2147483000;padding:8px 10px;background:#000c;color:#fff;font:12px/1.5 sans-serif;overflow-wrap:anywhere';
 const ROW = 'display:flex;gap:6px;align-items:center;margin-top:2px';
 const INPUT = 'flex:1;min-width:0;font:inherit;background:#222;color:#fff;border:1px solid #555';
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
@@ -118,10 +118,10 @@ export function openEditor(engine) {
   }
 
   function drawTools() {
-    const button = (label, on, disabled = false) => { const b = el('button', { textContent: label, onclick: on, disabled, id: `threedog-editor-${label.toLowerCase()}` }); b.style.cssText = 'font:inherit;padding:0 3px'; return b; };
+    const button = (label, on, disabled = false) => { const b = el('button', { textContent: label, onclick: on, disabled, id: `threedog-editor-${label.toLowerCase()}` }); b.style.cssText = 'font:inherit;padding:0 3px;white-space:nowrap'; return b; };
     const line = el('div', {}, button('Move', () => setMode('translate'), mode === 'translate'), button('Turn', () => setMode('rotate'), mode === 'rotate' || !entry?.turn),
       button('Delete', () => change(e => removeEntry(engine, e), true), !entry?.removable), button('Undo', () => walk(undo)), button('Redo', () => walk(redo)));
-    line.style.cssText = ROW;
+    line.style.cssText = ROW + ';flex-wrap:wrap';
     panel.tools.replaceChildren(line);
   }
 
@@ -200,15 +200,28 @@ export function openEditor(engine) {
     orbit.object = handles.camera = camera;   // a game may assign engine.camera
     orbit.update();
     const model = entry && modelOf(engine, entry);
-    if (model) {
-      measure.setFromObject(model);
-      if (!measure.isEmpty()) { measure.getCenter(box.position); box.scale.copy(measure.getSize(size)); }
+    box.visible = !!model && !measure.setFromObject(model).isEmpty();
+    if (box.visible) { measure.getCenter(box.position); box.scale.copy(measure.getSize(size)); }
+    const { autoClear, toneMapping, outputColorSpace, dithering } = renderer;
+    try {
+      // RenderPipeline has already resolved the game to the canvas. A second
+      // WebGPU output transform would replace it with the overlay's own target.
+      if (renderer.isWebGPURenderer) {
+        renderer.toneMapping = T.NoToneMapping;
+        renderer.outputColorSpace = T.ColorManagement.workingColorSpace;
+        renderer.dithering = false;
+      }
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.render(overlay, camera);
+    } finally {
+      renderer.autoClear = autoClear;
+      if (renderer.isWebGPURenderer) {
+        renderer.toneMapping = toneMapping;
+        renderer.outputColorSpace = outputColorSpace;
+        renderer.dithering = dithering;
+      }
     }
-    const clear = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.clearDepth();
-    renderer.render(overlay, camera);
-    renderer.autoClear = clear;
   }, { when: 'after' });
 
   drawTools();

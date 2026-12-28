@@ -3,13 +3,6 @@
 // Layout of a page: size x size texels, row 0 = v 0 (the same rows the page files hold, see render/lightmapFormat.js); rgb = 3 floats per texel.
 // A G-buffer is two float4 per texel (what tsl_ptTexel reads): [surface position, valid 0|1], [geometric normal, chart id].
 
-/** Halton sequence value i (1-based) in the given base: the per-pass jitter of the texel sample point (design 3.4) */
-export function halton(i, base) {
-  let f = 1, r = 0;
-  for (; i > 0; i = Math.floor(i / base)) { f /= base; r += f * (i % base); }
-  return r;
-}
-
 /** Barycentric weights of point q in triangle (a, b, c), 2D */
 function bary(qx, qy, ax, ay, bx, by, cx, cy) {
   const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);

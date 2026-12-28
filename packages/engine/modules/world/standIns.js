@@ -44,7 +44,7 @@ const OPTS = ['build', 'update', 'dispose', 'radius', 'model', 'place'];
 const MODEL_OPTS = ['model', 'radius', 'place'];   // what a model form takes: the far level is drawn from the asset, nothing of the game's own runs for it
 const MANY = 256;         // stand-ins drawn at once from which a hint says each is its own draw call (about what a mid-range GPU draws in a millisecond)
 const BOX_MARGIN = 0.1;   // share of an orthographic view box added on each side when asking whether a record is in it: a stand-in standing just outside still shows its top
-const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _corner = new THREE.Vector3(), _local = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
+const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _footprint = new THREE.Box3(), _local = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 
 /** @internal */
 export class StandIns {
@@ -97,7 +97,14 @@ export class StandIns {
     let any = false;
     for (const p of V.presenters.values()) if (p.standIn) { any = true; break; }
     if (!any && !this.map.size && !this.full.size) return;
-    for (const v of viewSet(W.engine.cameras.renderCameras(), this.views)) if (v.s === null) (v.inv ??= new THREE.Matrix4()).copy(v.cam.matrixWorld).invert();   // orthographic: inBox reads points in the camera's own space
+    for (const v of viewSet(W.engine.cameras?.renderCameras() ?? [W.engine.camera], this.views)) if (v.s === null) {
+      const c = v.cam, box = v.box ??= new THREE.Box3();
+      (v.inv ??= new THREE.Matrix4()).copy(c.matrixWorld).invert();
+      // One padded box for both the cell query and exact test, including zoom and view offsets.
+      box.min.set(-1, -1, 0).applyMatrix4(c.projectionMatrixInverse).z = -c.far;
+      box.max.set(1, 1, 0).applyMatrix4(c.projectionMatrixInverse).z = -c.near;
+      box.expandByScalar(BOX_MARGIN * Math.max(box.max.x - box.min.x, box.max.y - box.min.y));
+    }
     if ((this.wait -= dt) <= 0) { this.wait = RESCAN; this.scan(); }
     for (const [id, v] of V.map) if (v.obj && v.p.standIn) this.visit(id, v.p, v.obj, dt);
     for (const id of this.cand) {
@@ -123,22 +130,15 @@ export class StandIns {
       if (!reach) continue;   // this view reaches nothing (a stand-in radius of 0 for its lens): the other views still scan
       // walks every record in the square around each camera, props included, twice a second: measured at 0.17 ms median for 5000 records in reach, so no per-kind index (describe().perf.standInScanMs shows the live cost)
       if (view.s !== null) { W._cells.forEach({ x: view.at.x, z: view.at.z }, Math.min(reach / view.s, view.cam.far), add); continue; }
-      // orthographic: every point looks the same size, so the picture radius says nothing about where; what is drawn is the view box, which an isometric
-      // camera standing far back puts far from itself. Walk the square around the box's ground footprint and keep what is in the box
-      const c = view.cam, z = c.zoom, x0 = c.left / z, x1 = c.right / z, y0 = c.bottom / z, y1 = c.top / z;
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (const lx of [x0, x1]) for (const ly of [y0, y1]) for (const lz of [-c.near, -c.far]) {
-        _corner.set(lx, ly, lz).applyMatrix4(c.matrixWorld);
-        minX = Math.min(minX, _corner.x); maxX = Math.max(maxX, _corner.x); minZ = Math.min(minZ, _corner.z); maxZ = Math.max(maxZ, _corner.z);
-      }
-      W._cells.forEach({ x: (minX + maxX) / 2, z: (minZ + maxZ) / 2 }, Math.max(maxX - minX, maxZ - minZ) / 2, rec => { if (this.inBox(view, rec.position)) add(rec); });
+      // The cell query is radial. Its circle must contain the corners of the entire ground footprint.
+      const box = _footprint.copy(view.box).applyMatrix4(view.cam.matrixWorld);
+      const radius = Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2;
+      W._cells.forEach(box.getCenter(_p), radius, rec => { if (this.inBox(view, rec.position)) add(rec); });
     }
   }
   /** Whether a world point is inside an orthographic camera's view box (grown by BOX_MARGIN on each side) */
   inBox(view, pt) {
-    const c = view.cam, z = c.zoom, m = BOX_MARGIN * Math.max(c.right - c.left, c.top - c.bottom) / z;
-    _local.set(pt.x, pt.y, pt.z).applyMatrix4(view.inv);
-    return _local.x >= c.left / z - m && _local.x <= c.right / z + m && _local.y >= c.bottom / z - m && _local.y <= c.top / z + m && -_local.z >= c.near - m && -_local.z <= c.far + m;
+    return view.box.containsPoint(_local.copy(pt).applyMatrix4(view.inv));
   }
   /** Decide the tiers of one record from its viewDistance and set both levels' dither */
   visit(id, p, full, dt) {
@@ -246,22 +246,21 @@ export class StandIns {
   }
   /**
    * Model form: an empty group in the scene at once (so the record is drawn from the next frame on as soon as the level has loaded), filled when
-   * assets.farParts(name, near, scale) answers; its lease is given back with the entry. A record whose model() says null has none (no entry, asked again at the next scan);
+   * assets.farParts(name, near, scale) answers; its lease is given back with the entry. A record whose model() says null has none (reconsidered when the record changes);
    * a load that fails is reported once per presenter, like a build that throws
    */
   standModel(rec, p) {
     const where = `standIn model of world.define('${rec.kind}', { present })`;
-    let name;
-    try { name = p.standIn.model(rec); } catch (err) { this.failed.add(p); reportError(this.w.engine, err, where, { soft: true }); return null; }
-    if (name == null) return null;
-    const group = new THREE.Group(), e = { obj: group, p, lod: new THREE.Vector3(), cam: new THREE.Vector3(), mats: new Map(), far: null, gone: false };
-    const mem = this.members.get(rec.id)?.handle.member, sc = new THREE.Vector3();
-    if (mem) group.matrix.copy(this.table.placeOf(mem)); else group.matrix.compose(_p.set(rec.position.x, rec.position.y, rec.position.z), _q.setFromEuler(_e.set(...rotOf(rec))), sc.set(...scaleOf(rec)));
-    group.matrixAutoUpdate = false;   // placed by the member's matrix (the same one a merging drawer reads), not by position / rot / scale
-    sc.setFromMatrixScale(group.matrix);
+    const member = this.members.get(rec.id);
+    if (!member) return null;
+    const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
+    group.matrix.copy(this.table.placeOf(member.handle.member));
+    const scale = _s.setFromMatrixScale(group.matrix).x;
+    const e = { obj: group, p, lod: new THREE.Vector3(), cam: new THREE.Vector3(), mats: new Map(), far: null, gone: false, scale };
     this.map.set(rec.id, e); this.cand.add(rec.id);
     this.w.engine.scene.add(engineOwned('world', group));
-    this.w.engine.assets.farParts(name, this.table.near, sc.x).then(far => {
+    this.w.engine.assets.farParts(member.name, this.table.near, scale).then(far => {
       if (e.gone) { far.release(); return; }
       e.far = far;
       for (const part of far.parts) {
@@ -269,7 +268,7 @@ export class StandIns {
         m.matrixAutoUpdate = false; m.matrix.copy(part.matrix);
         group.add(m);
       }
-    }, err => { this.failed.add(p); reportError(this.w.engine, err, where, { soft: true }); });
+    }, err => { if (e.gone) return; this.failed.add(p); reportError(this.w.engine, err, where, { soft: true }); });
     return e;
   }
   /**
@@ -297,7 +296,18 @@ export class StandIns {
       return;
     }
     const moved = x !== m.x || y !== m.y || z !== m.z;
-    if (moved || force) { m.x = x; m.y = y; m.z = z; m.handle.move(this.place(rec, p, new THREE.Matrix4())); }
+    if (moved || force) {
+      m.x = x; m.y = y; m.z = z;
+      const matrix = this.place(rec, p, new THREE.Matrix4());
+      m.handle.move(matrix);
+      const draw = this.map.get(rec.id);
+      if (draw) {
+        // Only a scale change affects the selected level. Ignore rotation roundoff.
+        const scale = _s.setFromMatrixScale(matrix).x;
+        if (Math.abs(scale - draw.scale) > 1e-12 * Math.max(scale, draw.scale)) this.unstand(rec.id);
+        else { draw.obj.matrix.copy(matrix); draw.obj.matrixWorldNeedsUpdate = true; }
+      }
+    }
     if (absent !== m.absent) { m.absent = absent; m.handle.changed(); }
   }
   /** Where the full model of rec stands: the standIn's place(), else the record's own position, rot and scale */
@@ -305,7 +315,7 @@ export class StandIns {
     const f = p.standIn.place;
     return f ? f(rec, out) : out.compose(_p.set(rec.position.x, rec.position.y, rec.position.z), _q.setFromEuler(_e.set(...rotOf(rec))), _s.set(...scaleOf(rec)));
   }
-  unmember(id) { const m = this.members.get(id); if (!m) return; this.members.delete(id); m.handle.remove(); }
+  unmember(id) { const m = this.members.get(id); if (!m) return; this.members.delete(id); this.unstand(id); m.handle.remove(); }
   /** A zone change or a presenter's show now answering otherwise for many records: every member says whether it is absent now */
   resync() { for (const [id, m] of this.members) { const rec = this.w.records.get(id); if (rec) this.sync(rec, false); } }
   /** Members and stand-ins of records the world no longer holds (a load replaced them) go */

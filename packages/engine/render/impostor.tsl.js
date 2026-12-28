@@ -44,7 +44,10 @@ function bake(renderer, src, { views = 8, size = 128 } = {}) {
   // depth > 1: an array texture, one layer per view (three sets isArrayTexture from the depth); 8-bit RGBA halves VRAM and bandwidth for [0..1] albedo and packed normals
   const mk = () => new THREE.RenderTarget(size, size, { depth: views, type: THREE.UnsignedByteType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
   const scene = new THREE.Scene(), holder = new THREE.Group(), mesh = new THREE.Mesh(src.geometry, src.material);
-  holder.add(mesh); scene.add(holder, new THREE.AmbientLight(0xffffff, Math.PI));
+  // The bake may precede frame 1. Its constant irradiance must not depend on a per-frame light uniform update.
+  const white = new THREE.AmbientLight(0xffffff, Math.PI);
+  white.colorNode = vec3(Math.PI);
+  holder.add(mesh); scene.add(holder, white);
   const cam = new THREE.OrthographicCamera(-b.radius, b.radius, b.minY + b.height, b.minY, 0.01, b.radius * 6);
   cam.position.set(0, 0, b.radius * 3); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
   const albedo = mk(), normal = mk(), normals = [src.material].flat().map(normalMaterial);
@@ -100,7 +103,9 @@ function cardMaterial(src, b, keep) {
   const pick = select(blend.greaterThan(ditherNoise()), hi, lo);   // the plain noise; the level dither (ditherKeep) shifts its own, so the two are not one value
   // the layers come out upside down against the card's uv on both WebGPU backends (render-target rows), so read them flipped
   const layer = int(pick.add(0.5)), st = vec2(uv().x, uv().y.oneMinus());
-  const alb = texture(b.albedo, st).depth(layer);
+  // A single view is a 2D render target, without an array layer.
+  const sample = (/** @type {any} */ map) => N === 1 ? texture(map, st) : texture(map, st).depth(layer);
+  const alb = sample(b.albedo);
   // the bake clears to transparent black, so a mip level's colour is the average of the plant's colour and black: colour x coverage, with alpha = coverage. Dividing by alpha gives
   // the plant's colour back (a distant card reads a high mip, and was a third darker and thinner than the mesh without it)
   const unmix = (/** @type {any} */ t) => t.rgb.div(t.a.max(1e-3)).min(1);
@@ -109,7 +114,7 @@ function cardMaterial(src, b, keep) {
   m.colorNode = vec4(src.season ? season(rgb, 0) : rgb, keep ? select(keep(center), alb.a, 0) : alb.a);   // alpha 0 under the 0.5 cut: the pixel is the mesh's
   if (!m.isMeshBasicNodeMaterial) {
     // baked normal is in the plant's own frame: turn it by the plant's yaw into the world, then into view space (what normalNode takes)
-    const n = unmix(texture(b.normal, st).depth(layer)).mul(2).sub(1), y = shape.x, c = cos(y), s = sin(y);
+    const n = unmix(sample(b.normal)).mul(2).sub(1), y = shape.x, c = cos(y), s = sin(y);
     const world = vec3(n.x.mul(c).add(n.z.mul(s)), n.y, n.z.mul(c).sub(n.x.mul(s)));
     m.normalNode = cameraViewMatrix.mul(vec4(world, 0)).xyz.normalize();
   }

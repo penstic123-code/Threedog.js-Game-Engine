@@ -28,20 +28,24 @@ const measure = () => page => page.evaluate(async frames => {
   const on = settle();
   // where the far layers are on the canvas
   const rc = new THREE.Raycaster(); root.updateMatrixWorld(true);
-  const hits = {};
+  const hits = {}, openSky = [];
   for (let y = 0.02; y < 0.98; y += 0.02) for (let x = 0.02; x < 0.98; x += 0.02) {
     rc.setFromCamera(new THREE.Vector2(x * 2 - 1, 1 - y * 2), cam); rc.far = 1e5;
     const h = rc.intersectObject(root, true).find(i => i.object.material?.name !== 'glass'), r = h?.object.userData?.region;
+    if (!h && rc.ray.direction.y > 0) openSky.push([Math.round(x * src.width), Math.round(y * src.height), rc.ray.direction.y]);
     if (r && /^facade_d\d+$/.test(r)) (hits[r] ??= []).push([Math.round(x * src.width), Math.round(y * src.height)]);
   }
   const mean = (d, ps) => [0, 1, 2].map(k => ps.reduce((s, [px, py]) => s + d[(py * src.width + px) * 4 + k], 0) / ps.length);
   const layers = Object.fromEntries(Object.entries(hits).map(([r, ps]) => [r, { n: ps.length, on: mean(on, ps) }]));
-  const sky = mean(on, [[src.width >> 1, 4]]);
+  // Compare rays near the horizon. The top of the canvas sees a much shorter path through the medium.
+  const horizon = openSky.sort((a, b) => a[2] - b[2]).slice(0, 12);
+  const sky = mean(on, horizon);
+  const zenith = mean(on, [[src.width >> 1, 4]]);
   const held = engine.mod('fogDensity', { owner: 'fog-unified', set: 0 });
   const off = settle();
   for (const r of Object.keys(layers)) layers[r].off = mean(off, hits[r]);
   held?.remove?.();
-  return { adapter: engine.describe().renderer?.backend ?? null, mode: engine.describe().fog.mode, cold, on: stats(on), off: stats(off), layers, sky };
+  return { adapter: engine.describe().renderer?.backend ?? null, mode: engine.describe().fog.mode, cold, on: stats(on), off: stats(off), layers, sky, zenith, samples: horizon.length };
 }, FRAMES);
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -72,6 +76,7 @@ export const specs = [
     async run({ page, check }) {
       for (const tier of ['high', 'low']) {
         const r = await run(page, 'far_layers', tier);
+        console.log('  horizon control', tier, JSON.stringify({ sky: r.sky, top: r.zenith, layers: r.layers, samples: r.samples }));
         const near = r.layers.facade_d150, far = r.layers.facade_d2500;
         check(`${tier}: the 150 m and 2500 m facades are both in view`, !!near && !!far, JSON.stringify(Object.keys(r.layers)));
         if (!near || !far) continue;

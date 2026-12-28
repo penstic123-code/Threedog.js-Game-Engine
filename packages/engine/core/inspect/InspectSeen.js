@@ -5,10 +5,10 @@
 // What it cannot see, by construction: what a shader moves or discards (TSL positionNode, alphaTest cut-outs read as solid), UI over the canvas,
 // post effects, and the shadow map's own resolution and bias (a thin contact shadow can still vanish in the pixels). Those need a shot.
 import * as THREE from 'three/webgpu';
-import { drawChecks } from './InspectScene.js';
+import { drawChecks, usedMaterials as mats } from './InspectScene.js';
 import { cameraFrustum, r1 } from '../base/math.js';
 import { isShown, isUnder } from '../base/util.js';
-import { mats, lit as takesLight } from '../../render/lit.js';
+import { lit as takesLight } from '../../render/lit.js';
 import { findThing } from '../scene/thingOps.js';
 import { nameOf } from './pictureChecks.js';
 
@@ -28,7 +28,15 @@ const causes = entries => { const by = new Map(); for (const [k, w] of entries) 
 /** Drawn as three draws it (visible up the chain, a layer the camera sees, a material that is drawn): the only parts a ray may meet */
 const drawnPart = (o, cam) => o.layers.test(cam.layers) && isShown(o) && mats(o).some(m => m && m.visible !== false);
 /** A surface that hides what is behind it: a drawn mesh or sprite whose material writes opaque color (see-through glass, lines and points do not cover) */
-const covers = (o, cam) => (o.isMesh || o.isSprite) && drawnPart(o, cam) && mats(o).some(m => m && m.colorWrite !== false && !(m.transparent && m.opacity < 1));
+const hitMaterial = h => Array.isArray(h.object.material) ? h.object.material[h.face?.materialIndex] : h.object.material;
+const drawnHit = (h, cam) => {
+  const m = hitMaterial(h);
+  return m && m.visible !== false && h.object.layers.test(cam.layers) && isShown(h.object);
+};
+const covers = (h, cam) => {
+  const m = hitMaterial(h);
+  return (h.object.isMesh || h.object.isSprite) && drawnHit(h, cam) && m.colorWrite !== false && !(m.transparent && m.opacity < 1);
+};
 /** Drawn into the shadow map: three draws castShadow meshes that are shown, whatever layer the main camera sees */
 const caster = o => o.isMesh && o.castShadow && isShown(o) && mats(o).some(m => m && m.visible !== false);
 
@@ -44,7 +52,7 @@ function rootOf(e, target) {
   if (target?.isObject3D) return target;
   if (typeof target !== 'string') return null;
   // the object itself, never its registered ancestor (findThing answers with the ancestor: right for editing, wrong for "is this one seen")
-  return e._things.live(target) ?? e.scene.getObjectByName(target) ?? findThing(e, target)?.object ?? null;
+  return e._things?.live(target) ?? e.scene.getObjectByName(target) ?? findThing(e, target)?.object ?? null;
 }
 
 /**
@@ -74,10 +82,10 @@ function cameraSamples(e, root, box, cam, frustum) {
   for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) {
     rc.setFromCamera(ndc.set(rect.x0 + ((i + 0.5) / GRID) * (rect.x1 - rect.x0), rect.y0 + ((j + 0.5) / GRID) * (rect.y1 - rect.y0)), cam);
     rc.near = cam.near; rc.far = cam.far;
-    const hits = hitsOf(rc, e.scene), mine = h => isUnder(h.object, root) && drawnPart(h.object, cam);
+    const hits = hitsOf(rc, e.scene), mine = h => isUnder(h.object, root) && drawnHit(h, cam);
     if (!hits.some(mine)) continue;
     out.onTarget++;
-    const front = hits.find(h => mine(h) || covers(h.object, cam));
+    const front = hits.find(h => mine(h) || covers(h, cam));
     if (mine(front)) out.first++;
     else out.coveredBy.set(front.object, (out.coveredBy.get(front.object) ?? 0) + 1);
   }
@@ -87,11 +95,13 @@ function cameraSamples(e, root, box, cam, frustum) {
 /** Where the light's shadow map reaches: a point test against its shadow camera. Cascades (a shadow node with cascade lights) fit their maps to the view each frame: no
  *  fixed range to test. Any other node (the engine's edge fade, a kept cache) still draws the one map of the light's own shadow camera, so that box is the range */
 function shadowRange(e, light) {
-  const s = light.shadow;
+  const original = light.shadow;
   // Ray-traced directional shadows on native trace across the whole TLAS rather than a fixed shadow-camera box.
-  if (s.shadowNode?.lights || (light.isDirectionalLight && e.quality?.levers?.rtShadow)) return () => true;
-  if (light.isPointLight) { const at = light.getWorldPosition(new THREE.Vector3()); return p => p.distanceTo(at) <= s.camera.far; }
-  s.updateMatrices(light);   // what the renderer does before it draws the map: the shadow camera follows light and target
+  if (original.shadowNode?.lights || (light.isDirectionalLight && e.quality?.levers?.rtShadow)) return () => true;
+  const s = original.clone();
+  if (light.isPointLight) { const at = light.getWorldPosition(new THREE.Vector3()); return p => { const d = p.distanceTo(at); return d >= s.camera.near && d <= s.camera.far; }; }
+  const frozen = original.map && !original.needsUpdate && (original.autoUpdate === false || e.renderer?.shadowMap?.autoUpdate === false);
+  if (!frozen) s.updateMatrices(light);
   const f = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(s.camera.projectionMatrix, s.camera.matrixWorldInverse), s.camera.coordinateSystem, s.camera.reversedDepth);
   return p => f.containsPoint(p);
 }
@@ -113,21 +123,22 @@ function lightRays(e, light, root, box, cam, shadows) {
     // a sun's rays are parallel and start on the plane of the light's position (its shadow camera starts there too); a point or spot light's start at the light
     if (sunDir) rc.set(p.clone().addScaledVector(sunDir, -p.clone().sub(at).dot(sunDir)), sunDir);
     else rc.set(at, p.clone().sub(at).normalize());
-    const hits = hitsOf(rc, e.scene), mine = h => isUnder(h.object, root) && drawnPart(h.object, cam);
+    const hits = hitsOf(rc, e.scene), mine = h => isUnder(h.object, root) && drawnHit(h, cam);
     const k = hits.findIndex(mine);
     if (k < 0) continue;
     out.onTarget++;
     if (!shadows) { out.reach++; continue; }   // without a shadow map three lights straight through walls
-    const front = hits.find(h => mine(h) || caster(h.object));
-    if (!mine(front)) { out.blocked.set(front.object, (out.blocked.get(front.object) ?? 0) + 1); continue; }
-    out.reach++;
-    if (!caster(front.object)) continue;
+    const front = hits[k];
+    const blocker = hits.slice(0, k).find(h => caster(h.object) && hitMaterial(h)?.visible && inRange(h.point));
+    if (!blocker || !front.object.receiveShadow || !inRange(front.point)) out.reach++;
+    else out.blocked.set(blocker.object, (out.blocked.get(blocker.object) ?? 0) + 1);
+    if (blocker || !caster(front.object)) continue;
     out.cast++;
-    const rec = hits.slice(k + 1).find(h => !isUnder(h.object, root) && h.object.isMesh && drawnPart(h.object, cam));
+    const rec = hits.slice(k + 1).find(h => !isUnder(h.object, root) && h.object.isMesh && drawnHit(h, cam));
     const on = rec && `"${nameOf(rec.object)}"`;
     if (!rec) miss('none', why('seen-shadow-no-receiver', 'it falls on nothing (no surface behind it, away from the light)', 'put a surface under it, or expect no shadow there'));
     else if (!rec.object.receiveShadow) miss('off:' + rec.object.id, why('seen-receiver-off', `it falls on ${on}, which has receiveShadow = false`, `${nameOf(rec.object)}.receiveShadow = true`));
-    else if (!mats(rec.object).some(takesLight)) miss('unlit:' + rec.object.id, why('seen-receiver-unlit', `it falls on ${on}, whose material takes no light (an unlit material shows no shadow)`, `give ${on} a lit material (MeshStandardMaterial, MeshLambertMaterial)`));
+    else if (!takesLight(hitMaterial(rec))) miss('unlit:' + rec.object.id, why('seen-receiver-unlit', `it falls on ${on}, whose material takes no light (an unlit material shows no shadow)`, `give ${on} a lit material (MeshStandardMaterial, MeshLambertMaterial)`));
     else if (!inRange(front.point) || !inRange(rec.point)) miss('range', why('seen-shadow-out-of-range', `it is outside the shadow camera of "${nameOf(light)}"`, `widen ${nameOf(light)}.shadow.camera (left / right / top / bottom / near / far), or use cascades (recipe 23)`));
     else out.landed++;
   }
@@ -159,10 +170,10 @@ function lightFacts(e, root, box, cam, parts, whyOf) {
         if (off > o.angle) note = why('seen-light-outside-cone', `the target is outside the cone of "${nameOf(o)}" (${r1(THREE.MathUtils.radToDeg(off))}° off its edge)`, `aim ${nameOf(o)}.target at it or widen ${nameOf(o)}.angle`);
       }
       if (!note) {
-        const shadows = shadowsOn && o.castShadow && !o.isRectAreaLight, rays = lightRays(e, o, root, box, cam, shadows);
+        const shadows = shadowsOn && o.castShadow && !o.isRectAreaLight && o.shadow?.intensity !== 0, rays = lightRays(e, o, root, box, cam, shadows);
         reach = share(rays.reach, rays.onTarget);
         if (reach < 1 && rays.blocked.size) { const [b] = most(rays.blocked); note = why('seen-light-blocked', `"${nameOf(o)}" is blocked on ${pct(1 - reach)} of its rays by "${nameOf(b)}", which casts a shadow over the target`, `move "${nameOf(b)}" or the target, or set ${nameOf(b)}.castShadow = false`); blocker ??= note; }
-        if (shadows && o.shadow.intensity !== 0) shadowLights.push({ o, rays });
+        if (shadows) shadowLights.push({ o, rays });
       }
       if (note && note.code !== 'seen-light-blocked') outOfReach ??= note;
       if (reach > 0) lit++;

@@ -1,3 +1,4 @@
+import { measuresOf, defineMeasure } from '../base/measures.js';
 // Audio core: buses (master, music, sfx, ambience, ui + the game's own), sounds by name, ducking, and the condition table for rule lists.
 // Sounds are the game's: createEngine({ audio: { sounds, ambience, music, footsteps, levels } }) or a content pack's audio table (contentPack,
 // audioRules.js), merged into engine.audio.config. Where a sound comes from is the asset manifest's job (assets.manifest({ sounds: { step:
@@ -6,12 +7,13 @@
 // Usage: recipes/12-audio.md.
 // Browsers only allow sound after the first click/keypress; this waits for it automatically.
 
-/** @import { AudioCondition, AudioVolume } from '../../types/core' */
+/** @import { AudioCondition, AudioVolume, DspHandle, DspOptions } from '../../types/core' */
 import { codedError, coded } from '../base/errorHints.js';
 import { missingText, warnOnce } from '../base/validate.js';
 import { readParams } from '../base/params.js';
-import { VOICE_CAP_TOP, SoundHandle, playSound, synthNoise, synthTone, loadSound, playFile, soundDef, safeDisconnect, disconnectNodes } from './audioVoice.js';
+import { listenersOf, VOICE_CAP_TOP, SoundHandle, playSound, synthNoise, synthTone, loadSound, playFile, soundDef, safeDisconnect, disconnectNodes } from './audioVoice.js';
 import { Reverb } from './audioReverb.js';
+import { createDsp } from './audioDsp.js';
 import { matchesWhen, volumeOf, checkRuleName, packAudio, applyDucks, audioInfo } from './audioRules.js';
 // createEngine({ audio }) schema: unknown keys throw in dev with did-you-mean. Object / array defaults are not kept here: they would be shared by all engines as one object
 const AUDIO_PARAMS = { levels: 'object?', sounds: 'object?', ambience: 'array?', music: 'object?', footsteps: 'object?' };
@@ -49,10 +51,10 @@ export class Audio {
     /** The game's current mode for rule lists, e.g. 'combat' / 'explore' (condition `state` in music and ambience rules) @type {string | null} */
     this.state = null;
     // the mode belongs to the playthrough: a new game opens as the page did, a load in the mode it was saved in
-    engine.saves.define('audio', { scope: 'local', notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ state: this.state }), load: d => { this.state = d.state ?? null; } });
+    engine.saves?.define('audio', { scope: 'local', notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ state: this.state }), load: d => { this.state = d.state ?? null; } });
     /** @internal */ this.conditions = new Map([['state', v => [].concat(v).includes(this.state)]]);
     /** @internal name -> (engine) => number: values rule data compares ({ daylight: { gt: 0.15 } }) and data volumes add up */
-    this.measures = new Map();
+    this.measures = measuresOf(engine);
     // names defined in code: the same name in a content pack is an error (one name, one place)
     /** @internal */ this._code = { sounds: new Set(Object.keys(sounds)), footsteps: new Set(Object.keys(footsteps)), tracks: new Set(Object.keys(music.tracks || {})) };
     /** @internal content packs' audio: pack key -> { ambience, music } (ambience() / music() read it at install and follow it after) */
@@ -87,7 +89,9 @@ export class Audio {
     /** @internal */ this.master = null; this.buses = {}; this._duckNodes = {}; this._tails = {};
     /** @internal */ this.noise = null;
     for (const t of Object.values(this._filterTimers)) clearTimeout(t);
+    for (const e of this._inserts) if (e.dsp && e.node) { safeDisconnect(e.node); e.node = null; }
     this._inserts.length = 0; this._chains = {}; this._filters.clear(); this._filterNodes = {}; this._filterTimers = {};
+    this._pendingSpatial?.clear();
     this._voices.clear(); this._spatial.clear(); this._live.clear(); this._ducks.clear(); this._busHandles?.clear();
   }
 
@@ -166,8 +170,10 @@ export class Audio {
       if (handles.get(name) !== h) return;
       handles.delete(name);
       this._vol.get(name).clear(); this._vol.delete(name);   // the player's and the game's entries go with the bus
-      for (const e of this._inserts.filter(e => e.bus === name)) this._unwire(e, false);
+      const removed = this._inserts.filter(e => e.bus === name);
+      for (const e of removed) this._unwire(e, false);
       this._cut(name);
+      for (const e of removed) if (e.dsp && e.node) { safeDisconnect(e.node); e.node = null; }
       if (this.ctx) { this.buses[name].disconnect(); this._duckNodes[name].disconnect(); this._tails[name].disconnect(); }   // sounds still playing on this bus are cut with the node (bus gone, no sound should linger)
       if (this._filterTimers[name]) { clearTimeout(this._filterTimers[name]); delete this._filterTimers[name]; }
       if (this._filterNodes[name]) { this._filterNodes[name].disconnect(); delete this._filterNodes[name]; }
@@ -191,6 +197,16 @@ export class Audio {
     if (this.ctx) { e.node = make(this.ctx); this._relink(bus); }
     return { remove: () => this._unwire(e) };
   }
+  /**
+   * Lightweight declarative Web Audio DSP insert on a bus (`lowpass`, `highpass`, `bandpass`, `lowshelf`, `highshelf`, `peaking`, `compressor`, `gain`).
+   * Native nodes are lazily created after audio unlocks; supports smoothed `set()`, clean `bypass()`, and idempotent `remove()`.
+   * @param {string} bus
+   * @param {DspOptions} spec
+   * @returns {DspHandle}
+   * @example const hp = engine.audio.addDsp('sfx', { kind: 'highpass', frequency: 400 }); hp.set({ frequency: 900 }, { fade: 0.1 }); hp.remove();
+   * @experimental
+   */
+  addDsp(bus, spec) { return createDsp(this, bus, spec); }
   /** @internal take one insert out; relink false when its whole bus is going */
   _unwire(e, relink = true) {
     const i = this._inserts.indexOf(e); if (i < 0) return;
@@ -209,7 +225,7 @@ export class Audio {
     const flt = master ? null : this._filterNodes[bus];
     this._chains[bus] ??= [head, tail];
     this._cut(bus);
-    const chain = [head, ...(flt ? [flt] : []), ...this._inserts.filter(e => e.bus === bus && e.node).map(e => e.node), tail];
+    const chain = [head, ...(flt ? [flt] : []), ...this._inserts.filter(e => e.bus === bus && !e.bypassed && e.node).map(e => e.node), tail];
     for (let i = 1; i < chain.length; i++) chain[i - 1].connect(chain[i]);
     this._chains[bus] = chain;
   }
@@ -420,8 +436,8 @@ export class Audio {
    * and nothing else has to know which module tells day from night. remove() drops only this registration (a later one under the name stays).
    */
   measure(name, fn) {
-    checkRuleName(this, name, true); this.measures.set(name, fn);
-    return { remove: () => { if (this.measures.get(name) === fn) this.measures.delete(name); } };
+    checkRuleName(this, name, true);
+    return defineMeasure(this.engine, name, fn);
   }
   /**
    * The current value of a measure (debug, tests); undefined when none is registered under that name
@@ -499,12 +515,17 @@ export class Audio {
   playSfxOwn(name, opts = {}) { return playSound(this, name, opts); }
   /** @internal Stop spatial voices following an object being removed from the scene */
   forget(obj) {
-    if (!this._spatial.size) return;
-    for (const v of [...this._spatial]) {
+    if (!this._spatial.size && !this._pendingSpatial?.size) return;
+    for (const v of [...this._spatial, ...(this._pendingSpatial ?? [])]) {
       if (!v.follow) continue;
       let cur = v.follow;
       while (cur) {
-        if (cur === obj) { v.follow = null; v._stop(0); break; }
+        if (cur === obj) {
+          v.follow = null;
+          if (this._pendingSpatial?.delete(v)) v.remove();
+          else v._stop(0);
+          break;
+        }
         cur = cur.parent;
       }
     }
@@ -545,7 +566,7 @@ export class Audio {
   _tick(dt = 0) {
     if (!this.ctx) return;
     if (this._spatial.size) {
-      const ears = this.engine.cameras._listeners();
+      const ears = listenersOf(this);
       for (const v of this._spatial) { if (!v.playing) this._spatial.delete(v); else { if (v.follow) v.setPosition(v.follow); v._place(ears, dt); } }
     }
     this._balance();
@@ -610,4 +631,5 @@ export const handRolled = [{ kind: 'audio', docRef: 'recipes/12-audio.md §2', s
   // Writing into the live config skips the content pack; taking master apart skips the chain the engine relinks when a node is added or a bus changes
   { kind: 'sounds', docRef: 'recipes/12-audio.md §8', seen: 'a sound written straight into audio.config.sounds', use: "createEngine({ audio: { sounds } }) or a content pack's sounds section: engine.audio reads them once, with voices and distance", code: /\bconfig\??\.sounds\s*(?:\[|=(?!=))|\bObject\.assign\(\s*[\w.?]*config\??\.sounds\b/ },
   { kind: 'audiochain', docRef: 'recipes/12-audio.md §2', seen: 'master taken apart and rewired by hand', use: 'engine.audio.addNode(bus, ctx => node): the engine puts your node in the chain and relinks it when buses change', code: /\bmaster\??\.disconnect\s*\(/ },
+  { kind: 'synthSfx', layer: 'optional-preset', docRef: 'recipes/12-audio.md §11', seen: 'a raw WebAudio oscillator synthesizing sound effects by hand', use: '@threedog/synth (synthSfx / registerSfx / createFootstepSynth): preset PCM SFX, physical footsteps and adaptive music sharing engine.audio', quiet: /\b(?:synthSfx|registerSfx|registerDefaultSfx|createFootstepSynth|createWeatherAmbience|createAdaptiveMusic)\b/, quietRaw: /@threedog\/synth\b/, code: /\.createOscillator\s*\(/ },
 ];

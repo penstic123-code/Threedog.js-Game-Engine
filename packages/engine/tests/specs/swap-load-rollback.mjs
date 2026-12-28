@@ -61,7 +61,7 @@ export const specs = [
     },
   },
   {
-    name: '[guard] Load rollback: a part with no data before the load goes back to its new-game state; a taken-over load leaves the newer one alone; a swap never locks new game',
+    name: '[guard] Load rollback: empty parts use their opening state, listener failure rolls back before the next load, and swaps preserve restart',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -97,14 +97,14 @@ export const specs = [
         await T.start();
         T.events.on('sw:boom', () => { throw new Error('listener boom'); });
         T.events.on('save:loaded', s => t.loaded.push(s));
-        const heard = [], on = T.events.onError;
-        T.events.onError = (n, e) => heard.push(e.message);
+        const heard = [];
+        console.error = (...a) => heard.push(a.map(String).join(' '));
         const a = T.saves.apply(save({ over: { v: 1 } }), 'pa');
         T.events.emit('sw:boom');
         const b = T.saves.apply(save({ over: { v: 2 } }), 'pb');
-        await Promise.all([a, b]);
-        out.over = { v: t.v, heard, loaded: [...t.loaded] };
-        T.events.onError = on;
+        const results = await Promise.all([a, b]);
+        out.over = { v: t.v, heard, loaded: [...t.loaded], results };
+        console.error = () => {};
         t.v = 10; await T.saves.save('sa');
         t.v = 20; await T.saves.save('sb');
         t.loaded.length = 0;
@@ -116,7 +116,7 @@ export const specs = [
         // a late swap to a part of a lower version: the new-game state must stay readable
         const V = mk(createEngine, 'sw-ver');
         const giver = (name, version, migrate) => ({ name, type: 'rules', provides: ['vslot'], install(e, ctx) {
-          ctx.saves.define('vpart', { version, migrate, save: () => ({ by: name }), load() {} });
+          ctx.saves.define('vpart', { version, migrate, initial: { by: name }, save: () => ({ by: name }), load() {} });
         } });
         V.use(giver('old', 3, { 1: d => d, 2: d => d }));
         await V.start();
@@ -140,9 +140,9 @@ export const specs = [
       check('a part whose save() gave nothing goes back to its new-game state, not the failed save\'s', r.gap.v === 'start', J(r.gap));
       check('... but a part whose save() threw is not put back as its new-game state: its real state is unknown, so it keeps what the load gave it', r.gap.thrower === 'failed', J(r.gap));
       check('a part that cannot go back is named by rollback-incomplete, not silent (one report per place: the first such part)', r.gap.named, J(r.gap));
-      check('a listener error of a taken-over load does not roll back over the newer load', r.over.v === 2, J(r.over));
-      check('... and is still reported', r.over.heard.includes('listener boom'), J(r.over));
-      check('a taken-over apply announces nothing, the newer one does', r.over.loaded.join() === 'pb', J(r.over));
+      check('the first turn rolls back before the next one writes', r.over.results.join() === 'false,true' && r.over.v === 2, J(r.over));
+      check('the original listener error is reported', r.over.heard.some(m => m.includes('listener boom')), J(r.over));
+      check('only the successful apply announces itself', r.over.loaded.join() === 'pb', J(r.over));
       // saves.load cannot be taken over: it reads the save text from the store before its parts (memory keeps no save text), so a second load lines up behind it
       check('two saves.load in a row run one after the other and each announces itself', r.loads.v === 20 && r.loads.loaded.join() === 'sa,sb', J(r.loads));
       check('after a late swap to a lower version, new game and quit work', r.ver.newGame === true && r.ver.quit === true && r.ver.base === 1, J(r.ver));

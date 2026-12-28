@@ -94,7 +94,7 @@ export class Music {
         remove(): void;
     };
 }
-import type { MusicOptions } from '../../../gameplay';
-import type { ModuleDef } from '../../../core';
-import type { MusicTrack } from '../../../gameplay';
-import type { MusicRule } from '../../../gameplay';
+import type { MusicOptions } from '../../../gameplay.js';
+import type { ModuleDef } from '../../../core.js';
+import type { MusicTrack } from '../../../gameplay.js';
+import type { MusicRule } from '../../../gameplay.js';

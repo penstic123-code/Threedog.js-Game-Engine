@@ -54,7 +54,7 @@ export class Gen {
     /** @internal the engine this module belongs to */ this.e = engine;
     /** @internal world seed every instance seed is derived from (instance seed = hash(seed, kind, cell, lod)) */
     this.seed = seed;
-    /** @internal name -> module; the main-thread handler reads this same object, so a redefine is seen there at once */ this._kinds = {};
+    /** @internal name -> module; the main-thread handler reads this same object, so a redefine is seen there at once */ this._kinds = Object.create(null);
     /** @internal name -> { codeHash, cell, inputs, params, bundled } */ this._info = new Map();
     /** @internal engine.assets.store: the action table (key -> { outHash, bytes, ms, out }) and the content files behind it */ this.store = engine.assets.store;
     /** @internal instance id -> key of its last result */ this._live = new Map();
@@ -63,7 +63,7 @@ export class Gen {
     // the vite plugin's page script finds the engines here (it cannot import the engine); a Gen takes itself out again in dispose()
     (globalThis[Symbol.for('threedog.gens')] ??= new Set()).add(this);
     /** @internal key -> Promise of a run in flight (two readers of one instance share it) */ this._pending = new Map();
-    /** @internal counters for describe().gen and tests */ this._stats = { runs: 0, hits: 0, merges: 0, kinds: {} };
+    /** @internal counters for describe().gen and tests */ this._stats = { runs: 0, hits: 0, merges: 0, kinds: Object.create(null) };
     this._local = makeGenHandler(this._kinds);
     this._lane = null; this._tcfg = null; this._thash = new WeakMap();
     /** Named materials of the visible kinds' shells (a kind's output names one): name -> a three.js material, or a function making it once. A name left out draws neutral gray (vertex colours kept) @type {Record<string, any>} */
@@ -82,14 +82,29 @@ export class Gen {
    * @returns {{ kinds: string[], remove: () => void, swap: Promise<any> | null }}
    * @example import gens from 'virtual:threedog-gen'; engine.gen.add(gens);
    */
-  add(kinds) {
+  add(kinds) { return this._install(kinds); }
+
+  _install(kinds, { url = null, inputsChanged = false } = {}) {
     const list = kindLike(kinds) ? [kinds] : kinds && typeof kinds === 'object' ? Object.values(kinds) : null;
     if (!list || !list.every(kindLike)) throw codedError('gen-kind', fmt(STRINGS.kind, { got: JSON.stringify(kindLike(kinds) ? kinds.name : kinds && typeof kinds === 'object' ? Object.keys(kinds) : kinds) }));
     const infos = list.map(m => this._read(m));
-    const changed = list.filter((m, i) => this._info.has(m.name) && this._info.get(m.name).codeHash !== infos[i].codeHash).map(m => m.name);
+    if (!this.e.stream && infos.some(info => info.show)) throw codedError('gen-kind', 'gen.add: visible cells need streaming:true. Omit show to build ordinary data with gen.get().');
+    // Only replace the worker graph after the entire new declaration has passed validation.
+    if (url) this._lane?.restart({ type: 'kinds', url }, 'kinds');
+    const changed = list.filter((m, i) => {
+      const old = this._info.get(m.name);
+      return old && (old.signature !== infos[i].signature || old.retry);
+    }).map(m => m.name);
     list.forEach((m, i) => { this._info.set(m.name, infos[i]); this._kinds[m.name] = m; this.e.world?.genKind(m.name); });   // world: ids `kind:cell:anchor` are generated
     if (changed.length) this.store.forgetCodes();
-    const swap = changed.length ? this._swap(changed) : null;
+    const dirty = inputsChanged ? [...new Set([...changed, ...this._fileUsers()])] : changed;
+    const swap = dirty.length ? this._swap(dirty).then(result => {
+      // A failed refresh must be retryable, including a save that writes the same bytes.
+      if (Object.values(result.chunks).some(chunk => chunk.failed)) {
+        for (let i = 0; i < list.length; i++) if (dirty.includes(list[i].name)) infos[i].retry = true;
+      }
+      return result;
+    }) : null;
     return { kinds: list.map(m => m.name), swap, remove: () => { for (const m of list) if (this._kinds[m.name] === m) { delete this._kinds[m.name]; this._info.delete(m.name); } } };
   }
   /**
@@ -131,24 +146,28 @@ export class Gen {
       if (why) throw codedError('gen-kind', fmt(STRINGS.proxy, { name, why }));
     }
     if (m.show && cell === null) throw codedError('gen-kind', fmt(STRINGS.showCell, { name }));
-    if (cell !== null && !(typeof cell === 'number' && cell > 0)) throw codedError('gen-kind', fmt(STRINGS.cell, { name, got: JSON.stringify(cell) }));
+    if (cell !== null && !(Number.isFinite(cell) && cell > 0)) throw codedError('gen-kind', fmt(STRINGS.cell, { name, got: JSON.stringify(cell) }));
     const inputs = Object.keys(m.inputs ?? {}).sort().map(input => {
       const v = m.inputs[input], o = typeof v === 'string' ? { from: v } : v;
       const kinds = o && typeof o === 'object' ? ['from', 'file', 'model'].filter(k => o[k] != null) : [];
       // a file or a model is an input of this kind alone: its content hash enters the keys of the instances that read it, no other kind's
       if (kinds.length === 1 && kinds[0] === 'file' && typeof o.file === 'string' && o.file && !o.file.startsWith('/') && !o.file.includes('..')) return { name: input, file: o.file };
       if (kinds.length === 1 && kinds[0] === 'model' && (typeof o.model === 'string' || Array.isArray(o.model))) return { name: input, model: o.model };
-      if (!o || kinds.length !== 1 || typeof o.from !== 'string' || (o.reach != null && !(o.reach >= 0))) throw codedError('gen-kind', fmt(STRINGS.input, { name, input, got: JSON.stringify(v) }));
+      if (!o || kinds.length !== 1 || typeof o.from !== 'string' || (o.reach != null && (!Number.isFinite(o.reach) || o.reach < 0))) throw codedError('gen-kind', fmt(STRINGS.input, { name, input, got: JSON.stringify(v) }));
       return { name: input, from: o.from, reach: o.reach ?? 0, lod: o.lod ?? 0 };
     });
-    if (m.show != null && !proxy && !(typeof m.show === 'object' && (m.show.distance == null || m.show.distance > 0))) throw codedError('gen-kind', fmt(STRINGS.show, { name, got: JSON.stringify(m.show) }));
+    if (m.show != null && !proxy && !(typeof m.show === 'object' && (m.show.distance == null || (Number.isFinite(m.show.distance) && m.show.distance > 0)))) throw codedError('gen-kind', fmt(STRINGS.show, { name, got: JSON.stringify(m.show) }));
     const ship = m.ship ?? 'auto', cells = m.pack?.cells;
     if (!['pack', 'generate', 'auto'].includes(ship)) throw codedError('gen-kind', fmt(STRINGS.ship, { name, got: JSON.stringify(m.ship) }));
-    if (cells != null ? !(Array.isArray(cells) && cells.length === 4 && cells.every(Number.isInteger) && cells[2] > cells[0] && cells[3] > cells[1]) : ship === 'pack' && cell !== null) throw codedError('gen-kind', fmt(STRINGS.pack, { name, got: JSON.stringify(m.pack ?? null) }));
+    if (cells != null ? !(Array.isArray(cells) && cells.length === 4 && cells.every(Number.isSafeInteger) && cells[2] > cells[0] && cells[3] > cells[1]) : ship === 'pack' && cell !== null) throw codedError('gen-kind', fmt(STRINGS.pack, { name, got: JSON.stringify(m.pack ?? null) }));
     const meta = m[GEN_META];
     // shortcut: a module added from outside virtual:threedog-gen hashes only its run() source (helpers it imports are not seen); upgrade when such kinds need cross-session caching
-    const codeHash = proxy ? hashValue([meta?.codeHash ?? m.name, PROXY_VERSION]) : meta?.codeHash ?? hashValue(['src', Function.prototype.toString.call(m.run)]);
-    return { codeHash, cell, ship, packCells: cells ?? null, inputs, params: m.params ?? {}, bundled: !!meta?.bundled, proxy, show: proxy ? { distance: null, far: true } : m.show ? { distance: m.show.distance ?? null, far: false } : null };
+    // Bundled code hashes already include the declaration. Inline code alone does not describe
+    // the size of ctx.cell or how its inputs are selected. Keep published pack keys stable.
+    const src = meta?.codeHash ?? hashValue([proxy ? m.name : Function.prototype.toString.call(m.run), cell, inputs]);
+    const codeHash = proxy ? hashValue([src, PROXY_VERSION]) : src;
+    const signature = hashValue([codeHash, cell, inputs, m.params ?? {}]);
+    return { codeHash, signature, retry: false, cell, ship, packCells: cells ?? null, inputs, params: m.params ?? {}, bundled: !!meta?.bundled, proxy, show: proxy ? { distance: null, far: true } : m.show ? { distance: m.show.distance ?? null, far: false } : null };
   }
 
   /**
@@ -159,18 +178,20 @@ export class Gen {
    * @returns {Promise<any>}
    * @example const district = await engine.gen.get('district', [2, -1]);
    */
-  async get(kind, cell, { lod = 0, priority = 0 } = {}) { return (await this._resolve(kind, cell ?? null, lod, [], { priority })).out; }
+  async get(kind, cell, { lod = 0, priority } = {}) { return (await this._resolve(kind, cell ?? null, lod, [], { priority })).out; }
 
   /**
    * Dev hot swap (the vite plugin sends it when a generator file or a helper it imports changed): load the rebuilt virtual:threedog-gen, give the gen worker the same code,
-   * replace the kinds of it this engine has, and make what is loaded up to date (add() does that part). Resolves with describe().gen.lastSwap
-   * @param {{ url: string }} msg url of the rebuilt module
+   * replace the kinds of it this engine has, and make what is loaded up to date (add() does that part). Resolves with this update's swap or null if nothing changed
+   * @param {{ url: string, inputsChanged?: boolean }} msg url of the rebuilt module and simultaneous file edits
    * @internal the dev server's page script calls it (vite-threedog-cache.js GEN_HOT_CODE)
    */
-  async hot({ url }) {
-    const fresh = Object.values((await import(/* @vite-ignore */ url)).default).filter(k => this._info.get(k.name)?.bundled);
-    this._lane?.restart({ type: 'kinds', url }, 'kinds');   // fresh workers load the new code: the old module graph goes with the old workers, and every run after this one is the new code
-    return (await this.add(fresh).swap) ?? this.lastSwap;
+  async hot({ url, inputsChanged = false }) {
+    const request = this._loading = {};
+    const { default: kinds } = await import(/* @vite-ignore */ url);
+    if (this._loading !== request) return null;
+    const fresh = Object.values(kinds).filter(k => this._info.get(k.name)?.bundled);
+    return this._install(fresh, { url, inputsChanged }).swap;
   }
 
   /**
@@ -197,7 +218,7 @@ export class Gen {
   _node(name, cell, lod, stack, o) {
     const plan = this._plan(name, cell, lod, stack);
     // the shipped pack's records of this instance's region first: the key worked out below is then found in the action table, and nothing upstream is made for it
-    return then(this.store.packed(name, plan.cell), () => then(all(plan.ups.map(u => this._node(u.from, u.cell, u.lod, plan.path, o))), upNodes => {
+    return then(o.sync ? null : this.store.packed(name, plan.cell), () => then(all(plan.ups.map(u => this._node(u.from, u.cell, u.lod, plan.path, o))), upNodes => {
       const { info, ins } = plan, hashes = {};
       let k = 0;
       for (const inp of ins) {
@@ -235,6 +256,8 @@ export class Gen {
     if (stack.includes(name)) throw codedError('gen-kind', fmt(STRINGS.cycle, { path: [...stack, name].join(' -> ') }));
     if (info.cell && !cell) throw codedError('gen-kind', fmt(STRINGS.needCell, { name, size: info.cell }));
     if (!info.cell) cell = null;
+    else if (cell.length !== 2 || !Number.isSafeInteger(cell[0]) || !Number.isSafeInteger(cell[1]))
+      throw codedError('gen-kind', `gen.get('${name}'): cell coordinates must be two safe integers`);
     const S = info.cell, box = cell ? { x0: cell[0] * S, z0: cell[1] * S, x1: (cell[0] + 1) * S, z1: (cell[1] + 1) * S } : null;
     const ins = [], ups = [], path = [...stack, name];
     let reach = -1;
@@ -247,7 +270,11 @@ export class Gen {
       if (!box) throw codedError('gen-kind', fmt(STRINGS.global, { name, from: inp.from }));
       // the upstream cells this cell plus reach overlaps (cell sizes may differ between layers)
       const U = up.cell, r = inp.reach, cells = [];
-      for (let z = Math.floor((box.z0 - r) / U); z < Math.ceil((box.z1 + r) / U); z++) for (let x = Math.floor((box.x0 - r) / U); x < Math.ceil((box.x1 + r) / U); x++) cells.push([x, z]);
+      const x0 = Math.floor((box.x0 - r) / U), z0 = Math.floor((box.z0 - r) / U);
+      const x1 = Math.ceil((box.x1 + r) / U), z1 = Math.ceil((box.z1 + r) / U);
+      if (![x0, z0, x1, z1, (x1 - x0) * (z1 - z0)].every(Number.isSafeInteger))
+        throw codedError('gen-kind', `gen.get('${name}'): input '${inp.name}' exceeds the safe cell range`);
+      for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) cells.push([x, z]);
       ins.push({ name: inp.name, cells });
       for (const c of cells) ups.push({ from: inp.from, cell: c, lod: inp.lod });
     }
@@ -307,14 +334,15 @@ export class Gen {
       return runProxy(this, msg, o);
     }
     if (o.sync) return this._local(msg);
-    if (info.bundled && this.lane().describe().where === 'workers') return this.lane().run(msg);
-    return this.e.jobs ? this.e.jobs.add(this._local.steps(msg), { priority: o.priority }) : Promise.resolve().then(() => this._local(msg));
+    if (info.bundled && this.e.threads && this.lane().describe().where === 'workers') return this.lane().run(msg);
+    // A plain await gen.get() must also work before start and in a stepped host without a running frame loop.
+    return this.e.jobs && (o.stream || this.e.jobs.live) ? this.e.jobs.add(this._local.steps(msg), { priority: o.priority }) : Promise.resolve().then(() => this._local(msg));
   }
 
   /** @internal the gen lane, made on first use: workers come from engine.threads' one budget */
   lane() {
     if (!this._lane) {
-      this._lane = this.e.threads.lane({ name: 'gen', create: () => new Worker(new URL('./genWorker.js', import.meta.url), { type: 'module' }), local: () => makeGenHandler(this._kinds) });
+      this._lane = this.e.threads.lane({ name: 'gen', create: () => new Worker(new URL('./genWorker.js', import.meta.url), { type: 'module' }), local: () => makeGenHandler(this._kinds, null, cfg => this.e.terrain?.genInput?.(null)?.make?.(cfg)) });
       if (this._tcfg) this._lane.broadcast({ type: 'terrain', cfg: this._tcfg }, 'terrain');
     }
     return this._lane;
@@ -326,7 +354,7 @@ export class Gen {
     if (!t) return { hash: 'none', edits: null };
     if (t.cfg !== this._tcfg) {
       this._tcfg = t.cfg;
-      this._local({ type: 'terrain', cfg: t.cfg });
+      this._local({ type: 'terrain', cfg: t.cfg, make: t.make });
       this._lane?.broadcast({ type: 'terrain', cfg: t.cfg }, 'terrain');
     }
     let h = this._thash.get(t.cfg);
@@ -377,14 +405,15 @@ export class Gen {
   async verify(kind, cell) {
     const info = this._info.get(kind);
     if (!info) throw codedError('gen-kind', fmt(STRINGS.unknown, { name: kind, known: [...this._info.keys()].join(', ') || '(none)' }));
-    const c = info.cell ? cell ?? [0, 0] : null, o = { priority: 0 };
+    const c = info.cell ? cell ?? [0, 0] : null, o = {};
     await this.store.ready();
     const node = await this._node(kind, c, 0, [], o);
     await this._out(node, o);
     const msg = await this._gather(node, o);   // the same message the run used: its inputs come from the action table
     const main = this._local(structuredClone(msg)).outHash;
-    const lane = this.lane(), worker = info.bundled ? (await lane.run(msg)).outHash : main;
-    return { kind, cell: c, same: main === worker && main === node.rec.outHash, main, worker, where: info.bundled ? lane.describe().where : 'main-thread' };
+    const lane = info.bundled && this.e.threads ? this.lane() : null;
+    const worker = lane ? (await lane.run(msg)).outHash : main;
+    return { kind, cell: c, same: main === worker && main === node.rec.outHash, main, worker, where: lane?.describe().where ?? 'main-thread' };
   }
 
   /**
@@ -401,10 +430,14 @@ export class Gen {
    * @returns {Promise<any> | null}
    */
   filesChanged() {
-    this.store.forgetFiles();
-    const users = [...this._info].filter(([n, i]) => i.inputs.some(x => x.file != null || x.model != null) && this._tables.has(n)).map(([n]) => n);
-    return users.length ? this._swap(users) : null;
+    const users = this._fileUsers();
+    return users.length && this._tables.size ? this._swap(users) : null;
   }
+  _fileUsers() {
+    this.store.forgetFiles();
+    return [...this._info].filter(([, i]) => i.inputs.some(x => x.file != null || x.model != null)).map(([n]) => n);
+  }
+
   /** @internal A part model's generator changed (engine.assets swap hook): the stand-ins that merged it ask for their instance again (the key has the new part key; the houses' keys did not change) @returns {Promise<any> | null} */
   partsChanged() {
     this.store.forgetCodes();
@@ -463,7 +496,13 @@ export class Gen {
   /** @internal circles of solid visible chunks near (x, z): fn(x, z, r). Joined into engine.ground.forEachCollider */
   forEachCollider(x, z, range, fn) { for (const t of this._tables.values()) t.forEachCollider(x, z, range, fn); }
   /** @internal whether every visible kind has the chunks around a position in the scene (the loading screen waits for it) */
-  readyAt(position) { for (const t of this._tables.values()) if (!t.far && !t.readyAt(position)) return false; return true; }
+  readyAt(position) {
+    for (const [name, info] of this._info) if (info.show && !info.show.far) {
+      const t = this._tables.get(name);
+      if (!t || t.chunkSize !== info.cell || !t.readyAt(position)) return false;
+    }
+    return true;
+  }
 
   /** @internal what engine.describe().gen shows */
   describe() {
@@ -474,6 +513,7 @@ export class Gen {
   /** @internal */
   dispose() {
     globalThis[Symbol.for('threedog.gens')]?.delete(this);
+    this._loading = null;
     this._lane?.dispose(); this._lane = null;
     for (const t of this._tables.values()) t.dispose();
     this._tables.clear(); this._live.clear(); this._pending.clear();

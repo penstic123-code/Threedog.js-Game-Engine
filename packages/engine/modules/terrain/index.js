@@ -13,7 +13,7 @@
 //   engine.gfx.terrain.recolor({ ... }) changes them at run time (recipes/17-terrain-plants.md).
 // Shading: 'smooth' | 'flat' | 'texture' (per-chunk color map, colors independent of the mesh; see recipes/17-terrain-plants.md).
 // Material: terrain({ material }), a Material or (engine) => Material; chunks carry position, normal, color and uv (world xz / chunk size, continuous
-//   across chunks). Cloud shadows, season tint and terrain({ detail }) are added to it; terrain({ material, effects: false }) draws it exactly as given.
+//   across chunks). Cloud shadows, season tint and terrain({ detail }) are added to a private copy (factory results are owned directly); terrain({ material, effects: false }) draws it exactly as given.
 //   engine.gfx.terrain.material = m at any time draws m as given too; engine.gfx.terrain.patches keeps the effects on it (applyEffects(m, { patches })).
 // Edits: engine.terrain.edit(pos, { radius: 2, lower: 1 }) digs; { paint: 'tilled' } paints a ground type (its color: terrain({ biomeColors })). Saved, see terrainEdit.js.
 
@@ -27,6 +27,7 @@ import { DEFAULT_TERRAIN } from './terrainGen.js';
 import { DRAW_KEYS } from './terrainDefaults.js';
 
 import { readParams, keysSchema } from '../../core/base/params.js';
+import { ringsFor } from '../../core/stream/chunkStream.js';
 import { compilePure } from '../../core/threads/threadPure.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { loadGray } from '../../core/scene/grayMap.js';
@@ -49,7 +50,8 @@ const offerGroundRows = (e, T) => {
 const TERRAIN_PARAMS = keysSchema(['viewDistance', 'density', 'material', 'effects', 'detail', 'variation', 'viewFog', 'part', ...Object.keys(DEFAULT_TERRAIN)], { ...DEFAULT_TERRAIN, ...VIEW, viewFog: false });   // defaults shown in the catalog; createTerrain applies the real ones
 
 export function terrain(opts = {}) {
-  readParams('terrain', TERRAIN_PARAMS, opts);
+  const params = readParams('terrain', TERRAIN_PARAMS, opts);
+  ringsFor(params.viewDistance, params.chunkSize);   // reject a bad range before creating workers
   checkGround('terrain', opts);
   // material and detail stay on the main thread (a texture, a function): everything left in cfg is plain data for the workers
   const { viewDistance = VIEW.viewDistance, density = VIEW.density, material, effects, detail = null, viewFog = false, part = false, ...cfg } = opts;
@@ -63,7 +65,7 @@ export function terrain(opts = {}) {
   // Why two: collision, paths and vegetation read only the data, so engine.use(myGround, { replaces: 'terrain-draw' }) swaps every pixel of the
   // ground and keeps all of play. The draw part reads chunk data and never changes it.
   const data = {
-    name: 'terrain', skipKind: 'none', type: 'world', provides: part ? ['terrain'] : ['terrain', 'ground'], label: 'Terrain', params: TERRAIN_PARAMS, options: opts, noSkip: 'void-fall watch only; nothing accumulates over time', optional: ['vegetation', 'settings', 'rigid'], stage: 'ground',
+    name: 'terrain', requires: ['@streaming'], skipKind: 'none', type: 'world', provides: part ? ['terrain'] : ['terrain', 'ground'], label: 'Terrain', params: TERRAIN_PARAMS, options: opts, noSkip: 'void-fall watch only; nothing accumulates over time', optional: ['vegetation', 'settings', 'rigid'], stage: 'ground',
     install(e, ctx) {
       e.i18n.set({ 'zh-CN': { 'module.terrain': '地形' }, en: { 'module.terrain': 'terrain' } });
       for (const k in cfg) if (cfg[k] === undefined) delete cfg[k];
@@ -78,6 +80,7 @@ export function terrain(opts = {}) {
       w._density = density;   // before anything is placed: nothing to place again yet
       w.viewFog = viewFog;   // opt-in: the view distance goes out as the signal uViewDistance (a game's fog reads it to hide the edge)
       state.cfg = terrainCfg;
+      w._surface = { state, sideMat };
       const ground = {
         height: (x, z) => w.generator.surface(x, z),
         slope: (x, z) => w.generator.slope(x, z),
@@ -98,11 +101,11 @@ export function terrain(opts = {}) {
       ctx.track({ remove: () => { if (e.mod.has('view.far.base')) e.mod.get('view.far.base').release('terrain'); } });   // the view range it set on camera.far goes with the terrain
       // a source is ready when the ring around it is generated, and for a physics source its collision has taken effect (chunkCollision non-null)
       ctx.stream.addReadyCheck('terrain', s => w.readyAt(s, { rings: 1 }) && (!s.physics || w.readyAt(s, { rings: 1, solid: true })));
-      ctx.budget.metric('chunkApplyMs', () => w.stats.applyMs);   // chunk upload ms per frame (the limit comes from the game's budget)
+      ctx.budget?.metric('chunkApplyMs', () => w.stats.applyMs);   // chunk upload ms per frame (the limit comes from the game's budget)
       return w;
     },
     frame(dt, e) {
-      w.update(e.stream.sources(), e.camera, e.cameras.renderCameras());   // chunks load around every engine.stream source; each chunk's mesh detail follows the nearest render camera
+      w.update(e.stream.sources(), e.camera, e.cameras?.renderCameras() ?? [e.camera]);   // chunks load around every engine.stream source; each chunk's mesh detail follows the nearest render camera
       // shortcut: the value stays after the terrain unloads; upgrade if a game swaps terrains with different ranges
       const far = w.viewFogFar; if (far != null) e.gfx.uniforms.uViewDistance.value = far;
     },
@@ -131,6 +134,9 @@ export function terrain(opts = {}) {
     // the same terrain({...}) call: material / effects are read here, the rest by the data part
     name: 'terrainDraw', skipKind: 'none', type: 'picture', mount: 'gfx.terrain', label: 'Terrain drawing', params: TERRAIN_PARAMS, options: opts, requires: ['terrain'], provides: ['terrain-draw'], stage: 'effects',
     install(e, ctx) {
+      const w = e.terrain;
+      if (!w?._surface) throw codedError('module-requires', 'terrainDraw needs terrain() chunk data. Supply your own terrain-draw with a different terrain provider.');
+      const { state, sideMat } = w._surface;
       e.i18n.set({ 'zh-CN': { 'module.terrainDraw': '地形外观' }, en: { 'module.terrainDraw': 'terrain drawing' } });
       ctx.track(e.mod.define('gfx.terrain', { levels: ['low', 'medium', 'high'], switch: null }));   // the color map's level; the ground cannot be turned off (switch: null); leaves with the drawing half
       // the colors the workers bake into each chunk: no chunk is generated before the first frame, so this reinit only swaps the config
@@ -158,7 +164,7 @@ export function terrain(opts = {}) {
       return drawPart;
     },
     describe() { return { chunks: drawPart?.meshes.size ?? 0 }; },
-    dispose() { drawPart?.dispose(); drawPart = w.drawPart = null; },
+    dispose(e) { drawPart?.dispose(); if (e.terrain?.drawPart === drawPart) e.terrain.drawPart = null; drawPart = null; },
   };
   return [data, lookModule];
 }

@@ -9,7 +9,7 @@
 import { fmt, DEV } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { failure } from '../../core/ops/opsFail.js';
-import { sig, freeze, checkCount, canTrade, acceptsFrom, putIn, loadEntries } from './boxOps.js';
+import { sig, freeze, checkCount, canTrade, acceptsFrom, putIn, placeIn, recordChange, publishChanges, loadEntries } from './boxOps.js';
 import { codedError } from '../../core/base/errorHints.js';
 
 // Developer messages (warned once in DEV): add doesn't throw when full, which an AI would hardly notice
@@ -20,15 +20,22 @@ const STRINGS = {
 };
 const isKey = x => typeof x === 'string' && x.includes('#');
 /** A frozen copy of the data the caller passed (the caller's object stays editable and unshared) @internal */
-function copyData(fn, id, data) {
+export function copyData(fn, id, data) {
   if (data == null) return undefined;
   if (typeof data !== 'object' || Object.getPrototypeOf(data) !== Object.prototype) throw codedError('container', fmt(STRINGS.badData, { fn, id, got: JSON.stringify(data) ?? typeof data }));
   return freeze(structuredClone(data));
 }
 
+// A fractional weight is meaningful. A fractional slot would allow part of an item into a save.
+export function checkCapacity(capacity) {
+  if (capacity !== Infinity && (!Number.isSafeInteger(capacity) || capacity < 0))
+    throw codedError('container', `capacity must be a non-negative integer or Infinity, got ${capacity}`);
+}
+
 export class Container {
   /** @internal Get it via inventory.of(id, opts); don't use new directly */
   constructor(inv, id, { capacity = Infinity, maxWeight = Infinity } = {}) {
+    checkCapacity(capacity);
     this.inv = inv; this.id = id;
     /** Slot limit (Infinity = no limit) */ this.capacity = capacity;
     /** Weight limit, sum of item weight × count (Infinity = no limit) */ this.maxWeight = maxWeight;
@@ -90,15 +97,19 @@ export class Container {
     readParams(`change('${id}')`, keysSchema(['data', 'silent']), opts);
     if (isKey(id)) throw codedError('container', fmt(STRINGS.keyToAdd, { key: id }));
     this.inv._known(id);
-    const before = this.count(id), key = this._put(id, n, copyData('change', id, opts?.data), null, !!opts?.silent), count = this.count(id);
+    const before = this.count(id), changes = [];
+    const key = putIn(this, id, n, copyData('change', id, opts?.data), !!opts?.silent, changes), count = this.count(id);
+    publishChanges(changes);
     return key === false ? { ...failure({ code: 'full', facts: { id, n } }), count } : { ok: true, key, added: count - before, count };
   }
 
   _minus(x, n) {
     const have = this.count(x);
     if (have < n) return { ...failure({ code: 'not-enough', facts: { id: x, n } }), count: have };
+    const changes = [];
     let rest = n;
-    for (const e of this._of(x)) { const k = Math.min(rest, e.count); this._take(e, k); if (!(rest -= k)) break; }
+    for (const e of this._of(x)) { const k = Math.min(rest, e.count); this._take(e, k, changes); if (!(rest -= k)) break; }
+    publishChanges(changes);
     return { ok: true, count: have - n };
   }
 
@@ -107,7 +118,7 @@ export class Container {
    * It first checks (on a copy) that A is there and that B fits once A is gone; if either fails nothing changes and you get { ok: false, code, facts, nextActions }.
    * code: 'notEnough' (you do not hold takeN of take) or 'full' (B would not fit even after A is removed).
    * take is an item id or an entry key ('sword#3'); give is an item id (never a key). Removal goes plain pieces first, like remove().
-   * On success: { ok: true, took: [{ id, count, data? }], gave: entry key of B, giveId, giveN }. engine.ops.undo('inventory.trade', args, value) reverses it.
+   * On success: { ok: true, took: [{ id, count, data?, key? }], gave: entry key of B, giveId, giveN }. engine.ops.undo('inventory.trade', args, value) reverses it.
    * @example const r = bag.trade('rusty_key', 'gold_key'); if (!r.ok) say(r.code);   // 'full' / 'notEnough'
    * @example engine.inventory.of('chest-1').trade('arrow', 'bolt', { takeN: 10, giveN: 10, data: { tip: 'iron' } })
    * @param {string} take
@@ -124,15 +135,16 @@ export class Container {
     this.inv._known(give);
     const data = copyData('trade', give, opts.data), why = this._canTrade(take, give, takeN, giveN, data);
     if (why !== true) return failure(why);
-    const took = [];
+    const took = [], changes = [], silent = !!opts.silent;
     let rest = takeN;
     for (const en of this._of(take)) {
       const k = Math.min(rest, en.count);
-      took.push({ id: en.id, count: k, ...(en.data !== undefined && { data: en.data }) });
-      this._take(en, k);
+      took.push({ id: en.id, count: k, ...(en.data !== undefined && { data: en.data, ...(k === en.count && { key: en.key }) }) });
+      this._take(en, k, changes);
       if (!(rest -= k)) break;
     }
-    const gave = this._put(give, giveN, data, null, !!opts.silent);
+    const gave = placeIn(this, give, giveN, data, null, silent, changes);
+    publishChanges(changes);
     return { ok: true, took, gave, giveId: give, giveN };
   }
 
@@ -203,8 +215,6 @@ export class Container {
    * @internal
    */
   _accepts(src, item, n) { return acceptsFrom(this, src, item, n); }
-/** Add without the guard (add and transfer); key = keep this key for a new entry (moved pieces) @internal */
-  _put(id, n, data, key, silent) { return putIn(this, id, n, data, key, silent); }
   /** Put k pieces in at index at, merging with an equal entry where the item stacks; returns the key of the last entry used @internal */
   _place(id, k, data, key, at) {
     const s = sig(data), st = this.inv.item(id).stack;
@@ -219,21 +229,10 @@ export class Container {
     return last;
   }
   /** Take k out of an entry without the guard @internal */
-  _take(e, k) {
+  _take(e, k, changes) {
     e.count -= k;
     if (!e.count) this._entries.splice(this._entries.indexOf(e), 1);
-    this._emit('remove', e.id, k, e.key);
-  }
-  /**
-   * Every container emits item:add / item:remove with { container, actor, id, key, count, total }: container = this id, actor = who did it (the running op's
-   * actor, else engine.players.local.id). One event for every bag, so a quest or sound listens to "the local bag" with container === engine.players.local.id and a host sees each
-   * peer's bag change, instead of only one hard-wired 'player' bag having events @internal
-   */
-  _emit(type, id, count, key) {
-    const e = this.inv.engine;
-    this.inv._containers._touch(this.id);
-    e.events.emit(type === 'add' ? 'item:add' : 'item:remove', { container: this.id, actor: e.ops.actor, id, key, count, total: this.count(id) });
-    if (this._local) this.inv._refresh();
+    recordChange(this, changes, 'remove', e.id, k, e.key);
   }
   /** Save form: plain { id, count }, with data { id, count, key, data } @internal */
   _save() { return this._entries.map(e => e.data === undefined ? { id: e.id, count: e.count } : { id: e.id, count: e.count, key: e.key, data: e.data }); }

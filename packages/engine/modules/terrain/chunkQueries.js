@@ -9,7 +9,7 @@ export const chunkQueries = {
   /** @internal Whether chunks within `rings` rings (default 1) of a position are generated (for the loading screen); solid: also their collision has taken effect */
   readyAt(position, { rings = 1, solid = false } = {}) {
     // regrow: plants of a species added later still on the way
-    return ringsReady(this.chunks, this.generator.CHUNK, position, rings, c => c?.state === 'ready' && !(c.regrow > 0) && (!solid || c.solid));
+    return ringsReady(this.chunks, this.generator.CHUNK, position, rings, c => c?.state === 'ready' && !c.regrow && (!solid || c.solid));
   },
 
   /** @internal Iterate collision circles near (x,z): fn(cx, cz, r, trunkHeight). Only queries loaded chunks near the player */

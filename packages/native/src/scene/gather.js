@@ -6,7 +6,8 @@
 // LOD（按每个 pass 的相机改子节点 visible）、ClippingGroup（换 clippingContext）、BundleGroup、LineLoop（three 只报错）、覆写了 intersectsFrustum 的物体、
 // 覆写了 layers.test 的物体（C++ 只比 mask；引擎的遮挡剔除就是这样只对主相机藏起一个网格，engine/render/occlusion.js）。
 // 灯也进 JS 工作表：它们的推入顺序就是灯表顺序，与回退子树按遍历顺序交错，结果与 three 一致。
-import { fixedParts } from '../../../engine/render/staticGeometry.js';
+import { assertSingleThreeObject } from '../singleThreeGuard.js';
+import { fixedParts, drawRoots } from '../../../engine/render/staticGeometry.js';
 import { heldTree } from '../../../engine/render/occlusion.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 import { Mesh } from 'three/src/objects/Mesh.js';
@@ -65,6 +66,7 @@ export class SceneGather {
 
   _visit(o, rec) {
     if (o.visible === false) return;
+    assertSingleThreeObject(o);
     // a layers.test of its own decides per camera in JS (the occlusion culler hides a mesh from the main camera only): three's path runs it for the subtree
     if (o.layers.test !== LAYERS_TEST) { this._pushWork(o, rec); return; }
     if (o.isGroup) {
@@ -84,7 +86,7 @@ export class SceneGather {
       if (t !== MESH_TEST && t !== LINE_TEST && t !== POINTS_TEST) { this._pushWork(o, rec); return; }
       this._pushMesh(o, rec);
     }
-    const children = o.children;
+    const children = o.children.length ? drawRoots.get(o)?.drawn ?? o.children : o.children;
     for (let i = 0, l = children.length; i < l; i++) this._visit(children[i], rec);
   }
 

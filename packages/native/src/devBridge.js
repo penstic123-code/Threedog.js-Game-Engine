@@ -1,18 +1,15 @@
 // Native dev bridge: speaks the same HTTP + .threedog/dev.json protocol as packages/tools/vite/vite-threedog-bridge.js
 // plus structured RPC (`op: 'call' | 'batch'`), multi-process sessions, and error-log mirroring.
 import http from 'node:http';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { isLocalRequest, jsonReply, orderedQueue, readBody, sameToken } from '../../tools/vite/local.js';
 import { localOrigin } from '../../tools/devinfo.mjs';
 import { codedError } from '../../engine/core/base/errorHints.js';
-import { PROTOCOL_VERSION, createControlRegistry, formatError, frameMeta, writeSessionFile } from './control/index.js';
-import { registerEngineMethods } from './control/engineMethods.js';
-import { registerSceneMethods } from './control/sceneMethods.js';
-import { encodePng, readRawPixels, registerCaptureMethods } from './control/captureMethods.js';
-import { registerInputUiGameMethods } from './control/inputUiGameMethods.js';
-import { registerProfilerMethods } from './control/profilerMethods.js';
+import { PROTOCOL_VERSION, formatError, frameMeta, writeSessionFile } from './control/index.js';
+import { createBuiltinRegistry } from './control/builtins.js';
+import { encodePng, readRawPixels } from './control/captureMethods.js';
 
 const MAX_BODY = 32 << 20;
 
@@ -21,7 +18,7 @@ function formatClock(d = new Date()) {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-export async function startDevBridge(engine, { root = process.cwd(), sdl = null, name = 'threedog-native' } = {}) {
+export async function startDevBridge(engine, { root = process.cwd(), sdl = null, name = 'threedog-native', entry = process.argv[1] } = {}) {
   const absRoot = resolve(root);
   const token = randomBytes(16).toString('hex');
   const sessionId = randomBytes(8).toString('hex');
@@ -32,24 +29,20 @@ export async function startDevBridge(engine, { root = process.cwd(), sdl = null,
   const startedAt = Date.now();
 
   mkdirSync(dirname(file), { recursive: true });
-  try { writeFileSync(errorLogFile, `# threedog native dev ${new Date(startedAt).toISOString()} pid ${process.pid}\n`); } catch { /* best effort */ }
+  // Keep the previous bridge transcript. Never truncate it if rotation fails.
+  try { renameSync(errorLogFile, resolve(absRoot, '.threedog/errors.previous.log')); } catch { /* first session or busy file */ }
+  try { appendFileSync(errorLogFile, `# threedog native dev ${new Date(startedAt).toISOString()} pid ${process.pid}\n`); } catch { /* best effort */ }
 
   function recordFault(entry) {
     try {
-      const tick = engine.time?.ticks ?? 0;
+      const tick = engine.time?.tick ?? 0;
       const msg = `[${entry.code || 'native-error'}] ${String(entry.message || '').replace(/\r?\n/g, ' ')}`;
       const block = `[browser ${entry.level || 'error'}] ${formatClock()} tick ${tick}\npage| native:///\npage| ${msg}\npage| at ${entry.where || 'native'}\n\n`;
       appendFileSync(errorLogFile, block);
     } catch { /* never throw from error mirror */ }
   }
 
-  const ctx = { root: absRoot, sdl, name, sessionId, lastCapture: null };
-  const registry = createControlRegistry(engine, ctx);
-  registerEngineMethods(registry, engine, ctx);
-  registerSceneMethods(registry, engine, ctx);
-  registerCaptureMethods(registry, engine, ctx);
-  registerInputUiGameMethods(registry, engine, ctx);
-  registerProfilerMethods(registry, engine, ctx);
+  const ctx = { root: absRoot, sdl, name, sessionId, entry, lastCapture: null };
 
   class NativeKeyboardEvent {
     constructor(type, init = {}) { this.type = type; this.code = init.code || ''; }
@@ -91,7 +84,10 @@ export async function startDevBridge(engine, { root = process.cwd(), sdl = null,
       return png.toString('base64');
     }
     if (cmd.op === 'reload') {
-      return (await registry.invoke('engine.reload', { kind: cmd.kind || 'assets', path: cmd.path })).value;
+      // Legacy page drivers treat any fulfilled request as a completed reload.
+      const { value } = await registry.invoke('engine.reload', { kind: cmd.kind || 'assets', path: cmd.path });
+      if (!value.reloaded) throw codedError('native-devbridge-op', value.reason ?? `Native could not reload "${cmd.path}". Check the path of the loaded model.`);
+      return value;
     }
 
     // Legacy CLI/MCP eval path (disable via THREEDOG_DEV_NO_EVAL=1).
@@ -164,44 +160,41 @@ export async function startDevBridge(engine, { root = process.cwd(), sdl = null,
     res.end();
   });
 
-  await new Promise((res, rej) => {
-    server.once('error', rej);
-    server.listen(0, '127.0.0.1', () => { server.off('error', rej); res(); });
-  });
-
-  const addr = server.address();
-  const origin = localOrigin(addr);
-  const sessionInfo = { port: addr.port, origin, token, pid: process.pid, sessionId, name, backend: 'native-d3d12', protocolVersion: PROTOCOL_VERSION, startedAt };
-  writeFileSync(file, JSON.stringify(sessionInfo));
-  const sessionFile = writeSessionFile(absRoot, sessionInfo);
-
+  const registry = createBuiltinRegistry(engine, ctx);
+  let sessionFile, closePromise;
   const cleanup = () => {
-    try { if (JSON.parse(readFileSync(file, 'utf8')).token === token) rmSync(file, { force: true }); } catch { /* already gone */ }
-    try { if (JSON.parse(readFileSync(sessionFile, 'utf8')).token === token) rmSync(sessionFile, { force: true }); } catch { /* already gone */ }
+    for (const path of [file, sessionFile]) {
+      if (!path) continue;
+      try { if (JSON.parse(readFileSync(path, 'utf8')).token === token) rmSync(path, { force: true }); } catch { /* already gone */ }
+    }
   };
-  server.on('close', cleanup);
-  process.once('exit', cleanup);
-
-  let closed = false;
-  let closePromise = null;
-  return {
-    port: addr.port,
-    origin,
-    token,
-    sessionId,
-    file,
-    sessionFile,
-    registry,
-    recordFault,
-    close() {
-      if (closed) return closePromise;
-      closed = true;
-      registry.dispose();
-      process.off('exit', cleanup);
-      cleanup();
+  function close() {
+    if (closePromise) return closePromise;
+    process.off('exit', cleanup);
+    cleanup();
+    closePromise = new Promise(r => {
+      server.close(() => r());
       server.closeAllConnections?.();
-      closePromise = new Promise(r => server.close(() => r()));
-      return closePromise;
-    },
-  };
+    });
+    registry.dispose();
+    return closePromise;
+  }
+
+  try {
+    await new Promise((res, rej) => {
+      server.once('error', rej);
+      server.listen(0, '127.0.0.1', () => { server.off('error', rej); res(); });
+    });
+    const addr = server.address();
+    const origin = localOrigin(addr);
+    const sessionInfo = { port: addr.port, origin, token, pid: process.pid, sessionId, name, backend: 'native-d3d12', protocolVersion: PROTOCOL_VERSION, startedAt };
+    sessionFile = writeSessionFile(absRoot, sessionInfo);
+    writeFileSync(file, JSON.stringify(sessionInfo));
+    server.on('close', cleanup);
+    process.once('exit', cleanup);
+    return { port: addr.port, origin, token, sessionId, file, sessionFile, registry, recordFault, close };
+  } catch (err) {
+    await close();
+    throw err;
+  }
 }

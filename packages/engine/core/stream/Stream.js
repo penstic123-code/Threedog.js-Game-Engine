@@ -19,11 +19,12 @@ import { xzOf } from '../base/math.js';
 import { reportError } from '../base/errors.js';
 import { codedError } from '../base/errorHints.js';
 import { fmt } from '../base/validate.js';
-import { surfaceOr } from '../scene/ground.js';
+import { occupiedCells } from './cells.js';
 import { Source, SOURCE_KEYS, SOURCE_STRINGS } from './streamSources.js';
 import { buildJob, dropBuildJobs } from './buildJob.js';
 import { loadDistance } from '../assets/assetLod.js';
 import { StandInTable, NEAR_HYSTERESIS } from './standInTable.js';
+import { claimSceneTree, releaseSceneTree } from '../scene/ownedTree.js';
 import { rotOf, scaleOf } from '../base/math.js';
 import * as THREE from 'three/webgpu';
 
@@ -38,8 +39,7 @@ export class Stream {
   constructor(engine) {
     /** @internal */ this.engine = engine;
     /** @internal */ this._radius = null;
-    /** Grid cell edge in meters, shared with hlod, default 64 */
-    this.cellSize = 64;
+    /** @internal */ this._cellSize = 64;
     /** Unload only beyond radius x this (walking back and forth does not rebuild), default 1.25 @experimental */
     this.unloadFactor = 1.25;
     /** @internal */ this.entries = new Set();
@@ -58,8 +58,14 @@ export class Stream {
     /** @internal */ this._sources = new Set();
     /** @internal Bumps when a source is added, removed or moved with at() */ this._version = 0;
     /** @internal name -> (source) => boolean */ this._checks = new Map();
-    this.addReadyCheck('stream', s => s.detail !== 'full' || this.ready);
-    this.addReadyCheck('state', s => !s._waitsForLoad || !engine.saves.replacing);
+    this._trips = new Set();
+    this.addReadyCheck('stream', s => s.detail !== 'full' || this._readyAt(s));
+  }
+  /** Grid cell edge in meters, shared with hlod. Finite and positive, default 64. */
+  get cellSize() { return this._cellSize; }
+  set cellSize(m) {
+    if (!(m > 0 && Number.isFinite(m))) throw codedError('stream-option', 'stream.cellSize must be finite and positive');
+    this._cellSize = m;
   }
   /** The build radius actually in use, in meters @returns {number} @experimental @internal */
   get activeRadius() {
@@ -76,9 +82,10 @@ export class Stream {
    */
   add(def) {
     readParams('stream.add()', ADD_SCHEMA, def);
+    if (this.engine._runtime.closed) throw codedError('stream-removed', 'The engine is closing');
     const [x, z] = xzOf(def.position);
     /** @type {any} */
-    const h = { def, x, z, object: null, built: false, want: false, cell: null, remove: () => this._remove(h) };
+    const h = { def, x, z, object: null, token: null, built: false, attempt: null, cell: null, remove: () => this._remove(h) };
     if (def.standIn != null) this._addStandIn(h, def);
     this.entries.add(h);
     this._insert(h);
@@ -87,17 +94,16 @@ export class Stream {
     this._dirty = true;
     return h;
   }
-  /**
-   * @internal engine.dispose, before the modules go: each built entry whose def has its own dispose gets it once, like a late build does (a lease, a body or a pooled buffer
-   * the scene walk never sees). An entry without def.dispose is left to the scene walk (engine.remove frees it with the scene)
-   */
-  _endBuilt() {
-    for (const h of this.entries) {
-      if (!h.built || !h.def.dispose) continue;
-      const obj = h.object; h.object = null; h.built = false;
-      if (obj) try { h.def.dispose(obj); } catch (err) { reportError(this.engine, err, 'stream dispose', { soft: true }); }   // one entry's throwing dispose must not leave the others built
+  /** @internal Return stream-owned objects while the outgoing scene still protects its other users. */
+  _endScene() {
+    for (const trip of this._trips) trip.remove();
+    for (const h of [...this.entries]) {
+      try { this._remove(h); }
+      catch (err) { reportError(this.engine, err, 'stream disposal', { soft: true }); }
     }
   }
+  /** @internal Release built stream objects on both owned and borrowed scenes. */
+  _endBuilt() { this._endScene(); }
   /** @internal Clear all entries and remove every source, so no whenReady is left waiting for a frame (called by engine.dispose; built objects are released with the scene) */
   dispose() {
     this.entries.clear(); this.cells.clear(); this.live.clear(); this.queued = 0; this.standIns.dispose(); this._standEntries = 0;
@@ -118,6 +124,17 @@ export class Stream {
   }
   /** No build within radius is still waiting (start() waits for it before the loading screen goes away). Nothing pending, not everything built: a build that failed is reported and left out; a game that needs a thing built checks it itself (handle.built) @returns {boolean} */
   get ready() { return this.queued === 0; }
+  /** @internal Only builds requested by this source delay its wait. */
+  _readyAt(s) {
+    if (this.queued === 0) return true;
+    const R = this.activeRadius, share = this.engine.gfx.quality.shareOf('viewDistance');
+    for (const h of this.live) {
+      if (!h.attempt) continue;
+      const reach = this._reach(h, R, share);
+      if (Math.hypot(h.x - s.x, h.z - s.z) - (h.def.radius ?? 0) < s.reach(reach)) return false;
+    }
+    return true;
+  }
   /** entries is the registered count, built the built count, queued the queued count @returns {{ entries: number, built: number, queued: number }} */
   get stats() {
     // unclaimed: entries with a standIn that nobody draws the far version of (no drawer claimed the member table), so their cells show nothing until one does
@@ -142,60 +159,59 @@ export class Stream {
    */
   addSource(position, opts = {}) {
     const s = this._addSource(position, opts);
-    if (s.simulate) this.engine.session.adopt(s);   // a base to simulate around, added in play, is not saved: it ends with the playthrough (session.js scope)
+    if (s.simulate && !s.removed) this.engine._runtime.adopt(s);
     return s;
   }
   /** @internal addSource() for the engine's own sources (a player's body, a camera's view, a teleport): they end with their owner */
   _addSource(position, opts = {}) {
     readParams('stream.addSource()', keysSchema(SOURCE_KEYS), opts);
-    if (opts.cover != null && !(opts.cover >= 0 && Number.isFinite(opts.cover))) throw codedError('stream-option', fmt(SOURCE_STRINGS.cover, { got: String(JSON.stringify(opts.cover)) }));
     if (opts.detail != null && opts.detail !== 'full' && opts.detail !== 'simple') throw codedError('stream-option', fmt(SOURCE_STRINGS.detail, { got: String(JSON.stringify(opts.detail)) }));
     const s = new Source(this, position, opts);
     this._sources.add(s); this._version++;
-    if (this.engine.phase === 'disposed') s.remove();   // no frame will ever settle it
+    if (this.engine._runtime.closed) s.remove();   // no frame will ever settle it
     return /** @type {any} */ (s);
   }
 
   /**
-   * Load the destination first, then move: resolves after the player (engine.view.focus without one) is placed. Until the destination is ready
-   * (terrain chunks, collision, nearby models) the player stays where it is. move replaces the default placement (for a vehicle or a custom character).
-   * timeout (seconds of frame time, default 60; Infinity waits forever): when the destination is still not ready, the Promise rejects (code stream-timeout,
-   * naming the loaders still waiting) and the player is not moved.
-   * Ready means nothing is pending, not that everything built: a stream entry or world model whose build failed is reported and left out, and the trip still lands. A terrain chunk that
-   * failed stays not ready, as there is no ground to stand on, so that trip ends in stream-timeout. A game that needs a thing built checks it itself (handle.built, engine.world.view(id)).
-   * A trip belongs to the state it was asked in: it does not land while a load runs, and a newGame, load or saves.load that goes through abandons it (it rejects with
-   * code stream-removed and the player stays where the new state put it). A load that fails leaves it going.
-   * @example await engine.stream.teleport([800, 0, 300]);
-   * @example await engine.stream.teleport(door.target, { radius: 40, move: p => engine.players.local.character.placeAt(p) });
+   * Load the destination before calling the project's synchronous move callback. The move owns the
+   * character, camera or other object; the stream owns only the temporary loading request.
+   * A trip rejected on timeout, scene replacement or engine shutdown does not call move.
+   * Ready means required builders have finished, including builders that reported a failure.
+   * @example await engine.stream.teleport([800, 2, 300], { move: p => camera.position.fromArray(p) });
    * @param {any} position
-   * @param {{ radius?: number, move?: (position: any) => void, timeout?: number }} [opts]
+   * @param {{ radius?: number, move: (position: any) => void, timeout?: number }} opts
    * @returns {Promise<void>}
    * @experimental
    */
-  async teleport(position, opts = {}) {
-    readParams('stream.teleport()', keysSchema(['radius', 'move', 'timeout']), opts);
-    const e = this.engine, s = this._addSource(position, { radius: opts.radius ?? 64, name: 'teleport' }), limit = opts.timeout ?? 60;
-    // session.id would miss saves.load. A load under way may still fail and give this state back, so the move waits for its end; one asked inside the load (a part's load awaiting it) cannot wait for itself.
-    // Rejecting, not resolving: the caller's next line belongs to the old state too
-    s._waitsForLoad = !e.saves.replacing;
-    const generation = e.saves.generation, abandoned = () => codedError('stream-removed', fmt(SOURCE_STRINGS.abandoned, { x: s.x.toFixed(1), z: s.z.toFixed(1) }));
+  async teleport(position, opts) {
+    readParams('stream.teleport()', keysSchema(['radius', 'move', 'timeout']), opts ?? {});
+    if (typeof opts?.move !== 'function') throw codedError('stream-option', 'stream.teleport(position, { move }): pass the function that places your object or camera');
+    const { move, radius = 64, timeout = 60 } = opts;
+    if (!(timeout >= 0 && Number.isFinite(timeout))) throw codedError('stream-option', 'stream.teleport timeout must be finite seconds >= 0');
+    const e = this.engine, rt = e._runtime, state = rt.streamState;
+    const generation = state?.generation, waitForState = state && !state.replacing;
+    const s = this._addSource(position, { radius, name: 'teleport' });
+    this._trips.add(s);
+    const checks = () => [...this._checks].filter(([, fn]) => !fn(s)).map(([n]) => n).join(', ') || 'one more frame';
+    const abandoned = () => codedError('stream-removed', fmt(SOURCE_STRINGS.abandoned, { x: s.x.toFixed(1), z: s.z.toFixed(1) }));
     let waited = 0;
     const watch = e.onFrame(dt => {
-      if (e.saves.generation !== generation && !e.saves.replacing) { s._settle(abandoned()); return; }   // no reason to keep loading a place nobody is going to
-      if ((waited += dt) <= limit || s.ready) return;
-      const checks = [...this._checks].filter(([, fn]) => !fn(s)).map(([n]) => n).join(', ') || 'one more frame';
-      s._settle(codedError('stream-timeout', fmt(SOURCE_STRINGS.timeout, { x: s.x.toFixed(1), z: s.z.toFixed(1), t: String(limit), checks })));
+      if (!state?.replacing && state?.generation !== generation) { s._settle(abandoned()); return; }
+      if ((waited += dt) <= timeout || s.ready) return;
+      s.sync();
+      s._settle(codedError('stream-timeout', fmt(SOURCE_STRINGS.timeout, { x: s.x.toFixed(1), z: s.z.toFixed(1), t: String(timeout), checks: checks() })));
     });
     try {
       await s.whenReady;
-      if (e.saves.generation !== generation) throw abandoned();
-      // the move lands frames after the call (and after the op that asked for it has returned): it finishes that request, so the ops guard lets it through
-      e.ops.allow(() => {
-        if (opts.move) opts.move(position);
-        else if (e.players.local?.character) e.players.local.character.placeAt(position);
-        else { const [x, z] = xzOf(position); e.view.focus.set(x, surfaceOr(e, x, z), z); }
-      });
-    } finally { watch.remove(); s.remove(); }   // the player (or camera) source covers the place from now on
+      // A replacement may have started in the frame that released the readiness waiter.
+      while (waitForState && state.replacing && !s.removed && !rt.closed) await state.settled();
+      if (rt.closed || s.removed || state?.generation !== generation) throw abandoned();
+      move(position);
+    } finally {
+      watch.remove();
+      this._trips.delete(s);
+      s.remove();
+    }
   }
 
   /**
@@ -236,7 +252,7 @@ export class Stream {
     if (!diff) for (const s of this._sources) {   // walks the sources in place: no array while nothing moved (every loader asks every frame)
       if ((pick?.detail && s.detail !== pick.detail) || (pick?.physics != null && s.physics !== pick.physics) || (pick?.simulate != null && s.simulate !== pick.simulate)) continue;
       const a = memo.at[i++]; s.sync();
-      if (!a || (s.x - a.x) ** 2 + (s.z - a.z) ** 2 > eps * eps) { diff = true; break; }
+      if (!a || a.s !== s || (s.x - a.x) ** 2 + (s.z - a.z) ** 2 > eps * eps) { diff = true; break; }
     }
     if (!diff && i !== memo.at.length) diff = true;
     if (diff && mark) { memo.v = this._version; memo.at = this.sources(pick).map(s => ({ x: s.x, z: s.z, s })); }
@@ -251,13 +267,14 @@ export class Stream {
     for (const s of this._sources) snap.push(s);
     for (let i = 0; i < snap.length; i++) {
       const s = snap[i];
+      if (s.removed) continue;
       if (typeof s.until === 'function' && s.until()) { s.remove(); continue; }
       if (s.age++ < 1) continue;
       s.sync();
       let ok = true;
       for (const fn of this._checks.values()) if (!fn(s)) { ok = false; break; }
-      s._ready = ok;
-      if (ok && s._waiters.length) s._settle(null);
+      s._ready = ok && !s.removed;
+      if (ok && !s.removed && s._waiters.length) s._settle(null);
     }
     snap.length = 0; this._snap = snap;
   }
@@ -294,16 +311,20 @@ export class Stream {
     const src = this.sources(FULL);
     this.standIns.mark(src, R);   // the cells of far versions, by the same pass (the sources have moved, or a member / the range changed)
     // each entry loads within its own distance (_reach); the cell walk below reaches as far as the widest one
-    const dist = h => this._dist(h, src, this._reach(h, R, share));
     // unload what is far from every source
-    for (const h of this.live) if (!h.def.keep && dist(h) > this._reach(h, R, share) * this.unloadFactor) this._leave(h);
+    for (const h of this.live) {
+      const reach = this._reach(h, R, share);
+      if (!h.def.keep && this._dist(h, src, reach) >= reach * (h.built ? this.unloadFactor : 1)) this._leave(h);
+    }
     // build what is near: look only at cells within each source's reach
     for (const s of src) {
       const r = s.reach(Math.max(R, this._maxDistance, this._standEntries ? this.standReach() : 0)), n = Math.ceil((r + this._maxRadius) / cs), cx = Math.floor(s.x / cs), cz = Math.floor(s.z / cs);
-      for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
-        const cell = this.cells.get((cx + i) + ',' + (cz + j)); if (!cell) continue;
-        for (const h of cell) if (!h.want) { const d = dist(h), rh = this._reach(h, R, share); if (d < rh) this._build(h, d / rh); }
-      }
+      occupiedCells(this.cells, cx - n, cx + n, cz - n, cz + n, cell => {
+        for (const h of cell) if (!h.built && !h.attempt) {
+          const reach = this._reach(h, R, share), d = this._dist(h, src, reach);
+          if (d < reach) this._build(h, reach ? d / reach : 0);
+        }
+      });
     }
   }
 
@@ -357,41 +378,62 @@ export class Stream {
 
   /** @internal Queue h's build through the one build pipeline (buildJob.js); queued stays counted until it ends, so ready and teleport wait for it */
   _build(h, near) {
-    h.want = true;
-    if (this.live.has(h)) return;   // still queued (was cancelled earlier, then came back in range)
-    this.live.add(h); this.queued++;
-    // a failed build is tried again the next time a stream source moves (want goes back to false); reported once, the game goes on without it
-    // counted down once: engine.add or a game dispose can throw after done counted, and queued below 0 means ready is false for good
-    let open = true;
-    const settle = () => { if (open) { open = false; if (this.engine.phase !== 'disposed') this.queued--; } };   // dispose() zeroed queued: a build failing after it counts nothing
-    const wanted = () => h.want && this.entries.has(h);
+    const attempt = h.attempt = {};
+    this.live.add(h);
+    this.queued++;
+    const wanted = () => h.attempt === attempt && !this.engine._runtime.closed;
     buildJob(this.engine, {
       build: () => h.def.build(),
       priority: (h.def.priority ?? 0) - near,
       wanted,
-      // nothing wanted any more (buildJob already freed the object): only the bookkeeping
-      done: obj => { settle(); if (!wanted()) { this.live.delete(h); return; } this._attach(h, obj); },
-      fail: err => { settle(); this.live.delete(h); h.want = false; reportError(this.engine, err, 'stream build', { soft: true }); },
-      // late: after engine.dispose, which released the scene, only the game's own dispose may run (a lease, a body the scene walk never sees)
-      dispose: (obj, late) => { if (!late) this._dispose(h, obj); else if (h.def.dispose) h.def.dispose(obj); },
+      done: obj => {
+        if (!wanted()) return;
+        // Keep the attempt visible while engine.add dispatches user callbacks.
+        const token = obj?.isObject3D ? claimSceneTree(this.engine, obj, {
+          owner: 'stream',
+          onAttachError: tok => this._dispose(h, obj, false, tok),
+        }) : null;
+        if (!wanted() || !this.entries.has(h)) {
+          if (h.attempt === attempt) this._unload(h);
+          this._dispose(h, obj, this.engine._runtime.closed, token);
+          return;
+        }
+        h.attempt = null;
+        this.queued--;
+        h.token = token; h.object = obj; h.built = true;
+      },
+      fail: err => {
+        if (h.attempt === attempt) this._unload(h);
+        if (!this.engine._runtime.closed) reportError(this.engine, err, 'stream build', { soft: true });
+      },
+      dispose: (obj, late) => this._dispose(h, obj, late, null),
     });
-  }
-  /** @internal Built and wanted: an object with no parent goes into the scene */
-  _attach(h, obj) {
-    if (obj && !obj.parent) {
-      try { this.engine.add(obj, { owner: 'stream' }); }
-      catch (err) { this._dispose(h, obj); throw err; }
-    }
-    h.object = obj; h.built = true;
   }
   /** @internal */
   _unload(h) {
-    h.want = false;
-    if (!h.built) return;   // still queued: discard it when the build finishes and it is found unwanted
-    const obj = h.object; h.object = null; h.built = false;
+    if (h.attempt) {
+      h.attempt = null;
+      this.queued--;
+      this.live.delete(h);
+    }
+    if (!h.built) return;
+    const obj = h.object, token = h.token;
+    h.object = null; h.token = null; h.built = false;
     this.live.delete(h);
-    if (obj) this._dispose(h, obj);
+    if (obj) this._dispose(h, obj, false, token);
   }
   /** @internal */
-  _dispose(h, obj) { if (h.def.dispose) h.def.dispose(obj); else this.engine.remove(obj); }
+  _dispose(h, obj, late = false, token = h.token) {
+    if (h.token === token) h.token = null;
+    if (!obj?.isObject3D) {
+      if (h.def.dispose) h.def.dispose(obj);
+      return;
+    }
+    releaseSceneTree(this.engine, obj, {
+      token,
+      late,
+      removeWhenLate: true,
+      runDispose: h.def.dispose ? () => h.def.dispose(obj) : null,
+    });
+  }
 }

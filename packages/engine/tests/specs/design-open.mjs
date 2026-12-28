@@ -10,7 +10,7 @@ export const specs = [
         out.missing = await E.dev.state.apply({ save: 'no-such-slot', pos: '3,4' });
         out.placedTo = E.players.local.character ? Math.round(E.players.local.character.position.x) : 3;
         const quiet = console.error; console.error = () => {};
-        const part = E.saves.define('ao-bad', { save: () => ({ n: 1 }), load() { throw new Error('part broke'); } });
+        const part = E.saves.define('ao-bad', { initial: { n: 1 }, save: () => ({ n: 1 }), load() { throw new Error('part broke'); } });
         await E.saves.save('ao-slot');
         out.threw = await E.dev.state.apply({ save: 'ao-slot' });
         part.remove({ keep: false }); console.error = quiet;
@@ -50,7 +50,7 @@ export const specs = [
         engine.view.manual('aspect', false);
         // a write that loses says so, with the entry
         engine.gfx.uniforms.uSkyTop.value.setHex(0xff0000); engine.gfx.uniforms.uDaylight.value = 0.123; engine.dev.step(0.05); engine.dev.step(0.05);
-        out.topWarn = warns.some(s => s.includes('uSkyTop') && s.includes('engine.gfx.sky.top')); out.dayWarn = warns.some(s => s.includes('uDaylight'));
+        out.topWarn = warns.some(s => s.includes('uSkyTop') && s.includes('engine.gfx.sky.set')); out.dayWarn = warns.some(s => s.includes('uDaylight'));
         // sky entries that had no reason to throw
         const a = engine.gfx.sky.addEnvironment(), b = threw(() => engine.gfx.sky.addEnvironment({ interval: 3 })); a.remove(); out.env = b; out.envOn = !!engine.gfx.sky._env; engine.gfx.sky._envOff();
         out.layer = threw(() => engine.gfx.sky.layer('极光', null));

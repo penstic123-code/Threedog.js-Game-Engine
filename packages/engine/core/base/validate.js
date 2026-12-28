@@ -66,20 +66,16 @@ export const LIGHTMAP_BAKED = import.meta.env ? !!import.meta.env.THREEDOG_LIGHT
 /** Vite's base URL ('/' outside Vite) */
 // @ts-ignore Vite's import.meta.env
 export const BASE_URL = import.meta.env ? import.meta.env.BASE_URL ?? '/' : '/';
-// Keys already said. Bounded: a key built from a changing value (an id, a measured number) would otherwise grow for as long as the page runs. Past the cap a
-// new key is dropped, not remembered and not said (forgetting old keys would make a hot-path warning repeat every frame); a page with 2000 distinct warnings
-// has long since shown the cause, and describe().warnings still counts what was said.
-const warned = new Set(), WARNED_MAX = 2000;
-/** True the first time a key is seen (and remembers it); false for a repeat, or when the set is full @param {string} key */
-function firstTime(key) {
-  if (warned.has(key) || warned.size >= WARNED_MAX) return false;
-  warned.add(key);
-  return true;
-}
+// Keys already said. Bounded: a key built from a changing value (an id, a measured number) would otherwise grow for as long as the page runs.
+// Past the cap a new key is not stored (so memory stays bounded and hot-path warnings never repeat every frame), but overflow is counted,
+// announced once on the console, and (in DEV) the latest distinct warnings are tailed in `recent`.
+const warned = new Map(), WARNED_MAX = 2000;
 // Dev: what warnOnce said, for describe().warnings, so an AI sees a fallback or clamp without reading the console. The first ones are kept (the first
-// warning is most often the cause of the rest); later ones are only counted
+// warning is most often the cause of the rest); repeats are counted, and later distinct ones (including past WARNED_MAX) tail into `recent`.
 const said = [], SAID_MAX = 20;
-let saidCount = 0;
+const recent = [], RECENT_MAX = 5;
+let saidCount = 0, repeatCount = 0, overflowCount = 0, overflowWarned = false;
+const pushRecent = entry => { if (recent.length >= RECENT_MAX) recent.shift(); recent.push(entry); };
 
 /**
  * The one check behind every `.material = m` setter a module hands out.
@@ -128,14 +124,54 @@ export function syncOnly(r, what, strict = false) {
 }
 export function warnOnce(msg, key = /** @type {string} */ (msg)) {
   if (typeof msg === 'function' && /** @type {unknown} */ (key) === msg) throw new Error('warnOnce(textFactory, key): a text factory needs a key, or every call is a new function and nothing dedupes');
-  if (!enabled() || !firstTime(key)) return;
+  if (!enabled()) return;
+  const prev = warned.get(key);
+  if (prev) {
+    prev.count++;
+    repeatCount++;
+    if (prev.entry) prev.entry.count = prev.count;
+    return;
+  }
+  if (warned.size >= WARNED_MAX) {
+    overflowCount++;
+    if (DEV) {
+      const text = typeof msg === 'function' ? msg() : msg;
+      const h = hintFor(text);
+      pushRecent({ code: h?.id ?? null, text: text.replace(/ \[[a-z][a-z0-9-]*\]$/, ''), fix: h?.cause ?? null });
+    }
+    if (!overflowWarned) {
+      overflowWarned = true;
+      console.warn('warnOnce: dedupe cap (' + WARNED_MAX + ') reached; later distinct warnings are counted in describe().warnings.overflow and tailed in recent');
+    }
+    return;
+  }
   if (typeof msg === 'function') msg = msg();
-  if (DEV) { saidCount++; if (said.length < SAID_MAX) { const h = hintFor(msg); said.push({ code: h?.id ?? null, text: msg.replace(/ \[[a-z][a-z0-9-]*\]$/, ''), fix: h?.cause ?? null }); } }
+  let entry = null;
+  if (DEV) {
+    saidCount++;
+    const h = hintFor(msg);
+    const parsed = { code: h?.id ?? null, text: msg.replace(/ \[[a-z][a-z0-9-]*\]$/, ''), fix: h?.cause ?? null };
+    if (said.length < SAID_MAX) {
+      entry = { ...parsed, count: 1 };
+      said.push(entry);
+    } else {
+      pushRecent(parsed);
+    }
+  }
+  warned.set(key, { count: 1, entry });
   console.warn(DEV ? msg + hintText(msg) : msg);   // the fix + doc page only in dev: release builds drop the hint table
 }
 
-/** Dev: the warnings said so far on this page, { count, list: [{ code, text, fix }] } (list capped at the first 20), or null when there were none @internal */
-export const warningsSaid = () => (saidCount ? { count: saidCount, list: said.map(w => ({ ...w })) } : null);
+/** Dev: the warnings said so far on this page, { count, repeats, overflow?, list: [{ code, text, fix, count }], recent?: [{ code, text, fix }] } (list capped at the first 20, recent at the last 5), or null when there were none @internal */
+export const warningsSaid = () => (saidCount || overflowCount
+  ? {
+      count: saidCount,
+      repeats: repeatCount,
+      ...(overflowCount ? { overflow: overflowCount } : {}),
+      list: said.map(w => ({ ...w })),
+      ...(recent.length ? { recent: recent.map(w => ({ ...w })) } : {}),
+    }
+  : null);
 
 /**
  * A dev note that is not a problem (a hot swap happened, why a shared value shows another number): console.info with the '[threedog] ' prefix,
@@ -144,7 +180,11 @@ export const warningsSaid = () => (saidCount ? { count: saidCount, list: said.ma
  * @param {string} [key]  print once per page for this key; without a key every call prints
  */
 export function note(msg, key) {
-  if (!enabled() || (key !== undefined && !firstTime(key))) return;
+  if (!enabled()) return;
+  if (key !== undefined) {
+    if (warned.has(key) || warned.size >= WARNED_MAX) return;
+    warned.set(key, { count: 1, entry: null });
+  }
   console.info('[threedog] ' + msg);
 }
 
@@ -157,9 +197,9 @@ export function missingText(kind, name, list) {
 }
 /** A name does not exist: warn once */
 export function warnMissing(kind, name, list) {
-  // may be called every frame: keyed by the name, so the list text is built only the first time
-  if (!enabled() || warned.has(kind + '\0' + name)) return;
-  warnOnce(coded('unknown-name', missingText(kind, name, list)), kind + '\0' + name);
+  // may be called every frame: pass a factory so the list text is built only the first time while repeats are still counted
+  if (!enabled()) return;
+  warnOnce(() => coded('unknown-name', missingText(kind, name, list)), kind + '\0' + name);
 }
 
 /**

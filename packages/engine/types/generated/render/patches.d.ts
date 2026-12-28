@@ -29,7 +29,3 @@ export type ShaderPatch = {
     tsl?: ((ctx: any) => any) | { [slot in PatchSlot]?: any; };
 };
 import * as THREE from 'three/webgpu';
-import { markEngineMade } from '../../../render/materialClone';
-import { isEngineMade } from '../../../render/materialClone';
-import { movesVertices } from '../../../render/materialClone';
-export { markEngineMade, isEngineMade, movesVertices };

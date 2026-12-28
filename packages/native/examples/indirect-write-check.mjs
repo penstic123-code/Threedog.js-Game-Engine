@@ -32,6 +32,8 @@ if (!process.argv.includes('--child')) {
   for (const m of msgs.slice(0, 10)) console.error(m);
   if (r.status !== 0 || /^FAIL/m.test(r.stdout || '')) { console.error(`FAIL child exited with ${r.status}`); process.exit(1); }
   if (msgs.length) { console.error(`FAIL ${msgs.length} D3D12 debug-layer / GPU-validation messages`); process.exit(1); }
+  if (/^SKIP /m.test(r.stdout || '')) process.exit(0);
+  if (!/^ok   gpuValidationReceipt clean/m.test(r.stdout || '')) throw Error('missing GPU validation receipt');
   console.log('ok   no D3D12 debug-layer / GPU-validation messages');
   process.exit(0);
 }
@@ -46,6 +48,12 @@ const { native } = await import('../src/addon.js');
 const SIDE = 64, N = SIDE * SIDE;   // draw 用例：64×64 的目标，一个像素写一个元素
 const renderer = await new NativeRenderer({ width: 64, height: 64 }).init();
 const backend = renderer.backend;
+const initial = native.gpuValidationReceipt?.(false);
+if (!initial?.observed.debugLayer || !initial.observed.gbv || !initial.observed.enabledBeforeDeviceCreate || !initial.observed.infoQueue) {
+  await renderer.dispose();
+  console.log('SKIP D3D12 debug layer and GPU validation with info queue required');
+  process.exit(0);
+}
 let failed = false;
 const check = (ok, msg) => { if (!ok) { failed = true; console.log(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
@@ -134,12 +142,252 @@ async function runCase(name, kind, dirtyFirst, want) {
   check(logs.length >= 2 && logs.every(l => l === want), `${name}: target is UAV for A only, SRV before B (states per call: ${logs.join(' , ')}; want ${want})`);
 }
 
+async function runParentMultiViewReleaseCase() {
+  // Parent storage buffer has TWO indirect views (v1, v2). Release v1, then writeBuffer(parent).
+  // g_indirectParents refcount must stay 1 so writeBuffer(parent) STILL dirties indirect state before v2 heap read!
+  const parentId = native.createStorageBuffer(256, false);
+  const v1 = native.createStorageView(parentId, false, 4);
+  const v2 = native.createStorageView(parentId, false, 4);
+  native.getHeapIndex(v1);
+  const v2Heap = native.getHeapIndex(v2);
+  native.release(v1);
+
+  const outBuf = instancedArray(64, 'uint');
+  const hUni = uniform(v2Heap, 'uint');
+  const readV2 = Fn(() => {
+    If(instanceIndex.lessThan(64), () => {
+      outBuf.element(instanceIndex).assign(new HeapRead(hUni, instanceIndex));
+    });
+  })().compute(64, [64]);
+  readV2.name = 'iw.readV2';
+
+  const payload = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) payload[i] = 0x55aa0000 + i;
+
+  renderer.beginFrame();
+  // Prime once so outBuf exists and g_indirectDirty is cleared by touchC
+  renderer.compute(touchC);
+  native.debugWatchStates(parentId);
+  native.writeBuffer(parentId, 0, payload);
+  renderer.compute(readV2);
+  const got = new Uint32Array(64);
+  native.readBuffer(backend.get(outBuf.value).id, 0, got.byteLength, new Uint8Array(got.buffer));
+  const stateLog = native.debugWatchStates(0);
+
+  let dataOk = true;
+  for (let i = 0; i < 64; i++) { if (got[i] !== payload[i]) { dataOk = false; break; } }
+  // S| (touchC consumed initial dirty flag) -> o (CopyDest from writeBuffer) -> S| (ShaderResource before readV2 dispatch).
+  check(dataOk, `p0-3 multi-view release: writeBuffer(parent) visible to surviving indirect view v2`);
+  check(stateLog === 'S|oS|', `p0-3 multi-view release: state log expected S|oS|, got ${stateLog}`);
+
+  native.release(v2);
+  native.release(parentId);
+}
+
+async function runRtvIndirectTextureCase() {
+  // Texture T registered via getHeapIndex(T) is rendered to by 2 draws in ONE render pass (with another indirect buffer dirtying g_indirectDirty!),
+  // then read by heap index in the next compute dispatch.
+  // T MUST stay in RenderTarget ('o') throughout both draws (NEVER transitioned to 'S' mid-pass!), then transition to 'S' before compute!
+  const indRt = new THREE.RenderTarget(16, 16, { depthBuffer: false });
+  const twoDrawScene = new THREE.Scene();
+  const cUniform = uniform(new THREE.Color(0.25, 0.75, 0.5));
+  const mat1 = new THREE.MeshBasicNodeMaterial(); mat1.colorNode = cUniform;
+  const mat2 = new THREE.MeshBasicNodeMaterial(); mat2.colorNode = cUniform;
+  const m1 = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat1);
+  const m2 = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat2); m2.position.z = 0.01;
+  twoDrawScene.add(m1, m2);
+
+  // Warm once to create native texture handle
+  renderer.beginFrame();
+  renderer.setRenderTarget(indRt); renderer.render(twoDrawScene, quadCam); renderer.setRenderTarget(null);
+  backend._sync();
+  const rtTexId = backend.get(indRt.texture).id;
+  const rtHeap = native.getHeapIndex(rtTexId);
+
+  const outColor = instancedArray(4, 'uint');
+  const texH = uniform(rtHeap, 'uint');
+  const _sampleCenterCode = new CodeNode('uint _iwReadTexR8( uint h, uint ch ) { Texture2D<float4> t = ResourceDescriptorHeap[NonUniformResourceIndex( h )]; float4 v = t.Load( int3( 8, 8, 0 ) ); float c = ch == 0u ? v.x : (ch == 1u ? v.y : (ch == 2u ? v.z : v.w)); return uint( clamp( c, 0.0, 1.0 ) * 255.0 + 0.5 ); }');
+  class HeapTexChan extends Node {
+    constructor(heapIdx, ch) { super('uint'); this.heapIdx = heapIdx; this.ch = ch; }
+    generate(builder) {
+      _sampleCenterCode.build(builder);
+      builder.addInclude(_sampleCenterCode);
+      return `_iwReadTexR8( ${this.heapIdx.build(builder, 'uint')}, ${this.ch.build(builder, 'uint')} )`;
+    }
+  }
+  const readTexClean = Fn(() => {
+    If(instanceIndex.lessThan(4), () => {
+      outColor.element(instanceIndex).assign(new HeapTexChan(texH, instanceIndex));
+    });
+  })().compute(4, [4]);
+  readTexClean.name = 'iw.readIndirectRtv';
+
+  // Prime outColor buffer
+  renderer.beginFrame();
+  renderer.compute(readTexClean);
+  backend._sync();
+
+  // Real test frame: dirty another indirect buffer so g_indirectDirty=true entering the render pass,
+  // render 2 draws to indRt, then compute reads indRt by heap index.
+  cUniform.value.setRGB(0.2, 0.8, 0.4);
+  renderer.beginFrame();
+  native.debugWatchStates(rtTexId);
+  native.writeBuffer(other, 0, new Uint32Array([9, 8, 7, 6]));
+  renderer.setRenderTarget(indRt);
+  renderer.render(twoDrawScene, quadCam);
+  renderer.setRenderTarget(null);
+  renderer.compute(readTexClean);
+  const rgba = new Uint32Array(4);
+  native.readBuffer(backend.get(outColor.value).id, 0, rgba.byteLength, new Uint8Array(rgba.buffer));
+  const stateLog = native.debugWatchStates(0);
+
+  // Expect 'o' (RenderTarget) before the 2 draws ('||'), NEVER 'S' between draws, then 'S' before compute ('|') -> 'o||S|'
+  check(stateLog === 'o||S|', `p0-3 rtv indirect texture: stays RT across 2 draws then SRV before compute (got ${stateLog}, want o||S|)`);
+  check(Math.abs(rgba[0] - 51) <= 3 && Math.abs(rgba[1] - 204) <= 3 && Math.abs(rgba[2] - 102) <= 3,
+    `p0-3 rtv indirect texture: compute readback matches rendered color (got [${[...rgba]}], want ~[51,204,102,255])`);
+  indRt.dispose();
+}
+
+async function runMsaaDepthResolveIndirectCase() {
+  // MSAA depth resolved to resolveDepth texture registered via getHeapIndex -> compute reads resolved depth by heap index.
+  const msaaDepth = native.createTexture(16, 16, 'depth32float', true, 1, { sampleCount: 4 });
+  const resolvedDepth = native.createTexture(16, 16, 'depth32float', true, 1, {});
+  const depthHeap = native.getHeapIndex(resolvedDepth);
+
+  const _readDepthCode = new CodeNode('uint _iwReadDepth( uint h ) { Texture2D<float> t = ResourceDescriptorHeap[NonUniformResourceIndex( h )]; return asuint( t.Load( int3( 8, 8, 0 ) ) ); }');
+  class HeapDepthRead extends Node {
+    constructor(heapIdx) { super('uint'); this.heapIdx = heapIdx; }
+    generate(builder) {
+      _readDepthCode.build(builder);
+      builder.addInclude(_readDepthCode);
+      return `_iwReadDepth( ${this.heapIdx.build(builder, 'uint')} )`;
+    }
+  }
+  const outDepth = instancedArray(4, 'uint');
+  const dH = uniform(depthHeap, 'uint');
+  const readDepth = Fn(() => {
+    If(instanceIndex.equal(0), () => {
+      outDepth.element(0).assign(new HeapDepthRead(dH));
+    });
+  })().compute(1, [1]);
+  readDepth.name = 'iw.readMsaaResolvedDepth';
+
+  // Prime outDepth
+  renderer.beginFrame();
+  renderer.compute(readDepth);
+  backend._sync();
+
+  // Frame: clear MSAA depth to 0.375 and resolveDepth in EndPass, then compute reads resolvedDepth by heap index.
+  renderer.beginFrame();
+  renderer.compute(touchC); // consumes any initial dirty flag!
+  native.debugWatchStates(resolvedDepth);
+  native.beginPass({
+    colors: [],
+    depth: msaaDepth,
+    resolveDepth: resolvedDepth,
+    clearDepth: 0.375,
+    viewport: [0, 0, 16, 16],
+  });
+  native.endPass();
+  renderer.compute(readDepth);
+  const raw = new Uint32Array(1);
+  native.readBuffer(backend.get(outDepth.value).id, 0, 4, new Uint8Array(raw.buffer));
+  const f32 = new Float32Array(raw.buffer)[0];
+  const stateLog = native.debugWatchStates(0);
+
+  check(stateLog.endsWith('S|') && !stateLog.includes('SS'), `p0-3 msaa depth resolve indirect: transitions to SRV before compute (got ${stateLog})`);
+  check(Math.abs(f32 - 0.375) < 1e-4, `p0-3 msaa depth resolve indirect: compute readback depth expected 0.375, got ${f32}`);
+
+  native.release(msaaDepth);
+  native.release(resolvedDepth);
+}
+
+async function runNestedHoistedComputeAndConflictCase() {
+  // 1. Nested compute node recorded while an outer render pass is open is hoisted BEFORE the render pass:
+  //    must emit CopyDest -> ShaderResource ('S') before outer pass transitions to RenderTarget ('o'), with 0 GBV errors!
+  const tex = native.createTexture(16, 16, 'rgba8unorm', true, 1, {});
+  const hUni = uniform(native.getHeapIndex(tex), 'uint');
+  const out = instancedArray(4, 'uint');
+  const cNode = new CodeNode('uint _iwHoistRd(uint h){ Texture2D<float4> t=ResourceDescriptorHeap[NonUniformResourceIndex(h)]; return uint(round(t.Load(int3(0,0,0)).x*255.0)); }');
+  class HoistRd extends Node {
+    constructor(h) { super('uint'); this.h = h; }
+    generate(b) { cNode.build(b); b.addInclude(cNode); return `_iwHoistRd(${this.h.build(b, 'uint')})`; }
+  }
+  const job = Fn(() => {
+    If(instanceIndex.equal(0), () => { out.element(0).assign(new HoistRd(hUni)); });
+  })().compute(1, [1]);
+  job.name = 'iw.hoistedNestedCompute';
+
+  renderer.beginFrame();
+  renderer.compute(job);
+  backend._sync();
+
+  renderer.beginFrame();
+  native.debugWatchStates(tex);
+  native.writeTexture(tex, 16, 16, new Uint8Array(16 * 16 * 4).fill(200), 0, 0);
+  native.beginPass({ colors: [tex], viewport: [0, 0, 16, 16] });
+  renderer.compute(job); // hoisted ahead of outer render pass!
+  native.endPass();
+  const val = new Uint32Array(1);
+  native.readBuffer(backend.get(out.value).id, 0, 4, new Uint8Array(val.buffer));
+  const watch = native.debugWatchStates(0);
+  check(watch.includes('S') && watch.indexOf('S') < watch.lastIndexOf('o'),
+    `p0-3 nested hoisted compute in open pass: SRV transition emitted before outer RT pass (got ${watch})`);
+  check(val[0] === 200, `p0-3 nested hoisted compute readback expected 200, got ${val[0]}`);
+  native.release(tex);
+
+  // 2. Illegal simultaneous same-subresource read + write in the same draw call must be rejected explicitly!
+  const selfRt = new THREE.RenderTarget(16, 16, { depthBuffer: false });
+  const selfScene = new THREE.Scene();
+  const selfCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  selfCam.position.z = 0.5;
+  selfScene.add(new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.MeshBasicNodeMaterial({ map: selfRt.texture }),
+  ));
+  let rejectedConflict = false;
+  renderer.beginFrame();
+  renderer.setRenderTarget(selfRt);
+  try {
+    renderer.render(selfScene, selfCam);
+    backend._sync();
+  } catch (err) {
+    rejectedConflict = /simultaneous read\/write/i.test(String(err?.message ?? err));
+  } finally {
+    renderer.setRenderTarget(null);
+    selfRt.dispose();
+  }
+  check(rejectedConflict, 'p0-3 simultaneous same-subresource RTV + SRV draw binding rejected explicitly');
+  check(renderer.backend._passDepth === 0, `p0-3 _passDepth restored to 0 immediately after rejected draw (got ${renderer.backend._passDepth})`);
+  // Verify subsequent frame still renders cleanly with _passDepth === 0
+  renderer.beginFrame();
+  renderer.toneMapping = THREE.NoToneMapping;   // Compare the submitted color without the display transform.
+  const recovery = new THREE.Scene();
+  const green = new THREE.MeshBasicNodeMaterial({ color: 0x00ff00, toneMapped: false });
+  recovery.add(new THREE.Mesh(selfScene.children[0].geometry, green));
+  renderer.render(recovery, selfCam);
+  backend._sync();
+  const px = renderer.readPixels();
+  const center = (32 * SIDE + 32) * 4;
+  check(px[center + 1] > 200 && px[center] < 10 && px[center + 2] < 10 && backend._passDepth === 0,
+    'p0-3 subsequent frame reads green with clean pass depth: ' + Array.from(px.subarray(center, center + 4)));
+  green.dispose();
+}
+
 try {
   await runCase('compute', 'compute', false, 'U|S|');
   await runCase('compute+dirty', 'compute', true, 'U|S|');
   await runCase('draw', 'draw', false, 'U|S|');
   await runCase('draw+dirty', 'draw', true, 'U|S|');
   await runCase('one node', 'oneNode', false, 'S|U|S|');
+  await runParentMultiViewReleaseCase();
+  await runRtvIndirectTextureCase();
+  await runMsaaDepthResolveIndirectCase();
+  await runNestedHoistedComputeAndConflictCase();
+  const receipt = native.gpuValidationReceipt(true);
+  check(receipt.deviceGen === initial.deviceGen && !receipt.observed.deviceLost &&
+    receipt.counts.corruption === 0 && receipt.counts.error === 0,
+    `gpuValidationReceipt clean (corruption=${receipt.counts.corruption}, error=${receipt.counts.error})`);
 } finally {
   await renderer.dispose();
 }

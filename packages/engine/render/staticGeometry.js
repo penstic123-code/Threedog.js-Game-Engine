@@ -100,25 +100,36 @@ const MAT_GROUPS = new WeakMap();
 export function freezeContent(root) {
   if (FROZEN.has(root) || staticFlag(root) === false || root.animations?.length) return;
   const held = [];
-  let whole = root.userData?.batchParts === true;
+  // A complete immutable tree can reuse its world transforms regardless of draw batching.
+  let whole = true;
   const walk = o => {
-    if (o.userData?.static === false || o.isSkinnedMesh || o.isBone) { whole = false; return; }
-    if (!o.matrixAutoUpdate || o.animations?.length || o.updateMatrixWorld !== Object3D.prototype.updateMatrixWorld) whole = false;
+    if (o.userData?.static === false || o.isSkinnedMesh || o.isBone || o.animations?.length) { whole = false; return; }
+    if (!o.matrixAutoUpdate || o.updateMatrixWorld !== Object3D.prototype.updateMatrixWorld ||
+        o.dispatchEvent !== Object3D.prototype.dispatchEvent || Object.hasOwn(o, 'dispatchEvent') || !Object.isExtensible(o)) whole = false;
     if (o.matrixAutoUpdate) { o.updateMatrix(); o.matrixAutoUpdate = false; held.push(o); }
     for (const c of o.children) walk(c);
   };
   walk(root);
   FROZEN.set(root, held);
+  root.addEventListener('removed', removed);
   if (whole && held.length > 1) holdWorld(root, held);
 }
+function removed(event) { thawContent(event.target); }
+
+/** @internal Hand borrowed scene trees back even if they stay attached. */
+export function thawScene(scene) {
+  if (FROZEN.size) for (const root of scene.children) thawContent(root);
+}
+
 /** The root left the scene: its parts compose their matrices again @param {any} root */
 export function thawContent(root) {
   const held = FROZEN.get(root); if (!held) return;
+  root.removeEventListener('removed', removed);
   releaseWorld.get(root)?.();
   FROZEN.delete(root);
   for (const o of held) o.matrixAutoUpdate = true;
 }
-// A generated batch can contain hundreds of immutable parts. Three otherwise visits
+// A level or a streamed chunk can contain thousands of immutable parts. Three otherwise visits
 // every one even in hidden chunks, once per pass. Never skip the initial or forced walk.
 const releaseWorld = new WeakMap();
 /** @internal Fully static generated parts, valid only until a topology change. @param {any} root */
@@ -132,14 +143,26 @@ function holdWorld(root, held) {
     walk.call(root, force);
     ready = true;
   };
+  // Three emits topology changes only on the immediate parent. Share one forwarding
+  // function across this tree instead of allocating two listener arrays per part.
+  const dispatch = Object3D.prototype.dispatchEvent;
+  /** @this {any} @param {any} event */
+  function forward(event) {
+    if (event.type === 'childadded' || event.type === 'childremoved') thawContent(root);
+    return dispatch.call(this, event);
+  }
   const release = () => {
     if (root.updateMatrixWorld === update) delete root.updateMatrixWorld;
-    for (const part of held) { part.removeEventListener('childadded', release); part.removeEventListener('childremoved', release); }
+    for (const part of held) if (part.dispatchEvent === forward) delete part.dispatchEvent;
     releaseWorld.delete(root);
   };
-  for (const part of held) { part.addEventListener('childadded', release); part.addEventListener('childremoved', release); }
+  for (const part of held) part.dispatchEvent = forward;
   root.updateMatrixWorld = update;
   releaseWorld.set(root, release);
 }
 /** root -> the objects freezeContent turned off (the dev watch reads it) @type {Map<any, any[]>} */
 export const FROZEN = new Map();
+
+/** @internal Native draw collection may skip instanced scene roots for the duration
+ *  of the engine draw. A project always sees the real scene, including its originals. */
+export const drawRoots = new WeakMap();

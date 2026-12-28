@@ -1,6 +1,9 @@
 // Test page: the engine with no style, no model and no terrain generator. Everything should be the neutral placeholder picture
 // (gray capsules, gray boxes, flat gray ground at y = 0, technical render baseline) and each missing piece warned once with its fix.
-import { createEngine, presets, world, terrain, colliders, followRig, characters, interactions, inventory, pickups } from '../../index.js';
+import { createEngine, world, colliders, followRig } from '../../index.js';
+import { characters, interactions, inventory, pickups } from '@threedog/kits/rpg';
+import { terrain } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 
 const warns = window.placeholderWarns = [];
 const warn = console.warn;

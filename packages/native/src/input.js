@@ -61,26 +61,27 @@ export function sdlDevices(engine) {
           point(ev);
           engine.host?._emitWin?.('pointerdown', { pointerType: 'mouse', target: engine.renderer?.domElement });
           const swallowed = ev.button === 0 && !!input.swallowLockClick?.();
-          if (swallowed) gesture.down(MOUSE, ev.x * css(ev), ev.y * css(ev), true);   // the press that only locks the mouse: no key, no drag turn, but its release is a DOM click (the lock asks for it)
-          else {
-            // Chorded buttons (aim, then fire): the first press starts the drag, the last release ends it; a press in between neither restarts it nor loses the click's travel
-            if (!held) { input.pointer.down = true; input.pointer.button = ev.button; gesture.down(MOUSE, ev.x * css(ev), ev.y * css(ev), false); }
-            held |= 1 << ev.button;
-            input._keyDown(ev.code, 'keyboard');   // 'Mouse0' ...: mouse buttons are keys too
+          if (!held) gesture.down(MOUSE, ev.x * css(ev), ev.y * css(ev), swallowed);
+          if (ev.button === 0) gesture.primary(true, swallowed);
+          held |= 1 << ev.button;
+          if (!swallowed) {
+            if (!input.pointer.down) { input.pointer.down = true; input.pointer.button = ev.button; }
+            input._keyDown(ev.code, 'keyboard');
           }
           break;
         }
-        case 'mouseup':
-          // A click is a short press that ends where it began (the shared gesture); the drag ends with the last held button
-          {
-            let ended = null;
-            if (held & (1 << ev.button)) { held &= ~(1 << ev.button); if (!held) { ended = gesture.up(MOUSE, true); input.pointer.down = false; } }
-            else if (ev.button === 0 && gesture.drag?.swallowed) ended = gesture.up(MOUSE, true);
-            // The DOM's click comes on release, only for a short primary press (as the browser's does): this is what pointer lock and the HUD's buttons listen to
-            if (ev.button === 0 && ended?.click) engine.renderer?.domElement?.dispatchEvent?.({ type: 'click', button: 0 });
+        case 'mouseup': {
+          const click = ev.button === 0 && gesture.primary(false);
+          held &= ~(1 << ev.button);
+          if (!held) {
+            gesture.up(MOUSE, true);
+            input.pointer.down = false;
           }
+          if (held === 1 && gesture.drag?.swallowed) input.pointer.down = false;
+          if (click) engine.renderer?.domElement?.dispatchEvent?.({ type: 'click', button: 0 });
           input._keyUp(ev.code);
           break;
+        }
         case 'mousemove':
           point(ev);
           // Same rules as the browser: a drag turns the view, plain motion does not, a locked mouse turns it with its relative motion (SDL reports it in window units, the browser's movementX in CSS px: the gesture, with its click slop, runs in CSS px)

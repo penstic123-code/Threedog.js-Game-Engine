@@ -33,6 +33,15 @@ const MONO = P.MODE === 'monorepo';
 // printed and decide the exit code; other games and the engine are one count line each. Plain check at the repo root stays repo-wide.
 // --r10-anon: read by R10 itself (duplicates with renamed variables)
 const { dir: scopeDir, opt } = P.cli(process.argv.slice(2), { workspace: 'scope', flags: ['verbose', 'all', 'r10-anon', 'json', 'save-baseline', 'strict-dom'], values: ['rule', 'only'], lists: ['rule'] });
+// A source checkout is the fallback when no project marker is found. Its checks
+// say nothing about an unrelated caller directory unless a workspace was named.
+if (MONO && !scopeDir && !P.within(process.cwd(), P.ROOT)) {
+  const message = `Not checked: ${process.cwd()} is outside the resolved repository ${P.ROOT}.`;
+  const fix = 'Run check from a recognized project with its package.json and launcher, or select a repository workspace with -w.';
+  if (opt.json) startJson(() => result([item({ code: 'scope', message, fix })], message));
+  console.error(message + ' ' + fix);
+  process.exit(1);
+}
 // --only types: just the type check, in this folder with the same options (it was `threedog check --only types`; the other parts of a check have no use alone)
 if (opt.only !== undefined) {
   if (opt.only !== 'types') { console.error(`✗ --only takes types (got "${opt.only}"); the rule runs are --rule R4,R8`); process.exit(1); }
@@ -49,12 +58,16 @@ const { runRules, loadRules, normRuleId } = await import('./rules/index.mjs');
 // --rule ids: R04 / r4 / R4 name rule R4. An id that names nothing is an error listing every id, never a run of nothing that reports "0 errors"
 let onlyRules = null;
 if (opt.rule) {
-  const ids = (await loadRules()).map(r => r.rule.id), wanted = opt.rule.split(',').map(s => s.trim()).filter(Boolean).map(normRuleId);
+  // Validate against the same rule set the runner will actually execute for this project.
+  const ids = (await loadRules()).filter(({ rule }) => (MONO && !scope) || rule.game).map(r => r.rule.id);
+  const wanted = opt.rule.split(',').map(s => s.trim()).filter(Boolean).map(normRuleId);
   const unknown = wanted.filter(s => !ids.includes(s));
-  if (unknown.length) {
-    const close = [...new Set(unknown.flatMap(s => nearest(s, ids, 2)))];
-    jsonItems.push(item({ code: 'rule', message: `unknown rule ${unknown.join(', ')}`, fix: `Rules: ${ids.join(' ')}` }));
-    console.log(`✗ unknown rule ${unknown.map(s => `"${s}"`).join(', ')}${close.length ? ` (close: ${close.join(', ')})` : ''}\n  Rules: ${ids.join(' ')}`);
+  if (!wanted.length || unknown.length) {
+    const badIds = unknown.length ? unknown : [opt.rule];
+    const reason = !MONO || scope ? 'unknown rule for this project' : 'unknown rule';
+    const close = unknown.length ? [...new Set(unknown.flatMap(s => nearest(s, ids, 2)))] : [];
+    jsonItems.push(item({ code: 'rule', message: `${reason} ${badIds.join(', ')}`, fix: `Rules: ${ids.join(' ')}` }));
+    console.log(`✗ ${reason} ${badIds.map(s => `"${s}"`).join(', ')}${close.length ? ` (close: ${close.join(', ')})` : ''}\n  Rules: ${ids.join(' ')}`);
     process.exit(1);
   }
   onlyRules = wanted;
@@ -68,8 +81,9 @@ const t0 = Date.now(), stage = s => opt.json || console.log(`… ${s} (${((Date.
 const w = scope ? ['-w', scope.rel] : [];
 const NAMES = { 'gentypes.mjs': 'generated declarations', 'codemap.mjs': 'code map', 'gamemap.mjs': 'GAMEMAP', 'content-check.mjs': 'content',
   'types.mjs': 'type check', 'apidoc.mjs': 'API docs', 'metadata.mjs': 'metadata' };
-const SUB = onlyRules ? [] : MONO && !scope ? [['gentypes.mjs', '--check'], ['codemap.mjs', '--check'], ['gamemap.mjs', '--check'], ['content-check.mjs'], ['types.mjs', ...(opt.verbose ? ['--verbose'] : [])], ['apidoc.mjs', '--check'], ['metadata.mjs', '--check']]
-  : [['gamemap.mjs', '--check', ...w], ['content-check.mjs', ...w], ['types.mjs', ...w, ...(opt.verbose ? ['--verbose'] : []), ...(scope && !opt.json ? ['--tally-json'] : [])]];
+const typesFlags = [...(opt.verbose ? ['--verbose'] : []), ...(opt['strict-dom'] ? ['--strict-dom'] : [])];
+const SUB = onlyRules ? [] : MONO && !scope ? [['gentypes.mjs', '--check'], ['codemap.mjs', '--check'], ['gamemap.mjs', '--check'], ['content-check.mjs'], ['types.mjs', ...typesFlags], ['apidoc.mjs', '--check'], ['metadata.mjs', '--check']]
+  : [['gamemap.mjs', '--check', ...w], ['content-check.mjs', ...w], ['types.mjs', ...w, ...typesFlags, ...(scope && !opt.json ? ['--tally-json'] : [])]];
 const JSON_SUB = new Set(['types.mjs', 'content-check.mjs']);   // these two print the result shape themselves
 const runSub = ([file, ...args]) => new Promise(res => {
   const c = spawn(process.execPath, [join(P.TOOLS, file), ...args, ...(opt.json && JSON_SUB.has(file) ? ['--json'] : [])], { cwd: P.ROOT, env: { ...process.env, THREEDOG_CHECK_SUB: '1' } });

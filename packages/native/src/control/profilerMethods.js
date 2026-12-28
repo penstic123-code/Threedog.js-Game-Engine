@@ -1,9 +1,9 @@
 // profiler.* control methods: opt-in zero-overhead-when-off ring buffer, percentiles, CPU/GPU separation, memory & passes.
 import { native } from '../addon.js';
 
-const CONCURRENCY_NOTE = 'CPU and GPU execute concurrently across frames in flight; do not sum cpuMs and gpuMs to compute total frame time.';
+const CONCURRENCY_NOTE = 'CPU and GPU execute concurrently across frames in flight; do not sum cpuMs and gpuMs to compute total frame time. CPU intervals measure consecutive before-draw callbacks. GPU durations are the latest completed asynchronous timestamps and may repeat or include warmup frames.';
 
-function statsOf(values) {
+function statsOf(values, intervals = false) {
   const clean = values.filter(v => typeof v === 'number' && Number.isFinite(v));
   const n = clean.length;
   if (n === 0) return { count: 0 };
@@ -19,7 +19,7 @@ function statsOf(values) {
     max: r(clean[n - 1]),
     p95: r(pct(0.95)),
     p99: r(pct(0.99)),
-    onePercentLowFps: pct(0.99) > 0 ? +(1000 / pct(0.99)).toFixed(1) : null,
+    ...(intervals ? { onePercentLowFps: +(1000 / pct(0.99)).toFixed(1) } : {}),
   };
 }
 
@@ -94,7 +94,8 @@ export function registerProfilerMethods(reg, engine) {
   });
 
   reg.register('profiler.capture', {
-    summary: 'Record N stepped frames and return aggregated CPU/GPU statistics.',
+    summary: 'Record N stepped frames and return aggregated CPU/GPU statistics. Replaces the current recording.',
+    mutates: true,
     advances: true,
     params: { frames: { type: 'number', integer: true, min: 1, max: 600 }, warmup: { type: 'number', integer: true, min: 0, max: 120 } },
     async handler({ frames = 30, warmup = 5 }) {
@@ -112,7 +113,8 @@ export function registerProfilerMethods(reg, engine) {
   });
 
   reg.register('profiler.frameLog', {
-    summary: 'Read recorded per-frame entries (with optional sinceFrame and clear).',
+    summary: 'Read or clear recorded per-frame entries from the frame log (optional sinceFrame, clear:false by default). Set clear:true to erase all entries after reading.',
+    mutates: true,
     params: { sinceFrame: { type: 'number', integer: true, min: 0 }, limit: { type: 'number', integer: true, min: 1, max: 2048 }, clear: { type: 'boolean' } },
     handler({ sinceFrame = 0, limit = 256, clear = false }) {
       const items = ring.filter(r => r.frame > sinceFrame).slice(-limit);
@@ -156,12 +158,12 @@ export function registerProfilerMethods(reg, engine) {
     summary: 'CPU frame interval stats and core profiler breakdown if present.',
     handler() {
       const core = engine.describe?.().perf ?? null;
-      return { frameMs: statsOf(ring.map(r => r.frameMs).filter(v => v > 0)), core, note: CONCURRENCY_NOTE };
+      return { frameMs: statsOf(ring.map(r => r.frameMs).filter(v => v > 0), true), core, note: CONCURRENCY_NOTE };
     },
   });
 
   reg.register('profiler.gpu', {
-    summary: 'GPU frame time stats (async timestamp query, ~2 frame lag) and top passes.',
+    summary: 'Profile GPU frame time and per-pass timing (async timestamp query, ~2 frame lag).',
     handler() {
       const fs = engine.renderer?.frame?.describe?.() ?? {};
       const topPasses = [...(fs.passes ?? [])]
@@ -174,7 +176,7 @@ export function registerProfilerMethods(reg, engine) {
   });
 
   reg.register('profiler.memory', {
-    summary: 'JS heap, RSS, DXGI VRAM usage/budget, and native handle counts.',
+    summary: 'Profile memory usage including JS heap, RSS, DXGI VRAM budget and native handle counts.',
     handler() {
       const mem = process.memoryUsage();
       const vram = typeof native.queryVideoMemory === 'function' ? native.queryVideoMemory() : null;
@@ -208,7 +210,7 @@ function summarizeRing(ring) {
   const spikes = [...ring].filter(r => r.frameMs > 0).sort((a, b) => b.frameMs - a.frameMs).slice(0, 5);
   return {
     samples: ring.length,
-    cpuFrameMs: statsOf(frameMs),
+    cpuFrameMs: statsOf(frameMs, true),
     gpuFrameMs: statsOf(gpuMs),
     worstFrames: spikes,
   };

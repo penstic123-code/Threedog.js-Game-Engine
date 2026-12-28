@@ -4,6 +4,7 @@
 //   await engine.dev.checkSave()      // save -> load: same saved state?
 // "State" is what engine.saves.collect() returns (every save part), so a module that keeps state outside its save part is invisible here: that is the point
 // of the check, a skip or a load that loses it shows up as a diff of the part's data.
+import { codedError } from '../base/errorHints.js';
 import { failure } from '../ops/opsFail.js';
 
 import { parseSave } from '../saves/saveVersions.js';
@@ -15,12 +16,19 @@ function diffState(a, b, ignore = []) {
   const out = [];
   const walk = (x, y, path) => {
     if (out.length >= MAX_DIFFS || ignore.some(p => path === p || path.startsWith(p + '.'))) return;
-    if (typeof x === 'number' && typeof y === 'number') { if (Math.abs(x - y) > 1e-6 && !(Number.isNaN(x) && Number.isNaN(y))) out.push({ path, a: x, b: y }); return; }
+    if (Object.is(x, y)) return;
+    if (typeof x === 'number' && typeof y === 'number' && Math.abs(x - y) <= 1e-6) return;
+    if (ArrayBuffer.isView(x) || ArrayBuffer.isView(y)) {
+      if (x?.constructor !== y?.constructor) { out.push({ path, a: x?.constructor?.name, b: y?.constructor?.name }); return; }
+      for (let i = 0; i < Math.max(x.length, y.length) && out.length < MAX_DIFFS; i++) walk(x[i], y[i], path + '.' + i);
+      return;
+    }
     if (x && y && typeof x === 'object' && typeof y === 'object' && Array.isArray(x) === Array.isArray(y)) {
       for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[k], y[k], path ? path + '.' + k : k);
       return;
     }
-    if (x !== y) out.push({ path, a: x, b: y });
+    const printable = v => typeof v === 'bigint' ? String(v) + 'n' : v && typeof v === 'object' ? JSON.parse(stringifySave(v)) : v;
+    if (x !== y) out.push({ path, a: printable(x), b: printable(y) });
   };
   walk(a, b, '');
   return out;
@@ -30,10 +38,11 @@ function diffState(a, b, ignore = []) {
 function savedCopy(e) { return parseSave(stringifySave(e.saves.collect())); }
 
 /** The comparable state: a JSON copy of collect() without the timestamp */
-function snapshot(e) { const d = JSON.parse(JSON.stringify(e.saves.collect())); delete d.savedAt; return d; }
+function snapshot(e) { const d = savedCopy(e); delete d.savedAt; return d; }
 
 /** @param {any} e @param {number} seconds @param {{ ignore?: string[] }} [opts] */
 export async function checkSkip(e, seconds, { ignore = [] } = {}) {
+  if (!e.saves) throw codedError('engine-misuse', 'engine.dev.checkSkip needs state:true to snapshot and restore the game.');
   // Refuse where the two paths cannot be the same thing: frozen gameplay does not step, and a stopped calendar (rate or world speed 0) makes "seconds" mean nothing
   const refuse = (why, b) => Object.assign(failure({ code: why, facts: { fix: b } }), { diffs: [{ path: '(precondition)', a: why, b }] });
   if (e.time.frozen) return refuse('frozen', 'unfreeze first (stepping obeys freezes): ' + e.mod.get('freeze').names().join(', '));
@@ -53,6 +62,7 @@ export async function checkSkip(e, seconds, { ignore = [] } = {}) {
 
 /** @param {any} e @param {{ ignore?: string[] }} [opts] */
 export async function checkSave(e, { ignore = [] } = {}) {
+  if (!e.saves) throw codedError('engine-misuse', 'engine.dev.checkSave needs state:true to snapshot and restore the game.');
   const before = snapshot(e);
   if (!(await e.saves.apply(savedCopy(e), 'checkSave'))) return { ok: false, diffs: [{ path: '(load)', a: 'applied', b: 'refused' }] };
   const diffs = diffState(before, snapshot(e), ignore);

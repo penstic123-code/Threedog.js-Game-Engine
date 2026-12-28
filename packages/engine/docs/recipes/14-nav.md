@@ -5,7 +5,7 @@
 > **Shortest:** `engine.characters.findPath(from, to, done)` (with `nav()` for a mesh).
 > **Sections:** 1 Install (main.js) · 2 Use · 3 Verify · 4 Asking for a path, long ways · 5 One source for "can walk there" · 6 NPC links across gaps · Fences and rivers (collision) · Gates some characters pass: collider layers · Line of sight, stealth vision cones
 
-There is a single pathfinding entry point: `engine.characters.findPath(from, to, done)`; NPC schedules and `walkTo` use it too.
+There is a single public pathfinding entry point: `engine.characters.findPath(from, to, done)` (asynchronous, worker-backed, with A* fallback); NPC schedules and `walkTo` use it too. Do not call `engine.nav.findPath` directly in game code—that method is an internal synchronous navmesh query.
 - Without `nav()` (or before it is built): the collision module's grid A* (good enough for open terrain with a few obstacles).
 - With `nav()` on a level: one Recast mesh is cut when it loads. On `engine.terrain`: 32 m Recast tiles are cut in the path worker around stream sources and the
   boxes paths ask for, trees and colliders rasterised in; `terrain.edit` re-cuts only the tiles it touches. Without either, dev warns once (`nav-fallback`) and A* answers.
@@ -13,7 +13,8 @@ There is a single pathfinding entry point: `engine.characters.findPath(from, to,
 ## 1. Install (main.js)
 A level is a file or a `THREE.Object3D` built in code: `level({ scene: group })`, its meshes named as in `19-level-blender.md`.
 ```js fragment
-import { level, world, colliders, followRig, characters, nav } from 'threedog';
+import { level, world, colliders, followRig, nav } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
 engine.use(level({ url: '/models/town.glb' }), world(), colliders(), characters(),
   nav({ agentRadius: 0.4, agentHeight: 1.8, maxClimb: 0.45, maxSlope: 45, debug: false }));  // debug: true draws the navmesh
 engine.cameras.add(followRig());
@@ -21,7 +22,7 @@ engine.cameras.add(followRig());
 - Mesh source: the walkable meshes in the level (naming convention in `19-level-blender.md`). Walls = the level's `col_` boxes + every
   `colliders.add` of a box, circle or segment;
   they sync automatically as dynamic obstacles: add an obstacle in game and the affected tiles rebuild themselves, no manual refresh.
-- Recast (728 KB, 218 KB gzipped) starts loading when `nav()` is installed, and a game without `nav()` never downloads it; the path worker's bundle holds a second copy. Until it is ready findPath falls back to A*.
+- Recast (728 KB, 218 KB gzipped) starts loading when `nav()` is installed, and a game without `nav()` never downloads it; the path worker's bundle holds a second copy. Without nav, paths use collision A*. With nav installed, pending mesh builds can queue path requests until ready; do not treat that wait as noPath.
 
 ## 2. Use
 ```js fragment
@@ -41,7 +42,7 @@ Native Recast objects: `engine.nav.navMesh / query / tileCache / crowd` (crowd n
   `packages/engine/tests/nav/`).
 
 ## 4. Asking for a path, long ways
-`findPath` is asynchronous: the search runs in `engine.threads` workers (navmesh if ready, else A*) and `done(path, status)` runs at the start of a fixed step about 4 steps (67 ms) later, through `ctx.commits`. It is a callback on purpose: a Promise's `then` would run after all of a frame's steps.
+`findPath` is asynchronous: the search runs in `engine.threads` workers (navmesh when installed and ready; collision A* without nav) and `done(path, status)` runs at the start of a fixed step about 4 steps (67 ms) later, through `ctx.commits`. It is a callback on purpose: a Promise's `then` would run after all of a frame's steps.
 ```js fragment
 const req = engine.characters.findPath(guard.position, target, (path, status) => {  // status 'ok' | 'partial' | 'noPath' | 'notReady'
   guard.path = path;
@@ -116,7 +117,7 @@ engine.colliders.add({ shape: 'segment', position: [-18, 0, -12], to: [-18, 0, -
 engine.colliders.add({ shape: 'segment', position: [-18, 0, 0], to: [-18, 0, 12], thickness: 0.4 });
 ```
 
-Walkers stop at the edge and slide along it; `colliders.walkable()` and A* pathing, sync and async, see both. `fn` must be pure and deterministic (no clock, no random). Async paths cannot send a function to the worker, so `fn` is sampled into the 1 m ground raster (re-sampled when a field is added or removed): give `bounds`, or every requested tile is sampled in full. Navmesh mode (`nav()` installed) does not see `addBlocked`; use `addSegment` or bake the river into the mesh there.
+Walkers stop at the edge and slide along it; `colliders.walkable()` and A* pathing, sync and async, see both. `fn` must be pure and deterministic (no clock, no random). Async paths cannot send a function to the worker, so `fn` is sampled into the 1 m ground raster (re-sampled when a field is added or removed): give `bounds`, or every requested tile is sampled in full. Navmesh mode (`nav()` installed) does not see `colliders.add({ shape: 'field', fn })`; use `colliders.add({ shape: 'segment', position: a, to: b, thickness })` for a boundary or bake the river into the mesh there.
 
 ## Gates some characters pass: collider layers
 A collider with a `layer` stops every mover but those whose `passes` names it (a pen, a members' door). Walking, paths and the navmesh obey it.

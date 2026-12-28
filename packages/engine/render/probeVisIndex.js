@@ -10,11 +10,11 @@ const visCellKey = (gx, gz) => (gx + VIS_BIAS) * VIS_STRIDE + (gz + VIS_BIAS);
 const LAYERS_TEST = THREE.Layers.prototype.test;
 const VIS_INDEXES = new WeakMap();
 
-/** A visible mesh the visibility passes leave out (the game's see-through test on its first material): the override material cannot draw it right
+/** Only single-material meshes can be rejected here. Mixed groups are filtered at draw time.
  *  @param {any} o @param {(m: any) => boolean} seeThrough */
-export const isHiddenSeeThrough = (o, seeThrough) => {
-  const m = Array.isArray(o.material) ? o.material[0] : o.material;
-  return !!(o.isMesh && o.visible && m && seeThrough(m));
+const isHiddenSeeThrough = (o, seeThrough) => {
+  const m = o.material;
+  return !!(o.isMesh && o.visible && m && !Array.isArray(m) && seeThrough(m));
 };
 
 /** Axis-aligned box spanning the n probes in one visibility chunk, padded by pad (far plane + safety margin).

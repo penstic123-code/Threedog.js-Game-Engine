@@ -8,7 +8,7 @@ import { exposureToEv100 } from '../../engine/render/units.js';
 
 const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
-const engine = createEngine({ title: 'gi-bounce-check', name: 'gi-bounce-check', width: 64, height: 64, headless: true, lights: false, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
+const engine = createEngine({ tools: true, title: 'gi-bounce-check', name: 'gi-bounce-check', width: 64, height: 64, headless: true, lights: false, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
 await engine.start();
 const scene = engine.scene;
 

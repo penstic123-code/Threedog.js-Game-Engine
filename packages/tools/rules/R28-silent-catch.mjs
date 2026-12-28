@@ -5,6 +5,7 @@
 // in packages/engine/{core,modules,render,ui}. Allowlist tags: // r28-ignore, // expected, // silent-ok (or a /* comment */ inside an empty catch block).
 // Level: error in core (fixed there), warn elsewhere (modules still have some; fix them, then raise to error).
 import { ts, engineFiles, parse, visit, lineOf, lineTag, P } from './_lib.mjs';
+import { comments } from './_tokens.mjs';
 
 const TAGS = ['r28-ignore', 'expected', 'silent-ok'];
 // [file under packages/engine, reason]
@@ -29,20 +30,33 @@ function onlyLogStatement(block) {
   return ts.isExpressionStatement(st) ? consoleCallKind(st.expression) : null;
 }
 
-/** Empty `.catch(() => {})` handlers with no comment (a comment inside the call or on its line: the reason the failure is swallowed): the call nodes */
-export function emptyCatchHandlers(sf) {
-  const L = sf.text.split(/\r?\n/), out = [];
+// A comment explaining a previous .then belongs to that step. Start at the handler name.
+export function promiseCatches(sf) {
+  const out = [], starts = sf.getLineStarts();
+  let spans;
   visit(sf, node => {
     if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'catch') return;
     const arg = node.arguments[0];
-    if (!arg || !(ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) || !ts.isBlock(arg.body) || arg.body.statements.length) return;
-    const at = n => sf.getLineAndCharacterOfPosition(n).line;
-    const first = at(node.getStart()), last = at(node.getEnd());
-    const said = /\/\/|\/\*/.test(L.slice(first, last + 1).join('\n'));
-    if (!said) out.push(node);
+    if (!arg || !(ts.isArrowFunction(arg) || ts.isFunctionExpression(arg))) return;
+    const block = ts.isBlock(arg.body);
+    const fn = block ? onlyLogStatement(arg.body) : consoleCallKind(arg.body);
+    if (!fn && (!block || arg.body.statements.length)) return;
+    const name = node.expression.name, line = lineOf(name);
+    const first = name.getStart(sf), last = starts[sf.getLineAndCharacterOfPosition(node.end).line + 1] ?? sf.text.length;
+    spans ??= comments(sf);
+    for (const { start, end } of spans) {
+      if (start >= last) break;
+      if (!fn && start >= first) return;
+      const onLine = start >= first && start < (starts[line] ?? sf.text.length);
+      const above = line > 1 && start >= starts[line - 2] && start < starts[line - 1] && !sf.text.slice(starts[line - 2], start).trim();
+      if ((onLine || above) && TAGS.some(t => sf.text.slice(start, end).includes(t))) return;
+    }
+    out.push({ node, line, fn });
   });
   return out;
 }
+
+export const emptyCatchHandlers = sf => promiseCatches(sf).filter(hit => !hit.fn).map(hit => hit.node);
 
 export default {
   id: 'R28', title: 'No catch that only logs (report through reportError / warnOnce, or handle it)',
@@ -52,7 +66,11 @@ export default {
       const base = f.slice(P.ENGINE_REL.length + 1);
       if (ALLOW.some(([file]) => file === base)) continue;
       const level = base.startsWith('core/') ? 'error' : 'warn';
-      const sf = parse(f), emptyCatch = new Set(emptyCatchHandlers(sf));
+      const sf = parse(f);
+      for (const { line, fn } of promiseCatches(sf)) {
+        const msg = fn ? `a catch whose only job is ${fn}` : 'empty .catch handler with no explanation';
+        out.push({ level, file: f, line, msg, fix: R28_FIX });
+      }
       visit(sf, node => {
         if (ts.isCatchClause(node)) {
           const line = lineOf(node);
@@ -65,20 +83,6 @@ export default {
           const fn = onlyLogStatement(node.block);
           if (fn) out.push({ level, file: f, line, msg: `a catch whose only job is ${fn}`, fix: R28_FIX });
           return;
-        }
-        if (emptyCatch.has(node)) {
-          const line = lineOf(node);
-          if (!lineTag(f, line, TAGS)) out.push({ level, file: f, line, msg: 'empty .catch handler with no explanation', fix: R28_FIX });
-          return;
-        }
-        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'catch' && node.arguments.length >= 1) {
-          const arg = node.arguments[0];
-          if (!ts.isArrowFunction(arg) && !ts.isFunctionExpression(arg)) return;
-          const fn = ts.isBlock(arg.body) ? onlyLogStatement(arg.body) : consoleCallKind(arg.body);
-          if (!fn) return;
-          const line = lineOf(node);
-          if (lineTag(f, line, TAGS)) return;
-          out.push({ level, file: f, line, msg: `a catch whose only job is ${fn}`, fix: R28_FIX });
         }
       });
     }

@@ -46,7 +46,7 @@ function lampReach(range) {
   return n;
 }
 
-const gl2 = new TG.WebGPURenderer({ canvas: document.getElementById('view'), antialias: false, forceWebGL: true });
+const gl2 = new TG.WebGPURenderer({ canvas: document.getElementById('view'), antialias: false, forceWebGL: true /* kept */ });
 const engine = window.engine = createEngine({ renderer: gl2, pixelRatio: 1, adaptiveResolution: false, ui: { loading: false }, saveKey: 'test-gpu-cull', urlState: false });
 await engine.start();
 engine.dev.halt();
@@ -64,7 +64,11 @@ window.gpuCullTest = async () => {
   if (gpu) await gpu.init();
   if (!gpu?.backend?.isWebGPUBackend) { out.backend = 'webgl2'; return out; }
   out.backend = 'webgpu';
-  const b = scene(), cull = gpuCull(b.mesh, b.camera);
+  const b = scene(), original = b.mesh.geometry, matrices = b.mesh.instanceMatrix;
+  const parent = new THREE.Group(); parent.add(b.mesh);
+  const sibling = new TG.InstancedMesh(original, b.mesh.material, 1);
+  const cull = gpuCull(b.mesh, b.camera);
+  out.isolated = !sibling.geometry.indirect && !!b.mesh.geometry.indirect;
   b.camera.updateProjectionMatrix();
   cull.update(gpu);
   out.half = await cull.readVisibleCount(gpu);
@@ -75,7 +79,21 @@ window.gpuCullTest = async () => {
   cull.update(gpu);
   out.again = await cull.readVisibleCount(gpu);   // the counter is reset every update, not accumulated
   out.keepsMatrixOwner = b.mesh.instanceMatrix.isStorageInstancedBufferAttribute === true;
-  cull.dispose();
+  parent.position.x = 200;
+  cull.update(gpu);
+  out.translated = await cull.readVisibleCount(gpu);
+  b.mesh.position.x = -200;
+  cull.update(gpu);
+  out.returned = await cull.readVisibleCount(gpu);
+  cull.dispose(); cull.dispose();
+  out.restored = b.mesh.geometry === original && b.mesh.instanceMatrix === matrices && b.mesh.frustumCulled;
+  const next = gpuCull(b.mesh, b.camera);
+  cull.dispose(); next.update(gpu);
+  out.rebuilt = await next.readVisibleCount(gpu);
+  next.dispose();
+  sibling.setColorAt(0, new THREE.Color(0xff0000));
+  try { gpuCull(sibling, b.camera); } catch (err) { out.color = err.code; }
+  sibling.dispose();
 
   // c. shadows: a castShadow mesh names the lights whose shadow passes draw it, and the cull keeps what casts into the view
   try { gpuCull(behind().mesh, b.camera); out.noLights = 'no error'; } catch (e) { out.noLights = e.code; }

@@ -602,6 +602,42 @@ export const specs = [
   },
   {
     // D2 设计测试 20（M2、M7）：没人认领成员表，模型形态的替身由 standIns 层单个画；有人认领后不再单个画，放手后回来
+    name: 'D2 stand-in: orthographic corners, moving and replacing a model during a pending load',
+    url: '/tests/threads/',
+    notRealWebGPU: 'CPU scene matrices and deferred asset leases',
+    async run({ check }) {
+      const T = await import('three/webgpu');
+      const { World } = await import('../../modules/world/World.js');
+      const { StandInTable } = await import('../../core/stream/standInTable.js');
+      const { Things } = await import('../../core/scene/things.js');
+      const camera = new T.OrthographicCamera(-5, 5, 5, -5, 0.1, 100);
+      camera.position.y = 20; camera.rotation.x = -Math.PI / 2;
+      const stream = { cellSize: 32 }, jobs = [], released = [];
+      stream.standIns = new StandInTable(stream);
+      const assets = { farParts: (name, near, scale) => new Promise((resolve, reject) => {
+        jobs.push({ name, scale, reject, finish: () => resolve({ parts: [], release: () => released.push(name) }) });
+      }) };
+      const engine = { stream, assets, camera, scene: new T.Scene(), events: { emit() {} }, time: { tick: 0 } };
+      engine._things = new Things(engine);
+      const w = new World(engine), s = w._v.stand, frame = () => s.frame(0.6);
+      w.define('tree', { present: { build: () => new T.Group(), standIn: { model: r => r.model, radius: 500 } } });
+      const a = w.add({ id: 'a', kind: 'tree', position: [5.7, 0, 5.7], model: 'oak' });
+      const b = w.add({ id: 'b', kind: 'tree', position: [6.1, 0, 0], model: 'oak' });
+      frame();
+      check('corner in the margin is drawn, outside is not', !!w.standIn('a') && !w.standIn('b'));
+      w.move('a', [2, 0, 1]); a.set({ rot: 1 }); frame();
+      check('move and rotation share the table matrix and keep the lease', jobs.length === 1 && w.standIn('a').matrix.equals(s.members.get('a').handle.member.matrix));
+      a.set({ scale: 2 }); frame();
+      a.set({ model: 'pine' }); frame();
+      check('new level and model selected', jobs.length === 3 && jobs[1].scale === 2 && jobs[2].name === 'pine');
+      jobs[2].finish(); jobs[0].finish(); jobs[1].reject(new Error('obsolete')); await Promise.resolve();
+      check('only the late lease returned, stale failure ignored', released.join() === 'oak' && !s.failed.has(s.members.get('a').p));
+      a.set({ model: null }); frame();
+      check('clearing a model returns its lease once', released.join() === 'oak,pine' && !w.standIn('a'));
+      a.remove(); b.remove();
+    },
+  },
+  {
     name: 'D2 模型形态替身：没人认领时 standIns 层单个画（画远处那一级），认领后不再单个画，放手后又画',
     url: '/',
     async run({ check, ev }) {
@@ -685,7 +721,11 @@ export const specs = [
         // 3, 4: an entry with a standIn 1000 m from the sources is not built: its cell draws the stand-in
         const house = S.add({ position: [x0 + 1000, 0, 0], radius: 20, standIn: { model: 'd2heavy' }, build: () => new O.Object3D() });
         look(x0, 0, 20); await settle(12);
-        const hc = H.stand.cells.get(S.cellKey(house.x, house.z));
+        const key = S.cellKey(house.x, house.z);
+        const outside = !H.stand.cells.has(key) && house.standIn.member.cell.state === 'out';
+        const wide = S.addSource([x0, 0, 0], { radius: 1500 });
+        await settle(12);
+        const hc = H.stand.cells.get(key);
         const entry = { built: house.built, resident: house.standIn.member.resident(), far: hc?.far, visible: hc?.proxy.some(p => p.visible), count: hc?.count };
         // 12: the camera in that cell through a 10 degree lens: it looks near, but a pending member keeps the stand-in drawn
         const fov = engine.camera.fov; engine.camera.fov = 10; engine.camera.updateProjectionMatrix(); look(house.x, house.z, 3); await settle(6);
@@ -697,13 +737,14 @@ export const specs = [
         // 17: stand-in cells are no part of stream.ready
         const many = []; for (let i = 0; i < 300; i++) many.push(S.add({ position: [x0 - 2000 - (i % 20) * 70, 0, 2000 + Math.floor(i / 20) * 70], radius: 5, standIn: { model: 'd2heavy' }, build: () => new O.Object3D() }));
         const ready = S.ready, cells = T.stats.cells;
-        for (const h of many) h.remove(); house.remove(); src.remove();
-        return { shown, unhidden, rehidden, entry, lens, built, ready, cells, claimed: T.claimed };
+        for (const h of many) h.remove(); house.remove(); wide.remove(); src.remove();
+        return { outside, shown, unhidden, rehidden, entry, lens, built, ready, cells, claimed: T.claimed };
       });
       const J = JSON.stringify(r);
       check('the scenario: both shown records are built, the hidden one is not', r.shown.built && !r.shown.hiddenBuilt, J);
       check('16: the hidden record is not in the stand-in (2 of 3), and the cell near the camera draws its originals', r.shown.count === 2 && r.shown.far === false && r.shown.proxyVisible === false, J);
       check('16: shown again, it joins the merge; hidden again, it leaves', r.unhidden.count === 3 && r.rehidden.count === 2, J);
+      check('a source capped at 500 m does not activate the house at 1000 m', r.outside, J);
       check('3, 4: a standIn entry 1000 m from the sources is not built, its member is pending and its cell draws the stand-in', r.entry.built === false && r.entry.resident === 'pending' && r.entry.far === true && r.entry.visible === true && r.entry.count === 1, J);
       check('12: through a 10 degree lens at the cell the look is near, but the pending member keeps the stand-in', r.lens.far === true && r.lens.visible === true, J);
       check('3: built with a source beside it, nothing pending and the camera near: the stand-in goes', r.built.built === true && r.built.resident === 'built' && r.built.far === false, J);

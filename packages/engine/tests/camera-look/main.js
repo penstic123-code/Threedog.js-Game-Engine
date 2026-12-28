@@ -1,6 +1,9 @@
 // Follow camera look-up test page: flat ground, a roof (with an edge) and a wall. ?ground=raise|shorten|none (default: the preset's).
 // window.scene(name) puts the player there and a high marker in front of it; window.view() reports what the camera centre actually sees.
-import { createEngine, presets, world, sky, colliders, characters, debug, followRig, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, THREE } from '../../index.js';
+import { characters } from '@threedog/kits/rpg';
+import { sky, debug } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 
 const q = new URLSearchParams(location.search), groundMode = q.get('ground');
 const engine = createEngine({ bindings: { ...presets.bindings.walk }, canvas: document.getElementById('view'), ui: { loading: { title: 'camera look-up test' } } });

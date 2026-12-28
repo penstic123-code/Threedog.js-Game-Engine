@@ -37,7 +37,7 @@ for (const f of files.filter(f => f.replace(/\\/g, '/').startsWith(GEN))) {
 export const reexported = new Set();     // names index.d.ts re-exports (the public API)
 for (const f of files) {
   const sf = ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.Latest, true);
-  const isIndex = f === abs(INDEX_DTS_REL);
+  const isIndex = f === abs(INDEX_DTS_REL) || /[\\/]types[\\/]kits-[^\\/]+-internal\.d\.ts$/.test(f);
   for (const st of sf.statements) {
     if (isIndex && ts.isExportDeclaration(st) && st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) {
       for (const el of st.exportClause.elements) {

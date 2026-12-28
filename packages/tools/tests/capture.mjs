@@ -46,6 +46,11 @@ export async function run({ check }) {
   check('a renderer with neither is refused, not reported as empty', hooked({ getRenderTarget: () => null }).hook === null);
   check('the renderer line says when a WebGPU game fell back', /WebGL2 \(fallback: WebGPU was asked for, no adapter; this is not a WebGPU picture\) on SwiftShader · software browser/.test(rendererLine({ requested: 'webgpu', backend: 'webgl2', reason: 'no adapter', gpu: 'SwiftShader' }, 'software')));
 
+  const [depth, screen, color] = frame.passes;
+  for (const passes of [[depth, color, screen], [color, screen], [screen]]) {
+    const post = passes.length === 1 ? 0 : 1;
+    check('off-screen colour count with ' + passes.length + ' passes', summarize({ ...frame, passes }).includes('off-screen colour passes: ' + post));
+  }
   const text = summarize(frame, { top: 2, gl: spectorDraws({ commands: [{ name: 'bindFramebuffer' }, { name: 'drawElements' }, { name: 'drawElementsInstanced' }, { name: 'useProgram' }, { name: 'drawArrays' }, { name: 'drawArrays' }, { name: 'drawArrays' }] }) });
   check('first line counts all draws, shadow draws and passes', /^Frame: 6 draw calls in 3 render passes · shadow-map draws 2 · scene and post draws 4/.test(text), text.split('\n')[0]);
   check('a colour pass after the screen pass is counted as a post pass', text.includes('post-effect or off-screen colour passes: 1'));

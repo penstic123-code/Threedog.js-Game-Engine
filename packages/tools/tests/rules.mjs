@@ -19,7 +19,9 @@ export async function run({ check }) {
   check('section without a "Cancel convention:" line → error', !!conventionFromText(doc('- no cancel line here')).error);
   check('a line naming none of the three → error', !!conventionFromText(doc('Cancel convention: call dispose()')).error);
   // Rules must not report what they cannot judge: a name read through (await load(file)).name, generated files, a README and its translation.
-  check('R2: no "handRolled" reported unused (read via (await load(file)).handRolled in a tool)', !(await r2.run({})).some(r => /handRolled/.test(r.msg)));
+  const unused = await r2.run({});
+  check('R2: no "handRolled" reported unused (read via (await load(file)).handRolled in a tool)', !unused.some(r => /handRolled/.test(r.msg)));
+  check('R2: Native imports from inline module scripts count too', !unused.some(r => /questLogPart/.test(r.msg)));
   check('R10: no *.generated.js file in the results', !(await r10.run({})).some(r => /[.]generated[.]js/.test(r.file + r.msg)));
   check('R22: README.zh-CN.md is not "same sentence" as README.md', !(await r22.run({})).some(r => /same sentence/.test(r.msg) && /README[.]zh-CN[.]md/.test(r.file) && /README[.]md/.test(r.msg)));
 }

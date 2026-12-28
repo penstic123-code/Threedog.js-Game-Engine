@@ -10,7 +10,7 @@ export const specs = [
         engine.timeline.skip(); await __t.until(() => engine.loading.view().done); engine.dev.halt();
         const good = await engine.dev.checkSave();
         let n = 0;
-        engine.saves.define('badpart', { save: () => ({ n: ++n }), load: () => {} });   // load 不还原：每次 save 数字都变
+        engine.saves.define('badpart', { initial: { n: 0 }, save: () => ({ n: ++n }), load: () => {} });   // load 不还原：每次 save 数字都变
         const bad = await engine.dev.checkSave();
         return { good, bad };
       });

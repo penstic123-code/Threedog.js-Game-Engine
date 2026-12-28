@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Maintainer script, not part of `npm test`: the worst-1% frame bench for docs/plans/2026-12-08-robustness-review.md #6 and #8, on REAL WebGPU
+// Maintainer script, not part of `npm test`: the worst-1% frame bench for docs/plans/done/2026-12-08-robustness-review.md #6 and #8, on REAL WebGPU
 // (real-webgpu.mjs opens packages/engine/tests/spike-bench/ in system Chrome; one page per scenario).
 //   node packages/tools/spike-bench.mjs [scenario...]    scenarios: cold prepared quality save1k save10k save50k save200k sky skyjump (default: all)
 // Prints one JSON line per scenario (raw numbers) from the page; frame numbers are engine.dev.budget's own dt and cpuMs (see the page header).

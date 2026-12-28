@@ -83,4 +83,33 @@ export const specs = [
       check('clock condition follows the calendar time', r.closed === false && r.open === true, JSON.stringify(r));
     },
   },
+  {
+    name: '[guard] calendar: writing day rebases clock-time timers so resetting timeOfDay does not re-fire them',
+    url: PAGE,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { mk } = threedogThreads, T = threedogThreads.all, { createEngine } = T;
+        const E = mk(createEngine, 'cal-day-rebase');
+        E.use(T.calendar({ time: '20:00', dayLength: 100 }));
+        await E.start();
+        E.dev.halt();
+        const hits = [];
+        E.calendar.add({ at: '21:00', run: d => hits.push(d) });
+        // Jump straight to day 2 and reset to midnight: the day-1 21:00 timer must NOT fire
+        E.calendar.day = 2;
+        E.calendar.timeOfDay = 0;
+        E.dev.step(0.1, { render: false, describe: false });
+        const afterJump = [...hits];
+        // Advancing forward across 21:00 on day 2 must still fire the timer once
+        E.calendar.timeOfDay = 0.9;
+        E.dev.step(0.1, { render: false, describe: false });
+        const afterForward = [...hits];
+        const day = E.calendar.day;
+        E.dispose();
+        return { afterJump, afterForward, day };
+      });
+      check('setting day then resetting timeOfDay does not fire the previous day at-timer', r.afterJump.length === 0 && r.day === 2, JSON.stringify(r));
+      check('advancing timeOfDay forward past 21:00 still fires the at-timer for day 2', r.afterForward.length === 1 && r.afterForward[0] === 2, JSON.stringify(r));
+    },
+  },
 ];

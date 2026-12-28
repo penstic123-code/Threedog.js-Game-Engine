@@ -1,0 +1,53 @@
+{
+  "name": "@threedog/kits",
+  "version": "4.0.0",
+  "description": "Optional L3 gameplay and open-world kits for threedog: rpg, open-world, photo and presets (opt-in companion to threedog/core)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/penstic123-code/Threedog.js-Game-Engine.git",
+    "directory": "packages/kits"
+  },
+  "homepage": "https://github.com/penstic123-code/Threedog.js-Game-Engine#readme",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./rpg": {
+      "types": "./rpg.d.ts",
+      "default": "./rpg.js"
+    },
+    "./open-world": {
+      "types": "./open-world.d.ts",
+      "default": "./open-world.js"
+    },
+    "./weather-state": {
+      "types": "./weather-state.d.ts",
+      "default": "./weather-state.js"
+    },
+    "./photo": {
+      "types": "./photo.d.ts",
+      "default": "./photo.js"
+    },
+    "./presets": {
+      "types": "./presets.d.ts",
+      "default": "./presets.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts"
+  ],
+  "peerDependencies": {
+    "threedog": "^4.0.0"
+  }
+}

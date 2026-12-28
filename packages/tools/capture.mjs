@@ -17,6 +17,7 @@
 // The capture file lists every WebGL command of the frame; the printed summary is what to read first. On a software browser the GPU work is slow but the draw list is the same.
 process.env.THREEDOG_TEST = '1';
 import { withBrowser, newGamePage, buildAndPreview } from './browser.mjs';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { cli, rel } from './paths.mjs';
@@ -63,14 +64,14 @@ await withBrowser(async ({ base, launch }) => {
       try {
         const code = await fetchSpector(join(dir, '.threedog', 'cache'), opt['spector-url']);
         await page.addScriptTag({ content: code });
-        const ok = await page.evaluate(() => {
+        const ok = await page.evaluate(quick => {
           const S = window.SPECTOR; if (!S) return false;
           const sp = window.__spector = new S.Spector();
           window.__captured = null; sp.onCapture.add(c => { window.__captured = c; });
           const canvas = engine.renderer.domElement;
-          sp.startCapture(canvas, 1e6, true);   // quick capture: the command list only, no per-draw state snapshots (keeps the file small)
+          sp.startCapture(canvas, 1e6, quick);
           return true;
-        });
+        }, !opt.full);
         spector = ok;
         if (!ok) spectorNote = 'Spector bundle loaded but window.SPECTOR is missing';
       } catch (e) { spectorNote = 'Spector not available: ' + String(e.message).split('\n')[0]; }
@@ -87,7 +88,7 @@ await withBrowser(async ({ base, launch }) => {
       if (!captured) spectorNote = 'Spector did not return a capture (headless WebGL: the frame ended before it could record)';
       else {
         mkdirSync(outDir, { recursive: true });
-        file = join(outDir, `capture-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`);
+        file = join(outDir, `capture-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${randomUUID()}.json`);
         writeFileSync(file, JSON.stringify(opt.full ? captured : slim(captured)));
       }
     }

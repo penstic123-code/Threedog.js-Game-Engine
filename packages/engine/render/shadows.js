@@ -44,7 +44,7 @@ const PARAMS = {
   bias: { type: 'any', optional: true, desc: '{ depth, normal } in meters at the nearest map (farther maps scale with their texel); left out: half a shadow texel each' },
   blur: { type: 'number', optional: true, min: 0, desc: 'width of the shadow edge in meters in every cascade (radius at least 2 of its texels); left out: 9 cm, the penumbra of a caster 10 m away' },
 };
-/** Cascades per 'gfx.shadows' level: fewer shadow passes on low and medium, the same reach and the same split. A game's `count` can only lower it */
+/** Cascades per 'gfx.shadows' level: fewer shadow passes on low and medium. Compact scenes can tighten the first automatic Native split. A game's `count` can only lower it */
 const CASCADE_COUNT = { low: 2, medium: 3, high: 4, ultra: 4 };
 /** The sun's map size per 'gfx.shadows' level: the engine's own sun (render/lights.js) and a game's sun (engine.gfx.shadows.mapSizeForLevel) read the same table */
 export const SUN_MAP = { low: 1024, medium: 2048, high: 2048, ultra: 4096 };
@@ -75,7 +75,7 @@ export const defineShadowLevel = e => e.mod.define('gfx.shadows', { levels: POIN
  * the every-other-frame budget below); the cascade count stays at the point's level, because changing it re-hangs the cascades and recompiles.
  * Made once engine.view.adaptive exists (Engine.js). @param {any} e
  */
-export const sunAutoStep = e => e.gfx.quality.autoStep('gfx.shadows', { name: 'shadows.sun', at: 'shadows' });
+export const sunAutoStep = e => e.gfx.quality.addAutoStep('gfx.shadows', { name: 'shadows.sun', at: 'shadows' });
 const STRINGS = {
   light: `${WHERE}: needs a three.js DirectionalLight (cascades split a parallel light's shadow); got {got}`,
   scene: `${WHERE}: the light must be a direct child of engine.scene first (cascades place it in world space): engine.scene.add(light)`,
@@ -202,11 +202,11 @@ function gameBox(e, light, first, back) {
 }
 
 /** The update budget of one light: its own flags (three reads them on both renderers), so a light nobody handed in keeps redrawing */
-function ownBudget(e, light, first) {
+function ownBudget(e, light, every) {
   const s = light.shadow, held = e._gameLights.holdShadow(light);   // autoUpdate has one writer (core/scene/gameLights.js)
-  let every = 1, n = 0, type = e.renderer.shadowMap.type;
-  const set = o => { every = readParams(BUDGET, BUDGET_PARAMS, { every, ...o }).every; held.draw(every <= 1); s.needsUpdate = true; n = 0; };
-  set(first);
+  let n = 0, type = e.renderer.shadowMap.type;
+  const apply = () => { held.draw(every <= 1); s.needsUpdate = true; n = 0; };
+  apply();
   return {
     frame() {
       if (every <= 1) return;
@@ -215,7 +215,7 @@ function ownBudget(e, light, first) {
       if (t === type && ++n < every) return;
       type = t; n = 0; s.needsUpdate = true;
     },
-    set,
+    set(o) { every = readParams(BUDGET, BUDGET_PARAMS, { every, ...o }).every; apply(); },
     redraw() { s.needsUpdate = true; n = 0; },
     remove() { held.release(); s.needsUpdate = true; },
   };
@@ -260,9 +260,9 @@ function checkCascadeLight(e, light) {
  * The engine's cascades on one light, what both the sun policy and a game's handle run. The WebGL half keeps what the game wrote apart from the placement; see the header.
  * @param {any} e @param {any} light @param {object} first the options @param {() => boolean} blocked true while the light keeps a cached shadow (that works on one map only)
  */
-function ownCascades(e, light, first, blocked) {
+function ownCascades(e, light, first, blocked, automatic = () => false, preserveAuthor = false) {
   let o = readCascadeOptions(first), c = null, key = '', box = null, farSeen = NaN, tune = null;   // tune: the light's own radius, which tells a game's write (copied to the maps) from the engine's
-  const follow = marginFollower(e, light), margin = () => o.lightMargin ?? follow();
+  const follow = marginFollower(e, light, automatic() && !!e.host.useDaylight), margin = () => o.lightMargin ?? follow();
   const off = () => {
     box?.remove(); box = null;
     tune?.remove(); tune = null;
@@ -282,18 +282,19 @@ function ownCascades(e, light, first, blocked) {
       // one map still has to reach out from the camera: left alone it stays three's default 10 m box where the game put the light. It follows the camera, lightMargin
       // behind, and reaches all of the reach (count 1 is the game's or a fixed-camera game's: the level lowers to 2 at least)
       box = gameBox(e, light, { follow: 'camera', extent: far, ahead: 0, snap: 'texel', bias: o.bias, blur: o.blur }, () => margin() + far);
-    } else { c = createCascades(e, light, { ...o, maxFar: far, lightMargin: margin(), cascades: n }, WHERE); tune = holdShadow(light, e.gfx.shadows._blur.filterNode, { blur: o.blur }); }
+    } else { c = createCascades(e, light, { ...o, maxFar: far, lightMargin: margin(), cascades: n }, WHERE); tune = holdShadow(light, e.gfx.shadows._blur.filterNode, { blur: o.blur, preserveAuthor }); }
     key = want;
   };
   sync();   // first, so a request that throws (a bad split callback) returns no handle and leaves no listener behind
   const level = e.mod.get('gfx.shadows').watch(sync);   // the map count reads the level: a preset switched while running rebuilds once (sync's key skips the rest)
   /** Take all of the options at once (a game's set merges before it calls this) @param {object} next */
-  const replace = next => {
+  const replace = (next, changed = {}) => {
     const was = o;
     o = readCascadeOptions(next);
     try { sync(); } catch (err) { o = was; throw err; }
-    if (c) { c.setBias(o.bias); tune.setBlur(o.blur); }
-    box?.set({ bias: o.bias, blur: o.blur });
+    const bias = 'bias' in changed || o.bias !== was.bias, blur = 'blur' in changed || o.blur !== was.blur;
+    if (c) { c.setBias(o.bias); if (blur) tune.setBlur(o.blur); }
+    if (box && (bias || blur)) box.set({ ...bias && { bias: o.bias }, ...blur && { blur: o.blur } });
   };
   return {
     frame() {
@@ -304,10 +305,14 @@ function ownCascades(e, light, first, blocked) {
       c.setBlur(tune.gameRadius ? undefined : o.blur ?? DEFAULT_BLUR);
       const every = light.shadow.autoUpdate && e.renderer.shadowMap.autoUpdate ? 1 : 2;   // 2 = "not every frame": a budget, or a game's own autoUpdate = false
       if (o.lightMargin === undefined) c.setMargin(follow());
+      const base = Math.min(o.maxFar, e.camera.far);
+      const reach = automatic() && e.host.useDaylight && c.cascades >= 3 ? Math.min(e.camera.far, follow.reach(base, c.maxFar)) : base;
+      const compact = automatic() && c.cascades === 2 ? follow.compactEnd(base, c._compactEnd) : 0;
+      c.setReach(reach, base, compact);
       light.target.updateMatrixWorld(); c.frame(every);
     },
     replace,
-    set(next) { replace({ ...o, ...next }); },
+    set(next) { replace({ ...o, ...next }, next); },
     remove() { off(); level.remove(); },
     light,
     get options() { return o; },
@@ -347,12 +352,12 @@ function readCascadeOptions(o) {
   return v;
 }
 
-/** @param {any} e @param {{ owned: boolean }} o owned: the engine made the renderer (a game's own renderer keeps its shadow settings) */
-export function defineShadows(e, { owned }) {
-  let live = null, policy = null, overlaid = false;   // live: the engine's one cascades set (ownCascades); policy: the same set while the sun policy made it
+/** @param {any} e @param {{ owned: boolean, enabled?: boolean }} o owned: the engine made the renderer (a game's own renderer keeps its shadow settings) */
+export function defineShadows(e, { owned, enabled = true }) {
+  let live = null, policy = null, overlay = null;   // live: the engine's one cascades set (ownCascades); policy: the same set while the sun policy made it
   const blur = createShadowBlur();   // the filter of every light whose blur the engine holds (holdShadow); its tap cap follows the 'gfx.shadows' level
   const boxes = new Map(), budgets = new Map(), caches = new Map();
-  if (owned) e.renderer.shadowMap.enabled = true;   // the placeholder sun casts, so things read as standing on the ground; the switch below turns it off
+  if (owned) e.renderer.shadowMap.enabled = enabled;   // the placeholder sun casts by default (or follows renderProfile.shadows); the switch below turns it off
   // one point, because separate switches (an option, a method, the settings menu) each decided on their own and disagreed about what is on
   // `shown` = the value this switch last applied, compared instead of the renderer's flag: a direct write to renderer.shadowMap.enabled (the picture writers report it) is not undone by a change that left the shared value as it was; no change: no scene walk, no recompile
   let shown = shadowsOn(e);
@@ -367,7 +372,9 @@ export function defineShadows(e, { owned }) {
     const remove = () => { e.signal.removeEventListener('abort', remove); if (map.get(light) !== h) return; h.remove(); map.delete(light); };
     map.set(light, h);
     e.signal.addEventListener('abort', remove, { once: true });
-    return remove;
+    const set = o => { if (map.get(light) === h) h.set(o); };
+    if (!h.redraw) return { set, remove };
+    return { set, remove, redraw() { if (map.get(light) === h) h.redraw(); } };
   };
   // 'gfx.shadows' low redraws the engine sun's map every other frame (a half of the fill cost, the sun's box already moves in texel steps). It is a level default like the sun's map
   // size (render/lights.js): a budget the game puts on the sun itself replaces it, and a level above low gives it back. Lazy, because the game-light watch that holds
@@ -378,7 +385,7 @@ export function defineShadows(e, { owned }) {
     if (!sun || !e._gameLights) return;
     // not on the ray path: the sun's shadow comes from rays there, no map is drawn to redraw less often
     const want = e.gfx.quality.running('gfx.shadows') === 'low' && !e.renderer.raytracing?.shadows;
-    if (want && !tierBudget && !budgets.has(sun)) { tierBudget = ownBudget(e, sun, { every: 2 }); tierRemove = hold(budgets, sun, tierBudget); }
+    if (want && !tierBudget && !budgets.has(sun)) { tierBudget = ownBudget(e, sun, 2); tierRemove = hold(budgets, sun, tierBudget).remove; }
     else if (!want && tierBudget) { tierRemove(); tierBudget = tierRemove = null; }
   };
   /**
@@ -398,12 +405,13 @@ export function defineShadows(e, { owned }) {
     checkCascadeLight(e, light);
     // the sun policy's set is on this light: the game's options go over it, and remove() gives the policy's own back
     if (policy && live === policy && light === policy.light) {
-      if (overlaid) fail('again');
+      if (overlay) fail('again');
       const set = policy, base = set.options;
-      set.replace({ ...base, ...options });
-      overlaid = true;
-      const remove = () => { if (live !== set || !overlaid) return; overlaid = false; set.replace(base); };
-      return { light, set: o => { if (live === set && overlaid) set.set(o); }, remove, get csm() { return set.csm; } };
+      set.replace({ ...base, ...options }, options);
+      // A failed restore (e.g. a cache still attached) leaves this handle in charge for a retry.
+      const remove = () => { if (overlay !== remove) return; set.replace(base); overlay = null; };
+      overlay = remove;
+      return { light, set: o => { if (overlay === remove) set.set(o); }, remove, get csm() { return overlay === remove ? set.csm : null; } };
     }
     if (live) fail('twice');
     if (boxes.has(light)) fail('boxed');
@@ -411,7 +419,7 @@ export function defineShadows(e, { owned }) {
     live = set;
     const remove = () => { e.signal.removeEventListener('abort', remove); if (live !== set) return; set.remove(); live = null; };
     e.signal.addEventListener('abort', remove, { once: true });
-    return { light, set: o => set.set(o), remove, get csm() { return set.csm; } };
+    return { light, set: o => { if (live === set) set.set(o); }, remove, get csm() { return live === set ? set.csm : null; } };
   };
   /**
    * Keep a DirectionalLight's one shadow map around something that moves, so a wide world needs no giant map. The light keeps its direction: its position minus
@@ -431,7 +439,7 @@ export function defineShadows(e, { owned }) {
     if (light === e.gfx.lights.sun) refuse(`${BOX}: the engine sun has the engine's cascades, which follow the camera themselves. A different reach: engine.gfx.shadows.add({ kind: 'cascades', light: engine.gfx.lights.sun, maxFar }); one map that follows the camera: add count: 1 to it. A box is for your own sun`);
     if (e._cascades?.light === light || live?.boxed === light) refuse(`${BOX}: this light has cascades, and both place the light; call the cascades handle's remove() first`);
     const h = gameBox(e, light, options);
-    return { set: o => h.set(o), remove: hold(boxes, light, h) };
+    return hold(boxes, light, h);
   };
   /**
    * Redraw a light's shadow map only every N frames: a third of the fill cost at every: 3. Other lights are not touched. A box or cascades on the same light
@@ -445,10 +453,11 @@ export function defineShadows(e, { owned }) {
    */
   const addBudget = (light, options = {}) => {
     if (!light?.isLight || !light.shadow) refuse(`${BUDGET}: needs a three.js light with a shadow; got ${light?.type ?? light}`);
+    const { every } = readParams(BUDGET, BUDGET_PARAMS, options);
     if (budgets.get(light) === tierBudget && tierBudget) { tierRemove(); tierBudget = tierRemove = null; }   // the game's own budget on the sun replaces the tier's
     if (budgets.has(light)) refuse(`${BUDGET}: this light has a budget already; change it with handle.set({ every }) or call handle.remove() first`);
-    const h = ownBudget(e, light, options);
-    return { set: o => h.set(o), redraw: () => h.redraw(), remove: hold(budgets, light, h) };
+    const h = ownBudget(e, light, every);
+    return hold(budgets, light, h);
   };
   /**
    * Keep the shadows of what does not move: static casters are drawn once into a second depth map, and each shadow frame copies it and draws only the rest. Off until
@@ -470,7 +479,7 @@ export function defineShadows(e, { owned }) {
     const sun = light === e.gfx.lights.sun;
     if (sun ? live?.boxed !== light : e._cascades?.light === light) refuse(`${CACHE}: ${sun ? 'the engine sun draws cascades' : 'this light has cascades of several maps'}, and the cache works on one plain map: ${sun ? "engine.gfx.shadows.add({ kind: 'cascades', light: engine.gfx.lights.sun, count: 1 }) first, then the cache" : "call the cascades handle's remove() first, or give them count: 1"}`);
     const h = ownCache(e, light, options ?? {}, boxes.has(light) || live?.boxed === light);
-    return { set: o => h.set(o), redraw: () => h.redraw(), remove: hold(caches, light, h) };
+    return hold(caches, light, h);
   };
   /**
    * The sun policy, the one place that decides which light carries the engine's cascades: the engine sun while it is a child of the scene and casts, else (a host with a
@@ -484,27 +493,35 @@ export function defineShadows(e, { owned }) {
     if (sun && sun.parent === e.scene && sun.castShadow) return sun;
     if (!e.quality) return null;
     for (const l of e.scene.children) if (l.isDirectionalLight && l.castShadow && l.shadow) {
+      // Respect author-owned custom shadowNode or explicit opt-out.
+      if (l.userData?.managedShadow === false || (l.shadow.shadowNode && policy?.light !== l)) continue;
       // A game-authored projection already defines its coverage. Replacing
       // a small box with world cascades loses contact and thin occluders.
       const c = l.shadow.camera;
       if (c.left !== -5 || c.right !== 5 || c.bottom !== -5 || c.top !== 5 || c.zoom !== 1) {
-        if (policy?.light === l && overlaid) return l;
+        if (policy?.light === l && overlay) return l;
         return null;
       }
       return l;
     }
     return null;
   };
+  const dropPolicy = () => {
+    if (!policy) return;
+    e.signal.removeEventListener('abort', dropPolicy);
+    policy.remove(); policy = live = overlay = null;
+  };
   const sunPolicy = () => {
     if (live && !policy) return;   // the game's own cascades hold the engine's one set
     const want = policyLight();
-    if (policy && policy.light !== want) { policy.remove(); policy = live = null; overlaid = false; }
+    if (policy && policy.light !== want) dropPolicy();
     if (policy || !want || boxes.has(want) || caches.has(want) || e._cascades) return;
     // the engine sun is sized by render/lights.js; a game's own light that still has three's default size follows the level here (stepped bands at 512)
     const sized = want === e.gfx.lights?.sun ? null : followLevelMap(e, want, THREE_DEFAULT_MAP);
-    const set = live = policy = ownCascades(e, want, {}, () => caches.has(want));
+    const preserveAuthor = want !== e.gfx.lights?.sun && !want.userData?.managedShadow;
+    const set = live = policy = ownCascades(e, want, {}, () => caches.has(want), () => !!e.quality && !overlay, preserveAuthor);
+    e.signal.addEventListener('abort', dropPolicy, { once: true });
     if (sized) { const drop = set.remove; set.remove = () => { sized.remove(); drop(); }; }
-    e.signal.addEventListener('abort', () => { if (live === set) { set.remove(); live = policy = null; } }, { once: true });
   };
   e.gfx.shadows = {
     /**

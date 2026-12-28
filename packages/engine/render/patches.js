@@ -11,9 +11,10 @@ import { addWebGPURule } from './backend.js';
 import * as nodePatches from './fx/patchNodes.tsl.js';
 import { toAnchors } from './slots.js';
 import { copyTerms } from './terms.js';   // a cycle (terms.js patches materials); only called at run time, never while loading
-import { ensureState, listOf, dropShadow, markEngineMade, isEngineMade, movesVertices, shadowMaterial } from './materialClone.js';
+import { ensureState, listOf, dropShadow, movesVertices, shadowMaterial } from './materialClone.js';
 
-export { markEngineMade, isEngineMade, movesVertices };
+/** @internal */
+export { markEngineMade, isEngineMade, movesVertices } from './materialClone.js';
 
 /** @import { Material } from '../types/common' */
 
@@ -165,18 +166,26 @@ export function sharedPatch(owner, kind, opts, make) {
   return p;
 }
 const SHARED = new WeakMap(), SHARED_PAGE = {};
+// Normalize before JSON can call Color.toJSON (clamped sRGB) or serialize a texture's entire image.
 function optionsKey(v) {
-  let ok = true;
-  const s = JSON.stringify(v, (k, x) => {
-    if (!ok || x == null || typeof x !== 'object') { if (typeof x === 'function') ok = false; return x; }
-    if (k === 'uniforms') { ok = false; return null; }
-    if (x.isTexture) return 'tex#' + idOf(x);
-    if (x.isColor) return 'c#' + x.getHexString();
-    if (x.isVector2 || x.isVector3 || x.isVector4) return x.toArray();
-    if (Array.isArray(x) || Object.getPrototypeOf(x) === Object.prototype) return x;
-    ok = false; return null;
-  });
-  return ok ? s : null;
+  let share = true;
+  function encode(x) {
+    if (x == null || typeof x !== 'object') {
+      if (typeof x === 'function') share = false;
+      return x;
+    }
+    if (x.isTexture) return ['texture', idOf(x)];
+    if (x.isColor) return ['color', x.r, x.g, x.b];
+    if (x.isVector2 || x.isVector3 || x.isVector4) return ['vector', ...x.toArray()];
+    if (Array.isArray(x)) return ['array', ...x.map(encode)];
+    if (Object.getPrototypeOf(x) !== Object.prototype || x.uniforms != null) {
+      share = false;
+      return null;
+    }
+    return Object.entries(x).map(([key, value]) => [key, encode(value)]);
+  }
+  const data = encode(v);
+  return share ? JSON.stringify(data) : null;
 }
 
 /** @internal core/engine/Engine.js, once per WebGPURenderer: dress node twins of classic materials with their patches */
@@ -225,10 +234,20 @@ export function patchesOf(material) { return [...(listOf(material) ?? [])]; }
 export function unpatchMaterial(material, name) {
   const list = listOf(material), i = list ? list.findIndex(p => p.name === name) : -1;
   if (i >= 0) {
-    list.splice(i, 1); dropShadow(material); material.needsUpdate = true;
-    if (/** @type {any} */ (material).isNodeMaterial) nodePatches.apply(material, list); else changedClassic(material);
+    restorePatches(material, list.filter((_, index) => index !== i));
   }
   return material;
+}
+
+/** @internal Replace the full ordered list after a removal or a failed effects edit. */
+export function restorePatches(m, next) {
+  const list = listOf(m);
+  if (!list || (list.length === next.length && list.every((p, i) => next[i] === p))) return;
+  if (m.isNodeMaterial) nodePatches.apply(m, next);
+  list.splice(0, list.length, ...next);
+  if (!m.isNodeMaterial) changedClassic(m);
+  dropShadow(m);
+  m.needsUpdate = true;
 }
 
 /**
@@ -240,8 +259,9 @@ export function unpatchMaterial(material, name) {
  */
 export function copyPatches(from, to) {
   const list = listOf(from);
-  if (!list?.length || from === to) return to;
+  if (from === to) return to;
   copyTerms(from, to);
+  if (!list?.length) return to;
   deriving = true;
   try { return patchMaterial(to, list, { strict: false }); } finally { deriving = false; }
 }

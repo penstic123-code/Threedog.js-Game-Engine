@@ -16,8 +16,15 @@ export const docLevel = doc => P.MODE === 'game' || /^games\//.test(doc) || (gam
 
 export { ts, ROOT, rel, abs, P };
 
+// The engine names R16 and R50 recognize in source code.
+export const isEngineReceiver = node => /^(?:this\.)?(?:e|engine)$/.test(node.getText());
+export function initializer(obj, name) {
+  const p = obj.properties.find(x => x.name?.text === name);
+  return p && (ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer);
+}
+
 /** Does this object literal node have a property of that name */
-export const hasProp = (obj, name) => obj.properties.some(p => p.name?.getText() === name);
+export const hasProp = (obj, name) => obj.properties.some(p => (p.name?.text ?? p.name?.getText()) === name);
 /** The parameter names a module factory takes its options under */
 const OPT_NAMES = new Set(['opts', 'options', 'all']);
 /** The function around node n (the module factory of a module definition), methods skipped */
@@ -25,42 +32,67 @@ function factoryOf(n) { for (let p = n.parent; p; p = p.parent) if (ts.isFunctio
 /** Every module definition (object literal with string `name` and `install`) inside a factory that takes an options parameter (R37, R38) */
 export function moduleOptionDefs() {
   const out = [];
-  for (const file of engineFiles()) {
-    if (!file.includes('/modules/')) continue;
-    visit(parse(file), node => {
-      if (!ts.isObjectLiteralExpression(node) || !hasProp(node, 'install')) return;
-      const nameProp = node.properties.find(p => p.name?.getText() === 'name');
-      if (!nameProp || !ts.isPropertyAssignment(nameProp) || !ts.isStringLiteralLike(nameProp.initializer)) return;
-      const fn = factoryOf(node);
-      if (!fn || !fn.parameters.some(p => ts.isIdentifier(p.name) && OPT_NAMES.has(p.name.text))) return;
-      out.push({ file, node, name: nameProp.initializer.text, hasParams: hasProp(node, 'params') });
-    });
+  for (const { file, node, name } of moduleDefs()) {
+    if (!hasProp(node, 'install')) continue;
+    const fn = factoryOf(node);
+    if (fn?.parameters.some(p => ts.isIdentifier(p.name) && OPT_NAMES.has(p.name.text)))
+      out.push({ file, node, name, hasParams: hasProp(node, 'params') });
   }
   return out;
 }
 
-/** Module definitions in one file, read through the syntax tree (an object literal with a string `name` and a label / install / provides key), so line breaks and property order do not matter (R3, R16, R50): { name, requires, optional, line } */
+// One interpretation of literal module definitions for the name, dependency, option, type and describe checks.
+// The parse cache owns source-file lifetime. A fresh run gets new trees.
+const defsBySource = new WeakMap();
 export function moduleDefsIn(sf) {
+  if (defsBySource.has(sf)) return defsBySource.get(sf);
   const out = [];
   visit(sf, n => {
     if (!ts.isObjectLiteralExpression(n)) return;
-    const prop = k => n.properties.find(p => ts.isPropertyAssignment(p) && (p.name.text ?? p.name.getText()) === k);
-    const keys = n.properties.map(p => p.name?.text ?? p.name?.getText());
-    const name = prop('name') && strValue(prop('name').initializer);
-    if (!name || !(keys.includes('label') || keys.includes('install') || keys.includes('provides'))) return;
-    const list = p => {
-      const v = p?.initializer; if (!v) return [];
-      if (ts.isArrayLiteralExpression(v)) return v.elements.map(strValue).filter(Boolean);
-      if (ts.isObjectLiteralExpression(v)) return v.properties.map(x => x.name?.text ?? x.name?.getText()).filter(Boolean);
-      return [];
+    const name = strValue(initializer(n, 'name'));
+    if (!name || !(hasProp(n, 'label') || hasProp(n, 'install') || hasProp(n, 'provides'))) return;
+    const list = key => {
+      const v = initializer(n, key);
+      if (!v) return [];
+      if (strValue(v)) return [strValue(v)];
+      const result = stringArray(sf, v);
+      return result.complete || result.vals.length ? result.vals : objectKeys(sf, v).keys;
     };
-    out.push({ name, requires: list(prop('requires')), optional: list(prop('optional')), line: lineOf(n) });
+    out.push({ name, node: n, type: strValue(initializer(n, 'type')), provides: list('provides'),
+      requires: list('requires'), optional: list('optional'), line: lineOf(n) });
   });
+  defsBySource.set(sf, out);
   return out;
 }
 export const moduleDefsOf = file => moduleDefsIn(parse(file));
-/** Every module definition under packages/engine/modules: { file, name, requires, optional, line } */
+export const moduleFolder = f => f.slice(P.MODULES_REL.length + 1).split('/')[0];
+export function moduleFolders() {
+  const folders = new Map();
+  for (const f of walk(P.MODULES_REL)) {
+    const key = moduleFolder(f);
+    if (!folders.has(key)) folders.set(key, { files: [], defs: [] });
+    const group = folders.get(key);
+    group.files.push(f);
+    for (const d of moduleDefsOf(f)) group.defs.push({ ...d, file: f });
+  }
+  return folders;
+}
 export const moduleDefs = () => walk(P.MODULES_REL).flatMap(file => moduleDefsOf(file).map(d => ({ ...d, file })));
+
+/** Keys from literal zh-CN and en tables in these files, including references to local constants. */
+export function localeKeys(files) {
+  const zh = new Set(), en = new Set();
+  for (const f of files) {
+    const sf = parse(f);
+    visit(sf, n => {
+      if (!ts.isObjectLiteralExpression(n)) return;
+      const z = initializer(n, 'zh-CN'), e = initializer(n, 'en');
+      if (z) for (const k of objectKeys(sf, z).keys) zh.add(k);
+      if (e) for (const k of objectKeys(sf, e).keys) en.add(k);
+    });
+  }
+  return { zh, en };
+}
 
 const walked = new Map();
 /** Recursively list files (paths relative to ROOT); exts is an array of suffixes. Listed once per run, since the rules ask for the same folders again and again: treat the list as read-only */
@@ -80,10 +112,12 @@ export const lines = file => read(file).split(/\r?\n/);
 
 const sfCache = new Map();
 /** Syntax tree (.js is parsed as JS, .d.ts/.ts as TS) */
-export function parse(file) {
+export function parse(file, { cache = true } = {}) {
   if (!sfCache.has(file)) {
     const kind = /\.(m?js)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-    sfCache.set(file, ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, kind));
+    const ast = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, kind);
+    if (!cache) return ast;
+    sfCache.set(file, ast);
   }
   return sfCache.get(file);
 }
@@ -93,12 +127,14 @@ export const lineOf = node => node.getSourceFile().getLineAndCharacterOfPosition
 /** Depth-first walk over all nodes */
 export function visit(node, fn) { (function go(n) { fn(n); ts.forEachChild(n, go); })(node); }
 
-/** Engine source: index.js + the .js files under core modules render ui (directories in paths.mjs) */
-export const engineFiles = () => [P.INDEX_JS_REL, ...P.ENGINE_CODE_DIRS_REL.flatMap(d => walk(d, ['.js']))];
+/** Engine source: entry files (index.js, core-entry.js, kits-*-internal.js) + the .js files under core modules render ui (directories in paths.mjs) */
+export const engineFiles = () => [...P.ENGINE_ENTRY_FILES_REL.filter(f => existsSync(abs(f))), ...P.ENGINE_CODE_DIRS_REL.flatMap(d => walk(d, ['.js']))];
 /** API declarations (packages/engine/index.d.ts + packages/engine/types/*.d.ts) */
 export const dtsFiles = () => [P.INDEX_DTS_REL, ...walk(P.TYPES_REL, ['.d.ts'])].filter(f => existsSync(abs(f)));
 /** All project source: engine, add-ons, examples, engine tests, tools, games/* (picture/ folders included) (scope: SOURCE_DIRS_REL in paths.mjs) */
-export const projectFiles = (exts = ['.js', '.mjs']) => [...(exts.some(e => P.INDEX_JS_REL.endsWith(e)) ? [P.INDEX_JS_REL] : []), ...P.SOURCE_DIRS_REL.flatMap(d => walk(d, exts))];
+export const projectFiles = (exts = ['.js', '.mjs']) => [...(exts.some(e => P.INDEX_JS_REL.endsWith(e)) ? P.ENGINE_ENTRY_FILES_REL.filter(f => existsSync(abs(f))) : []), ...P.SOURCE_DIRS_REL.flatMap(d => walk(d, exts))];
+
+export const REAL_TIME_TAGS = ['presentation', 'measure', 'debug', 'wall-clock', 'main-loop'];
 
 /**
  * Allowlist comment: a // comment on this line or the previous one that names one of the tags (e.g. // presentation, // measure) lets the line through.
@@ -199,8 +235,11 @@ export function resolveImport(fromFile, spec) {
   else if (spec.startsWith('/')) p = join(P.workspaceOf(dir) ?? ROOT, spec);   // site path: relative to the workspace root
   else if (spec === P.ENGINE_PKG) p = abs(P.INDEX_JS_REL);
   else if (P.optionalEntry(spec)) p = P.optionalEntry(spec);   // an add-on package (@threedog/terrain-noise)
-  else if (spec.startsWith(P.ENGINE_PKG + '/') && typeof engineExports()['.' + spec.slice(P.ENGINE_PKG.length)] === 'string') {
-    p = join(P.ENGINE, engineExports()['.' + spec.slice(P.ENGINE_PKG.length)]);   // other fixed subpaths of package.json exports (threedog/error-hints)
+  else if (spec.startsWith(P.ENGINE_PKG + '/')) {
+    const exp = engineExports()['.' + spec.slice(P.ENGINE_PKG.length)];
+    const target = typeof exp === 'string' ? exp : exp?.default;
+    if (target) p = join(P.ENGINE, target);   // fixed subpaths of package.json exports (threedog/core, threedog/error-hints)
+    else { resolveCache.set(key, null); return null; }
   } else {
     resolveCache.set(key, null);
     return null;
@@ -289,8 +328,8 @@ export const isGeneratedFile = f => /[.]generated[.]js$/.test(f);
 export const E = sub => `${P.ENGINE_REL}/${sub}`;
 /** Regex for a path inside the engine package (source is the part after packages/engine/): reE('modules\\/debug\\/') */
 export const reE = source => new RegExp(`^${P.ENGINE_REL.replace(/\//g, '\\/')}\\/${source}`);
-/** Is this engine source (index.js, or under core modules render ui) */
-export const isEngineCode = f => f === P.INDEX_JS_REL || P.ENGINE_CODE_DIRS_REL.some(d => P.under(f, d));
+/** Is this engine source (entry files, or under core modules render ui) */
+export const isEngineCode = f => P.ENGINE_ENTRY_FILES_REL.includes(f) || P.ENGINE_CODE_DIRS_REL.some(d => P.under(f, d));
 /** Shared duplicate-rule exclusion (generated files, tests, templates) */
 export const isDupSkip = f => isGeneratedFile(f) || /\/tests\//.test(f) || P.under(f, `${P.TOOLS_REL}/templates`);
 /** Native check, bench and spike scripts (packages/native/{examples,tools}): each is run on its own (node examples/x-check.mjs) and read top to bottom, so its few lines of setup and print helpers

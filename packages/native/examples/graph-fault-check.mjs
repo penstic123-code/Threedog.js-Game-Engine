@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 后端出错路径：入口参数有错时报错且不留半截状态，回放中途抛异常后下一帧照常提交、画面不变。
-// 每一条先故意出错（必须抛），再渲染一帧，跟出错前的画面比。WARP 上跑，不需要真显卡。
+// 每一条先故意出错（必须抛），再渲染一帧，跟出错前的画面比。默认硬件，--warp 可用软件设备。
 import '../src/register.js';
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
@@ -9,7 +9,9 @@ const { native } = await import('../src/addon.js');
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const engine = createEngine({ title: 'graph-fault', name: 'graph-fault', width: 96, height: 96, headless: true, lights: false, warp: true, quality: 'low', saveDir: mkdtempSync(join(tmpdir(), 'graph-fault-')) });
+const engine = createEngine({ tools: true, title: 'graph-fault', name: 'graph-fault', width: 96, height: 96, headless: true, lights: false, warp: process.argv.includes('--warp'),
+  // Test replay determinism without changing temporal history. The SL fixture exercises DLSS teardown.
+  quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off' }, saveDir: mkdtempSync(join(tmpdir(), 'graph-fault-')) });
 await engine.start();
 let failed = false;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
@@ -48,9 +50,11 @@ try {
   let cppErr = null;
   try { native.beginPass({ colors: [rt], viewport: [0, 0, 4, 4], resolveDepth: 999999 }); } catch (e) { cppErr = e; }
   check(cppErr?.code === 'native-addon-failed' && /\[native-addon-failed\]$/.test(cppErr.message) && cppErr.fix?.length > 20, `unnamed C++ failure carries .code and .fix (${cppErr?.code})`);
+  const fg = engine.frameGen.describe();
+  check(!fg.hasSwapChain && fg.supported === false && !fg.requiresRestart, 'headless snapshot refuses frame generation without asking for a restart');
   let namedErr = null;
   try { engine.frameGen.enable({ frames: 2 }); } catch (e) { namedErr = e; }
-  check(namedErr?.code === 'native-framegen-unsupported' && namedErr.fix?.length > 20, `named C++ failure (framegen-unsupported) carries its own code (${namedErr?.code})`);
+  check(namedErr?.code === 'native-framegen-unsupported' && namedErr.message.includes(fg.reason) && namedErr.fix?.length > 20, `named C++ failure (framegen-unsupported) carries its own code (${namedErr?.code})`);
   // 命令流出错：整个 pass 作废，之后 endPass 报不在 pass 里
   native.beginPass({ colors: [rt], viewport: [0, 0, 4, 4], clearColors: [[1, 0, 0, 1]] });
   throws(() => native.executeStream(new Uint32Array([77]), 1), /unknown stream opcode/, 'executeStream bad opcode');
@@ -59,6 +63,45 @@ try {
   throws(() => native.resolveOcclusionQueries(5000), /exceeds/, 'resolveOcclusionQueries over capacity');
   // B4：句柄种类
   const buf = native.createBuffer(64, 'vertex');
+  const open = name => native.beginPass({ name, colors: [rt], viewport: [0, 0, 4, 4], clearColors: [[0, 1, 0, 1]] });
+  for (const [name, words, n, reason] of [
+    ['bad-type', new Uint8Array(4), 1, /must be a Uint32Array/],
+    ['bad-length', new Uint32Array(1), 2, /wordCount exceeds/],
+    ['bad-opcode', new Uint32Array([77]), 1, /unknown stream opcode/],
+  ]) {
+    open(name);
+    throws(() => native.executeStream(words, n), reason, name);
+    throws(() => native.endPass(), /outside render pass/, 'invalid stream abandons its pass');
+  }
+  open('outer-control');
+  native.beginNode('nested-control');
+  throws(() => native.executeStream(new Uint32Array(1), 2), /wordCount exceeds/, 'nested compute owns its node');
+  native.endNode();
+  native.endPass();
+  native.readBuffer(buf, 0, 4, new Uint8Array(4));
+  const passes = native.frameStats().passes;
+  check(passes.some(p => p.name === 'nested-control' && p.parent === 'outer-control'), 'parent survives nested validation');
+  check(passes.every(p => !p.name.startsWith('bad-') || (p.gpuMs == null && p.selfMs == null && !p.reads.length && !p.writes.length)),
+    'abandoned passes contribute no timing or dependencies');
+
+  // No caller owns a synchronous ticket after a failed replay.
+  const bytes = Uint8Array.of(11, 22, 33, 44), dst = new Uint8Array(4);
+  native.writeBuffer(buf, 0, bytes);
+  native.readBuffer(buf, 0, 4, dst);
+  const pending = () => native.resourceStats().readbacks, before = pending();
+  for (let k = 0; k < 5; k++) {
+    native.debugReplayFault();
+    throws(() => native.readBuffer(buf, 0, 4, dst), /debug replay fault/, 'sync read rethrows replay failure');
+    check(pending() === before, 'failed sync read retires its ticket');
+  }
+  const ticket = native.readBufferAsync(buf, 0, 4);
+  native.readBuffer(buf, 0, 4, dst);
+  check(same(dst, bytes) && pending() === before + 1, 'sync recovery keeps the async ticket');
+  dst.fill(0);
+  check(native.readbackPoll(ticket, dst) && same(dst, bytes) && pending() === before, 'poll copies bytes and retires its ticket');
+  native.cancelReadback(native.readBufferAsync(buf, 0, 4));
+  native.readBuffer(buf, 0, 4, dst);
+  check(pending() === before && same(dst, bytes), 'cancel preserves a pending copy through submit');
   throws(() => native.writeTexture(buf, 4, 4, new Uint8Array(64)), /is not a texture/, 'writeTexture on a buffer handle');
   // B3：只能写整级 mip
   throws(() => native.writeTexture(rt, 2, 4, new Uint8Array(64)), /does not match mip/, 'writeTexture partial mip');
@@ -84,12 +127,22 @@ try {
   let tlas = 0;
   try { tlas = native.buildTLAS(0, new Float32Array(12), new Uint32Array(1), new Uint32Array(1)); } catch (e) { console.log(`skip TLAS: ${e.message.split('\n')[0]}`); }
   if (tlas) throws(() => native.release(tlas), /engine-owned TLAS/, 'release TLAS');
+  // A rejected replacement must not publish any part of the new frame.
+  try {
+    native.rgGates([{ key: 1, name: 'before', on: false, outputs: [rt] }], [rt, 'white']);
+    const before = native.frameStats();
+    throws(() => native.rgGates([{ key: 2, name: 'after', on: false, outputs: [rt] }], [buf, 'black']), /not a texture/, 'invalid gate replacement');
+    const after = native.frameStats();
+    check(before.culled[0]?.name === 'before' && after.culled[0]?.name === 'before'
+      && before.standIns === 1 && after.standIns === 1, 'gate and stand-in tables change together');
+  } finally { native.rgGates([], []); }
   native.release(buf);
   native.release(rt);
   if (blas) { native.release(blas); native.release(blasVb); }
 
   check(same(await frame(), ref), 'frame after all record-time errors renders the same picture');
 
+  check(engine.renderer.frame.describe().memory.aliasViolations === 0, 'no alias violations');
   // A replay fault recorded right before dispose: the teardown flush swallows it, the device and window still go and dispose does not throw
   native.debugReplayFault();
   let disposeErr = null;
@@ -97,5 +150,8 @@ try {
   disposed = true;
   check(!disposeErr, `dispose right after a replay fault does not throw${disposeErr ? ` (${disposeErr.message.split('\n')[0]})` : ''}`);
   check(native.resourceStats().handles === 0, 'dispose right after a replay fault tears the device down (no live handles)');
+  const receipt = native.gpuValidationReceipt(false);
+  console.log('GPU receipt', JSON.stringify(receipt));
+  check(receipt.counts.corruption === 0 && receipt.counts.error === 0 && !receipt.observed.deviceLost && receipt.liveHandles === 0 && receipt.unreleasedAtShutdown.total === 0, 'no validation errors, live handles or abandoned tickets');
 } finally { if (!disposed) await engine.dispose(); }
 process.exit(failed ? 1 : 0);

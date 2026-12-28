@@ -16,7 +16,7 @@ export class Calendar {
      */
     get timeOfDay(): number;
     set day(v: number);
-    /** Day number (1-based); writing it fires no day:start @type {number} */
+    /** Day number (1-based); writing it fires no day:start and resets clock-time timers' baseline @type {number} */
     get day(): number;
     set dayLength(v: number);
     /**
@@ -67,6 +67,6 @@ export class Calendar {
      */
     untilMark(): number;
 }
-import type { CalendarAtOptions } from '../../../world';
-import type { CalendarBetweenOptions } from '../../../world';
-import type { Handle } from '../../../common';
+import type { CalendarAtOptions } from '../../../world.js';
+import type { CalendarBetweenOptions } from '../../../world.js';
+import type { Handle } from '../../../common.js';

@@ -24,7 +24,18 @@ const wrapFn = fn => function () {
 };
 
 const raw = createRequire(import.meta.url)('../build/threedog_native.node');
+// Node's main-thread process.exit() bypasses napi_add_env_cleanup_hook before invoking C exit():
+// stop and join async PSO workers cleanly on JS exit before Windows DLL Loader Lock begins.
+process.on('exit', () => { try { raw.onProcessExit?.(); } catch { /* process exiting */ } });
 export const native = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, typeof v === 'function' ? wrapFn(v) : v]));
+
+// Descriptor errors still throw synchronously. Only PSO creation returns a promise.
+for (const name of ['createPipelineAsync', 'createComputePipelineAsync']) {
+  const create = native[name];
+  if (create) native[name] = function () {
+    return create.apply(this, arguments).catch(error => { throw tagNativeError(error); });
+  };
+}
 
 /** The GPU device is gone (C++ names it device-removed): nothing can be drawn again, a pipeline that "failed to compile" on it is not the shader's fault @param {any} err */
 export const isDeviceLost = err => err?.code === 'native-device-removed';

@@ -1,16 +1,15 @@
-// Sky per-frame work (helper of Sky.js): signals (uSunDir, uSunColor, uSkyTop, uSkyHorizon, season, cover) and the dome. Lights, fog,
-// exposure and the environment are the game's (its picture/ folder reads the signals): nothing here writes them, because a value with two writers
-// is what made a game's picture depend on code it never saw (plan 2026-11-04 rule 1). The shadow box around the focus is engine.gfx.shadows.add({ kind: 'box' }) (render/shadows.js).
+// Sky per-frame work: sky signals, dome and the default sun. watchOwned tracks when a game takes over.
+// skyModule.js installs the environment map when appropriate. Fog and exposure have their own owners.
 import { defineOwned, vec3Read } from '../../core/ops/owned.js';
 import { applySeason } from './season.js';
 import { applyCover, skyTint } from './tint.js';
 import { fogBand } from './fog.js';
-import { fogLook } from '../../render/fogLook.js';
+import { fogLook, publishHorizon } from '../../render/fogLook.js';
 import { signalWatch } from '../../render/daylight.js';
 import { sunAngle } from '../../core/time/dayTime.js';
 import { lumaOf } from '../../render/fxNumbers.js';
 import { skyLight } from './light.js';
-import { LinearSRGBColorSpace, Color } from 'three/webgpu';
+import { LinearSRGBColorSpace, Color, Vector3 } from 'three/webgpu';
 
 // The copyable takeover calls each owned property's warning quotes (core/ops/owned.js): the engine yields to a direct write, these say it explicitly
 const L = {
@@ -21,11 +20,11 @@ const L = {
 };
 
 /**
- * Register what the sky still moves on its own: the background (backdrop / skybox). It yields to a direct write. (The shadow box is engine.gfx.shadows.add({ kind: 'box' }), render/shadows.js)
+ * Track ownership of the background, environment and sun. A direct write takes over the corresponding property. (The shadow box is engine.gfx.shadows.add({ kind: 'box' }), render/shadows.js)
  */
 export function watchOwned(sky) {
   const e = sky.engine, scene = e.scene;
-  sky._signals = signalWatch(e, { uSkyTop: 'engine.gfx.sky.top = color', uSkyHorizon: 'engine.gfx.sky.horizon = color' });
+  sky._signals = signalWatch(e, { uSkyTop: 'engine.gfx.sky.set({ zenith: color })', uSkyHorizon: 'engine.gfx.sky.set({ horizon: color })' });
   const own = (id, part, key, read, levels, objects) => defineOwned(e, { id, part, key, read, levels, objects });
   const list = [];
   // background: the sky writes it with a backdrop / skybox; with the dome it draws over whatever scene.background holds, so a game that sets one
@@ -53,7 +52,7 @@ export function watchOwned(sky) {
   return list;
 }
 
-const _top = [0, 0, 0], _hor = [0, 0, 0], _kc = new Color();
+const _top = [0, 0, 0], _hor = [0, 0, 0], _kc = new Color(), _moonDir = new Vector3();
 /** Pull a colour toward `tint` at the colour's own luminance (a grey rain sky keeps the model's brightness): the model's radiance is in scene units, a tint colour is not */
 function tintLuma(c, tint, amount, keepLuma) {
   if (!amount) return;
@@ -88,20 +87,39 @@ export function updateSky(sky) {
   // A radiance override that kept the model's light (about 12 against a palette sky of 0.5) drew clouds some 20x the sky around them, and through the
   // environment map they lit every surface about 5x more than the palette gave: a grey, flat picture with washed-out sun shadows
   u.uCloudLight.value = L._shape ? 1 : L.cloudLight;
-  // the sun's light: colour x illuminance in scene units. A game that writes sun.color / intensity itself takes it (describe().owned says so)
+  // the sun's light: colour x illuminance in scene units. When the sun drops below the horizon in physical mode, smoothly transition the directional light to cool-blue moonlight (controlled by uMoonlight).
   const light = e.gfx.lights.sun;
+  const nightAmt = Math.min(1, Math.max(0, -elev * 4));
+  const moonGain = u.uMoonlight?.value ?? 1;
+  const isStylized = L.mode === 'stylized' && !kf && !L._shape?.radiance;
+  const useMoonLight = !kf && sun.source.illuminance === 'model' && sun.source.color === 'model'
+    && (isStylized ? elev < -0.02 : sun.illuminance < 0.002) && nightAmt > 0.05 && moonGain > 0;
   if (sky._oSunLight.on) {
-    light.color.setRGB(sun.color[0], sun.color[1], sun.color[2], LinearSRGBColorSpace); light.intensity = sun.illuminance;
+    if (useMoonLight) {
+      if (isStylized) {
+        light.color.setRGB(sun.color[0], sun.color[1], sun.color[2], LinearSRGBColorSpace);
+        light.intensity = sun.illuminance * moonGain;
+      } else {
+        light.color.setRGB(0.52, 0.72, 1.0, LinearSRGBColorSpace);
+        light.intensity = 0.0045 * nightAmt * moonGain;
+      }
+    } else {
+      light.color.setRGB(sun.color[0], sun.color[1], sun.color[2], LinearSRGBColorSpace);
+      light.intensity = sun.illuminance;
+    }
   }
   if (sky._oSunPos.on) {
-    // the light comes from where the drawn sun is: without this the placeholder sun kept its fixed spot (45, 75, 35) while the sky's sun moved, so a low evening sun
-    // lit and shadowed the world from 49 degrees up in the east. The shadow (render/shadows.js: cascades, or the one map of count: 1) keeps this direction. A one-map box
-    // holds a stand-in on light.target that follows the camera; the direction is from the target the light had before it (shadows.js trackLightProxy gameTarget)
+    // the light comes from where the drawn sun (or moon at night) is: without this the placeholder sun kept its fixed spot (45, 75, 35) while the sky's sun moved
     const t = light.target.userData.gameTarget?.() ?? light.target;
-    light.position.copy(t.position).addScaledVector(sky.sunDir, sky.orbit.distance);
+    if (useMoonLight) {
+      _moonDir.set(-sky.sunDir.x, Math.max(0.28, -sky.sunDir.y), -sky.sunDir.z).normalize();
+      light.position.copy(t.position).addScaledVector(_moonDir, sky.orbit.distance);
+    } else {
+      light.position.copy(t.position).addScaledVector(sky.sunDir, sky.orbit.distance);
+    }
   }
   e.gfx.uniforms.uSunColor.value.setRGB(sun.color[0], sun.color[1], sun.color[2], LinearSRGBColorSpace);
-  // the sky colours: the keyframes' rows while they are given (an override), else the table's zenith and a horizon point 90 degrees from the sun
+  // the sky colours: keyframes while given, else analytic stylized 3-band + Mie, else physical atmosphere table
   let hemiI = 1;
   if (kf) {
     const a = kf[row], b = kf[row + 1];
@@ -109,22 +127,25 @@ export function updateSky(sky) {
     u.uHorizon.value.copy(a[2]).lerp(b[2], rf);
     hemiI = a[4] + (b[4] - a[4]) * rf;
     L.keyframeSky = { top: u.uTop.value.toArray(), horizon: u.uHorizon.value.toArray(), ambient: hemiI };   // read before any tint, for describe().sky.skyIrradiance
+  } else if (isStylized && L.stylizedSky) {
+    const st = L.stylizedSky;
+    u.uTop.value.setRGB(st.zenith[0], st.zenith[1], st.zenith[2], LinearSRGBColorSpace);
+    u.uMid.value.setRGB(st.mid[0], st.mid[1], st.mid[2], LinearSRGBColorSpace);
+    u.uHorizon.value.setRGB(st.horizon[0], st.horizon[1], st.horizon[2], LinearSRGBColorSpace);
+    u.uGlow.value.setRGB(st.glow[0], st.glow[1], st.glow[2], LinearSRGBColorSpace);
+    u.uMie.value = st.mie;
+    u.uSkyAmbient.value = st.ambient;
+    hemiI = st.ambient;
   } else {
     L.radiance(Math.PI / 2, 0, _top); L.radiance(0, Math.PI / 2, _hor);
     u.uTop.value.setRGB(_top[0], _top[1], _top[2], LinearSRGBColorSpace); u.uHorizon.value.setRGB(_hor[0], _hor[1], _hor[2], LinearSRGBColorSpace);
   }
-  // engine.gfx.sky.top / horizon: a color over the sky (null = the sky); the dome and the signals follow
-  if (sky.top != null) u.uTop.value.set(sky.top);
-  if (sky.horizon != null) u.uHorizon.value.set(sky.horizon);
   u.uStarCloudDim.value = sky.dim.stars ? 1 : 0;
   applyCover(sky, e.gfx.uniforms);   // after the season: snow / ash cover lies over the season tint
   const M = skyTint(sky, sky._tintNow), flash = sky._points.flash.value();
   const un = u.uTintNorm.value;
   if (kf) {
-    // the sky's light now, 0-1 of its brightest keyframe row, read before any tint. Why: a sky.tint color (weather grey, a cave tint) is the color
-    // under that brightest sky; lerping toward it as a fixed color turned a rainy night into a lit grey (#0d1628 -> #6b6b6d, R3). Dimmed by the
-    // sky's own light it stays dark at night and is unchanged at the brightest row
-    // sky. engine.gfx.sky.dim.tint false keeps the tint at its full color at any hour (a picture decision, not the engine's)
+    // the sky's light now, 0-1 of its brightest keyframe row, read before any tint.
     const lit = !sky.dim.tint ? 1 : K.lightPeak > 0 ? Math.min(1, skyLight(u.uTop.value, u.uHorizon.value, hemiI) / K.lightPeak) : 1;
     if (M.amount || M.horizon) {
       const tint = sky._tintLit.copy(M.color).multiplyScalar(lit);
@@ -132,6 +153,15 @@ export function updateSky(sky) {
       if (M.horizon) u.uHorizon.value.lerp(tint, M.horizon);
     }
     if (flash) { u.uTop.value.addScalar(flash * 0.4); u.uHorizon.value.addScalar(flash * 0.3); }
+    u.uTintTop.value = u.uTintHorizon.value = 0; u.uFlash.value.set(0, 0);
+  } else if (isStylized) {
+    if (M.amount || M.horizon) {
+      const lit = !sky.dim.tint ? 1 : Math.min(1, Math.max(0.12, skyLight(u.uTop.value, u.uHorizon.value, hemiI) / 0.55));
+      const tint = sky._tintLit.copy(M.color).multiplyScalar(lit);
+      if (M.amount) { u.uTop.value.lerp(tint, M.amount); u.uMid.value.lerp(tint, M.amount * 0.8); }
+      if (M.horizon) u.uHorizon.value.lerp(tint, M.horizon);
+    }
+    if (flash) { u.uTop.value.addScalar(flash * 0.4); u.uMid.value.addScalar(flash * 0.35); u.uHorizon.value.addScalar(flash * 0.3); }
     u.uTintTop.value = u.uTintHorizon.value = 0; u.uFlash.value.set(0, 0);
   } else {
     // the model's radiance is in scene units: the tint keeps its luminance and only moves its hue, a flash adds light. The dome does the same per pixel from these values
@@ -148,10 +178,11 @@ export function updateSky(sky) {
   sky._signals.check();
   e.gfx.uniforms.uSkyTop.value.copy(u.uTop.value); e.gfx.uniforms.uSkyHorizon.value.copy(bd ? bd.color : u.uHorizon.value);
   sky._signals.mark();
+  publishHorizon(scene, e.gfx.uniforms.uSkyHorizon.value);
   // with the fog module the dome draws the fog itself (its 'fog' dome layer), so the band that imitates a game's fog is off
   u.uFogBand.value = fogBand(e.has('fog') ? null : fogLook(scene), u.uHorizon.value);   // compared to the dome's horizon (not the backdrop): the band is drawn on the dome
   // uDaylight / uTimeOfDay are not written here: render/daylight.js writes them from the 'daylight' / 'timeOfDay' measures (one writer each)
-  u.uNight.value = Math.min(1, Math.max(0, -elev * 4));
+  u.uNight.value = nightAmt;
   // a skybox is the dome's stand-in, so it dims with the sky's light: the keyframes' ambient column, or the model's daylight
   if (sky.skybox && sky._oBg.on) scene.backgroundIntensity = Math.max(0.05, kf ? (K.ambientPeak > 0 ? hemiI / K.ambientPeak : 1) : sky.daylight);
   for (const o of sky._owned) o.mark();

@@ -27,6 +27,8 @@ import { skipMethods } from './skip.js';
 import { TimerQueue } from './timerQueue.js';
 
 export const STEP = 1 / 60;
+/** Same fixed-step count for a single dev step and for its tool-driven slices. @internal */
+export const fixedSteps = seconds => seconds > 0 ? Math.max(1, Math.round(seconds / STEP)) : 0;
 const AFTER_KEYS = ['data', 'channel', 'name'];
 const EVERY_KEYS = ['channel'];
 const STRINGS = {
@@ -41,6 +43,9 @@ const SKIP_TIE = 1.5e-6;   // skip ends a segment 1e-6 calendar seconds past its
 const MAX_FIRES_PER_SKIP = 1e6;   // one segment of a skip: a 0.0001 s interval over a week would otherwise be billions of calls in one frame
 
 export class Time {
+  /** Scripted frames advance without real-time work budgets. */
+  get stepping() { return this.engine._runtime.stepping; }
+
   constructor(engine) {
     this.engine = engine;
     /** How far the drawn frame is from the last fixed step to the next, 0-1 (real loop); 1 after step(). Holds still while frozen. For drawing fixed-step state smoothly: prev + (now - prev) * stepBlend */
@@ -56,16 +61,16 @@ export class Time {
     /** @internal reusable scale buffer for _move() */ this._scales = new Float64Array(8);
     /** @internal cached fire order for _runTimers() */ this._order = null;
     /** @internal reusable due timer scratch array */ this._due = [];
-    /** @internal re-entrancy guard for this._due */ this._dueBusy = false;
+    /** @internal nested delivery batches still contain cancellable timers */ this._batches = [];
     /** @internal listeners of onMove (copy-on-write on add/remove) */ this._onMove = [];
     /** @internal the one timer queue (core/time/timerQueue.js): timers { ch, due, fn?, event?, data?, every?, dead? }, due in that channel's seconds */ this._q = new TimerQueue();
-    /** @internal saved now of channels the game has not defined yet (a load before channel()): applied when it does */ this._pending = {};
+    /** @internal saved now of channels the game has not defined yet (a load before channel()): applied when it does */ this._pending = Object.create(null);
     this._local = engine.mod.define('time.local', { per: true, min: 0 }).point;
     engine.mod._nowOf = name => this.now(name);
     this.channel('world', { parent: null });
     this.channel('player');
     this.channel('calendar', { stack: 'time.rate' });
-    engine.saves.define('time', { notAtomic: 'time goes on through a failed op: going back would run timers twice',
+    engine.saves?.define('time', { notAtomic: 'time goes on through a failed op: going back would run timers twice',
       version: 2,
       // v1 kept the calendar in its own 'clock' part ({ now, timers }); v2 has it as the 'calendar' channel of this part
       migrate: { 1: (d, save) => {
@@ -83,7 +88,7 @@ export class Time {
   /** @internal the save part: channel seconds and event timers come from the save; function timers (not saveable) keep their time left */
   _load(d) {
     // saved seconds pass saveValues first: a negative / non-finite channel time would run its timers backwards; clamped to >= 0, one warning
-    const v = saveValues('time'), chans = {};
+    const v = saveValues('time'), chans = Object.create(null);
     for (const [name, now] of Object.entries(d?.channels ?? {})) chans[name] = v.num(now, `channels.${name}`, { min: 0, max: SAVE_MAX_SECONDS, fallback: 0 });
     const timers = (Array.isArray(d?.timers) ? d.timers : []).filter(t => {
       if (Number.isFinite(t?.due) && t.due >= 0 && t.due <= SAVE_MAX_SECONDS && typeof t.event === 'string' && typeof t.channel === 'string' && (t.name == null || typeof t.name === 'string') && (t.every == null || t.every === 0 || (Number.isFinite(t.every) && t.every >= MIN_EVERY))) return true;
@@ -91,10 +96,10 @@ export class Time {
     });
     v.done();
     // in the save but not yet defined by the game (channel('enemies') only after load): note it down, fill in when channel() defines it
-    this._pending = {};
+    this._pending = Object.create(null);
     for (const [name, now] of Object.entries(chans)) if (!this._ch.has(name)) this._pending[name] = now;
-    const delta = {};
-    for (const c of this._ch.values()) { const now = chans[c.name] ?? 0; delta[c.name] = now - c.now; c.now = now; this.engine.mod._rebase(c.name, delta[c.name]); }
+    const delta = Object.create(null);
+    for (const c of this._ch.values()) { const now = chans[c.name] ?? 0; delta[c.name] = now - c.now; c.now = now; this.engine.mod._rebase?.(c.name, delta[c.name]); }
     const fn = this._q.all().filter(t => !t.event && !t.dead);
     this._q.clear();
     for (const t of fn) { t.due += delta[t.ch] ?? 0; this._q.add(t); }
@@ -183,8 +188,9 @@ export class Time {
     const { data, channel = 'calendar', name } = opts;
     if (!Number.isFinite(seconds)) throw codedError('time-interval', fmt(STRINGS.after, { unit: channel, got: String(seconds) }));
     if (name != null && (typeof name !== 'string' || !name)) throw codedError('time-interval', `engine.time.after(): name is a non-empty string (the timer's one name), got ${JSON.stringify(name)}`, TypeError);
-    if (name != null) this._byName(name)?.remove();
+    const previous = name != null && this._byName(name);
     const h = this.schedule(channel, seconds, fnOrEvent, data);
+    if (previous) previous.remove();
     h._timer.name = name;
     return typeof fnOrEvent === 'function' ? this._scoped(h) : h;   // an event timer is saved state (the save part brings it back); a function timer is not
   }
@@ -192,7 +198,9 @@ export class Time {
   left(name) { return this._byName(name)?.left ?? 0; }
   /** @internal the live timer handle with this name; the handle form is { left, remove() } */
   _byName(name) {
-    const t = this._q.all().find(x => x.name === name && !x.dead);
+    const live = x => x.name === name && !x.dead;
+    let t = this._q.all().find(live);
+    for (let i = this._batches.length - 1; !t && i >= 0; i--) t = this._batches[i].find(live);
     return t && this._handle(t);
   }
   /** Call fn every `seconds` calendar seconds (seconds >= 1e-4); { channel } as in after @param {number} seconds @param {() => void} fn @param {{ channel?: string }} [opts] */
@@ -207,9 +215,9 @@ export class Time {
    * Made in boot it is part of the game's set-up: it comes back with its original delay at every new game. It leaves the scope when it ends by itself or is removed
    */
   _scoped(h) {
-    const S = this.engine.session, t = h._timer;
+    const S = this.engine._runtime, t = h._timer;
     const fn = t.fn;
-    if (!S.adopt(h)) { S._keepTimer(t); return h; }   // a set-up timer: it comes back at every new game, and remove() (_handle) takes it off that list
+    if (!S.adopt(h)) { this.engine.session?._keepTimer(t); return h; }   // a set-up timer: it comes back at every new game, and remove() (_handle) takes it off that list
     if (!t.every) t.fn = () => { S.release(h); fn(); };
     return h;
   }
@@ -229,7 +237,7 @@ export class Time {
   _handle(t) {
     const time = this;
     // One handle per timer: _scoped wraps its remove() for the scope, and a lookup by name (replacing a named timer) must reach that same remove, or the scope keeps a dead entry
-    return t.handle ??= { _timer: t, get left() { return t.dead ? 0 : Math.max(0, t.due - time.now(t.ch)); }, remove: () => { t.dead = true; this._q.remove(t); this.engine.session._dropTimer(t); } };   // off the set-up list too (session._keepTimer), or the next new game revives a timer the game cancelled
+    return t.handle ??= { _timer: t, get left() { return t.dead ? 0 : Math.max(0, t.due - time.now(t.ch)); }, remove: () => { t.dead = true; this.engine._runtime.release(t.handle); this._q.remove(t); this.engine.session?._dropTimer(t); } };   // off the set-up list too (session._keepTimer), or the next new game revives a timer the game cancelled
   }
   /** Timers in the queue (engine.dev.counts) */
   get size() { return this._q.size; }
@@ -244,7 +252,7 @@ export class Time {
     return this._order;
   }
   /** @internal */
-  _runTimers(cap = MAX_FIRES_PER_STEP) {
+  _runTimers(cap = MAX_FIRES_PER_STEP, deferred = undefined) {
     const q = this._q;
     if (!q.size) return;
     // Fast scan: nothing due in any view costs one look at the top of each view's heap and allocates nothing
@@ -252,13 +260,13 @@ export class Time {
     let anyDue = false;
     for (let oi = 0; oi < order.length && !anyDue; oi++) { const ch = order[oi]; anyDue = (ch === 'real' || this._ch.has(ch)) && q.anyDue(ch, this.now(ch) + EPS); }
     if (!anyDue) return;
-    const due = this._dueBusy ? [] : this._due;
-    if (due === this._due) this._dueBusy = true;
+    const due = this._batches.length ? [] : this._due;
+    this._batches.push(due);
     try {
       for (let oi = 0; oi < order.length; oi++) {
         const ch = order[oi], at = this.now(ch) + EPS;
         due.length = 0;
-        q.takeDue(ch, at, due);
+        q.takeDue(ch, at, due, !deferred?.has(ch));
         for (let i = 0; i < due.length; i++) {
           if (this.engine.phase === 'disposed') return;   // a callback of this list disposed the engine: dispose cannot reach the ones already taken out of the queue
           const t = due[i];
@@ -269,47 +277,56 @@ export class Time {
       }
     } finally {
       due.length = 0;
-      if (due === this._due) this._dueBusy = false;
+      this._batches.pop();
     }
   }
   /**
    * @internal Fire the turns of the every timer t (taken out of the queue) that are due at `at`, at most cap. How many turns are owed is worked out at once (a long skip owes
    * thousands), the next due is queued before the first call so a callback sees it (and h.remove() still works), and a callback that removes the timer ends the rest.
-   * Returns whether turns are still owed (the cap was hit)
+   * Returns the number of turns charged to this segment
    */
-  _turns(t, at, cap) {
-    const n = Math.min(this._owed(t, at), cap);
-    if (n === 0) { t.dead = true; return false; }   // an interval too small for float seconds at this due: it would never advance
+  _turns(t, at, cap, other = null) {
+    const end = other && other.due <= at ? other.due : at;
+    let n = this._owed(t, end, cap);
+    // A turn exactly at a competing timer's due belongs to the older timer first.
+    if (other && n > 1 && t.seq > other.seq && t.due + (n - 1) * t.every === other.due) n--;
+    if (n === 0) { t.dead = true; return 0; }   // an interval too small for float seconds at this due: it would never advance
     t.due += n * t.every;
     this._q.add(t);
     for (let k = 0; k < n && !t.dead; k++) this._call(t);
-    return !t.dead && t.due <= at;
+    return n;
   }
   /**
    * @internal A skip segment: the turns of function every timers that fall before the segment's end happen before the marks and timers at that end, in time order
    * across the everys (two of them alternate as a stepped run does: the one due first runs its turns up to the other's due, then the other). Turns at the end itself
    * are left to _runTimers, which comes after the marks
    */
-  _catchUpCounts() {
+  _catchUpCounts(cap = MAX_FIRES_PER_SKIP) {
+    let deferred;
     const q = this._q, order = this._fireOrder(), ts = this.speed > 0 ? this.speed : 1;   // calendar seconds per fixed second, as skip reads it (a stopped calendar skips as 1x)
     for (let oi = 0; oi < order.length; oi++) {
       const ch = order[oi];
       if (ch !== 'real' && !this._ch.has(ch)) continue;
       const bound = this.now(ch) - SKIP_TIE / ts * this.scale(ch);   // the tie in this view's seconds
+      let left = cap;   // alternating timers must share a finite budget
       for (let t; (t = q.topCount(ch)) && t.due <= bound;) {
         if (this.engine.phase === 'disposed') return;
+        if (!left) { (deferred ??= new Set()).add(ch); break; }
         q.remove(t);
         const other = q.topCount(ch);
-        if (this._turns(t, other && other.due < bound ? other.due : bound, MAX_FIRES_PER_SKIP)) break;   // the cap: the rest is owed to the next segment, as a step's cap leaves it
+        left -= this._turns(t, bound, left, other);
       }
     }
+    return deferred;
   }
   /** @internal How many turns of the every timer t are due at `at` (view seconds): arithmetic, not a loop of additions. 0 when its interval is lost in float rounding at this due */
-  _owed(t, at) {
+  _owed(t, at, cap = MAX_FIRES_PER_SKIP) {
     if (!(t.due + t.every > t.due)) return 0;
-    let n = Math.floor((at - t.due) / t.every) + 1;
+    // Saturate before rounding corrections: above 2^53, n-- may never change n.
+    if (t.due + (cap - 1) * t.every <= at) return cap;
+    let n = Math.min(cap, Math.floor((at - t.due) / t.every) + 1);
     while (n > 1 && t.due + (n - 1) * t.every > at) n--;   // the division can land one over or under
-    while (t.due + n * t.every <= at) n++;
+    while (n < cap && t.due + n * t.every <= at) n++;
     return n;
   }
   /** @internal a callback that throws is a gameplay error; the other timers still run */
@@ -342,17 +359,25 @@ export class Time {
     this._tick += n; this._carry = Math.max(0, c - n * STEP);
     this._move(fixed, calendar, true);
   }
+  /** @internal Shift every live timer on view `ch` by `delta` seconds so remaining time survives a clock origin reset or rollback. */
+  _rebaseTimers(ch, delta) {
+    if (!delta) return;
+    for (const t of this._q.all()) {
+      if (t.ch === ch && !t.dead) { t.due += delta; this._q.retime(t); }
+    }
+  }
   /**
    * @internal engine.session (new game / load / quit): tick, real and ambient start from 0 like a fresh page (channels and the calendar come
-   * from the save part). Returns undo(): a refused or rolled-back load puts them back, else 'real' mods and shader time restart mid-play.
+   * from the save part). Returns undo(): a refused or rolled-back load puts them back, else 'real' mods, timers and shader time restart mid-play.
    */
   _restart() {
     const was = [this._tick, this._carry, this._amb], real = this.now('real'), S = this.engine.mod;
     this._tick = 0; this._carry = 0; this._setAmbient(0);
     // Only place tick resets to 0 (newGame, load, quit): the event layer's "already fired this tick" marks are keyed by tick, so they are all void after a reset (Events._firedNow)
     this.engine.events._fired = null;
-    S._rebase('real', -real);   // an entry no save holds (a system-layer mod, a gate) keeps its time left
-    return () => { [this._tick, this._carry] = was; this._setAmbient(was[2]); S._rebase('real', real); };
+    S._rebase?.('real', -real);   // an entry no save holds (a system-layer mod, a gate) keeps its time left
+    this._rebaseTimers('real', -real);
+    return () => { [this._tick, this._carry] = was; this._setAmbient(was[2]); S._rebase?.('real', real); this._rebaseTimers('real', real); };
   }
   /** @internal engine.dev.checkSkip: returns undo(), which puts real back where it is now. A load cannot: no save restores this clock, it only shifts 'real' timers by what moved */
   _mark() { const was = [this._tick, this._carry]; return () => { [this._tick, this._carry] = was; }; }
@@ -376,7 +401,7 @@ export class Time {
       const c = list[i];
       c.now += c.name === 'calendar' && calendar != null ? calendar : fixed * scales[i];
     }
-    if (skipping) this._catchUpCounts();
+    const deferred = skipping ? this._catchUpCounts() : undefined;
     const moves = this._onMove;
     for (let i = 0; i < moves.length; i++) {
       const fn = moves[i];
@@ -384,8 +409,8 @@ export class Time {
       try { fn(); } catch (err) { reportError(this.engine, err, STRINGS.onMove); }
     }
     if (this.engine.phase === 'disposed') return;
-    this.engine.mod._expire();
-    this._runTimers(skipping ? MAX_FIRES_PER_SKIP : MAX_FIRES_PER_STEP);
+    if (this.engine.mod._timedDirty) this.engine.mod._expire();
+    this._runTimers(skipping ? MAX_FIRES_PER_SKIP : MAX_FIRES_PER_STEP, deferred);
   }
   /**
    * @internal engine.time.skip: calendar seconds until the next timer or timed mod is due, at the current speeds (a segment ends there so they fire in
@@ -399,7 +424,7 @@ export class Time {
     let best = Infinity;
     // a loaded timer can name a channel the game has not defined yet: it cannot fire, so it ends no segment
     for (const ch of this._q.views()) if (ch === 'real' || this._ch.has(ch)) best = Math.min(best, toGame(ch, Math.max(0, this._q.nextCut(ch) - this.now(ch))));   // function everys do not cut (the queue keeps them apart): they catch up by arithmetic at the end of each segment
-    return Math.min(best, this.engine.mod._untilNext(toGame));
+    return Math.min(best, (this.engine.mod._untilNext?.(toGame) ?? Infinity));
   }
   /** describe().time.channels: { name: { scale, now, holders? } } */
   describe() {

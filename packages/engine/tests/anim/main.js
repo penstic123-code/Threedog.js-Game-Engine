@@ -5,7 +5,10 @@
 //   put the clip's down-swing (measured: the right wrist peaks at clip ~0.24 s and comes down by ~0.5 s) inside the active phase.
 //   ?ik=1 shows the IK layers (a step under one foot, a look target).
 //   ?swing=1 keeps swinging (sync driven by a fixed-step counter) to look at it.
-import { createEngine, presets, world, sky, colliders, followRig, characters, Character, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, THREE } from '../../index.js';
+import { characters, Character } from '@threedog/kits/rpg';
+import { sky } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { level } from '../../modules/level/index.js';
 import { skinnedGlb } from './rig.js';
 import { twoBone } from '../../core/assets/ik.js';

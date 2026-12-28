@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startRays } from './ray-path.mjs';
 // Step 4 verification: all 3.x modules + engine.data save/load, INSPECT-SEEN 15 items + RT shadow range audit,
 // expectations pass/fail evaluation, and headless devBridge UI-composited shot.
 import '../src/register.js';
@@ -6,12 +7,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isolateTestSession } from './fixtures/tempProject.mjs';
 
+isolateTestSession();
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 const { lookNumbers, assertNotBlank } = await import('../../tools/picture/look.mjs');
 const { decodeImage } = await import('../../tools/lib/image.mjs');
-const engineMod = await import('../../engine/index.js');
+
 const { parse } = await import('../../tools/expect/file.mjs');
 const { PAGE_FACTS, assemble, seenTargets } = await import('../../tools/expect/facts.mjs');
 const { evaluate, lines } = await import('../../tools/expect/evaluate.mjs');
@@ -19,12 +22,13 @@ const { checkResults } = await import('../../tools/expect/spec.mjs');
 const { pictureNumbers } = await import('../../tools/picture/numbers.mjs');
 
 const {
-  openWorld, presets,
-  world, content, calendar, sky, fog, weather, terrain, vegetation, water,
-  colliders, rigid, level, triggers, particles, decals, swarm, nav, hlod,
-  lightPool, grids, characters, followRig, firstPersonRig, fixedRig, topDownRig, shotRig, interactions, dialogue, inventory,
-  pickups, quests, flow, timeline, hud, photo, ambience, music, settings, debug,
-} = engineMod;
+  openWorld, presets, content, calendar, sky, fog, weather, terrain, vegetation, water, triggers,
+  characters, interactions, dialogue, inventory, pickups, quests, hud, photo, ambience, settings, debug,
+} = await import('@threedog/kits');
+const {
+  world, colliders, rigid, level, particles, decals, swarm, nav, hlod, lightPool, grids, music,
+  followRig, firstPersonRig, fixedRig, topDownRig, shotRig, flow, timeline,
+} = await import('../../engine/index.js');
 
 const tempSaveA = mkdtempSync(join(tmpdir(), 'native-mod-save-a-'));
 const tempSaveB = mkdtempSync(join(tmpdir(), 'native-mod-save-b-'));
@@ -88,6 +92,7 @@ try {
     headless: true,
     warp: true,
     lights: false,
+    data: true, tools: true, state: true, gameplay: true, streaming: true, audio: {},
     saveDir: tempSaveA,
     argv: ['--play'],
   }));
@@ -196,6 +201,7 @@ try {
     height: 120,
     headless: true,
     warp: true,
+    tools: true, gameplay: true, streaming: true, audio: {},
     saveDir: tempSaveB,
     argv: ['--play'],
   }));
@@ -274,6 +280,8 @@ try {
   const lid = sc.add('seen-lid', new THREE.Mesh(new THREE.BoxGeometry(3, 0.2, 3), sc.std()), 0, 6.5, 0);
   lid.castShadow = true;
   eAll.scene.updateMatrixWorld(true);
+  assert.equal(S().lights['seen-torch'], 1, 'a non-receiver ignores the shadow');
+  sc.hero.receiveShadow = true;
   const rBlocked = S();
   assert.ok(rBlocked.lights['seen-torch'] === 0 && rBlocked.why['lights.seen-torch']?.code === 'seen-light-blocked' && /seen-lid/.test(rBlocked.why['lights.seen-torch']?.text ?? '') && rBlocked.lights['seen-sun'] === 1);
   sc.G.remove(lid);
@@ -312,13 +320,12 @@ try {
     height: 120,
     headless: true,
     warp: false,
-    quality: 'auto',
+    tools: true, quality: { preset: 'auto', rt: true },
     lights: false,
     saveDir: tempHwSave,
     argv: ['--play'],
   }));
-  await eHwProbe.start();
-  if (eHwProbe.renderer.info.raytracing?.supported && eHwProbe.quality?.levers?.rtShadow) {
+  if (await startRays(eHwProbe)) {
     const scHw = buildSeenScene(eHwProbe, { wideGround: true });
     scHw.hero.position.set(25, 5, 25);
     eHwProbe.camera.position.set(25, 5, 33);
@@ -344,7 +351,7 @@ try {
     height: 180,
     headless: true,
     warp: true,
-    dev: true,
+    dev: true, tools: true,
     devRoot: tempBridgeRoot,
     lights: false,
     saveDir: tempBridgeSave,
@@ -398,7 +405,18 @@ try {
   assert.equal(decodedShot.width, 320);
   assert.equal(decodedShot.height, 180);
   const pure3dBuf = Buffer.from(eBridge.renderer.domElement.toDataURL('image/png').split(',')[1], 'base64');
-  assert.notEqual(Buffer.compare(shotBuf, pure3dBuf), 0, 'devBridge composited HUD shot must differ from pure 3D toDataURL()');
+  const pure = await decodeImage(pure3dBuf);
+  assert.equal(pure.width, decodedShot.width);
+  assert.equal(pure.height, decodedShot.height);
+  // The only overlay is the top-left counter. Ignore compression and alpha.
+  let inCounter = 0, elsewhere = 0;
+  for (let y = 0; y < pure.height; y++) for (let x = 0; x < pure.width; x++) {
+    const i = 4 * (y * pure.width + x);
+    if (pure.data[i] === decodedShot.data[i] && pure.data[i + 1] === decodedShot.data[i + 1] && pure.data[i + 2] === decodedShot.data[i + 2]) continue;
+    if (x < pure.width / 2 && y < pure.height / 2) inCounter++;
+    else elsewhere++;
+  }
+  assert.ok(inCounter > 0 && inCounter > elsewhere, `expected a local HUD change, got ${inCounter} inside and ${elsewhere} outside`);
   assertNotBlank(lookNumbers(decodedShot.data), 'composited shot');
   const shotNums = pictureNumbers(decodedShot.data, decodedShot.width);
   assert.ok(shotNums.luminance >= 0.01, `expected shot.luminance >= 0.01, got ${shotNums.luminance}`);

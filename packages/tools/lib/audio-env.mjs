@@ -7,7 +7,7 @@
 export async function audioEnvLine() {
   const ctx = window.engine?.audio?.ctx;
   if (!ctx || ctx.state === 'running') return null;
-  await ctx.resume().catch(() => {});
+  void ctx.resume().catch(() => {});
   const end = performance.now() + 3000;
   while (ctx.state !== 'running' && performance.now() < end) await new Promise(r => setTimeout(r, 50));
   return ctx.state === 'running' ? null

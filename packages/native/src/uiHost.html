@@ -39,13 +39,6 @@ import { esc, iconHTML } from '../../engine/ui/browserUI.js';
 import { domCursor } from '../../engine/ui/domCursor.js';
 import { defineCoreParts } from '../../engine/ui/defaults.js';
 import { advanceUiClock } from '../../engine/core/time/uiClock.js';
-import { defineHudParts } from '../../engine/modules/hud/parts.js';
-import { dialogueBox } from '../../engine/modules/gameplay/dialogueBox.js';
-import { bubblePart } from '../../engine/modules/gameplay/dialogueBubbles.js';
-import { promptPart } from '../../engine/modules/gameplay/interactionPrompt.js';
-import { inventoryWindow } from '../../engine/modules/gameplay/inventoryOps.js';
-import { questLogWindow } from '../../engine/modules/gameplay/questLog.js';
-import { buildLetterbox } from '../../engine/modules/timeline/letterbox.js';
 import { renderSettingsShell, bindSettingsDOM } from '../../engine/modules/settings/view.js';
 
 const root = document.createElement('div');
@@ -83,22 +76,58 @@ const thinEngine = {
     has: key => rawI18n(key) != null,
     set() {}, // 文案表由主进程经 ui:i18n 整表推来；engine/ui/defaults.js 启动时会调 i18n.set，缺了页面脚本整个起不来
   },
-  dev: { headless: false },
+  _runtime: { headless: false },
+  get dev() { return this._runtime; },
   phase: 'running',
   signal: null,
   events: { on() { return { remove() {} }; } },
 };
 
-// Capture all built-in 3.x browser-side part factories without duplicating their HTML/CSS.
+// A page with only loading, toast and settings never loads gameplay widgets.
 const regCtx = { ui: thinEngine.ui, track() {} };
 defineCoreParts(thinEngine);
-defineHudParts(thinEngine, regCtx);
-builtinFactories.set('dialogue', dialogueBox);
-builtinFactories.set('dialogue.bubble', bubblePart);
-builtinFactories.set('prompt', promptPart);
-builtinFactories.set('inventory', inventoryWindow);
-questLogWindow(thinEngine, { action: 'quests' }, regCtx);
-buildLetterbox({ engine: thinEngine, _track() {}, _refreshUI() {} }, regCtx);
+
+async function loadBuiltinFactory(name) {
+  if (builtinFactories.has(name)) return builtinFactories.get(name);
+  switch (name) {
+    case 'dialogue': {
+      const { dialogueBox } = await import('../../engine/modules/gameplay/dialogueBox.js');
+      builtinFactories.set(name, dialogueBox);
+      break;
+    }
+    case 'dialogue.bubble': {
+      const { bubblePart } = await import('../../engine/modules/gameplay/dialogueBubbles.js');
+      builtinFactories.set(name, bubblePart);
+      break;
+    }
+    case 'prompt': {
+      const { promptPart } = await import('../../engine/modules/gameplay/interactionPrompt.js');
+      builtinFactories.set(name, promptPart);
+      break;
+    }
+    case 'inventory': {
+      const { inventoryWindow } = await import('../../engine/modules/gameplay/inventoryOps.js');
+      builtinFactories.set(name, inventoryWindow);
+      break;
+    }
+    case 'questLog': {
+      const { questLogPart } = await import('../../engine/modules/gameplay/questLog.js');
+      builtinFactories.set(name, questLogPart);
+      break;
+    }
+    case 'timeline.letterbox': {
+      const { buildLetterbox } = await import('../../engine/modules/timeline/letterbox.js');
+      buildLetterbox({ engine: thinEngine, _track() {}, _refreshUI() {} }, regCtx);
+      break;
+    }
+    default:
+      if (name.startsWith('hud.')) {
+        const { defineHudParts } = await import('../../engine/modules/hud/parts.js');
+        defineHudParts(thinEngine, regCtx);
+      }
+  }
+  return builtinFactories.get(name);
+}
 
 const tools = { esc, t: tI18n, icon: iconHTML };
 const modCache = new Map();
@@ -115,6 +144,7 @@ async function loadModuleExport(url, exp = 'default') {
     modCache.set(url, modPromise);
   }
   const mod = await modPromise;
+  if (typeof mod[exp] !== 'function') throw Error(`UI module ${url} must export a function named ${exp}`);
   return mod[exp];
 }
 
@@ -158,18 +188,13 @@ async function handleMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
   switch (msg.type) {
     case 'ui:init': {
-      thinEngine.dev.headless = !!msg.headless;
+      thinEngine._runtime.headless = !!msg.headless;
       if (msg.i18n) i18nData = msg.i18n;
       themeHandle?.remove();
       themeHandle = applyUITheme(thinEngine, {
         ...(msg.theme ? { theme: msg.theme } : {}),
         ...(msg.css ? { css: msg.css } : {}),
       });
-      if (msg.templates) {
-        for (const [name, spec] of Object.entries(msg.templates)) {
-          thinEngine.ui.templates[name] = await loadModuleExport(spec.module, spec.export);
-        }
-      }
       markDirty();
       break;
     }
@@ -190,8 +215,8 @@ async function handleMessage(msg) {
       if (partEntries.has(msg.instId)) break;
       const factory = msg.customModule
         ? await loadModuleExport(msg.customModule.url, msg.customModule.export)
-        : builtinFactories.get(msg.name);
-      if (typeof factory !== 'function') break;
+        : await loadBuiltinFactory(msg.name);
+      if (typeof factory !== 'function') throw Error(`Missing UI part "${msg.name}"`);
       const inst = factory(thinEngine, msg.options ?? {}) || {};
       partEntries.set(msg.instId, { name: msg.name, inst, lastChoicesJson: null, lastChoices: null });
       break;
@@ -270,7 +295,7 @@ async function handleMessage(msg) {
         bodyHtml = typeof tpl === 'function' ? tpl(data, tools) : renderSettingsShell(data, tools);
       } else if (msg.renderMod) {
         const fn = await loadModuleExport(msg.renderMod.url, msg.renderMod.export);
-        bodyHtml = typeof fn === 'function' ? fn(data, tools) : '';
+        bodyHtml = fn(data, tools);
       } else if (typeof thinEngine.ui.templates[msg.id] === 'function') {
         bodyHtml = thinEngine.ui.templates[msg.id](data, tools);
       } else {
@@ -345,7 +370,7 @@ async function handleMessage(msg) {
     case 'ui:sync':
       await new Promise(res => requestAnimationFrame(() => {
         flushDirty();
-        chrome.webview.postMessage({ __ui: 'ui:ack', seq: msg.seq });
+        chrome.webview.postMessage({ __ui: 'ui:ack', seq: msg.seq, error: failures.values().next().value ?? null });
         res();
       }));
       break;
@@ -353,11 +378,18 @@ async function handleMessage(msg) {
 }
 
 let msgQueue = Promise.resolve();
+// Delivery and success differ. Keep a failed part's diagnostic until that
+// part succeeds or is disposed. Unrelated clocks/parts cannot clear it.
+const failures = new Map();
 chrome.webview.addEventListener('message', ev => {
-  msgQueue = msgQueue.then(() => handleMessage(ev.data)).catch(err => {
-    // reported to the host too: a failing message handler (a part that throws in show) would otherwise leave the screen blank with no word on why
+  const msg = ev.data;
+  const key = msg?.instId != null ? 'part:' + msg.instId :
+    msg?.id != null ? 'win:' + msg.id : msg?.type === 'ui:template' ? 'template:' + msg.name : msg?.type;
+  msgQueue = msgQueue.then(() => handleMessage(msg)).then(() => {
+    if (msg?.instId == null || msg.type === 'part:dispose' || partEntries.has(msg.instId)) failures.delete(key);
+  }).catch(err => {
     console.error('[uiHost] message error:', err);
-    chrome.webview.postMessage({ __ui: 'host:error', message: String(err?.stack ?? err), file: '' });
+    failures.set(key, `${msg?.type} ${msg?.name ?? key}: ${err?.stack ?? err}`);
   });
 });
 </script>

@@ -125,6 +125,14 @@ void cullForget(uint32_t id) {
     g_frameWriter.erase(id);
 }
 
+// Device-owned cached textures survive a gate reopening. Count their exact handles,
+// including inactive ones, until cleanupCull() resets the device cache.
+size_t cullStandInCount() {
+    size_t count = 0;
+    for (uint32_t id : g_standIns) if (id != 0 && g_res.count(id)) count++;
+    return count;
+}
+
 void cleanupCull() {
     g_gates.clear(); g_sub.clear(); g_readers.clear(); g_writer.clear(); g_frameReaders.clear(); g_frameWriter.clear(); g_prunable.clear();
     std::memset(g_standIns, 0, sizeof(g_standIns));
@@ -154,7 +162,8 @@ void cullStats(Napi::Env env, Napi::Object& out) {
 // standIns = [id, 'white' | 'black' | 'zero', …]（现在要换成替身的贴图）。JS 只在变了的时候调
 Napi::Value RgGates(const Napi::CallbackInfo& i) {
     auto arr = i[0].As<Napi::Array>();
-    g_gates.clear();
+    decltype(g_gates) gates;
+    gates.reserve(arr.Length());
     for (uint32_t k = 0; k < arr.Length(); k++) {
         auto o = arr.Get(k).As<Napi::Object>();
         Gate g;
@@ -164,18 +173,21 @@ Napi::Value RgGates(const Napi::CallbackInfo& i) {
         g.why = o.Has("why") && o.Get("why").IsString() ? str(o.Get("why")) : "";
         auto outs = o.Get("outputs").As<Napi::Array>();
         for (uint32_t j = 0; j < outs.Length(); j++) g.outputs.push_back((uint32_t)num(outs.Get(j)));
-        g_gates.push_back(std::move(g));
+        gates.push_back(std::move(g));
     }
-    g_prunable.clear();   // 按旧开关算的，作废；下一帧末按新开关重算
-    g_sub.clear();
+    decltype(g_sub) subs;
     auto s = i[1].As<Napi::Array>();
     for (uint32_t k = 0; k + 1 < s.Length(); k += 2) {
         uint32_t id = (uint32_t)num(s.Get(k));
         auto h = g_handleKind.find(id);
         if (h == g_handleKind.end() || h->second != HandleKind::TextureSrv) fail("frame gate stand-in for handle " + std::to_string(id) + ", which is not a texture");
-        g_sub[id] = standIn(str(s.Get(k + 1)));
+        subs[id] = standIn(str(s.Get(k + 1)));
     }
-    if (g_gates.empty()) { g_readers.clear(); g_writer.clear(); g_prunable.clear(); }
+    // A failed conversion or validation must leave the last complete submission active.
+    g_gates.swap(gates);
+    g_sub.swap(subs);
+    g_prunable.clear();
+    if (g_gates.empty()) { g_readers.clear(); g_writer.clear(); }
     return i.Env().Undefined();
 }
 

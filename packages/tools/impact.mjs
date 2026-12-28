@@ -4,9 +4,9 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { metadata } from 'threedog/metadata';
-import { ENGINE, within, posix } from './paths.mjs';
+import { ENGINE, CODEMAP_REL, abs, within, posix } from './paths.mjs';
 import { loadGame } from './content-check/load.mjs';
-import { sectionRefs, engineFile } from './content-check/section-refs.mjs';
+import { sectionRefs } from './content-check/section-refs.mjs';
 import { esc, gameCodeFiles, read } from './lib/text.mjs';
 import { parseOptions } from './lib/cli-args.mjs';
 import { relatedTests } from './threedog/verify.mjs';
@@ -15,7 +15,7 @@ import { relatedTests } from './threedog/verify.mjs';
 const SHOWN = 3;
 const TESTS_MAX = 20;
 /** Calls that take a name, written with something other than a plain string: impact cannot follow those */
-const COMPUTED = /\b(?:ops\.(?:run|can)|world\.(?:get|remove|move)|inventory\.of\([^)]*\)\.(?:change|has|count)|saves\.(?:define|register)|input\.(?:pressed|down|bind|define|action)|interactions\.add|pickups\.spawn|thing\.\w+)\(\s*(?:`[^`]*\$\{|[A-Za-z_$])/;
+const COMPUTED = /\b(?:ops\.(?:run|can)|world\.(?:get|remove|move)|inventory\.of\([^)]*\)\.(?:change|has|count)|saves\??\.(?:define|register)|input\.(?:pressed|down|bind|define|action)|interactions\.add|pickups\.spawn|thing\.\w+)\(\s*(?:`[^`]*\$\{|[A-Za-z_$])/;
 /** Every place in a section's data that holds the name, as a key or a whole string value: ['pickups[0].item', ...] */
 function holds(value, path, target, out) {
   if (value === target) out.push(path);
@@ -25,9 +25,6 @@ function holds(value, path, target, out) {
     holds(v, `${path}.${k}`, target, out);
   }
 }
-
-/** Save parts a module's source registers */
-const savePartsOf = file => [...read(engineFile(file)).matchAll(/saves\.(?:define|register)\(\s*['"]([\w.-]+)['"]/g)].map(m => m[1]);
 
 /** What the generated metadata says about the name: lines, and the modules it belongs to */
 function engineFacts(t) {
@@ -46,7 +43,7 @@ function engineFacts(t) {
   }
   for (const a of actions) if (a.action === t) lines.push(`input action, ${a.file}`);
   for (const [shape, f] of Object.entries(fields)) if (f[t]) lines.push(`placement field of ${shape}`);
-  const map = join(ENGINE, 'docs/CODEMAP.md'), word = new RegExp(`(^|[^\\w.-])${esc(t)}($|[^\\w-])`);
+  const map = abs(CODEMAP_REL), word = new RegExp(`(^|[^\\w.-])${esc(t)}($|[^\\w-])`);
   if (existsSync(map)) for (const l of readFileSync(map, 'utf8').split('\n')) if (l.startsWith('|') && word.test(l) && !lines.some(x => l.includes(x))) lines.push(`code map: ${l.replace(/^\|\s*|\s*\|$/g, '').replace(/\s*\|\s*/g, ' · ')}`);
   return { lines: [...new Set(lines)], owners };
 }
@@ -56,7 +53,7 @@ function engineFacts(t) {
  * @param {string} dir game folder  @param {string} target  @param {{ full?: boolean }} [o]
  */
 export async function impact(dir, target, { full = false } = {}) {
-  const { data, files } = await loadGame(dir), facts = engineFacts(target), g = f => posix(relative(dir, f));
+  const { data, files, errors, unread } = await loadGame(dir), facts = engineFacts(target), g = f => posix(relative(dir, f));
   const content = [], templates = [], sections = new Set(), said = [];
   for (const r of await sectionRefs(data)) if (r.id === target) { content.push(`${g(files[r.section] ?? r.section)} ${r.at} (names ${r.names}.${r.id})`); sections.add(r.section); said.push(r.at); }
   for (const [name, pack] of Object.entries(data)) {
@@ -72,19 +69,24 @@ export async function impact(dir, target, { full = false } = {}) {
     const at = `${g(f)}:${i + 1}`;
     if (COMPUTED.test(l)) computed.push(at);
     if (!quoted.test(l)) return;
-    (/saves\.(?:define|register)\(/.test(l) ? saved : calls).push(`${at} ${l.trim().slice(0, 90)}`);
+    (/\bsaves\??\.(?:define|register)\s*\(/.test(l) ? saved : calls).push(`${at} ${l.trim().slice(0, 90)}`);
   });
   for (const id of new Set([...facts.owners, ...[...sections].map(s => metadata.sections[s]?.owner).filter(Boolean)])) {
-    const parts = metadata.modules[id] ? savePartsOf(metadata.modules[id].file) : [];
-    if (parts.length) saved.push(`${metadata.modules[id].call}() saves it in part ${parts.join(', ')}; a renamed id goes in content/renames.js, or old saves lose it`);
+    const owner = metadata.modules[id];
+    if (!owner?.saves?.length) continue;
+    const rename = id === 'world' || id === 'inventory'
+      ? ' Use content/renames.js for placed object and container IDs only. Item types need their own migration.' : '';
+    saved.push(`${owner.call}() registers ${owner.saves.join(', ')}. Check saved references.${rename}`);
   }
   const tests = relatedTests(dir, [target], TESTS_MAX).map(t => t.name ? `${t.at} ${t.name}` : t.at);
   const unseen = [`Cannot see: names computed in game code (${computed.length ? `${computed.length} such call${computed.length > 1 ? 's' : ''}: ${computed.slice(0, SHOWN).join(', ')}` : 'none found here'}); what only a running page registers (threedog catalog); what is in players' saves.`];
   const groups = { Content: content, Calls: calls, 'Saved parts': saved, Templates: templates, Tests: tests, Engine: facts.lines };
   const total = Object.values(groups).reduce((n, l) => n + l.length, 0);
   const head = total ? `impact ${target}: ${total} places` : `impact ${target}: nothing found. That does not prove it is unused:`;
-  const lines = Object.entries(groups).filter(([, l]) => l.length).flatMap(([k, l]) => [`${k} (${l.length}):`, ...(full ? l : l.slice(0, SHOWN)).map(x => '  ' + x), ...(!full && l.length > SHOWN ? [`  … ${l.length - SHOWN} more, --full`] : [])]);
-  return { ok: true, text: [head, ...lines, ...unseen].join('\n'), data: { target, content, calls, saved, templates, tests, engine: facts.lines, computed } };
+  const ok = !errors.length && !unread.length;
+  const lines = Object.entries({ ...groups, 'Content errors': errors }).filter(([, l]) => l.length).flatMap(([k, l]) => [`${k} (${l.length}):`, ...(full ? l : l.slice(0, SHOWN)).map(x => '  ' + x), ...(!full && l.length > SHOWN ? [`  … ${l.length - SHOWN} more, --full`] : [])]);
+  if (!ok) lines.unshift('Incomplete scan. Resolve content errors before relying on these references.');
+  return { ok, text: [head, ...lines, ...unseen].join('\n'), data: { target, content, calls, saved, templates, tests, engine: facts.lines, computed, errors, unread: unread.map(g) } };
 }
 
 /** Bridge-table command: no page needed */

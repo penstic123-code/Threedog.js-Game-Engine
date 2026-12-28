@@ -14,12 +14,12 @@
 // and restored when the check after it fails (lib/atomic.mjs).
 // Fields are the content file's own names (x, z, y, rot, scale, template, place, model...), not the runtime record's `position`.
 import * as nodeFs from 'node:fs';
-import { resolve, join, relative, sep } from 'node:path';
+import { resolve, join, relative, sep, basename, dirname } from 'node:path';
 import { parseAst } from 'vite';
 import { rel, command } from './paths.mjs';
 import { same } from './lib/text.mjs';
 import { loadGame, dupKeys, importFresh } from './content-check/load.mjs';
-import { buildIndex, readIndex, indexPath, fileEntries, fileStamp, entryId, positional } from './content-check/index-ids.mjs';
+import { buildIndex, readIndex, cacheIndex, fileEntries, fileStamp, entryId } from './content-check/index-ids.mjs';
 import { exportedLiteral } from './vite/vite-threedog-content-src.js';
 import { writeAtomic, writeChecked } from './lib/atomic.mjs';
 import { keyName, literalValue } from './lib/ast-value.mjs';
@@ -28,7 +28,9 @@ const IDENT = /^[A-Za-z_$][\w$]*$/;
 const BARE = /^[\p{L}_][\p{L}\p{N}_.-]*$/u;
 const SIMPLE = /^(Literal|ArrayExpression|ObjectExpression|UnaryExpression|TemplateLiteral)$/;
 const lineAt = (text, off) => text.slice(0, off).split('\n').length;
-// key order is not a value: an undo that puts a cleared field back puts it at the end of the entry
+// These sections all claim ids in the engine's IdCheck. An NPC and its dialogue may still share a name.
+const WORLD = new Set(['props', 'pickups', 'npcs', 'containers']);
+export const sameIdSpace = (kind, other) => kind === other || (WORLD.has(kind) && WORLD.has(other));
 
 /** Counters for tests: how many content texts were parsed (a write parses its one file) */
 export const stats = { parsed: 0 };
@@ -47,10 +49,20 @@ export function lit(v) {
  * Why a value cannot be written as a content literal, or null. NaN, Infinity, undefined, functions and bigints would be written as CODE
  * (`x: NaN`), which reads back as "computed by code" and is not data the editor or a save can hold: refuse by name instead of writing it.
  */
-function unwritable(v, path = 'value') {
+function unwritable(v, path = 'value', seen = new Set()) {
   if (typeof v === 'number' && !Number.isFinite(v)) return `${path} is ${v}: a content file holds finite numbers`;
   if (v === undefined || typeof v === 'function' || typeof v === 'bigint' || typeof v === 'symbol') return `${path} is ${typeof v === 'undefined' ? 'undefined' : 'a ' + typeof v}: a content file holds numbers, strings, booleans, null, arrays and plain objects (use unset to remove a field)`;
-  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { const why = unwritable(x, `${path}.${k}`); if (why) return why; }
+  if (v && typeof v === 'object') {
+    if (seen.has(v)) return `${path} refers to itself`;
+    if (!Array.isArray(v) && ![null, Object.prototype].includes(Object.getPrototypeOf(v))) return `${path} must be a plain object`;
+    seen.add(v);
+    for (const [k, x] of Object.entries(v)) {
+      if (k === '__proto__') return `${path}.__proto__ is not a data property in an object literal`;
+      const why = unwritable(x, `${path}.${k}`, seen);
+      if (why) return why;
+    }
+    seen.delete(v);
+  }
   return null;
 }
 
@@ -101,6 +113,9 @@ function planSet(text, hit, fields, unset, expect, where, spot = {}) {
   for (const f of new Set([...Object.keys(fields), ...unset, ...Object.keys(expect || {})])) {
     const named = el.properties.filter(p => keyName(p) === f);
     if (named.length > 1) return { error: twice(text, where, f, named) };
+    const prop = named[0];
+    if (prop && (prop.shorthand || !SIMPLE.test(prop.value.type) || literalValue(prop.value) === undefined))
+      return { error: `${where}.${f} is computed by code (${text.slice(prop.value.start, prop.value.end).slice(0, 40)}, line ${lineAt(text, prop.start)}): edit it by hand` };
   }
   for (const [f, want] of Object.entries(expect || {})) {
     const p = el.properties.find(q => keyName(q) === f), now = p ? literalValue(p.value) : undefined;
@@ -112,7 +127,6 @@ function planSet(text, hit, fields, unset, expect, where, spot = {}) {
   for (const [field, value] of Object.entries(fields)) {
     const prop = props.find(p => keyName(p) === field), lt = lit(value), fkey = IDENT.test(field) ? field : lit(field);
     if (prop) {
-      if (prop.shorthand || !SIMPLE.test(prop.value.type) || literalValue(prop.value) === undefined) return { error: `${where}.${field} is computed by code (${text.slice(prop.value.start, prop.value.end).slice(0, 40)}, line ${lineAt(text, prop.start)}): edit it by hand` };
       edits.push({ start: prop.value.start, end: prop.value.end, text: lt });
       changes.push(`${field}: ${text.slice(prop.value.start, prop.value.end)} -> ${lt}`);
     } else if (spot[field] != null && !gone.has(spot[field]) && props.some(p => keyName(p) === spot[field])) {
@@ -236,17 +250,66 @@ async function checkFile(path, before, after, kind, entryValue, index, wasArray)
 class Refused extends Error {}
 const answerRefusal = e => { if (e instanceof Refused) return { ok: false, error: e.message }; throw e; };
 
-/** Rebuild the index from every content file (the slow path: only when it is missing, stale or wrong) */
-async function rebuildIndex(dir, io) {
-  const { data, parts, unread } = await loadGame(dir);
+/** Read a complete, unambiguous view. Planning a batch or a dry run must not publish an index. */
+export async function freshContent(dir) {
+  const { data, parts, unread, errors } = await loadGame(dir);
   // a file left out moves every later entry of its kind, so an index built without it would point ids at the wrong entries again
-  if (unread.length) throw new Refused(`${rel(unread[0])} does not load, so the entries after it cannot be told apart by position: nothing written. Fix that file (threedog check names the error), then write again`);
-  const { index } = buildIndex(dir, data, parts);
-  try { io.mkdirSync(join(dir, '.threedog'), { recursive: true }); writeAtomic(indexPath(dir), JSON.stringify(index), io); } catch { /* read-only folder: still usable in memory */ }
+  if (unread.length) throw new Refused(`${rel(unread[0])} does not load, so the entries after it cannot be told apart by position. Fix that file (threedog check names the error), then write again`);
+  if (errors.length) throw new Refused(`content does not load, fix it first: ${errors[0]}`);
+  const built = buildIndex(dir, data, parts);
+  if (built.errors.length) throw new Refused(built.errors[0]);
+  return { data, parts, index: built.index };
+}
+
+/** Reads may populate the cache. Writes publish it only after validation. */
+async function rebuildIndex(dir, cacheIo) {
+  const { index } = await freshContent(dir);
+  if (cacheIo) try { cacheIndex(dir, index, cacheIo); } catch { /* read-only folder: still usable in memory */ }
   return index;
 }
-/** The index to work from: what is on disk while it matches the files, else a new one */
-const currentIndex = async (dir, io) => readIndex(dir, io) ?? rebuildIndex(dir, io);
+
+/** For ids and stamp: remember only published bytes. Restore each file independently, leaving newer hand saves alone. */
+export async function writeBatch(dir, edit, { io = nodeFs, verify } = {}) {
+  const changed = new Map();
+  const current = path => io.existsSync(path) ? io.readFileSync(path, 'utf8') : null;
+  const put = async (path, before, after, check) => {
+    const prior = changed.get(path);
+    const out = leavesContent(dir, path, io, before == null);
+    if (out) throw new Error(out);
+    if ((prior && prior.after !== before) || current(path) !== before) throw new Error(`${rel(path)} changed since planning`);
+    writeAtomic(path, after, io, { exclusive: before == null });
+    changed.set(path, { before: prior ? prior.before : before, after });
+    const problems = await check?.();
+    if (problems?.length) throw new Error(`${rel(path)}: ${problems.join('; ')}`);
+    return { ok: true };
+  };
+  try {
+    await edit(put);
+    if (changed.size) {
+      const game = await freshContent(dir);
+      verify?.(game);
+      for (const [path, { after }] of changed) if (current(path) !== after) throw new Error(`${rel(path)} changed during the batch`);
+      cacheIndex(dir, game.index, io);
+    }
+    return { ok: true };
+  } catch (e) {
+    const failed = [];
+    for (const [path, { before, after }] of [...changed].reverse()) {
+      try {
+        const now = current(path);
+        if (now === before) continue;
+        if (now !== after) throw new Error('changed during the batch, kept the newer file');
+        const out = leavesContent(dir, path, io);
+        if (out) throw new Error(out);
+        if (before == null) io.rmSync(path);
+        else writeAtomic(path, before, io);
+      } catch (err) { failed.push(`${rel(path)}: ${err.message}`); }
+    }
+    if (changed.size) try { cacheIndex(dir, null, io); } catch (err) { failed.push(`content-index.json: ${err.message}`); }
+    const status = failed.length ? `Could not restore: ${failed.join('; ')}` : changed.size ? 'Batch changes restored' : 'Nothing written';
+    return { ok: false, error: `${e.message}. ${status}` };
+  }
+}
 
 /**
  * Which one file and entry an id names: { target, index, rebuilt } or { error, generated? }. The index is rebuilt once when it does not know the id.
@@ -278,7 +341,8 @@ export const contentRead = (dir, req, opt = {}) => read(dir, req, opt).catch(ans
 async function read(dir, req, opt) {
   const io = opt.io ?? nodeFs;
   for (let rebuilt = false; ; rebuilt = true) {
-    const found = await locate(dir, req, rebuilt ? await rebuildIndex(dir, io) : await currentIndex(dir, io), rebuilt, io);
+    const index = (!rebuilt && readIndex(dir, io)) || await rebuildIndex(dir, io);
+    const found = await locate(dir, req, index, rebuilt, io);
     if (found.error) return { ok: false, error: found.error, ...(found.generated && { generated: true }) };
     const { file, kind } = found.target, from = found.index?.files?.[file]?.from ?? 0, out = leavesContent(dir, file, io);
     if (out) return { ok: false, error: out };
@@ -308,10 +372,10 @@ function namedInContent(contentDir, p) {
  * @param {string} dir @param {string} file  as the request or the index named it @param {any} io
  * @returns {string | null}
  */
-function leavesContent(dir, file, io) {
+function leavesContent(dir, file, io, creating = false) {
   const contentDir = join(dir, 'content'), path = resolve(dir, file);
-  if (!io.existsSync(path)) return `${file} does not exist`;
-  const real = io.realpathSync(path);
+  if (!creating && !io.existsSync(path)) return `${file} does not exist`;
+  const real = creating ? join(io.realpathSync(dirname(path)), basename(path)) : io.realpathSync(path);
   return namedInContent(contentDir, path) && namedInContent(io.realpathSync(contentDir), real) ? null : `${file} is outside ${rel(contentDir)}: write-back only reads and edits files really in it`;
 }
 
@@ -329,7 +393,7 @@ async function write(dir, req, opt) {
   const io = opt.io ?? nodeFs, fail = (error, extra) => ({ ok: false, error, ...extra });
   const { op } = req;
   if (!['set', 'add', 'remove', 'restore'].includes(op)) return fail(`unknown op '${op}': set, add, remove or restore`);
-  let rebuilt = !!opt.rebuilt, isArray = false;
+  let rebuilt = !!opt.index, isArray = false;
   const cdir = join(dir, 'content');
   const fileOf = f => resolve(dir, f);
   const odd = unwritable(req.fields ?? {}, 'fields') ?? unwritable(req.entry ?? {}, 'entry');
@@ -337,13 +401,14 @@ async function write(dir, req, opt) {
   if (req.file && !namedInContent(cdir, fileOf(req.file))) return fail(`${req.file}: write-back only edits .js files inside ${rel(cdir)}`);
 
   // 1. Which file: the given one, else the index (rebuilt once when it does not know the id). A given file needs the index too: `from` turns a position into an id
-  let index = await currentIndex(dir, io), target;
+  let index = opt.index ?? readIndex(dir, io), target;
+  if (!index) { index = await rebuildIndex(dir); rebuilt = true; }
   for (;;) {
     if (op === 'add') {
       const kind = req.kind ?? (req.file && kindOfFile(dir, fileOf(req.file)));
       if (!kind) return fail('add needs the kind (props, pickups, npcs…) or --file');
       const files = Object.entries(index?.files || {}).filter(([, f]) => f.kind === kind).sort((a, b) => a[1].from - b[1].from);
-      if (!files.length && !req.file && !rebuilt) { index = await rebuildIndex(dir, io); rebuilt = true; continue; }
+      if (!files.length && !req.file && !rebuilt) { index = await rebuildIndex(dir); rebuilt = true; continue; }
       const file = req.file ? relative(dir, fileOf(req.file)).replace(/\\/g, '/') : files[files.length - 1]?.[0];
       if (!file || !io.existsSync(fileOf(file))) return fail(`no content file for '${kind}' yet: create ${rel(join(cdir, kind + '.js'))} (export default [ ]) first`);
       target = { file, kind };
@@ -355,7 +420,7 @@ async function write(dir, req, opt) {
       target = { file: relative(dir, fileOf(req.file)).replace(/\\/g, '/'), kind: kindOfFile(dir, fileOf(req.file)) };
       break;
     }
-    const found = await locate(dir, req, index, rebuilt, io);
+    const found = await locate(dir, req, index, rebuilt);
     if (found.error) return fail(found.error, found.generated && { generated: true });
     ({ index, rebuilt, target } = found);
     break;
@@ -363,29 +428,41 @@ async function write(dir, req, opt) {
   const path = fileOf(target.file), kind = target.kind, info = index?.files?.[target.file], from = info?.from ?? 0;
   const out = leavesContent(dir, target.file, io);
   if (out) return fail(out);
+  if (!info && !rebuilt) return write(dir, req, { ...opt, index: await rebuildIndex(dir) });
+  if (!info || info.kind !== kind) return fail(`${target.file} is not a loaded file of kind '${kind}'`);
+  const stat = io.statSync(path);
+  if (stat.mtimeMs !== info.mtime || stat.size !== info.size) return fail(`${target.file} changed since planning`, { conflict: true });
+  // Empty parts tie on 'from'. The file list preserves the loader's order even then.
+  const files = Object.keys(index.files), later = files.slice(files.indexOf(target.file) + 1).filter(f => index.files[f].kind === kind);
+  const shifting = later.find(f => index.files[f].indexIds > 0);
   const before = io.readFileSync(path, 'utf8');
   const where = `${target.file}${req.id ? ` '${req.id}'` : ''}`;
+  const addedId = op === 'add' ? req.entry?.id : op === 'restore' ? req.id : op === 'set' ? req.fields?.id : null;
+  if (addedId != null && !(op === 'set' && String(addedId) === req.id)) {
+    const taken = index.ids[addedId]?.find(e => sameIdSpace(kind, e.kind));
+    if (taken) return fail(`id '${addedId}' is already used by ${taken.file}:${taken.line}: pick another`, { conflict: true });
+    if (WORLD.has(kind) && /[#/]/.test(addedId)) return fail(`id '${addedId}' may not contain "#" or "/"`);
+  }
 
   // 2. The edit, on the text read now (so an edit elsewhere in the file by someone else is no conflict)
-  let plan, entryValue;
+  let plan, entryValue, row;
   if (op === 'add') {
     const entry = req.entry || {};
     if (entry.id == null || entry.id === '') return fail('add: the entry needs an id (write it, e.g. id=crate-7): an entry without one gets its position as id, which the next insert shifts');
     const root = exportedLiteral(parse(before));
     if (root?.type !== 'ArrayExpression' && root?.type !== 'ObjectExpression') return fail(`${target.file} does not export a plain array or object literal: add the entry by hand`);
     const id = String(entry.id);
-    const taken = (index?.ids?.[id] || []).filter(e => e.kind === kind && e.file !== target.file);
-    if (taken.length || findEntry(before, id, kind, from, where).el) return fail(`id '${id}' is already used${taken.length ? ` by ${taken[0].file}:${taken[0].line}` : ` in ${target.file}`}: pick another`, { conflict: true });
-    const later = Object.entries(index?.files || {}).filter(([f, x]) => x.kind === kind && f !== target.file && x.from > from && x.indexIds > 0);
-    if (root.type === 'ArrayExpression' && later.length) return fail(`${later[0][0]} has ${later[0][1].indexIds} entr(y/ies) whose id is their position; adding to ${target.file} (an earlier file) would shift them. Give them ids first (threedog content ids --write), or add to the last file`);
+    if (findEntry(before, id, kind, from, where).el) return fail(`id '${id}' is already used in ${target.file}: pick another`, { conflict: true });
+    if (root.type === 'ArrayExpression' && shifting) return fail(`adding to ${target.file} would shift position ids in ${shifting}. Give them ids first (threedog content ids --write), or add to the last file`);
     const { id: _, ...rest } = entry;
     isArray = root.type === 'ArrayExpression';
     const text = root.type === 'ArrayExpression' ? lit({ id, ...rest }) : `${IDENT.test(id) ? id : lit(id)}: ${lit(rest)}`;
-    entryValue = root.type === 'ArrayExpression' ? entry : rest;
+    entryValue = isArray ? { id, ...rest } : rest;
     plan = { ...planAdd(before, root, text), change: `added ${text}` };
   } else if (op === 'restore') {
     const root = exportedLiteral(parse(before));
     isArray = root?.type === 'ArrayExpression';
+    if (isArray && shifting) return fail(`restoring ${where} would shift position ids in ${shifting}`, { conflict: true });
     if (findEntry(before, req.id, kind, from, where).el) return fail(`id '${req.id}' is in ${target.file} again: nothing written`, { conflict: true });
     plan = planRestore(before, req, where);
     if (plan.error) return fail(plan.error, { conflict: true });
@@ -393,24 +470,22 @@ async function write(dir, req, opt) {
     const hit = findEntry(before, req.id, kind, from, where);
     if (hit.error) return fail(hit.error, hit.generated && { generated: true });
     if (!hit.el) {
-      if (!rebuilt && !req.file) { await rebuildIndex(dir, io); return write(dir, req, { ...opt, rebuilt: true }); }
+      if (!rebuilt && !req.file) return write(dir, req, { ...opt, index: await rebuildIndex(dir) });
       return fail(`no literal entry '${req.id}' in ${target.file} (the index is out of date: run threedog check, or pass --file)`);
     }
     isArray = hit.root.type === 'ArrayExpression';
+    row = hit.index;
     if (op === 'set') {
       plan = planSet(before, hit, req.fields || {}, req.unset || [], req.expect, where, req.spot);
       if (plan.error) return fail(plan.error, plan.conflict && { conflict: true });
       entryValue = { ...literalValue(hit.el), ...req.fields };
+      for (const k of req.unset ?? []) delete entryValue[k];
     } else {
       if (req.expect !== undefined && !same(writtenFields(hit.el), req.expect)) return fail(`${where} in the file now is ${lit(literalValue(hit.el))}, not what you expected: nothing removed`, { conflict: true });
       if (hit.index != null) {   // entries after it whose id is their position would shift onto other entries' saved state
-        // read the literal's keys, not its value: a field computed by code (scale: gen.length) does not make an entry with a written id positional
-        const keys = x => Object.fromEntries(x.properties.filter(p => p.type === 'Property').map(p => [keyName(p), 1]));
-        // the index knows the evaluated entries (also those a spread adds); without it, the literals after this one
-        const shifted = info?.positional ? (info.positional.some(i => i > hit.index) ? { start: hit.el.end } : null)
-          : hit.root.elements.slice(hit.index + 1).find(x => x?.type === 'ObjectExpression' && positional(kind, keys(x)));
-        const laterFile = Object.entries(index?.files || {}).find(([f, x]) => x.kind === kind && f !== target.file && x.from > from && x.indexIds > 0);
-        if (shifted || laterFile) return fail(`removing ${where} would shift the ids of the entries after it that have no written id (${shifted ? `${target.file}:${lineAt(before, shifted.start)}` : laterFile[0]}). Give them ids first (threedog content ids --write), then remove`);
+        // The index knows the evaluated entries, including those a spread adds.
+        const shifted = info.positional.some(i => i > hit.index);
+        if (shifted || shifting) return fail(`removing ${where} would shift the ids of the entries after it that have no written id (${shifted ? target.file : shifting}). Give them ids first (threedog content ids --write), then remove`);
       }
       const { start, end } = cutSpan(before, hit.prop ?? hit.el);
       plan = { after: before.slice(0, start) + before.slice(end), change: `removed ${text1(before, hit.prop ?? hit.el)}`, line: lineAt(before, (hit.prop ?? hit.el).start),
@@ -422,38 +497,74 @@ async function write(dir, req, opt) {
   if (opt.dry) return { ok: true, dry: true, ...res };
 
   // 3. Write, check this file, restore on failure
-  let value;
-  const w = await writeChecked(path, before, plan.after, async () => {
+  let entries, count, stamp;
+  const w = await (opt.put ?? writeChecked)(path, before, plan.after, async () => {
+    stamp = fileStamp(io.statSync(path));
     const r = await checkFile(path, before, plan.after, kind, op === 'remove' ? null : entryValue, index, isArray);
     if (Array.isArray(r)) return r;
-    value = r.value; return r.problems;
+    if (r.problems.length) return r.problems;
+    if (!same(fileStamp(io.statSync(path)), stamp)) return ['the file changed during the check'];
+    const { value } = r;
+    count = isArray ? value.length : Object.keys(value ?? {}).length;
+    if (count !== info.count + (op === 'set' ? 0 : op === 'remove' ? -1 : 1)) return ['the exported entry count does not match the edit'];
+    entries = fileEntries(kind, target.file, value, from, plan.after);
+    const matches = id => entries.ids.filter(([key]) => key === String(id)).length;
+    if (op === 'remove' && matches(req.id)) return [`'${req.id}' still exists after removal`];
+    if (op === 'restore') {
+      if (matches(req.id) !== 1) return [`'${req.id}' did not return exactly once`];
+      if (info.positional.some(i => !entries.positional.includes(i))) return ['the restore would shift position ids'];
+    }
+    // Code can change an exported literal after its declaration. Verify the requested fields on the actual export.
+    if (op === 'add' || op === 'set') {
+      const item = isArray ? value[row ?? info.count] : value[req.id ?? addedId];
+      const fields = op === 'add' ? entryValue : req.fields ?? {};
+      if (!item || Object.entries(fields).some(([k, v]) => !Object.hasOwn(item, k) || !same(item[k], v))
+        || req.unset?.some(k => Object.hasOwn(item, k))) return ['the file does not export the requested values'];
+      if (isArray) {
+        const id = entryId(kind, item, from + (row ?? info.count));
+        if (id != null && (matches(id) !== 1 || index.ids[id]?.some(e => e.file !== target.file && sameIdSpace(kind, e.kind)))) return [`id '${id}' is already used`];
+      }
+    }
+    return [];
   }, io);
-  if (!w.ok) return fail(`content check fails after the edit, the file is restored: ${w.problems.join('; ')}`, { problems: w.problems });
+  if (!w.ok) {
+    const restored = io.existsSync(path) && io.readFileSync(path, 'utf8') === before;
+    return fail(`content check fails after the edit, ${restored ? 'the file is restored' : 'the file changed during the check and was left alone'}: ${w.problems.join('; ')}`, { problems: w.problems });
+  }
 
   // 4. Keep the index right for this one file (add / remove in an earlier part of a folder shifts later parts: rebuild next time instead)
-  if (index && value !== undefined) {
-    const shifts = op !== 'set' && Object.values(index.files).some(x => x.kind === kind && x.from > from);
-    if (shifts) { try { io.rmSync(indexPath(dir), { force: true }); } catch { /* rebuilt on next write */ } }
-    else {
-      for (const [id, list] of Object.entries(index.ids)) { const keep = list.filter(e => e.file !== target.file); if (keep.length) index.ids[id] = keep; else delete index.ids[id]; }
-      const { ids, indexIds, positional } = fileEntries(kind, target.file, value, from, plan.after);
-      for (const [id, e] of ids) (index.ids[id] ??= []).push(e);
-      index.files[target.file] = { kind, ...fileStamp(io.statSync(path)), from, count: Array.isArray(value) ? value.length : Object.keys(value || {}).length, indexIds, positional };
-      try { writeAtomic(indexPath(dir), JSON.stringify(index), io); } catch { /* the next write rebuilds it */ }
-    }
+  const shifts = isArray && op !== 'set' && later.length;
+  if (!shifts) {
+    for (const [id, list] of Object.entries(index.ids)) { const keep = list.filter(e => e.file !== target.file); if (keep.length) index.ids[id] = keep; else delete index.ids[id]; }
+    const { ids, indexIds, positional } = entries;
+    for (const [id, e] of ids) (index.ids[id] ??= []).push(e);
+    index.files[target.file] = { kind, ...stamp, from, count, indexIds, positional };
   }
+  if (!opt.put) try { cacheIndex(dir, shifts ? null : index, io); } catch { /* stale stamp forces a rebuild */ }
   return { ok: true, ...res };
 }
 const text1 = (text, n) => text.slice(n.start, n.end).replace(/\s+/g, ' ').slice(0, 80);
 
 /** A CLI value: JSON, or a bare word as a string (place=home) */
 const cliValue = v => { try { return JSON.parse(v); } catch { return BARE.test(v) ? v : undefined; } };
-const BAD_PAIR = Symbol('bad-pair');
+export const BAD_PAIR = Symbol('bad-pair');
 export const pairsOf = list => {
-  const o = {};
-  for (const a of list) { const i = a.indexOf('='); if (i <= 0) return null; const v = cliValue(a.slice(i + 1)); if (v === undefined) return { [BAD_PAIR]: a }; o[a.slice(0, i)] = v; }
+  const o = Object.create(null);
+  for (const a of list) { const i = a.indexOf('='); if (i <= 0 || Object.hasOwn(o, a.slice(0, i))) return null; const v = cliValue(a.slice(i + 1)); if (v === undefined) return { [BAD_PAIR]: a }; o[a.slice(0, i)] = v; }
   return o;
 };
+
+/** Both forms of set take field=value pairs up to the next option. An empty guard must not disappear. */
+export function splitExpect(argv) {
+  const own = [], expectArgs = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--expect=')) { expectArgs.push(argv[i].slice('--expect='.length)); continue; }
+    if (argv[i] !== '--expect') { own.push(argv[i]); continue; }
+    if (!argv[i + 1] || argv[i + 1].startsWith('-')) return { own, expect: null };
+    while (argv[i + 1] && !argv[i + 1].startsWith('-')) expectArgs.push(argv[++i]);
+  }
+  return { own, expect: expectArgs.length ? pairsOf(expectArgs) : undefined };
+}
 
 const USAGE = `Usage:
   threedog content set <id> field=value [field=value …] [--expect field=value …] [--in kind] [--file content/x.js] [--dry]
@@ -464,14 +575,8 @@ const USAGE = `Usage:
 
 /** CLI body of `threedog content set|add|remove …` (argv after the subcommand) */
 export async function main(op, argv) {
-  // --expect takes every field=value after it (up to the next option), so it is taken out before the one strict parse of the rest
-  const own = [], expectArgs = [];
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('--expect=')) { expectArgs.push(argv[i].slice('--expect='.length)); continue; }
-    if (argv[i] !== '--expect') { own.push(argv[i]); continue; }
-    while (argv[i + 1] && !argv[i + 1].startsWith('-')) expectArgs.push(argv[++i]);
-  }
-  if (op !== 'set' && expectArgs.length) { console.log(`✗ --expect belongs to content set (a guard on the field values); ${op} takes none`); return 1; }
+  const { own, expect } = splitExpect(argv);
+  if (op !== 'set' && expect !== undefined) { console.log(`✗ --expect belongs to content set (a guard on the field values); ${op} takes none`); return 1; }
   let dir, args, opt;
   try { ({ dir, rest: args, opt } = command(own, { positional: true, flags: ['dry'], values: ['in', 'dir', 'file'] })); } catch (e) { console.log('✗ ' + e.message); return 1; }
   if (opt.dir) dir = resolve(opt.dir);
@@ -479,7 +584,7 @@ export async function main(op, argv) {
   if (op === 'set') {
     // also the older `<id> <field> <json>` form
     const kv = args.length === 3 && !args[1].includes('=') ? [`${args[1]}=${args[2]}`] : args.slice(1);
-    const fields = pairsOf(kv), expect = expectArgs.length ? pairsOf(expectArgs) : undefined;
+    const fields = pairsOf(kv);
     if (!args[0] || !fields || (!Object.keys(fields).length && !fields[BAD_PAIR]) || (expect === null)) { console.log(USAGE); return 1; }
     if (fields[BAD_PAIR] || expect?.[BAD_PAIR]) { console.log(`✗ ${fields[BAD_PAIR] || expect[BAD_PAIR]}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
     req = { op, id: args[0], fields, expect, kind: opt.in, file: opt.file };

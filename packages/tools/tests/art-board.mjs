@@ -8,6 +8,7 @@ import { TOOLS, ENGINE } from '../paths.mjs';
 import { walk } from '../lib/text.mjs';
 import { scanArt, BUILT_IN_SOUNDS } from '../art-board-scan.mjs';
 import { noComments } from '../lib/text.mjs';
+import { boardPage } from '../art-board-page.mjs';
 import { loadedArt } from '../panel/art.js';
 import { recordPull } from '../lib/lib-records.mjs';
 
@@ -19,6 +20,13 @@ export async function run({ check }) {
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-art-board-')), g = join(tmp, 'game'), lib = join(tmp, 'library');
   const put = (p, t) => { mkdirSync(dirname(join(g, p)), { recursive: true }); writeFileSync(join(g, p), t); };
   try {
+    const alias = join(tmp, 'alias');
+    mkdirSync(join(alias, 'public'), { recursive: true });
+    writeFileSync(join(alias, 'assets.js'), "export default [{ name: 'g', models: { box: '/a.glb', crate: '/a.glb' } }];");
+    writeFileSync(join(alias, 'public/a.glb'), '1234567890');
+    const shared = await scanArt(alias, { library: lib });
+    check('two model names retain both entries but charge the file once', shared.items.length === 2 && shared.summary.totalBytes === 10 && shared.summary.biggest.length === 1);
+    check('the page omits the local game directory', !boardPage(shared, join(tmp, 'board.html')).includes(JSON.stringify(alias)));
     put('package.json', '{"name":"fixture"}');
     put('assets.js', `export default [{ name: 'g', models: { crate: '/models/crate.glb', spare: '/models/spare.glb', gone: '/models/gone.glb', rootonly: '/models/decoy.glb', tree_1: '/models/tree_1.glb', rock: () => null },
   textures: { bark: '/tex/bark.png' }, sounds: { door: '/sfx/door.ogg' } }];\n`);
@@ -111,10 +119,24 @@ mesh.material = m.grass; other.material = materials.grass;
     const names = new Set();
     for (const f of walk(join(ENGINE, 'modules'))) {
       const t = readFileSync(f, 'utf8');
-      for (const m of t.matchAll(/builtInSounds\([^,]+,\s*\{\s*(\w+):/g)) names.add(m[1]);
-      if (/builtInSounds\([^,]+,\s*SYNTHS/.test(t)) for (const m of (/const SYNTHS = \{([\s\S]*?)\n\};/.exec(t)?.[1] ?? '').matchAll(/^ {2}(\w+)\s*[:(]/gm)) names.add(m[1]);
+      for (const m of t.matchAll(/(?:\.builtInSounds\(\s*|\bbuiltInSounds\([^,]+,\s*)\{\s*(\w+):/g)) {
+        if (m[0].startsWith('.') || !/\.builtInSounds\(/.test(t.slice(Math.max(0, m.index - 1), m.index + m[0].length))) names.add(m[1]);
+      }
+      if (/(?:\.builtInSounds\(\s*|(?<!\.)\bbuiltInSounds\([^,]+,\s*)SYNTHS\b/.test(t)) {
+        for (const m of (/const SYNTHS = \{([\s\S]*?)\n\};/.exec(t)?.[1] ?? '').matchAll(/^ {2}(\w+)\s*[:(]/gm)) names.add(m[1]);
+      }
     }
     check('the built-in sound list matches the engine', names.size >= 4 && [...names].every(n => BUILT_IN_SOUNDS.includes(n)), `engine: ${[...names]}`);
+
+    for (const file of ['a/oak.glb', 'b/oak.glb', 'log.glb']) put('public/' + file, 'x');
+    put('main.js', "engine.assets.manifest({models:{log:'/log.glb'}}); engine.assets.model('/log.glb');");
+    const withOak = url => scanArt(g, { live: { assets: [{ type: 'model', name: 'oak', url, loaded: true }] } });
+    const traced = await withOak('https://localhost/b/oak.glb?v=1');
+    const log = traced.items.find(x => x.file === 'public/log.glb');
+    check('a path in the manifest is excluded, a call on the same line is counted once', log.uses.length === 1 && log.status === 'used', JSON.stringify(log));
+    const oaks = board => board.items.filter(x => x.file?.endsWith('/oak.glb'));
+    check('live URL wins over an automatic basename', oaks(traced).filter(x => x.loaded).map(x => x.file).join() === 'public/b/oak.glb');
+    check('an ambiguous live filename leaves both candidates untraced', oaks(await withOak('oak.glb')).every(x => x.status === 'not-traced'));
 
     // cannot be bypassed: the board reads game files, assets.js, three.js objects and engine.assets, nothing of the appearance layer that is going away
     for (const f of ['art-board.mjs', 'art-board-scan.mjs', 'art-board-page.mjs', 'panel/art.js']) {

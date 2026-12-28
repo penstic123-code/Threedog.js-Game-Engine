@@ -5,6 +5,18 @@
 
 Content: none (no content/ folder)
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: calendar(), characters(), colliders(), debug(), gen(), hlod(), openWorld(), settings(), sky(), terrain(), vegetation(), weather(), world()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -46,7 +58,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 | File | Lines | Description |
 |---|---|---|
-| main.js | 52 | @ts-check Procedural town: a square kilometre of streets, lots, houses, shops and towers on rolling… |
+| main.js | 54 | @ts-check Procedural town: a square kilometre of streets, lots, houses, shops and towers on rolling… |
 | models.js | 17 | The three part models of the procedural town: a window, a door and a chimney. Built in code and dra… |
 | picture/gen/buildings.js | 72 | The buildings of the example town, per 64 m cell: the lots of district whose centre is in this cell… |
 | picture/gen/cellProxy.js | 4 | The far stand-in of every 64 m cell of the town: the engine merges the cell's houses at ctx.lod 2 (… |
@@ -80,7 +92,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

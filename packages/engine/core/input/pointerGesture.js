@@ -6,15 +6,35 @@
 /** Pointer travel (pixels) up to which a press-release is still a click, not a drag */
 const CLICK_SLOP = 6;
 
+function pointerClick(input, moved, swallowed) {
+  if (moved >= CLICK_SLOP) return false;
+  if (!swallowed) input.pointer.clicked = true;
+  return true;
+}
+
 /** @param {{ look: { dx: number, dy: number, zoom: number }, pointer: { clicked: boolean } }} input */
 export function pointerGesture(input) {
-  /** @type {{ x: number, y: number, id: any, moved: number, swallowed: boolean, click?: boolean } | null} */
+  /** @type {{ x: number, y: number, id: any, moved: number, swallowed: boolean, primary?: number | null, click?: boolean } | null} */
   let drag = null;
   return {
     /** The drag in progress (null when none): its `swallowed` says the press only took the pointer lock */
     get drag() { return drag; },
     /** A press: `swallowed` = it only locked the mouse (no click, no drag turn) @param {any} id @param {number} x @param {number} y @param {boolean} swallowed */
     down(id, x, y, swallowed) { drag = { x, y, id, moved: 0, swallowed }; },
+    // A drag spans the whole chord. A left press only counts travel until its own release.
+    primary(down, swallowed = false) {
+      if (!drag) return false;
+      if (down) {
+        drag.primary = drag.moved;
+        drag.swallowed = swallowed;
+        return false;
+      }
+      if (drag.primary == null) return false;
+      const click = pointerClick(input, drag.moved - drag.primary, drag.swallowed);
+      drag.primary = null;
+      drag.swallowed = false;
+      return click;
+    },
     /** Motion at (x, y) of pointer id: turns the view only while it is the dragging pointer and the mouse is not locked (a lock turns it through lockedMotion) @param {any} id @param {number} x @param {number} y @param {boolean} locked */
     move(id, x, y, locked) {
       if (!drag || drag.id !== id || locked) return;
@@ -27,8 +47,7 @@ export function pointerGesture(input) {
     up(id, click) {
       if (!drag || drag.id !== id) return null;
       const ended = drag;
-      ended.click = click && ended.moved < CLICK_SLOP;
-      if (ended.click && !ended.swallowed) input.pointer.clicked = true;
+      ended.click = click && ended.primary === undefined && pointerClick(input, ended.moved, ended.swallowed);
       drag = null;
       return ended;
     },

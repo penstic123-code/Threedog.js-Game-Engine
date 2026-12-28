@@ -4,10 +4,10 @@
  * Bullets, enemy crowds, pickups, debris. See recipes/15-combat.md
  * @example engine.use(swarm());
  * const coins = engine.swarm({ name: 'coins', capacity: 500, geometry, material, fields: ['yaw'], save: true });
- * @returns {import('../../../core').ModuleDef}
+ * @returns {import('../../../core.js').ModuleDef}
  * @experimental
  */
-export function swarm(): import("../../../core").ModuleDef;
+export function swarm(): import("../../../core.js").ModuleDef;
 /** One swarm: what engine.swarm(options) returns. See the top of modules/swarm/Swarm.js for the handle / row rule */
 export class Swarm {
     /** Name given to engine.swarm @type {string} */ name: string;
@@ -84,6 +84,6 @@ export class Swarm {
     /** Remove this swarm: its mesh leaves the scene and its GPU buffers go. Geometry and material stay, they are the game's. The name is free again */
     dispose(): void;
 }
-import type { SwarmData } from '../../../gameplay';
+import type { SwarmData } from '../../../gameplay.js';
 import * as THREE from 'three/webgpu';
-import type { SwarmRowFn } from '../../../gameplay';
+import type { SwarmRowFn } from '../../../gameplay.js';

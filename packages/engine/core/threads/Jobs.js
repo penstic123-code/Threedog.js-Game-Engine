@@ -24,10 +24,16 @@ import { warnOnce, fmt } from '../base/validate.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { Heap } from '../base/heap.js';
 
-const STRINGS = { slow: 'engine.jobs: a step of {who} took {ms} ms (over {max}) and will hitch the frame; add more yield calls in its loop to slice it, or give the function a name so this line can say which', async: 'engine.jobs.add(..., { apply }): a job that changes gameplay state cannot return a Promise (it must be finishable on the spot when due); make it a plain function or generator', endless: 'engine.jobs: {who} with apply was due and did not finish within {n} steps (engine.jobs.maxSteps), so it was stopped and its apply will not run. Make the generator end, or give it a later lag', tooMany: 'engine.jobs: deterministic advance (step / headless) did not finish within {n} steps, next up {who}; the rest continues next frame. If that job adds new jobs each time, end the chain' };
+const STRINGS = { slow: 'engine.jobs: a step of {who} took {ms} ms (over {max}) and may delay a frame. Split long loops with yield or move pure CPU work to a worker', async: 'engine.jobs.add(..., { apply }): a job that changes gameplay state cannot return a Promise (it must be finishable on the spot when due); make it a plain function or generator', endless: 'engine.jobs: {who} with apply was due and did not finish within {n} steps (engine.jobs.maxSteps), so it was stopped and its apply will not run. Make the generator end, or give it a later lag', tooMany: 'engine.jobs: deterministic advance (step / headless) did not finish within {n} steps, next up {who}; the rest continues next frame. If that job adds new jobs each time, end the chain' };
 
 /** A job as a message names it: the function it was given */
 const jobName = j => j.work?.name ? `job ${j.work.name}` : 'an unnamed job';
+
+// Fail the job synchronously. A later rejection belongs to the same invalid return.
+function rejectAsync(value, message) {
+  Promise.resolve(value).catch(() => { /* expected: the job already reports the protocol error below */ });
+  throw codedError('engine-misuse', message);
+}
 
 // a runs before b: higher priority first, then earlier insertion
 const before = (a, b) => a.priority > b.priority || (a.priority === b.priority && a.seq < b.seq);
@@ -42,8 +48,6 @@ export class Jobs {
     /** @internal */ this.engine = engine;
     /** Share of a frame the queue may spend (the frame interval measured between frames, at most 1000 / createEngine's targetFps ms), default 1/6: 1.2 ms at 144 Hz, 3 ms at the default target 55 fps @experimental */
     this.budgetShare = 1 / 6;
-    /** true during a stepped frame (engine.dev.step(), headless loading): work a module paces by real time on its own runs to its end, like the jobs then */
-    this.stepping = false;
     /** Share of a frame while the loading screen is up, default 2/3 (12 ms at 55 fps) @experimental @internal */
     this.loadingShare = 2 / 3;
     /** Max steps per deterministic run (stops jobs that keep adding jobs from hanging), default 100000 @experimental @internal */
@@ -58,6 +62,7 @@ export class Jobs {
     /** @internal */ this._seq = 0;
     /** @internal Total finished jobs (for describe) */ this.doneCount = 0;
     /** @internal ms the steps of this run declared for work later in the frame (add's cost); run() counts it against the budget */ this._later = 0;
+    /** @internal jobs whose still() is false while saves.replacing is true, deferred until the run ends so rollback can restore them without stepping them invalidly */ this._deferred = [];
   }
   /** @internal The frame the budget is a share of, in ms: the measured interval, capped by the target frame (the target until frames were measured) */
   get frameInterval() { const target = 1000 / (this.engine.view?.adaptive?.target || 55); return this._interval ? Math.min(this._interval, target) : target; }
@@ -65,6 +70,11 @@ export class Jobs {
   get frameMs() { return (this.engine.ready && !this._wide ? this.budgetShare : Math.max(this.budgetShare, this.loadingShare)) * this.frameInterval; }
   /** @internal A step longer than this warns in dev: slowStepShare of the frame interval, so the reminder means the same at 30 and 144 Hz */
   get slowStepMs() { return this.slowStepShare * this.frameInterval; }
+  /** @internal Can work awaited outside a frame rely on another automatic frame to drain it? */
+  get live() {
+    const e = this.engine, r = e._runtime;
+    return !!(e._looping && e.page?.visible && !e.time.stepping && !r?.halted && !r?.closed && !r?.replacing && !e.dev?.halted);
+  }
   /** Number of jobs not yet finished @returns {number} @experimental */
   get pending() { return this.heap.size + this.releases.size; }
   /** @internal Drop queued jobs (called by engine.dispose; their Promises never settle) */
@@ -117,18 +127,25 @@ export class Jobs {
     if (deterministic) this._lastRun = 0;
     else this._measure();
     if (!this.pending) return;
-    if (deterministic) {
-      let n = 0;
-      while (this.pending && n++ < this.maxSteps) this._stepTop();
-      if (this.pending) warnOnce(coded('jobs-slow', fmt(STRINGS.tooMany, { n: this.maxSteps, who: jobName(this._top()) })));
-      return;
+    try {
+      if (deterministic) {
+        let n = 0;
+        while (this.pending && n++ < this.maxSteps) this._stepTop();
+        if (this.pending) warnOnce(coded('jobs-slow', fmt(STRINGS.tooMany, { n: this.maxSteps, who: jobName(this._top()) })));
+        return;
+      }
+      const end = performance.now() + this.frameMs;   // measure: frame budget
+      this._later = 0;   // the declared cost (add's cost) of steps whose work lands later in this frame
+      // the floor: one release step before any build, so a stream of builds that fills every frame never leaves far objects loaded for good
+      let first = true;
+      if (this.releases.size) { first = false; this._step(this.releases.top()); }
+      while (this.pending && (first || performance.now() + this._later < end)) { first = false; this._stepTop(); }   // measure: frame budget
+    } finally {
+      if (this._deferred.length) {
+        const list = this._deferred.splice(0);
+        for (const j of list) if (!j.finished && !j.failed) j.heap.push(j);
+      }
     }
-    const end = performance.now() + this.frameMs;   // measure: frame budget
-    this._later = 0;   // the declared cost (add's cost) of steps whose work lands later in this frame
-    // the floor: one release step before any build, so a stream of builds that fills every frame never leaves far objects loaded for good
-    let first = true;
-    if (this.releases.size) { first = false; this._step(this.releases.top()); }
-    while (this.pending && (first || performance.now() + this._later < end)) { first = false; this._stepTop(); }   // measure: frame budget
   }
   /** @internal Time since the last real-time run, smoothed: the frame interval the budget is a share of. Down fast, up slow: a shorter frame is taken at once
    *  (the budget must shrink as soon as the display runs faster), a longer one only creeps in, and a sample is capped by the target frame, so one hitch
@@ -146,25 +163,36 @@ export class Jobs {
   _stepTop() { this._step(this._top()); }
   /** @internal */
   _step(j) {
-    // stale while a load is under way: run it anyway (its apply is still judged when due), so it never blocks the jobs behind it; an aborted signal always drops
-    if (j.still && !j.still() && (j.signal?.aborted || !this.engine.saves?.replacing)) {
-      j.heap.remove(j);
-      j.finished = true;
-      j.ticket?.remove();
-      j.res(undefined);
-      return;
-    }
-    // before the step: a plain function's step returns from inside the try below
-    if (j.cost != null) this._later += typeof j.cost === 'function' ? j.cost() : j.cost;
     const t0 = performance.now();   // measure: step time
     try {
+      // While a load is in flight, a rollback can still restore the old epoch: defer instead of stepping an invalidated job.
+      if (j.still && !j.still()) {
+        if (j.signal?.aborted || !this.engine.saves?.replacing) {
+          j.heap.remove(j);
+          j.ticket?.remove();
+          j.it?.return?.();
+          j.finished = true;
+          j.res(undefined);
+        } else {
+          j.heap.remove(j);
+          this._deferred.push(j);
+        }
+        return;
+      }
+      if (j.cost != null) this._later += typeof j.cost === 'function' ? j.cost() : j.cost;
       if (!j.it) {
         const r = typeof j.work === 'function' ? j.work() : j.work;
-        if (typeof r?.next !== 'function') { this._finish(j, r); return; }
-        j.it = r;
+        if (typeof r?.next !== 'function') this._finish(j, r);
+        else {
+          if (r[Symbol.asyncIterator]) throw codedError('engine-misuse', 'jobs.add expects a synchronous generator. Await I/O separately and schedule the CPU work after it.');
+          j.it = r;
+        }
       }
-      const s = j.it.next();
-      if (s.done) this._finish(j, s.value);
+      if (j.it) {
+        const s = j.it.next();
+        if (typeof s?.then === 'function') rejectAsync(s, 'jobs.add cannot step a Promise. Use a synchronous iterator.');
+        if (s.done) this._finish(j, s.value);
+      }
     } catch (err) { this._fail(j, err); }
     const ms = performance.now() - t0;   // measure: step time
     if (j.stats) j.stats.maxStepMs = Math.max(j.stats.maxStepMs ?? 0, ms);
@@ -172,10 +200,10 @@ export class Jobs {
     if (ms > slow && this.engine.ready) warnOnce(coded('jobs-slow', fmt(STRINGS.slow, { who: jobName(j), ms: Math.round(ms), max: Math.round(slow * 10) / 10 })));
   }
   /** @internal */
-  _fail(j, err) { j.heap.remove(j); j.failed = true; j.error = err; j.rej(err); }
+  _fail(j, err) { j.heap.remove(j); j.ticket?.remove(); j.failed = true; j.error = err; j.rej(err); }
   /** @internal */
   _finish(j, v) {
-    if (j.ticket && typeof v?.then === 'function') throw codedError('engine-misuse', STRINGS.async);
+    if (j.ticket && typeof v?.then === 'function') rejectAsync(v, STRINGS.async);
     j.heap.remove(j); this.doneCount++; j.finished = true; j.value = v; j.ticket?.resolve(v); j.res(v);
   }
 }
@@ -183,3 +211,19 @@ export class Jobs {
 // Why these signals: size cannot be read from source, so the hint wants a nested loop whose bound names a size (res, segments, subdiv, detail, count, verts,
 // cells, grid, one capital letter like N) or is 64 or more, geometry written near it, and no jobs / threads / yield / Worker anywhere in the file. A small rock in one frame is fine: hint-off(meshloop).
 export const handRolled = [{ kind: 'meshloop', docRef: 'recipes/27-perf.md §"Parts you can use alone"', seen: 'a big mesh built in nested loops in one go on the main thread', use: 'engine.jobs.add(function* () { for (...) { build(i); yield; } }) spreads it over frames; engine.threads.lane runs it in a worker', quiet: /\bjobs\.add\b|\bthreads\.(?:lane|pure)\b|\byield\b|\bnew\s+Worker\b/, code: /\bfor\s*\([^;]*;\s*[\w.]+\s*<=?\s*(?:\d{3,}|[6-9]\d\b|[A-Z]\b|[\w.]*(?:[rR]es|[rR]esolution|[sS]egments?|[sS]ubdiv\w*|[dD]ivisions|[dD]etail|[gG]rid\w*|[cC]ount|[vV]erts?|[vV]ertices|[cC]ells|[fF]aces)\b)/, near: [{ re: /\bfor\s*\([\s\S]*?\bfor\s*\(/, lines: 2 }, { re: /\.setAttribute\s*\(|\bnew\s+(?:THREE\.)?(?:Float32)?BufferAttribute\b|\.setIndex\s*\(/, lines: 30 }] }];
+
+/** Share one frame budget across installed producers, even without world streaming. */
+export function acquireJobs(e) {
+  const jobs = e.jobs ??= new Jobs(e);
+  if (e.threads || e.stream) return { remove() {} }; // owned until engine disposal
+  jobs._users = (jobs._users ?? 0) + 1;
+  let live = true;
+  return { remove() {
+    if (!live) return;
+    live = false;
+    if (--jobs._users === 0 && e.jobs === jobs) {
+      delete e.jobs;
+      jobs.dispose();
+    }
+  } };
+}

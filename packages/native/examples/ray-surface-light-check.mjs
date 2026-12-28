@@ -25,7 +25,7 @@ const lum = (d, i) => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
 const fails = [];
 
 async function engineFor(lights) {
-  const e = createEngine({ headless: true, width: W, height: H, autoExposure: false, urlState: false, lights,
+  const e = createEngine({ tools: true, headless: true, width: W, height: H, autoExposure: false, urlState: false, lights,
     quality: { preset: 'high', rt: true, log: false, exposure: { ev100: exposureToEv100(1) } } });
   await e.start();
   if (!e.quality.caps?.rayQuery) { await e.dispose(); return null; }

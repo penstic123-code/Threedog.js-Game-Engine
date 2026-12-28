@@ -26,7 +26,7 @@ const QUADS = [
 ];
 
 async function measure(restir) {
-  const e = createEngine({ headless: true, width: W, height: H, lights: false, autoExposure: false, urlState: false,
+  const e = createEngine({ tools: true, headless: true, width: W, height: H, lights: false, autoExposure: false, urlState: false,
     quality: { preset: 'high', rt: true, restir, log: false, exposure: { ev100: exposureToEv100(1) } } });
   for (const q of QUADS) {
     const m = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: q.transparent, opacity: q.transparent ? 0.5 : 1, depthWrite: q.depthWrite }));

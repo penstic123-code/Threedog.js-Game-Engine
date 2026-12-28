@@ -33,7 +33,7 @@ one line; the detail is here.
 - **Two doors, one scene**: plain three.js (`engine.add(mesh, { id })`) and templates (`engine.content.spawn`, props) land in the same registry;
   `engine.thing(id)` says what it is and what a save keeps (`recipes/04-content-save.md`). What must be saved with its own state or edited without
   code goes in `content/` (templates + props with ids, pickups, npcs, containers, game kinds) or the level model; a save stores only changes on top.
-  Startup code never creates what a save stores whole (rule R33): things that appear during play come from `engine.content.spawn` inside an op.
+  Startup code never creates what a save stores whole: things that appear during play come from `engine.content.spawn` inside an op.
 - To find leaks read `engine.dev.counts()` (listeners, timers, geometry count; they should not grow when entering and leaving a level repeatedly).
 
 ## Textures
@@ -89,12 +89,14 @@ into, or a convenience for after.
 
 | Task | First | Go down a layer when |
 |---|---|---|
+| Keep objects changing while nobody is nearby | `engine.world` records with `world.define` and a far simulation (recipe 16) | Use local JS for objects that only exist on screen |
+| Show file download progress or a loading bar | Read `engine.loading.list()` for task phase and progress (recipe 20 §9) | Use `engine.loading.track` to include custom work |
 | Windows, signs, screens glow at night | a material whose `emissiveIntensity` reads `engine.gfx.uniforms.uNight` (recipe 23 §2) | `lightPool.add(obj, { glow })` is something else: the stand-in a pooled lamp shows while it holds no real light |
-| Time of day | `engine.calendar` (`calendar({ time })`) | no calendar at all (one fixed scene): `sky({ time })`; timers: `engine.time`; one group faster / slower: a time channel |
+| Set or read the time of day | Start with `calendar({ time })`. Read or change `engine.calendar.timeOfDay` (fraction of one day). | For a fixed scene without a calendar use `sky({ time })`. For timers and rates use `engine.time` and its channels. |
 | Sun / light strength | your own three.js light in `picture/`, reading `engine.gfx.uniforms` (recipe 21) | the placeholders: write `engine.gfx.lights.sun` directly |
 | A game test (write one for your game) | a spec file `tests/specs/<name>.mjs` exporting `specs` (COMMANDS.md "A game's tests": minimal example, `threedog test <name>`) | the test is steps and checks only: a scenario JSON `tests/scenarios/<name>.json` (recipes/03 §8); compare whole state: describe snapshots (recipes/28 §14) |
 | Teleport the player | `player.placeAt(p)` in an op | not streamed in yet: `await engine.stream.teleport(p)` (waits, then places); a test or scenario: `dev.state.apply({ pos })` |
-| Camera (first person, still room view, RTS from above) | `engine.cameras.add(firstPersonRig())`, `fixedRig({ shots })`, `topDownRig()`, or `openWorld({ camera })` (recipe 07) | switch at runtime: add another camera with a higher priority and `remove()` it; a shot of your own: `cameras.add(shotRig({ position, lookAt }), { priority })`; a view of your own: a rig object, or write `engine.camera` (a manual camera) |
+| Camera (third person, first person, still room view, RTS from above) | `engine.cameras.add(followRig())`, `firstPersonRig()`, `fixedRig({ shots })`, `topDownRig()`, or `openWorld({ camera })` (recipe 07) | switch at runtime: add another camera with a higher priority and `remove()` it; a shot of your own: `cameras.add(shotRig({ position, lookAt }), { priority })`; a view of your own: a rig object, or write `engine.camera` (a manual camera) |
 | Sky | `sky({ ... })` start values, tuned through `engine.gfx.sky.uniforms` and `engine.gfx.sky` | a custom sky of your own (shader dome, skybox, painted backdrop): `engine.gfx.sky.replace(obj)` (recipe 18 "Your own sky object"); on WebGPU three's `SkyMesh` the same way |
 | Environment light | `engine.gfx.sky.addEnvironment({ into: engine.scene })`, or `scene.environment` | light that changes from place to place: `bakeProbes` |
 | Post effects | your own node function in the engine's chain (recipe 24): `engine.gfx.post.add((input, ctx) => node)` | ready-made effects: `@threedog/post-effects` through the same call, tuned with its handle; a whole chain of your own: `engine.gfx.post.take()` |
@@ -118,6 +120,7 @@ into, or a convenience for after.
 | Draw many copies of one mesh in one call | `engine.gfx.batching` (recipe 20) | your own `InstancedMesh`: plain three.js |
 | A cutscene takes the view for a moment | `cameras.add(shotRig(...), { priority: 100 })`, read `cameras.live()` | a whole shot list: `engine.timeline` |
 | Sweep a shape through solid things, overlap tests | `engine.colliders` (recipe 13) | a line: `engine.rays` |
+| Physics, rigid body, colliders, tilted box or ball | `engine.colliders.add({ shape })` (tilted box / ball require `rigid()`) or `engine.rigid.add(mesh, { mass })` after `start()` (recipe 13) | a line check: `engine.rays` |
 | Height of the floor under a point | `engine.ground.height(x, z)` (recipe 17) | whether there is floor at all, or a fall out of the map: `engine.ground.has(x, z)` / `voidY()` |
 | Heavy work done bit by bit without freezing a frame | `engine.jobs` (recipe 27) | off the main thread: `engine.threads` |
 | What is the mouse pointing at, click an object | `engine.rays`, `engine.rays.pick(x, y)` (recipe 15) | raw three.js ray against any mesh: `new THREE.Raycaster` |
@@ -196,11 +199,8 @@ Everything that holds the engine is named by an owner, and only that owner relea
 | Debug override / view | `dev.override(owner, ...)`, `dev.viewMode(mode, { owner })` | `dev.clear(owner)` | handle / state |
 
 ## Worker limits
-`modules/terrain/terrainGen.js` (via `chunkJob.js`) runs in a Worker and must not import three.js; a vegetation `rule` is sent to the Worker and must
-not contain functions.
-Workers are created only through `engine.threads.lane({ create, local })` (the same handler runs on the main thread when there are no workers); lanes borrow from one engine-wide worker budget (the Draco / KTX2 decoders too, `threads.decoder`), so never `setWorkerLimit` by hand; no
-`new Worker` / `postMessage` elsewhere (`npm run check` rule R19). Worker files import only worker-safe code (a game:
-`import { serve } from 'threedog/worker'`; inside the engine `core/threads/threadServe.js`, `core/threads/threadPure.js`), never `core/threads/Threads.js` or three.js.
+Terrain generation runs in a Worker and cannot import three.js; a vegetation `rule` is sent to the Worker and must not contain functions.
+Create workers through `engine.threads.lane({ create, local })` (the same handler runs on the main thread when there are no workers); lanes share one engine-wide worker budget (Draco / KTX2 decoders too, `threads.decoder`), so never `setWorkerLimit` by hand. Worker files import only worker-safe code (`import { serve } from 'threedog/worker'`), never three.js.
 
 ### Worker results that change gameplay: `ctx.commits`
 A result that changes gameplay never takes effect "when it arrives"; it takes effect on a fixed tick decided when you ask (`engine.time.tick + lag`,
@@ -232,84 +232,21 @@ engine.world.define('crop', { simulate: { far: (rec, dt) => { rec.growth = Math.
 ```
 Registration (`threads.pure` / `simulate`) checks that the function recompiles and names outside variables with the fix (a heuristic: a variable inside a template string throws on the first call instead).
 
-## Interface conventions (one style across the engine)
-- **A position is one argument**: Vector3, Object3D (its position), `[x, y, z]` or `{ x, z }` all work. Size, radius and count go in the options object after it:
-  `particles.emit('dust', p, { count: 20 })`, `world.query({ near: p, radius, kind })`. A position key inside an options object is always `position`
-  (`stream.add({ position, build })`, `colliders.add({ shape, position })`). The only exceptions are ground sampling `engine.ground.height / slope / groundType / waterAt(x, z)`;
-  `{ place, x, z }` in content data is a data form.
-- **Registrations return a handle**: anything that registers a listener, timer, continuing effect or registration (`events.on/once`,
-  `onFixed/onFrame`, `time.after/every`, `calendar.add`, `calendar.onSeason`, `colliders.add`, `rays.addStatic`, `stream.add`,
-  `hud.add`, `hlod.add`, `particles.attach`, `rigid.add`, `audio.addBus`, `dev.state.define`, `ops.define`, `saves.define`, `ui.define`) returns a
-  handle `{ owner?, remove() }`, never a bare function; `h.remove()` is the only give-back form (safe to repeat, removes only its own registration, so `ctx.track` takes any). `remove()` undoes what that call did: models it created itself are deleted with it (such as a
-  pickup); objects you passed in are not. APIs that add an object or change business data return what their own signature says: `engine.add(obj)`
-  returns the added object, `inventory.add` a result, `world.add` a record; delete those with `engine.remove(obj)` / their own remove call.
-  Giving back is the verb remove on a handle, never on a service; the other words for it (clear / forget / release / unload / dispose) are allowed only where they do what remove cannot say.
-  Exceptions to the verb rules (each with its reason in the table of check rule R69, which checks this line): `dispose`, `level.unload`, `assets.release`, `page.releaseLock`, `dev.clear`, `rays.addStatic`, `rays.addProvider`, `gfx.particles.clear`, `gfx.decals.clear`, `random.fromJSON`, `mod`, `inventory.removeContainer`, `content.spawn`, `remove`, `add`.
-  A definition by name (`inventory.define`, `quests.define`, `settings.define`) is data: it returns its own object; defining the name again replaces it.
-- **Verbs** (AI.md "Three rules"; the table is R69's `VERBS`, which checks the two lines below): a named kind or rule is `define` (`vegetation.define`, `ops.define`, `saves.define(key, { save, load })`, name first); placing one instance is `add({ kind | shape })`;
-  holding a shared point is `take`; listening is `on`; following a data owner is `watch`; setting the keys of an action is `bind`; `set` writes a value, `get` / `list` / `has` / `is*` read; then `remove` on the handle, `describe`. A noun leaf (`ground.height`, `control.of`) only reads or builds. `spawn`, `register`, `create`, `make`, `put` are not verbs of this engine (an exported factory says `create`).
-  Reserved verbs (one meaning each, one return, one way to undo): `add`, `define`, `take`, `on`, `once`, `watch`, `bind`, `set`, `get`, `list`, `has`, `is`, `run`, `use`, `unuse`, `open`, `close`, `load`, `save`, `describe`, `explain`.
-  Domain verbs (a module's own action, in the table so a new one is chosen on purpose): `possess`, `after`, `every`, `override`, `wrap`, `preview`, `freeze`, `skip`, `go`, `transition`, `advance`, `start`, `end`, `quit`, `new`, `halt`, `step`, `play`, `stop`, `duck`, `emit`, `attach`, `replace`, `bake`, `render`, `recolor`, `ripple`, `tint`, `scale`, `refresh`, `rebuild`, `retry`, `edit`, `can`, `undo`, `allow`, `guard`, `route`, `trade`, `transfer`, `say`, `launch`, `jump`, `face`, `move`, `push`, `walk`, `place`, `sync`, `teleport`, `impulse`, `cast`, `pick`, `find`, `gate`, `simulate`, `reconnect`, `cut`, `regrow`, `capture`, `prepare`, `queue`, `flush`, `erase`, `write`, `collect`, `export`, `import`, `apply`, `check`, `test`, `track`, `preload`, `trim`, `reset`, `autosave`, `wait`, `live`, `change`, `inspect`, `trace`, `note`, `recent`, `profile`, `pose`, `catalog`, `count`.
-  One timer entry: `engine.time.after(seconds, fn, { data, channel })` (calendar seconds, or `'real'` / a channel's seconds); a removed timer never fires, not even later in the same step.
-- **Unknown options throw**: every options bag goes through a `readParams` schema (one schema gives the check, the defaults and the catalog entry); an
-  unknown key throws in dev with a did-you-mean (warns once in release); `checkOptions` is only for extensible data (item, template state, material fields).
-- **Ready is always the boolean property `ready`** (to wait, `await h.whenReady`); a module's readiness hook is `isReady(e)`.
-- **Event names are `noun:action`**: the noun is the emitter's singular camelCase name (`item`, `template`...), the action is a lowercase verb or state
-  (`add`, `done`, `change`); a game's own events follow the same rule (`door:open`).
-- **Time**: one source, `engine.time.tick`; real, ambient, channel and calendar seconds are read-only views (`engine.time.now(name)`), and only
-  `core/time/time.js` adds to them (a spec checks). Name the unit (real, channel or calendar seconds); `recipes/02-time-events.md` defines them and says which to use for what and what pause / freeze / `time.rate` do to each. Speeds change only through `engine.mod` (the "Customization ladder" above).
-- **Input**: gameplay keys are read in the fixed step (`onFixed` / module `fixed`), where `pressed / down / released` are a snapshot from the step's start (no frame-rate
-  dependence, no lost press); UI keys (menus, a view toggle) in `onFrame` / module `frame`. Never read `pointer.clicked` for gameplay; bind a `Mouse0` action.
-  Modules declare actions and their context (`ctx.input.define`) and never name a key; the game binds (`createEngine({ bindings })`,
-  `input.bind`, `presets.bindings.*`); only the basics (move, confirm, cancel, UI cursor) have default keys (`recipes/06-control-input.md`).
-- **Module names**: `colliders()` installs as `engine.colliders` (lightweight collision: walking, camera); `rigid()` installs as `engine.rigid` (real
-  physics with Rapier).
-- **Presets**: `openWorld()` installs only world, environment and basic modules; the game adds gameplay modules with `engine.use`; `false` drops an item; the camera has no default and must be named, e.g.
-  `openWorld({ camera: 'firstPerson' })` (`'follow'` / `'topDown'` / `'fixed'`, a rig factory such as `followRig({ ... })`, or `false`).
-- **Errors say how to fix it**: an old form (a numeric position) throws and explains.
-
 ## Core conventions
-- Lighting without `sky`: every engine has `engine.gfx.lights = { sun }` and a neutral sky-ground ambient map on `scene.environment` (both neutral); to light the
-  scene yourself hide or adjust them (or `createEngine({ lights: false })`) and add three.js lights. The engine ships no art: the humanoid, pickup shapes and flat shading come from the game's `picture/` folder and `assets.js` (e.g.
+- **Lighting without `sky`**: every engine has `engine.gfx.lights = { sun }` and a neutral sky-ground ambient map on `scene.environment` (both neutral); to light the
+  scene yourself hide or adjust them (or `createEngine({ lights: false })`) and add three.js lights. The engine ships no art: models, pickup shapes and flat shading come from the game's `picture/` folder and `assets.js` (e.g.
   `terrain({ shading: 'flat' })`); without them: a gray capsule, box and flat ground at y = 0, with a dev warning naming the fix.
-- Gameplay state (world, containers, vars, quests) changes only in fixed steps or inside ops; dev warns otherwise (`npm test` prints the first place, all in
-  `<game>/.threedog/ops-guard.log`). (game side)
-- **One source for "can walk there"**: `engine.control.movement`, and a character's position belongs to its mover (recipe 14 section 5).
-  Who calls `move` is the character's control holder (`engine.control`, `recipes/06-control-input.md`): one per step; anyone else is `[control-bypass]`.
-- Units are meters, Y is up, north is -Z. Characters and vehicles face the model's +Z; `facing` 0 = +Z, forward = (sin f, cos f).
-- Never call `requestAnimationFrame` or `renderer.render`. **Game logic uses real or calendar seconds** (hook `dt`, `engine.time`; recipe 02), never `setTimeout` / `setInterval` / `performance.now()` (they ignore pause, freeze and `engine.dev.step`).
-- To be saved, call `engine.saves.define(key, { save, load })` (`load` may return a Promise); `saves.save / load` always return `Promise<boolean>`,
+- **State & time**: gameplay state (world, containers, vars, quests) changes only in fixed steps or inside ops; never call `requestAnimationFrame` or `renderer.render`. Game logic uses real or calendar seconds (hook `dt`, `engine.time`; recipe 02), never `setTimeout` / `setInterval` / `performance.now()` (they ignore pause, freeze and `engine.dev.step`).
+- **Input**: read gameplay keys in the fixed step (`onFixed` / module `fixed`, where `pressed / down / released` are a snapshot from the step's start), UI keys in `onFrame`. Never read `pointer.clicked` for gameplay; bind a `Mouse0` action.
+- **Movement & units**: `engine.control.movement` is the one source for "can walk there", and a character's position belongs to its control holder (`engine.control`, `recipes/06-control-input.md`). Units are meters, Y is up, north is -Z; characters and vehicles face `+Z` (`facing` 0 = +Z, forward = (sin f, cos f)).
+- **Saves**: call `engine.saves.define(key, { save, load })` (`load` may return a Promise); `saves.save / load` always return `Promise<boolean>`,
   so `await` them. Saved data names things by stable ids, never positions; when it changes shape raise `version` and add a `migrate` step
-  (`recipes/04-content-save.md` "Save format").
-- Day / night in gameplay comes from the calendar: read `calendar.isDay`, use `calendar.daylight` (0-1) for fades (they work with no sky); don't judge by clock text yourself.
-- Terrain is editable: `engine.terrain.edit(pos, { lower|raise|flatten|paint })`, only inside an op or fixed step; custom
-  `terrain({ height, groundType })` must be pure functions.
-- Loading follows the `engine.stream` sources (player + camera focus by default); display, physics and world data are separate: unloading a model
-  never removes its world record.
-- Window blur, tab hidden, pointer lock and WebGL context loss are listened to only in `core/engine/page.js`; modules read `engine.page` or listen to
-  `page:*`. Show "saved" only after `saves.save` returns true.
-- Character bodies are assets: `engine.players.add({ body: { ...presets.player.thirdPerson, model: 'humanoid' | 'hero' } }).character` (a procedural builder is built
-  now; a file shows a gray capsule and is swapped in when it loads: `await player.whenReady`, event `character:model`), or `{ rig }`; a name no model
-  asset has throws. Per-character colors: `colors: { body, skin, legs, hair }` on meshes marked `userData.part`.
-- Wind-swayed meshes cast swaying shadows with nothing to set up (`shadow-accessors` in `THREE.md`). Shader time, wind and cloud cover are per engine in
-  `engine.gfx.uniforms`; with two engines on a page, pass the engine to `applyEffects(mat, { engine })`.
+  (`recipes/04-content-save.md` "Save format"). Show "saved" only after `saves.save` returns true.
+- **Calendar, terrain & streaming**: day / night in gameplay comes from `calendar.isDay` and `calendar.daylight` (0–1, works with no sky). `engine.terrain.edit(pos, { lower|raise|flatten|paint })` runs inside an op or fixed step; custom `terrain({ height, groundType })` must be pure functions. Loading follows `engine.stream` sources; display, physics and world data stay separate (unloading a model never removes its world record).
+- **Character bodies & wind**: `engine.players.add({ body: { ...presets.player.thirdPerson, model: 'humanoid' | 'hero' } }).character` (or `{ rig }`); per-character colors use `colors: { body, skin, legs, hair }` on meshes marked `userData.part`. Wind-swayed meshes cast swaying shadows automatically (`shadow-accessors` in `THREE.md`). Shader time, wind and cloud cover live in `engine.gfx.uniforms`; with two engines on a page, pass `{ engine }` to `applyEffects(mat, { engine })`.
+- **Module names & presets**: `colliders()` is lightweight collision; `rigid()` is Rapier physics. `openWorld()` installs world, environment and basic modules without picking a default camera (pass e.g. `openWorld({ camera: 'firstPerson' })`).
 
 ## Failures: which shape
-A runtime "can't" (not enough money, shelf empty) is returned as `{ ok: false, code, facts, nextActions }` (ops.run / can / undo, and direct calls such as `container.trade`, which a module builds by returning that shape, or a code string from an op's `can`). Misuse (a wrong call, a typo) is a thrown `codedError`. Documented exceptions: `checkSkip` / `checkSave` return `{ ok, diffs }`, `walkTo` returns `{ status }`. Read `code` (there is no `reason` field). Predicates (op `can`, `grid.check().code`) may return a plain code string.
+A runtime "can't" (not enough money, shelf empty) returns `{ ok: false, code, facts, nextActions }` (`ops.run` / `can` / `undo`, `container.trade`, etc.). Misuse (a wrong call or typo) throws a `codedError` with a `code` and fix message. Documented exceptions: `checkSkip` / `checkSave` return `{ ok, diffs }`, `walkTo` returns `{ status }`. Read `code` (there is no `reason` field). Predicates (op `can`, `grid.check().code`) may return a plain code string.
 
-Inside the engine a failure takes one of three forms, so every one reaches the reader with a code, a fix and a page: misuse throws `codedError(code, message)` with an `ERROR_CODES` entry (`core/base/errorCodes.js`: what to change, which page to read); a recoverable problem warns once with `warnOnce(coded(code, message))` (dev lists each in `describe().warnings`; a code ending `-clamped`, `-fallback`, `-ignored` or `-replaced` says the engine used something other than what the game gave); a game or module callback that threw goes to `reportError` (a soft one, such as a render or dispose step, is also listed in dev `describe().softErrors`; `tests/specs/clean-start.mjs` fails any example page that shows a soft error or a coded warning). Check rule R45 rejects a plain `throw new Error` and a bare `console.warn` / `console.error` in engine code.
-
-## Stability
-
-`@experimental` means one thing: the name may change or go in any version, with no migration note. Everything unmarked is frozen at 1.0.
-
-- **How to see it.** The tag sits on the declaration; `api/*.md` prints `(experimental)`; the name's line in `docs/api-surface.txt` ends with it. A tag on a module or an engine member covers what hangs off it. A value or a sub-command has no line of its own, so its docs say so.
-- **How it is kept.** The API lock (rule R55) lets a marked name change. Marking a stable name needs a line in the changelog: the mark takes a promise back.
-- **Objects from other libraries**, which follow that library's version: `rigid.rapier / world / playerBody / playerCollider`, `nav.navMesh / query / tileCache / crowd / helper`, `assets.gltf / draco / ktx2`, `post.object / targets`, `shadows.csm`.
-- **Effects still moving with three.js**: all of `threedog/tsl` and the two three-node effects of `@threedog/post-effects` (`reflections`, `temporalAA`).
-- **Names nothing uses yet**: a public name no game, recipe, example or template used at 0.8 stays marked until one does; `docs/api-surface.txt` lists them.
-- **Coordination no test game has used**: `engine.mod`, `engine.wrap`, `time.channel / channels`.
-- **Systems still settling**: `net()`, `engine.threads`, `grids()`, `hlod()`, `swarm()`, `stream.addSource / teleport / addReadyCheck / sources`, `post.take / antialias`, `world.define(kind, { simulate: { worker })`, `terrain.edit`, `ops.guard / allow`, `terrainDraw`, `vegetationDraw`, `weatherDraw`, `engine.gfx.probes.bake / loadProbes / lightmap.load`.
-- **Flat content**: an entry's `source`, `content stamp`, `content capture`.
-- **Tuning and readings**: `engine.dev.moduleOrder / moduleStates`, `player.saveMotion / loadMotion`, `stream.unloadFactor`, `batching.held`, `world.steps`, `level.heightfield`.
-- **Commands.** Only the `--json` and MCP shapes are an interface; printed text keeps changing for AI readers. An error's `code` string is frozen, its message is not.
+*(Engine-maintainer API verb rules, error-code rules and `@experimental` stability locks live in `docs/api-conventions.md` in the engine repository.)*

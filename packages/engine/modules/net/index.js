@@ -49,7 +49,8 @@ const NET_PARAMS = keysSchema(OPTS);
  * engine.ops.run('chest.take', { chest: 'chest-1', item: 'apple' });   // -> { ok: true, pending: true, seq: 1 }
  * @experimental
  */
-export function net(opts = {}) {
+export function net(opts) {
+  if (opts === undefined) opts = {};
   readParams('net', NET_PARAMS, opts);
   if (opts.role !== 'host' && opts.role !== 'client') throw codedError('net-option', fmt(STRINGS.role, { got: String(JSON.stringify(opts.role)) }));
   if (!opts.transport) throw codedError('net-option', STRINGS.transport);
@@ -58,12 +59,15 @@ export function net(opts = {}) {
     actorFor: id => 'guest-' + id, actorFields: ['owner'], avatarFields: ['facing', 'amount', 'grounded', 'swimming'], interpolate: ['player'], avatar: true,
     ...opts,
   };
-  for (const k of ['syncEvery', 'keepAlive', 'rate', 'burst', 'maxSpeed', 'posEvery']) {
+  for (const k of ['syncEvery', 'keepAlive', 'posEvery']) {
+    if (!Number.isSafeInteger(o[k]) || o[k] < 1) throw codedError('net-option', `net({ ${k} }): fixed steps must be a positive integer, got ${String(o[k])}`);
+  }
+  for (const k of ['rate', 'burst', 'maxSpeed']) {
     if (typeof o[k] !== 'number' || !Number.isFinite(o[k]) || o[k] <= 0) throw codedError('net-option', `net({ ${k} }): must be a positive number, got ${JSON.stringify(o[k])}`);
   }
   let n = null;
   return {
-    name: 'net', skipKind: 'none', type: 'net', params: NET_PARAMS, options: opts, label: 'Multiplayer', stage: 'late', optional: ['world', 'inventory'],
+    name: 'net', requires: ['@gameplay', '@state'], skipKind: 'none', type: 'net', params: NET_PARAMS, options: opts, label: 'Multiplayer', stage: 'late', optional: ['world', 'inventory'],
     // ctx.control: the holds on remote characters are the module's, so removing net hands them back
     install(e, ctx) {
       e.i18n.set({ 'zh-CN': { 'module.net': '联机' }, en: { 'module.net': 'multiplayer' } });

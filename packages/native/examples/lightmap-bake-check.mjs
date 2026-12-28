@@ -9,12 +9,14 @@
 //   The Cycles comparison's files (design 8 item 2, tools/lmspike/lmspike.mjs --compare) come from the box room: examples/gi-room-check.mjs --column pt --bake-lightmap DIR --spike-out DIR2
 import '../src/register.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
-import { dirname, join, resolve } from 'node:path';
-import { mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { readFileSync, existsSync } from 'node:fs';
 import { zstdDecompressSync } from 'node:zlib';
 import { read as readKtx } from 'ktx-parse';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 
-const args = process.argv.slice(2), OUT = resolve(import.meta.dirname, '../out/lmbake');
+isolateTestSession();
+const OUT = tempProject('3dog-lmbake-', { keep: process.argv.includes('--keep') });
 const fails = [];
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fails.push(msg); };
 const T = await import('../src/lightmapTexels.js');
@@ -83,8 +85,54 @@ const { readManifest } = await import('../../engine/render/lightmapFormat.js');
 // ---- GPU scenes
 const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
-const { createLightmapBaker } = await import('../src/lightmapBake.js');
-const engine = createEngine({ title: 'lmbake', name: 'lmbake', width: 64, height: 64, headless: true, picture: false, lightmap: false, quality: { preset: 'low', rt: true, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: resolve(import.meta.dirname, '../out/lucent-cache') } });
+const { createLightmapBaker, rayInputs, bakeKeys } = await import('../src/lightmapBake.js');
+{
+  const failure = new Error('sun sample failed');
+  const calendar = { timeOfDay: 0.2, get sunHeight() { throw failure; } };
+  let caught;
+  try { bakeKeys(calendar, 2); } catch (error) { caught = error; }
+  check(caught === failure && calendar.timeOfDay === 0.2, 'keys: failed sun sampling restores the clock');
+}
+{
+  const scene = new THREE.Scene(), g = new THREE.BoxGeometry();
+  const slots = g.groups.map(() => new THREE.MeshStandardMaterial());
+  const mesh = new THREE.InstancedMesh(g, slots, 2);
+  scene.add(mesh);
+  mesh.count = 1;
+  slots[1].visible = false;
+  const first = rayInputs(scene);
+  mesh.setMatrixAt(1, new THREE.Matrix4().makeTranslation(2, 0, 0));
+  slots[1].color.set(0);
+  check(rayInputs(scene) === first, 'resume: unused instance capacity and hidden slot ignored');
+  mesh.count = 2;
+  const both = rayInputs(scene);
+  mesh.setMatrixAt(1, new THREE.Matrix4().makeTranslation(3, 0, 0));
+  const moved = rayInputs(scene);
+  check(first !== both && moved !== both, 'resume: active instance count and transforms matter');
+  slots[2].userData.rayAlbedo = [0, 1, 0];
+  const painted = rayInputs(scene);
+  g.attributes.position.setX(0, 0.75);
+  check(painted !== moved && rayInputs(scene) !== painted, 'resume: grouped ray overrides and in-place vertex edits matter');
+  mesh.dispose(); g.dispose(); slots.forEach(m => m.dispose());
+}
+{
+  const scene = new THREE.Scene(), mat = new THREE.MeshStandardMaterial(), g = new THREE.PlaneGeometry();
+  scene.add(new THREE.Mesh(g, mat));
+  const pixels = () => new Uint8Array(64 * 64 * 4);
+  const first = mat.map = new THREE.DataTexture(pixels(), 64, 64);
+  const before = rayInputs(scene);
+  const second = mat.map = new THREE.DataTexture(pixels(), 64, 64);
+  check(rayInputs(scene) === before, 'resume: identical replacement pixels reuse the bake');
+  second.image.data[1] = 255; second.needsUpdate = true;
+  check(rayInputs(scene) !== before, 'resume: unsampled channel edit changes the bake');
+  mat.map = null;
+  const sky = scene.environment = new THREE.Texture({ width: 64, height: 64, data: pixels() });
+  const clear = rayInputs(scene);
+  sky.image.data[1] = 255; sky.needsUpdate = true;
+  check(rayInputs(scene) !== clear, 'resume: same-size environment replacement changes the bake');
+  first.dispose(); second.dispose(); sky.dispose(); g.dispose(); mat.dispose();
+}
+const engine = createEngine({ tools: true, title: 'lmbake', name: 'lmbake', width: 64, height: 64, headless: true, picture: false, lightmap: false, quality: { preset: 'low', rt: true, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: join(OUT, 'cache') } });
 engine.gfx.gi.set({ auto: false });
 await engine.start();
 const scene = engine.scene;
@@ -93,7 +141,7 @@ let root = null;
 const fresh = (bg) => { if (root) scene.remove(root); root = new THREE.Group(); scene.add(root); scene.background = new THREE.Color(bg, bg, bg); scene.userData.ptDiffuseOnly = true; return root; };
 const lambert = (rho, em = 0) => { const m = new THREE.MeshStandardMaterial({ color: new THREE.Color(rho, rho, rho), roughness: 1, metalness: 0 }); if (em) m.emissive = new THREE.Color(em, em, em); return m; };
 const bake = async (name, o) => {
-  const dir = join(OUT, name); rmSync(dir, { recursive: true, force: true });
+  const dir = join(OUT, name);
   const b = createLightmapBaker(engine, { dir, quality: 'preview', page: 1024, spp: 256, keep: true, ...o });
   const report = await b.done; rows.push({ name, seconds: +report.seconds.toFixed(1), clean: +report.pages.reduce((a, p) => a + (p.cleanSeconds ?? 0), 0).toFixed(1), gray: +(report.raysPerSecond / 1e9).toFixed(3) });
   return { dir, report };
@@ -187,6 +235,20 @@ const scaled = () => { const g = new THREE.BoxGeometry(1, 1, 1), mat = lambert(0
   await bake('scales', { denoise: false, spp: 16 });
 }
 
+{
+  const r = fresh(0), mat = lambert(0.5);
+  mat.userData.rayEmissive = [1, 0, 0];
+  mat.userData.rayEmissiveIntensity = 1;
+  const room = new THREE.Mesh(insideBox(4, 3, 4), mat);
+  room.name = 'glow'; room.position.y = 1.5; r.add(room);
+  const lamp = new THREE.PointLight(0xffffff, 0);
+  lamp.userData.bakeGroup = 'dark'; lamp.position.y = 1.5; r.add(lamp);
+  scene.updateMatrixWorld(true);
+  const report = await createLightmapBaker(engine, { dir: join(OUT, 'glow'), quality: 'preview', page: 64, spp: 2, density: 3, keep: true }).done;
+  const power = report.kept[0].layers.map(layer => layer.reduce((sum, v) => sum + Math.abs(v), 0));
+  check(power.length === 4 && power[2] > 0 && power[3] === 0, 'explicit ray emission contributes only to static, never to a dark lamp group: ' + power.join());
+}
+
 // light groups, cancel / resume, the runtime reads the directory
 {
   const r = fresh(0), mat = lambert(0.7), roomMesh = new THREE.Mesh(insideBox(4, 3, 4), mat); roomMesh.name = 'room'; roomMesh.position.y = 1.5; r.add(roomMesh);
@@ -206,13 +268,141 @@ const scaled = () => { const g = new THREE.BoxGeometry(1, 1, 1), mat = lambert(0
   check(la > 0 && Math.abs(la / lb - 1) < 0.1, `groups: the two mirror lamps' layers carry the same light, ${la.toFixed(4)} vs ${lb.toFixed(4)}`);
   check(roomMesh.visible && scene.children.every(c => c.visible !== false), 'the bake gives the scene back as it found it (everything visible again)');
 
-  // cancel after the first pass, then resume: a small page forces several pages
-  const dirC = join(OUT, 'resume'); rmSync(dirC, { recursive: true, force: true });
-  let n = 0, c1; c1 = createLightmapBaker(engine, { dir: dirC, quality: 'preview', page: 256, spp: 16, density: 20, onProgress: () => { if (++n === 8 * 1 + 0) c1.cancel(); } });
+  // One room per spatial block guarantees two pages. Cancel while tracing the second.
+  const other = roomMesh.clone();
+  other.name = 'second-room'; other.position.x = -8; r.add(other);
+  const dirC = join(OUT, 'resume');
+  const opts = { dir: dirC, quality: 'preview', page: 256, spp: 16, density: 20 };
+  const c1 = createLightmapBaker(engine, { ...opts, onProgress: ({ page }) => { if (page === 2) c1.cancel(); } });
   const rc = await c1.done;
-  check(rc.cancelled && !existsSync(join(dirC, 'manifest.json')), `cancel: stopped with ${rc.pages.length} page(s) finished and no manifest`);
-  const rr = await createLightmapBaker(engine, { dir: dirC, quality: 'preview', page: 256, spp: 16, density: 20, resume: true }).done;
-  check(!rr.cancelled && existsSync(join(dirC, 'manifest.json')) && rr.pages.some(p => p.resumed) === (rc.pages.length > 0), `resume: ${rr.pages.filter(p => p.resumed).length} of ${rr.pages.length} pages kept from the cancelled run, manifest written`);
+  check(rc.cancelled && rc.pages.length === 1 && !existsSync(join(dirC, 'manifest.json')), `cancel: stopped with ${rc.pages.length} page(s) finished and no manifest`);
+  const rr = await createLightmapBaker(engine, { ...opts, resume: true }).done;
+  check(!rr.cancelled && existsSync(join(dirC, 'manifest.json')) && rr.pages.length === 2 &&
+    rr.pages[0].resumed && rr.pages[0].file === rc.pages[0]?.file && !rr.pages[1].resumed,
+    `resume: ${rr.pages.filter(p => p.resumed).length} of ${rr.pages.length} pages kept from the cancelled run, manifest written`);
+  const rerun = () => createLightmapBaker(engine, { ...opts, resume: true }).done;
+  check((await rerun()).pages.every(p => p.resumed), 'resume: unchanged pages reused');
+  const published = JSON.parse(readFileSync(join(dirC, 'manifest.json'), 'utf8'));
+  const files = ['manifest.json', ...published.pages.flatMap(p => [
+    p.file + '.sig', ...published.layers.map(l => p.file + '.' + l + '.ktx2'),
+  ])];
+  const snapshot = files.map(file => readFileSync(join(dirC, file)));
+  r.getObjectByName('lamp-a').intensity *= 3;
+  const interrupted = createLightmapBaker(engine, { ...opts, onProgress: ({ page }) => {
+    if (page === 2) interrupted.cancel();
+  } });
+  const partial = await interrupted.done;
+  check(partial.cancelled && partial.pages.length === 1 &&
+    files.every((file, i) => snapshot[i].equals(readFileSync(join(dirC, file)))),
+    'cancel: last published manifest and every referenced layer stay intact');
+  const resumed = await rerun();
+  check(resumed.pages[0].resumed && !resumed.pages[1].resumed && resumed.pages[0].file === partial.pages[0].file,
+    'resume: unpublished completed page reused and incomplete page rebuilt');
+  check((await rerun()).pages.every(p => p.resumed), 'resume: published replacement is stable');
+  const { writeFileSync } = await import('node:fs');
+  for (const truncated of [false, true]) {
+    const table = JSON.parse(readFileSync(join(dirC, 'manifest.json'), 'utf8'));
+    const path = join(dirC, table.pages[0].file + '.' + table.layers.at(-1) + '.ktx2');
+    const data = readFileSync(path);
+    data[data.length - 1] ^= 1;
+    writeFileSync(path, truncated ? data.subarray(0, 20) : data);
+    const repaired = await rerun();
+    check(!repaired.pages[0].resumed && repaired.pages[1].resumed,
+      'resume: only the damaged page rebuilds after ' + (truncated ? 'truncation' : 'same-size corruption'));
+    check((await rerun()).pages.every(p => p.resumed), 'resume: repaired layers reusable');
+  }
+  const plane = new THREE.PlaneGeometry(1, 1);
+  const uv1 = plane.attributes.uv.clone();
+  plane.setAttribute('uv1', uv1);
+  const receiver = new THREE.Mesh(plane, mat);
+  receiver.position.set(1, 1, 1); r.add(receiver);
+  const uvOpts = { ...opts, dir: join(OUT, 'uv-edit'), page: 64, spp: 2, density: 3, resume: true };
+  const uvBake = () => createLightmapBaker(engine, uvOpts).done;
+  await uvBake();
+  check((await uvBake()).pages.every(p => p.resumed), 'resume: unchanged authored UVs reused');
+  for (let i = 0; i < uv1.count; i++) uv1.setX(i, 1 - uv1.getX(i));
+  uv1.needsUpdate = true;
+  check((await uvBake()).pages.every(p => !p.resumed), 'resume: mirrored authored UVs invalidate equal-area charts');
+  receiver.removeFromParent(); plane.dispose();
+  const blocker = new THREE.Mesh(new THREE.BoxGeometry().deleteAttribute('normal'), lambert(0.4));
+  blocker.castShadow = true;
+  blocker.userData.raytrace = false;
+  r.add(blocker);
+  check((await rerun()).pages.every(p => p.resumed), 'resume: excluded blocker ignored');
+  blocker.userData.raytrace = 'shadow';
+  check((await rerun()).pages.every(p => !p.resumed), 'resume: shadow-only non-receiver added');
+  blocker.position.x += 0.5;
+  check((await rerun()).pages.every(p => !p.resumed), 'resume: moved non-receiver invalidates every page');
+  check((await rerun()).pages.every(p => p.resumed), 'resume: unchanged blocker reused');
+  roomMesh.castShadow = !roomMesh.castShadow;
+  check((await rerun()).pages.every(p => !p.resumed), 'resume: receiver shadow mask changed');
+  blocker.removeFromParent();
+  blocker.geometry.dispose(); blocker.material.dispose();
+  await rerun();
+  other.position.z += 0.25;
+  check((await rerun()).pages.every(p => !p.resumed), 'resume: another page can block light');
+  r.getObjectByName('lamp-a').intensity *= 2;
+  check((await rerun()).pages.every(p => !p.resumed), 'resume: changed local light power invalidates all pages');
+  opts.stitch = false;
+  check((await rerun()).pages.every(p => !p.resumed), 'resume: changed cleanup invalidates all pages');
+  // Only the first time key changes. The final key and the manifest's
+  // portable material sample deliberately remain identical across bakes.
+  const calendar = { timeOfDay: 0.2, sunHeight: 1, dayLength: 30 };
+  const keyed = { scene, renderer: engine.renderer, calendar };
+  const tex = new THREE.DataTexture(new Uint8Array(64 * 64 * 4), 64, 64);
+  mat.map = tex;
+  const lamp = r.getObjectByName('lamp-a');
+  let green = 0, settled, drift = false, relit = false;
+  const settle = async () => {
+    await Promise.resolve();
+    settled = calendar.timeOfDay;
+    lamp.visible = settled !== 0;
+    if (Number.isFinite(calendar.dayLength)) drift = true;
+    tex.image.data[1] = settled === 0 ? green : 0;
+    tex.needsUpdate = true;
+  };
+  const restored = () => lamp.visible && settled === 0.2 && calendar.timeOfDay === 0.2 && calendar.dayLength === 30 && !tex.image.data[1];
+  const keyedOpts = { ...opts, dir: join(OUT, 'keyed'), keys: 2, settle, page: 64, spp: 2, density: 3, resume: true };
+  const repeat = () => createLightmapBaker(keyed, { ...keyedOpts, onProgress: () => {
+    if (settled === 0 && lamp.visible) relit = true;
+  } }).done;
+  await repeat();
+  check((await repeat()).pages.every(p => p.resumed), 'resume: identical keyed texture reused');
+  check(restored(), 'resume: all pages reused and original scene settled');
+  green = 255;
+  const changed = await repeat();
+  check(changed.pages.length === 2 && changed.pages.every(p => !p.resumed) && restored() && !drift,
+    'resume: first-key-only edit invalidates both pages, holds key time and restores scene');
+  const cancelled = createLightmapBaker(keyed, { ...keyedOpts, resume: false, onProgress: () => cancelled.cancel() });
+  check((await cancelled.done).cancelled && restored(), 'cancel: original scene settled before returning');
+  const failure = new Error('key failed');
+  const failed = createLightmapBaker(keyed, { ...keyedOpts, settle: async () => {
+    await settle();
+    if (settled === 0) throw failure;
+  } });
+  check(await failed.done.catch(e => e === failure) && restored(), 'failure: original scene settled and key error preserved');
+  check(!relit, 'keys: group selection preserves the light visibility of the current key');
+  const cleanup = new Error('restore failed');
+  const both = createLightmapBaker(keyed, { ...keyedOpts, settle: async () => {
+    throw calendar.timeOfDay === 0.2 ? cleanup : failure;
+  } });
+  const errors = await both.done.catch(e => e.errors);
+  check(errors?.[0] === failure && errors[1] === cleanup && calendar.dayLength === 30,
+    'failure: both errors retained and clock running again');
+  mat.map = null; tex.dispose();
+  const hidden = mat.clone(); hidden.visible = false;
+  const glass = mat.clone(); glass.transparent = true;
+  other.material = [mat, hidden, glass, mat, mat, mat];
+  await rerun();
+  const manifest = JSON.parse(readFileSync(join(dirC, 'manifest.json'), 'utf8'));
+  const grouped = manifest.meshes.find(m => m.slots);
+  check(grouped?.slots.join() === '0,3,4,5', 'manifest records only baked slots even when several share a material');
+  let refused = false;
+  if (grouped) {
+    grouped.slots.push(-1);
+    try { readManifest(manifest); } catch (err) { refused = /slots/.test(err.message); }
+  }
+  check(refused, 'invalid receiver slots are rejected before mounting');
 }
 
 console.log('timing', JSON.stringify(rows));
@@ -221,7 +411,7 @@ await engine.dispose?.();
 // the runtime loads a baked directory unchanged
 {
   const dir = join(OUT, 'groups');
-  const e2 = createEngine({ title: 'lmbake-load', name: 'lmbake-load', width: 64, height: 64, headless: true, picture: false, lightmap: dir, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
+  const e2 = createEngine({ tools: true, title: 'lmbake-load', name: 'lmbake-load', width: 64, height: 64, headless: true, picture: false, lightmap: dir, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
   const man = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   const mesh = new THREE.Mesh(insideBox(4, 3, 4), lambert(0.7)); mesh.name = 'room'; mesh.position.y = 1.5; mesh.userData.static = true;
   const parent = new THREE.Group(); parent.add(mesh);   // the manifest names the mesh by its path: Group/room
@@ -243,7 +433,7 @@ await engine.dispose?.();
 // the runtime gives each uv1 file its own relaid geometry, even when the source geometry is one object
 {
   const dir = join(OUT, 'scales'), man = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
-  const e3 = createEngine({ title: 'lmbake-scales', name: 'lmbake-scales', width: 64, height: 64, headless: true, picture: false, lightmap: dir, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
+  const e3 = createEngine({ tools: true, title: 'lmbake-scales', name: 'lmbake-scales', width: 64, height: 64, headless: true, picture: false, lightmap: dir, quality: { preset: 'low', rt: false, exposure: { ev100: exposureToEv100(1) } } });
   const parent = scaled(), [unit, unit2, wide] = parent.children; e3.add(parent);
   await e3.start(); await e3._lightmap?.whenReady;
   const { parseUv1 } = await import('../../engine/render/lightmapFormat.js');

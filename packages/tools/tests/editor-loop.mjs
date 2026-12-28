@@ -29,7 +29,9 @@ export default [
 `;
 const FILES = {
   'index.html': '<!doctype html><html><body style="margin:0"><canvas id="view" style="position:fixed;inset:0;width:100%;height:100%"></canvas><script type="module" src="/main.js"></script></body></html>\n',
-  'main.js': `import { createEngine, world, content, grids, characters, colliders, rigid, inventory, pickups, settings, THREE } from 'threedog';
+  'main.js': `import { createEngine, world, grids, colliders, rigid, THREE } from 'threedog';
+import { content, characters, inventory, pickups } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
 import data from './content/index.js';
 const engine = createEngine({ canvas: document.getElementById('view'), lights: true, ui: { title: { title: 'fixture' } } });
 engine.use(world(), content(), grids(), characters(), colliders(), rigid(), inventory(), pickups({ size: 1 }), settings());
@@ -40,7 +42,7 @@ engine.assets.manifest({ name: 'fixture', models: { box: { build: () => new THRE
 const coded = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()); coded.position.set(-1, 0.5, 3); engine.add(coded, { id: 'coded' }); engine.rays.addStatic(coded);
 engine.camera.position.set(0, 8, 10); engine.camera.lookAt(0, 0, 0);
 await engine.start();   // first: a body needs Rapier, which start() loads
-engine.content.load(data, { places: data.places });
+await engine.content.load(data, { places: data.places });
 Object.assign(window, { engine });
 document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;z-index:50;background:#123"></div>');   // a title made by hand
 `,
@@ -62,7 +64,7 @@ async function onWebGPU(dir, check) {
   const gpu = await launchRealGPU().catch(e => { console.log(`  (no WebGPU run: ${e.message})`); return null; });
   if (!gpu) return;
   const main = join(dir, 'main.js');
-  writeFileSync(main, FILES['main.js'].replace("lights: true }", "lights: true, renderer: 'webgpu' }"));
+  writeFileSync(main, FILES['main.js'].replace("lights: true,", "lights: true, renderer: 'webgpu',"));
   const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
   await server.listen();
   const errors = [], missing = [], page = await newGamePage(gpu, { errors });
@@ -88,7 +90,21 @@ async function onWebGPU(dir, check) {
     const arrow = await toScreen(page, { ...at, x: at.x + reach }), bare = await shot();
     await selectEntry(page, 'barrel');
     await page.waitForFunction(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))));
-    const redBefore = await count(bare, arrow), red = await count(await shot(), arrow);
+    const drawn = await shot();
+    const redBefore = await count(bare, arrow), red = await count(drawn, arrow);
+    // The game geometry must survive the overlay. A white canvas with a working
+    // transform gizmo still answers a drag and used to pass the interaction test.
+    const contrast = await page.evaluate(async b64 => {
+      const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+      const c = new OffscreenCanvas(img.width, img.height).getContext('2d', { willReadFrequently: true });
+      c.drawImage(img, 0, 0);
+      img.close();
+      const d = c.getImageData(0, 0, Math.floor(c.canvas.width * .75), c.canvas.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[0]) > 15 && Math.abs(d[i] - d[i + 1]) < 5 && Math.abs(d[i] - d[i + 2]) < 5) n++;
+      return n;
+    }, drawn);
+    check('[guard] WebGPU: the game models remain visible behind the handles', contrast > 1000, String(contrast));
     check('[guard] WebGPU: the handles are drawn on screen after the game frame', red > 10 && redBefore < 3, JSON.stringify({ red, redBefore }));
     const file = () => readFileSync(join(dir, 'content/props.js'), 'utf8'), was = file();
     let during = null;
@@ -315,6 +331,7 @@ export async function run({ check, browser }) {
     await page.reload();
     await waitEngine(page, { dir });
     await page.waitForSelector('#threedog-editor');
+    await page.waitForFunction(() => !!window.engine.world.view('lamp'), null, { timeout: 15000 });
     const yawBack = (await modelAt(page, 'lamp')).yaw, rotBack = +/id: 'lamp',.*\brot: ([-\d.]+)/.exec(text())[1];
     check('[guard] after a reload the model faces what the file says, and upright', near(yawBack, Math.PI / 2 + rotBack, 0.002) && near(rotBack, +rot[1]), JSON.stringify({ yawBack, rotBack }));
     await page.evaluate(() => { window.__sameLoad = true; });
@@ -495,13 +512,25 @@ export async function run({ check, browser }) {
     check('[guard] a reply lands by id: the panel stays on the entry now selected', /crate/.test((await state(page)).text) && /id: 'cart'.*scale: 2/.test(text()), JSON.stringify(await state(page)));
     await page.unroute('**/__threedog/design', slow);
     await press(page, 'Control+z'); await stateIs(page, 'saved');
-    await page.route('**/__threedog/design', slow);
+    // Release the scale write only after the handle has moved. A fixed delay can
+    // expire before pointerdown on a busy machine, testing a different sequence.
+    let release;
+    const gate = new Promise(done => { release = done; });
+    const scaleWrite = req => { const b = req.postDataJSON(); return b?.op === 'write' && b.fields?.scale !== undefined; };
+    const defer = async route => { if (scaleWrite(route.request())) await gate; await route.continue(); };
+    await page.route('**/__threedog/design', defer);
     await selectEntry(page, 'cart');
+    const sent = page.waitForRequest(req => req.url().endsWith('/__threedog/design') && scaleWrite(req), { timeout: 15000 });
     await page.fill('[data-field="scale"]', '2');
     await page.press('[data-field="scale"]', 'Tab');
+    await sent;
     const startX = (await recordOf(page, 'cart')).x;
-    await dragEntry(page, 'cart', 'x', 2, async () => { await stateIs(page, 'saved'); });   // the reply for the scale lands while the handle is held
-    await page.unroute('**/__threedog/design', slow);
+    await dragEntry(page, 'cart', 'x', 2, async () => {
+      release();
+      check('the scale save landed during the drag', await stateIs(page, 'saved'));
+      await fresh(page);
+    });
+    await page.unroute('**/__threedog/design', defer);
     await stateIs(page, 'saved');
     const cartX = +/id: 'cart'.*\bx: ([-\d.]+)/.exec(text())?.[1];
     check('[guard] a save landing under a drag does not take the anchor: the drag still saves where the hand put it', cartX > startX + 1 && text() !== hold, text());

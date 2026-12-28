@@ -11,7 +11,7 @@ const TASKS = ['Pickup', 'Custom picture piece', 'Saved game value', 'Input acti
 const sections = text => text.split(/^## /m).slice(1).map(s => ({ title: s.split('\n')[0], blocks: jsBlocks(s), nofit: /\*\*When it does not fit:\*\*/.test(s) }));
 
 // A section "In an existing game" holds only the lines to add, so it runs on a bare engine the way a game's main.js would hold them; what it declares reaches the check block
-const HOST = "const T = __mod('threedog'), engine = T.createEngine({ canvas: document.getElementById('view'), bindings: { ...T.presets.bindings.walk, ...T.presets.bindings.interact } });";
+const HOST = "const T = __mod('threedog'), P = __mod('@threedog/kits/presets').presets, engine = T.createEngine({ canvas: document.getElementById('view'), bindings: { ...P.bindings.walk, ...P.bindings.interact } });";
 const existing = s => {
   const code = s.blocks[0].code;
   if (!s.title.startsWith('In an existing game')) return code;

@@ -26,15 +26,15 @@ export function addSkirts(t, { CHUNK, CELL, RES, gridH, cx, cz, reach, shape }) 
     const a = v + e, b = v + (e + 1) % 3;
     for (let k = 0; k < 4; k++) if (on(a, k) && on(b, k)) { edges.push(a, b, k); break; }
   }
-  // full-grid heights along each border line, `win` points past both chunk corners (a neighbor's segment can reach past the corner)
-  const win = Math.ceil(reach / CELL), i0 = cx * RES, j0 = cz * RES, line = [];
+  // Both chunks' border segments end at the shared corners. Edits beyond them cannot affect this seam.
+  const i0 = cx * RES, j0 = cz * RES, line = [];
   for (let k = 0; k < 4; k++) {
-    const L = new Float64Array(RES + 1 + 2 * win);
-    for (let s = -win; s <= RES + win; s++) L[s + win] = k < 2 ? gridH(i0 + (k & 1) * RES, j0 + s) : gridH(i0 + s, j0 + (k & 1) * RES);
+    const L = new Float64Array(RES + 1);
+    for (let s = 0; s <= RES; s++) L[s] = k < 2 ? gridH(i0 + (k & 1) * RES, j0 + s) : gridH(i0 + s, j0 + (k & 1) * RES);
     line.push(L);
   }
   const lowest = (k, along) => {
-    const L = line[k], a = Math.max(0, Math.floor((along - reach) / CELL - 1e-9) + win), b = Math.min(L.length - 1, Math.ceil((along + reach) / CELL + 1e-9) + win);
+    const L = line[k], a = Math.max(0, Math.floor((along - reach) / CELL - 1e-9)), b = Math.min(L.length - 1, Math.ceil((along + reach) / CELL + 1e-9));
     let m = Infinity; for (let s = a; s <= b; s++) m = Math.min(m, L[s]);
     return m;
   };

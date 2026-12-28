@@ -15,6 +15,7 @@
 // 'lighting' (fog rate, GI bake, AO, light shafts), then the resolution, then 'shadows' (redraw interval and map size: most seen, last). Within a group:
 // registration order. Auto runs only in the 'auto' quality mode (the settings module turns render.adaptive off on a fixed preset).
 // The module's handle.remove() puts back what the step holds and takes it out of the ladder.
+import { GPUTimer } from 'three/webgpu';
 import { DEV, warnOnce } from '../base/validate.js';
 import { coded, codedError } from '../base/errorHints.js';
 import { writeRatio, renderRatio } from './pixelRatio.js';
@@ -105,7 +106,7 @@ export function createAdaptive({ point, target, max, held }) {
     set on(v) { point.take({ owner: 'game', layer: 'game', set: !!v }); if (DEV && v && held()) warnOnce(HELD); },
     get steps() { return steps; }, set steps(v) { steps = checkSteps(v); },
     target, min: 0.6, max, base: max, t: 0, good: 0, cooldown: 0, lowered: false, from: null,
-    age: 0, costs: [], gaps: [], refresh: Infinity, reason: null, held: new Map(), raisedAt: {}, wait: {}, notBefore: {}, warned: false };
+    age: 0, costs: [], gpuCosts: [], gaps: [], refresh: Infinity, reason: null, held: new Map(), raisedAt: {}, wait: {}, notBefore: {}, warned: false };
 }
 
 const median = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
@@ -164,16 +165,20 @@ function releaseAll(e) { for (const k of [...e.view.adaptive.held.keys()]) drop(
 
 /**
  * One frame's sample. dt in s (the requestAnimationFrame interval), cost in ms (max of cpu and gpu), compiled: this frame compiled shaders.
- * gpuKnown: cost includes measured GPU time, so a slow interval with a cheap cost is never our overload.
+ * gpuMs is the measured time used by this sample, or null when unavailable. An interval alone never justifies lowering resolution.
  */
-export function adapt(e, dt, cost, compiled, gpuKnown) {
-  const a = e.view.adaptive;
-  if (!a.on) { if (a.held.size) releaseAll(e); return; }
-  if (!e.ready) return;
+export function adapt(e, dt, cost, compiled, gpuMs = null) {
+  const a = e.view.adaptive, gpuKnown = Number.isFinite(gpuMs) && gpuMs >= 0;
+  if (!a.on && a.held.size) releaseAll(e);
+  // No quality changes to a parked frame. Never mix samples across owners or a lock.
+  if (!a.on || !e.ready || e.draw || e.quality?.pending) {
+    a.t = a.good = a.costs.length = a.gpuCosts.length = a.gaps.length = 0;
+    return;
+  }
   a.age += dt; a.t += dt; a.cooldown -= dt;
-  if (!compiled) { a.costs.push(cost); a.gaps.push(dt * 1000); }
+  if (!compiled) { a.costs.push(cost); if (gpuKnown) a.gpuCosts.push(gpuMs); a.gaps.push(dt * 1000); }
   if (a.t < WINDOW) return;
-  const costs = a.costs, gaps = a.gaps; a.t = 0; a.costs = []; a.gaps = [];
+  const costs = a.costs, gpu = a.gpuCosts, gaps = a.gaps; a.gpuCosts = []; a.t = 0; a.costs = []; a.gaps = [];
   // the game set renderer.setPixelRatio itself: the resolution step stands aside (core/ops/owned.js); engine.view.manual('pixelRatio', false) resumes it
   e._oPixelRatio.check();
   if (!gaps.length) return;
@@ -186,11 +191,14 @@ export function adapt(e, dt, cost, compiled, gpuKnown) {
   const slow = gap > 1000 / Math.max(a.target - 5, a.target * 0.8);   // 5 fps of slack, but never more than a fifth of the target (target 3 would otherwise divide by a negative)
   // locked: the frames wait on the display (steady at its refresh, at least ~30 Hz, work clearly shorter than the interval), not on us
   const locked = clustered && gap <= MAX_REFRESH_GAP && Math.abs(gap - a.refresh) <= a.refresh * LOCK_TOL && c < gap * 0.8;
-  const overload = heavy || (!gpuKnown && slow && !locked);
+  const measured = gpu.length > costs.length / 2;
+  const gpuBound = measured && median(gpu) >= Math.max(budget * HEAVY, c * .95);
+  const overload = heavy || (!measured && !gpuKnown && slow && !locked);
   const steps = ladder(e);
   if (overload) {
     a.good = 0;
-    const s = steps.find(x => x.down());
+    // A long submission or a missing timestamp gives no evidence that fewer pixels will help.
+    const s = steps.find(x => (x.key !== 'resolution' || gpuBound) && x.down());
     if (!s) return;
     a.reason = heavy ? `frames cost ${c.toFixed(1)} ms of a ${budget.toFixed(1)} ms budget (target ${a.target} fps)` : `fps ${(1000 / gap).toFixed(0)} is under ${a.target}`;
     a.cooldown = 5;
@@ -206,54 +214,44 @@ export function adapt(e, dt, cost, compiled, gpuKnown) {
   } else a.good = 0;
 }
 
-/**
- * GPU time on WebGPURenderer (WebGPU and its WebGL2 backend) via three's trackTimestamp + resolveTimestampsAsync.
- * Polls every 4 frames without awaiting so a frame never stalls; ms stays null when the device lacks timestamp-query.
- * end(): the frame's render passes, for adaptive resolution. computeFrame(): each compute pass by name, for describe().perf.compute and inspect perf.
- * Why compute is timed on its own: three keeps compute queries in a pool of their own, and the frame total adaptive resolution reads is render only.
- */
+// One scoped query per four calls. An outstanding readback never stalls drawing.
+// Removing a handle or losing the context invalidates late results.
+function sample(owner, publish) {
+  let timer = null, busy = false, n = 0, generation;
+  return {
+    begin() {
+      if (busy || timer || !owner.supported || ++n < 4) return;
+      n = 0; generation = owner.generation;
+      timer = new GPUTimer(owner.r);
+      timer.begin();
+    },
+    end() {
+      if (!timer) return;
+      const current = timer, epoch = generation;
+      timer = null; busy = true;
+      current.end().then(result => {
+        if (owner.r && epoch === owner.generation && Number.isFinite(result?.delta)) publish(result.delta);
+      }, () => { /* device lost or disposed */ }).finally(() => { busy = false; });
+    },
+  };
+}
+
 export class WebGpuTimer {
   constructor(renderer) {
-    this.r = renderer; this.ms = null; this.n = 0; this.busy = false;
-    /** compute node id -> name: the passes a module named with track(); an untracked pass is listed as compute#<id> */
-    this.names = new Map();
-    /** name -> GPU ms of the last frames polled (mean over the frames in one poll); empty until a tracked or untracked pass ran with timestamps on */
-    this.compute = {};
-    this.nc = 0; this.busyC = false;
+    this.r = renderer; this.ms = null; this.compute = {}; this.generation = 0;
+    this.frame = sample(this, ms => { if (ms > 0) this.ms = ms; });
   }
-  begin() {}
-  end() {
-    if (!this.r?.initialized || !this.r.backend?.trackTimestamp || this.busy || ++this.n < 4) return;
-    this.n = 0; this.busy = true;
-    this.r.resolveTimestampsAsync('render').then(
-      ms => { if (this.r && typeof ms === 'number') this.ms = ms; },
-      () => { /* device lost or disposed */ },
-    ).finally(() => { this.busy = false; });
+  get supported() { return !!(this.r?.initialized && this.r.backend?.hasTimestamp); }
+  begin() { this.frame.begin(); }
+  end() { this.frame.end(); }
+  track(node, name = node.name || `compute#${node.id}`) {
+    let live = true;
+    const timer = sample(this, ms => { if (live) this.compute[name] = Math.round(ms * 1000) / 1000; });
+    return {
+      ...timer,
+      remove: () => { live = false; delete this.compute[name]; },
+    };
   }
-  /**
-   * Name a compute node's GPU time (its node.name, else `name`) until the handle is removed.
-   * @param {any} node a three ComputeNode @param {string} [name] @returns {{ remove(): void }}
-   */
-  track(node, name = node.name) {
-    this.names.set(node.id, name);
-    return { remove: () => { if (this.names.get(node.id) === name) this.names.delete(node.id); } };
-  }
-  /** Every 4 frames: three's compute timestamps by pass. Its pool is cleared first: a poll that finds no new query leaves the table as it was, and old values would read as new */
-  computeFrame() {
-    const pool = this.r?.backend?.timestampQueryPool?.compute;
-    if (!pool || !this.r.initialized || this.busyC || ++this.nc < 4) return;
-    this.nc = 0; this.busyC = true;
-    pool.timestamps.clear();
-    this.r.resolveTimestampsAsync('compute').then(() => {
-      const sum = {}, frames = {};
-      // a uid is c:<call>:<node id, or ids joined by commas>:f<frame>
-      for (const [uid, ms] of pool.timestamps) {
-        const [, , ids, f] = uid.split(':'), name = ids.split(',').map(id => this.names.get(+id) ?? `compute#${id}`).join('+');
-        sum[name] = (sum[name] ?? 0) + ms; (frames[name] ??= new Set()).add(f);
-      }
-      this.compute = Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, Math.round(v / frames[k].size * 1000) / 1000]));
-    }, () => { /* device lost or disposed */ }).finally(() => { this.busyC = false; });
-  }
-  reset() { this.ms = null; this.n = 0; this.compute = {}; }
-  dispose() { this.r = null; this.ms = null; this.compute = {}; this.names.clear(); }
+  reset() { this.generation++; this.ms = null; this.compute = {}; }
+  dispose() { this.r = null; this.reset(); }
 }

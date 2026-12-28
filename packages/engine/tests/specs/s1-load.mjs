@@ -18,7 +18,7 @@ export const specs = [
         W.add({ id: 'ld-chest-dest', kind: 'ld-chest', position: [dest.x + 4, 0, dest.z] });
         const before = { chunk: engine.terrain.readyAt(dest), ground: engine.rigid.readyAt(dest), view: !!W.view('ld-chest-dest') };
         let done = false, movedEarly = false;
-        L.teleport(dest).then(() => { done = true; });
+        L.teleport(dest, { move: p => P.placeAt(p) }).then(() => { done = true; });
         const at = await pump(() => { if (!done && Math.hypot(P.position.x - home.x, P.position.z - home.z) > 1) movedEarly = true; return done; });
         const after = { chunk: engine.terrain.readyAt(dest, { solid: true }), ground: engine.rigid.readyAt(dest), view: !!W.view('ld-chest-dest'),
           off: Math.hypot(P.position.x - dest.x, P.position.z - dest.z), sources: L.sources().map(s => s.name) };
@@ -56,12 +56,12 @@ export const specs = [
         engine.dev.step(0.2);
         const here = { chest: !!W.view('ld-chest'), drop: !!W.view('ld-drop'), wall: !!W.view('ld-wall') };
         const far = { x: home.x + 2000, z: home.z - 1200 };
-        let ok = false; L.teleport(far).then(() => { ok = true; });
+        let ok = false; L.teleport(far, { move: p => P.placeAt(p) }).then(() => { ok = true; });
         await pump(() => ok);
         engine.dev.step(3);   // the camera catches up, the old place unloads
         const away = { chest: W.view('ld-chest'), drop: W.view('ld-drop'), wall: W.view('ld-wall'),
           records: [W.get('ld-chest')?.opened, W.get('ld-chest')?.items.length, !!W.get('ld-drop'), W.get('ld-rock'), !!W.get('ld-wall')] };
-        ok = false; L.teleport(home).then(() => { ok = true; });
+        ok = false; L.teleport(home, { move: p => P.placeAt(p) }).then(() => { ok = true; });
         await pump(() => ok);
         engine.dev.step(3);
         const back = { chest: W.view('ld-chest')?.userData.opened, drop: !!W.view('ld-drop'), rock: W.view('ld-rock'), wall: !!W.view('ld-wall'),

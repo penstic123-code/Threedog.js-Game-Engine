@@ -9,9 +9,9 @@ import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { ROOT, ENGINE, TOOLS, MODE, addonDir, cli, rel } from './paths.mjs';
+import { ROOT, ENGINE, TOOLS, NATIVE_REL, MODE, addonDir, cli, rel } from './paths.mjs';
 import { isEntry } from './lib/cli-args.mjs';
-import { walk, esc } from './lib/text.mjs';
+import { walk, esc, read } from './lib/text.mjs';
 
 const require = createRequire(import.meta.url);
 /** How a lock line says "may still change" (a trailing word: the file merges by line, so only the marked lines move) */
@@ -28,7 +28,11 @@ export const publicItems = collect;
 function collectNow() {
   const ts = require('typescript');
   // its own program, not rules/_lib.mjs dtsProgram(): the signature text the API lock compares orders union members by type creation, so a program other rules have queried first prints them in another order
-  const entries = [join(ENGINE, 'index.d.ts'), join(ENGINE, 'types/tsl.d.ts'), join(addonDir('post-effects'), 'index.d.ts')].filter(existsSync);
+  const engineDts = join(ENGINE, 'index.d.ts');
+  const tslDts = join(ENGINE, 'types/tsl.d.ts');
+  const kitsDts = join(addonDir('kits'), 'index.d.ts');
+  const postDts = join(addonDir('post-effects'), 'index.d.ts');
+  const entries = [engineDts, tslDts, kitsDts, postDts].filter(existsSync);
   const program = ts.createProgram(entries, { noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022, moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext });
   const ch = program.getTypeChecker(), items = [];
   const declOf = s => { const d = s?.declarations?.[0]; return d ? rel(d.getSourceFile().fileName) : '?'; };
@@ -37,26 +41,47 @@ function collectNow() {
   const what = s => (s ? ts.displayPartsToString(s.getDocumentationComment(ch)) : '').split(/\n|(?<=[.;:])\s/)[0].slice(0, 120);
   // sig: the type as the editor shows it (the API lock compares it: a changed parameter or option type is a break); '?' marks an optional member
   // a type from a package prints as an absolute path: keep only the package part, so the lock does not hold this machine's folders
-  const portable = text => text.replace(/import\("[^"]*\/node_modules\/(?:@types\/)?([^"]+)"\)/g, 'import("$1")').replace(/import\("[^"]*\/packages\/engine\/([^"]+)"\)/g, 'import("threedog/$1")');
+  const portable = text => text
+    .replace(/import\("[^"]*\/node_modules\/(?:@types\/)?([^"]+)"\)/g, 'import("$1")')
+    .replace(/import\("[^"]*\/packages\/engine\/([^"]+)"\)/g, 'import("threedog/$1")')
+    .replace(/import\("[^"]*\/packages\/kits\/([^"]+)"\)/g, 'import("@threedog/kits/$1")');
   const sigOf = s => { const d = s?.declarations?.[0]; if (!d) return ''; try { return (s.flags & ts.SymbolFlags.Optional ? '?' : '') + portable(ch.typeToString(ch.getTypeOfSymbolAtLocation(s, d), d, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope).replace(/\s+/g, ' ')); } catch { return ''; } };
   // experimental: the name carries @experimental, or its parent does (a module, an engine member); one tag covers what hangs off it
   const tagged = s => !!s?.getJsDocTags?.(ch).some(t => t.name === 'experimental');
   // dev: the declaration carries @dev (a tool for tests / debugging); rules/R77 wants every such name under engine.dev
   const devTag = s => !!s?.getJsDocTags?.(ch).some(t => t.name === 'dev');
-  // task / recipe / why: the tags apidoc.mjs cuts the AI.md tables and the game CLAUDE.md table from (apidoc/tables.mjs); R22 wants task and recipe on every engine, gfx and dev member
+  // task / recipe / why: the tags apidoc.mjs cuts the AI.md tables and the game AGENTS.md table from (apidoc/tables.mjs); R22 wants task and recipe on every engine, gfx and dev member
   const tagText = (s, name) => { const t = s?.getJsDocTags?.(ch).find(x => x.name === name); return t ? ts.displayPartsToString(t.text).trim().replace(/\s+/g, ' ') : ''; };
   // handle: in every call signature, every non-null part of the awaited return type has a remove() callable with no arguments (a union with a plain
   // value fails: a caller cannot always undo it; an overload that returns something else fails too). A rest parameter is no handle: three's Object3D.remove(...objects)
   // takes things out of a parent, it undoes no registration
   // not getNonNullableType here: a remove that may be undefined (remove?: or | null) is not a handle a caller can always call
   const callableBare = (p, at) => { const t = ch.getTypeOfSymbolAtLocation(p, at); return !(t.flags & ts.TypeFlags.Union && t.types.some(u => u.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))) && t.getCallSignatures().some(c => c.parameters.every(q => q.valueDeclaration?.questionToken || q.valueDeclaration?.initializer)); };
-  const handleOf = s => { const d = s?.declarations?.[0], cs = d ? ch.getNonNullableType(ch.getTypeOfSymbolAtLocation(s, d)).getCallSignatures() : []; if (!cs.length) return null;
-    return cs.every(c => { const r = ch.getNonNullableType(ch.getAwaitedType(c.getReturnType()) ?? c.getReturnType());
-      return (r.isUnion() ? r.types : [r]).every(t => { const p = ch.getPropertyOfType(t, 'remove'); return !!p && !(p.flags & ts.SymbolFlags.Optional) && callableBare(p, d); }); }); };
+  const handleOf = s => {
+    const d = s?.declarations?.[0], cs = d ? ch.getNonNullableType(ch.getTypeOfSymbolAtLocation(s, d)).getCallSignatures() : [];
+    if (!cs.length) return null;
+    const result = c => ch.getNonNullableType(ch.getAwaitedType(c.getReturnType()) ?? c.getReturnType());
+    const removable = t => {
+      const p = ch.getPropertyOfType(t, 'remove');
+      return !!p && !(p.flags & ts.SymbolFlags.Optional) && callableBare(p, d);
+    };
+    return cs.every(c => {
+      const r = result(c);
+      if (!ch.isArrayType(r)) return (r.isUnion() ? r.types : [r]).every(removable);
+      // A variadic overload for repeated identical inputs returns one handle per input.
+      // Require its single-item overload and the exact same handle type.
+      const ps = c.parameters, item = ch.getTypeArguments(r)[0];
+      if (!item || !removable(item) || ps.length < 3 || !ps.at(-1).valueDeclaration?.dotDotDotToken) return false;
+      const input = typeOf(ps[0], d), rest = typeOf(ps.at(-1), d);
+      return ch.isArrayType(rest) && ch.getTypeArguments(rest)[0] === input &&
+        ps.slice(1, -1).every(p => typeOf(p, d) === input) &&
+        cs.some(one => one.minArgumentCount === 1 && typeOf(one.parameters[0], d) === input && result(one) === item);
+    });
+  };
   // ret / voidReturn: what a callable gives back (the first signature's awaited return type as text; whether every signature gives back nothing). R69 reads them: a noun-named leaf that returns nothing is an action without a verb, and two addX with one return type are one add({ kind })
   const returnOf = s => { const d = s?.declarations?.[0], cs = d ? ch.getNonNullableType(ch.getTypeOfSymbolAtLocation(s, d)).getCallSignatures() : []; if (!cs.length) return { ret: null, voidReturn: false };
     const rs = cs.map(c => ch.getAwaitedType(c.getReturnType()) ?? c.getReturnType());
-    return { ret: portable(ch.typeToString(rs[0], d, ts.TypeFormatFlags.NoTruncation).replace(/s+/g, ' ')), voidReturn: rs.every(r => r.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined)) }; };
+    return { ret: portable(ch.typeToString(rs[0], d, ts.TypeFormatFlags.NoTruncation).replace(/\s+/g, ' ')), voidReturn: rs.every(r => r.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined)) }; };
   const add = (group, name, s, kind, parent = false) => items.push({ group, name, decl: declOf(s), kind, what: what(s), sig: sigOf(s), experimental: parent || tagged(s), dev: devTag(s), task: tagText(s, 'task'), recipe: tagText(s, 'recipe'), why: tagText(s, 'why'), handle: handleOf(s), ...returnOf(s) });
   const propsOf = t => t ? ch.getPropertiesOfType(ch.getNonNullableType(t)).filter(p => !p.name.startsWith('_') && !p.name.startsWith('#') && !p.name.startsWith('__@') && !p.getJsDocTags(ch).some(t => t.name === 'internal')) : [];
   const typeOf = (s, at) => ch.getTypeOfSymbolAtLocation(s, at);
@@ -64,19 +89,29 @@ function collectNow() {
   const isObj = t => { const n = ch.getNonNullableType(t); return !!(n.flags & ts.TypeFlags.Object) && !isCallable(n) && propsOf(n).length > 0 && !ch.isArrayType(n); };
   const modOf = f => ch.getSymbolAtLocation(program.getSourceFile(f));
   const exportsOf = f => { const m = modOf(f); return m ? ch.getExportsOfModule(m).map(s => s.flags & ts.SymbolFlags.Alias ? ch.getAliasedSymbol(s) : s) : []; };
-  const index = program.getSourceFile(entries[0]);
+  const index = program.getSourceFile(engineDts);
+  const kitsSf = existsSync(kitsDts) ? program.getSourceFile(kitsDts) : null;
 
-  // exported values ('threedog', 'threedog/tsl', '@threedog/post-effects'); module factories are counted again below as modules
-  // a class declared for its type (Sky, Weather) reads as a value in the .d.ts: only what index.js really exports is one
-  const script = ts.createSourceFile('index.js', readFileSync(join(ENGINE, 'index.js'), 'utf8'), ts.ScriptTarget.Latest), values = new Set();
-  for (const st of script.statements) {
-    if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) for (const e of st.exportClause.elements) values.add(e.name.text);
-    else if (st.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) for (const d of st.declarationList?.declarations ?? [st]) values.add(d.name.text);
-  }
-  const exp = exportsOf(entries[0]).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable | ts.SymbolFlags.Class) && s.name !== 'THREE' && values.has(s.name));
+  // exported values ('threedog', '@threedog/kits', 'threedog/tsl', '@threedog/post-effects'); module factories are counted again below as modules
+  // a class declared for its type (Sky, Weather) reads as a value in the .d.ts: only what the JS entry really exports is one
+  const jsValueExports = jsPath => {
+    const out = new Set();
+    if (!existsSync(jsPath)) return out;
+    const sf = ts.createSourceFile(jsPath, readFileSync(jsPath, 'utf8'), ts.ScriptTarget.Latest);
+    for (const st of sf.statements) {
+      if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) for (const e of st.exportClause.elements) out.add(e.name.text);
+      else if (st.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) for (const d of st.declarationList?.declarations ?? [st]) out.add(d.name.text);
+    }
+    return out;
+  };
+  const values = jsValueExports(join(ENGINE, 'index.js'));
+  const kitsValues = jsValueExports(join(addonDir('kits'), 'index.js'));
+  const exp = exportsOf(engineDts).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable | ts.SymbolFlags.Class) && s.name !== 'THREE' && values.has(s.name));
   for (const s of exp) add('exports threedog', s.name, s, 'export');
-  for (const s of exportsOf(entries[1]).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable))) add('exports threedog/tsl', s.name, s, 'export');
-  for (const entry of entries.slice(2)) for (const s of exportsOf(entry).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable))) add('exports @threedog/post-effects', s.name, s, 'export');
+  const kitsExp = kitsSf ? exportsOf(kitsDts).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable | ts.SymbolFlags.Class) && kitsValues.has(s.name)) : [];
+  for (const s of kitsExp) add('exports @threedog/kits', s.name, s, 'export');
+  if (existsSync(tslDts)) for (const s of exportsOf(tslDts).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable))) add('exports threedog/tsl', s.name, s, 'export');
+  if (existsSync(postDts)) for (const s of exportsOf(postDts).filter(s => s.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Variable))) add('exports @threedog/post-effects', s.name, s, 'export');
 
   // createEngine options
   const ce = exp.find(s => s.name === 'createEngine');
@@ -95,10 +130,10 @@ function collectNow() {
   const apiSyms = new Set();
   const isDef = t => t.aliasSymbol?.name === 'ModuleDef' || t.symbol?.name === 'ModuleDef';
   const defsOf = t => isDef(t) ? [t] : ch.isArrayType(t) || ch.isTupleType(t) ? ch.getTypeArguments(t).filter(isDef) : [];
-  for (const s of exp) {
-    const sig = typeOf(s, index).getCallSignatures()[0], defs = sig ? defsOf(sig.getReturnType()) : [];
+  for (const [s, atSf] of [...exp.map(s => [s, index]), ...kitsExp.map(s => [s, kitsSf])]) {
+    const sig = typeOf(s, atSf).getCallSignatures()[0], defs = sig ? defsOf(sig.getReturnType()) : [];
     if (!defs.length) continue;
-    const opt = sig.parameters[0] && typeOf(sig.parameters[0], index);
+    const opt = sig.parameters[0] && typeOf(sig.parameters[0], atSf);
     if (opt && !(ch.getNonNullableType(opt).flags & ts.TypeFlags.Any)) for (const p of propsOf(opt)) add('module options', `${s.name}.${p.name}`, p, 'option', tagged(s));
     for (const ret of defs) {
       const api = ret.aliasTypeArguments?.[0] ?? ret.typeArguments?.[0] ?? ch.getTypeArguments?.(ret)?.[0];
@@ -127,9 +162,9 @@ function collectNow() {
 }
 
 /** CLI commands (bin tables) and their options (the literal flags / values lists each tool passes to the shared parser) */
-async function cliItems() {
-  const { CLI_COMMANDS } = await import('./bin/threedog.mjs');
-  const items = [...CLI_COMMANDS()].map(c => ({ group: 'CLI commands', name: c, decl: 'packages/tools/bin/threedog.mjs', kind: 'cli' }));
+async function cliItems({ lock = false } = {}) {
+  const { CLI_COMMANDS, TOOL_COMMANDS } = await import('./bin/threedog.mjs');
+  const items = [...(lock ? TOOL_COMMANDS() : CLI_COMMANDS())].map(c => ({ group: 'CLI commands', name: c, decl: 'packages/tools/bin/threedog.mjs', kind: 'cli' }));
   const seen = new Set();
   for (const f of walk(TOOLS, { exts: /\.mjs$/, skip: ['tests', 'templates'] })) {
     for (const m of readFileSync(f, 'utf8').matchAll(/\b(flags|values|lists):\s*\[([^\]]*)\]/g)) for (const q of m[2].matchAll(/'([a-z][\w-]*)'/g)) {
@@ -142,7 +177,7 @@ async function cliItems() {
 
 /** The API lock: one sorted line per public name, `group | name | signature`, with EXPERIMENTAL after the signature of a name that may still change. The committed snapshot is docs/api-surface.txt (rules/R55-api-lock.mjs compares it) */
 export async function surfaceLines() {
-  const items = [...collect(), ...await cliItems(), ...await errorItems(), ...await eventItems()];
+  const items = [...collect(), ...await cliItems({ lock: true }), ...await errorItems(), ...await eventItems()];
   return [...new Set(items.map(i => `${i.group} | ${i.name} | ${[i.sig, i.experimental && EXPERIMENTAL].filter(Boolean).join(' ')}`.trimEnd()))].sort();
 }
 
@@ -159,20 +194,44 @@ async function errorItems() {
 
 // ── who uses it ──
 const files = (d, exts) => walk(d, { exts, skip: ['tests', 'docs', 'types'] });
+// Native projects share the author API. Keep standalone showcases and game sources with an entry point.
+export function nativeExamples() {
+  const demos = join(ROOT, NATIVE_REL, 'examples');
+  if (!existsSync(demos)) return [];
+  const source = files(demos, /\.m?js$/);
+  const name = f => relative(demos, f).replace(/\\/g, '/');
+  const games = new Set(source.map(name).filter(p => /^[^/]+\/main\.m?js$/.test(p)).map(p => p.split('/')[0]));
+  return source.filter(f => {
+    const p = name(f);
+    if (/(?:^|[-/])(test|bench|check|benchmark|fixtures)(?=[-./])/.test(p)) return false;
+    return games.has(p.split('/')[0]) || /^[^/]+-showcase\.m?js$/.test(p);
+  });
+}
 /** The text of every user: [{ file, where, text }]; where = 'engine' | 'example' | 'template' | 'recipe' */
 function corpus() {
   const code = /\.(m?js|html|json)$/;
   const out = [];
   for (const d of ['core', 'modules', 'render', 'ui']) for (const f of files(join(ENGINE, d), /\.js$/)) out.push({ file: rel(f), where: 'engine', text: readFileSync(f, 'utf8') });
   out.push({ file: rel(join(ENGINE, 'index.js')), where: 'engine', text: readFileSync(join(ENGINE, 'index.js'), 'utf8') });
+  if (existsSync(join(ENGINE, 'kits-open-world-internal.js'))) out.push({ file: rel(join(ENGINE, 'kits-open-world-internal.js')), where: 'engine', text: readFileSync(join(ENGINE, 'kits-open-world-internal.js'), 'utf8') });
   // presets are option bundles a game picks: they count as a user of the options they set
   out.push({ file: rel(join(ENGINE, 'presets.js')), where: 'preset', text: readFileSync(join(ENGINE, 'presets.js'), 'utf8') });
   for (const a of ['post-effects', 'terrain-noise']) for (const f of files(addonDir(a), /\.js$/)) out.push({ file: rel(f), where: 'engine', text: readFileSync(f, 'utf8') });
+  // The Native host and browser development server consume the shared runtime API too.
+  for (const d of [join(ROOT, NATIVE_REL, 'src'), join(TOOLS, 'vite')]) {
+    for (const f of files(d, /\.m?js$/)) {
+      // Capability descriptions are documentation. Their sample strings cannot establish use.
+      if (f === join(ROOT, NATIVE_REL, 'src/capabilities.js')) continue;
+      out.push({ file: rel(f), where: 'engine', text: read(f) });
+    }
+  }
   for (const f of files(join(ENGINE, 'examples'), code)) out.push({ file: rel(f), where: 'example', text: readFileSync(f, 'utf8') });
+  for (const f of nativeExamples()) out.push({ file: rel(f), where: 'example', text: read(f) });
   for (const f of files(join(TOOLS, 'templates'), /\.(m?js|html|json|md)$/)) out.push({ file: rel(f), where: 'template', text: readFileSync(f, 'utf8') });
   const rdir = join(ENGINE, 'docs/recipes');
   for (const n of existsSync(rdir) ? readdirSync(rdir).filter(n => n.endsWith('.md')) : []) {
-    const blocks = [...readFileSync(join(rdir, n), 'utf8').matchAll(/```[a-z]*\n([\s\S]*?)```/g)].map(m => m[1]).join('\n');
+    const blocks = [...read(join(rdir, n)).matchAll(/^```([^\n]*)\n([\s\S]*?)^```/gm)]
+      .filter(m => /^[a-z]*(?: fragment)?$/.test(m[1])).map(m => m[2]).join('\n');
     out.push({ file: rel(join(rdir, n)), where: 'recipe', text: blocks });
   }
   return out;
@@ -229,6 +288,7 @@ keep('the other half of a pair (do / undo, set / get)', 'terrain.rebuild', 'vege
   'settings.save', 'saves.whenReady', 'gfx.decals.clear', 'gfx.particles.clear', 'gfx.batching.refresh', 'audio.ambience.rules', 'content.run');
 keep('runtime tuning knob', 'stream.radius', 'events.historySize', 'ops.historySize', 'budget.enabled');
 keep('taught in a recipe (prose), not dead', 'quests.isDone', 'quests.isActive', 'quests.isFailed', 'quests.check', 'level.markersWith');
+keep('declarative kit catalog for tooling and discovery', 'KIT_CATALOG');
 keep('contract of a replaceable draw module (engine.use(mine, { replaces }))', 'gfx.terrain.material', 'gfx.terrain.patches', 'gfx.terrain.uniforms', 'gfx.terrain.recolor', 'gfx.terrain.meshes',
   'gfx.vegetation.meshes', 'gfx.weather.particles');
 /** Why an unused item is kept anyway, or null when it is a candidate */
@@ -258,7 +318,7 @@ function dailySurface(dirs) {
 
 /** Totals per group in a fixed order */
 export const GROUPS = ['createEngine options', 'engine members', 'engine sub-objects', 'module options', 'module APIs',
-  'exports threedog', 'exports threedog/tsl', 'exports @threedog/post-effects', 'CLI commands', 'CLI options', 'error codes'];
+  'exports threedog', 'exports @threedog/kits', 'exports threedog/tsl', 'exports @threedog/post-effects', 'CLI commands', 'CLI options', 'error codes'];
 export async function apiCount() {
   const items = [...collect(), ...await cliItems(), ...await errorItems()];
   const all = usage(items, corpus()), kept = all.filter(keptWhy), unused = all.filter(i => !keptWhy(i));

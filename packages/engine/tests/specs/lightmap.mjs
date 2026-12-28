@@ -138,21 +138,53 @@ export const specs = [
         const bad = async dir => { try { await e.gfx.lightmap.load(dir); return 'no throw'; } catch (err) { return err.code; } };
         out.badPath = await bad('/fixtures/lightmap/nothing-here/'); out.badType = await bad(12);
         out.unchanged = T.meshes.seamL.geometry === geo0 && !T.material.lightMap && !e._lightmap;
+        const prior = new T.THREE.Texture(); T.material.lightMap = prior;
+        const count = geo0.attributes.position.count;
+        geo0.setAttribute('encoded', new T.THREE.BufferAttribute(new Uint8Array(count).fill(128), 1, true));
+        const data = new T.THREE.InterleavedBuffer(new Int8Array(count * 2).map((_, i) => i % 2 ? -128 : 0), 2);
+        geo0.setAttribute('packed', new T.THREE.InterleavedBufferAttribute(data, 1, 1, true));
         const first = await e.gfx.lightmap.load(T.DIR); await first.whenReady;
         out.first = e.describe().render.lightmap.meshes;
+        const attrs = T.meshes.seamL.geometry.attributes;
+        out.encoded = attrs.encoded.array.every(v => v === 128) && attrs.packed.array.every(v => v === -128);
+        const fetch = e.host.fetch, mounted = T.meshes.seamL.geometry;
+        try {
+          for (const fault of ['nan', 'empty', 'trailing']) {
+            e.host.fetch = async function (url, ...args) {
+              const res = await fetch.call(this, url, ...args);
+              if (!String(url).endsWith('.bin')) return res;
+              const bytes = await res.arrayBuffer();
+              if (fault === 'nan') new DataView(bytes).setFloat32(bytes.byteLength - 4, NaN, true);
+              if (fault === 'empty') {
+                new Uint32Array(bytes, 12, 2).fill(0);
+                return new Response(bytes.slice(0, 20));
+              }
+              if (fault === 'trailing') return new Response(new Blob([bytes, new Uint8Array(4)]));
+              return new Response(bytes);
+            };
+            out[fault] = await bad(T.DIR);
+          }
+        } finally { e.host.fetch = fetch; }
+        out.retained = e._lightmap === first && T.material.lightMap === first.texture && T.meshes.seamL.geometry === mounted;
         const second = await e.gfx.lightmap.load(T.DIR); await second.whenReady;
         out.replaced = e._lightmap === second && T.material.lightMap === second.texture && first.texture !== second.texture;
         e.dev.step(0.1);
         out.px = await T.pixels();
         second.remove(); second.remove();
-        out.off = T.material.lightMap === null && !e._lightmap && !e.describe().render.lightmap;
+        const restored = e.describe().render.lightmap;
+        out.off = T.material.lightMap === prior && !e._lightmap && restored?.content === 'unknown' && restored.receivers > 0 && !restored.dir;
+        T.material.lightMap = null; prior.dispose();
+        out.off &&= !e.describe().render.lightmap;
         return out;
       });
       const J = JSON.stringify(r);
       check('a missing directory and a non-string are refused with lightmap-data and change nothing', r.badPath === 'lightmap-data' && r.badType === 'lightmap-data' && r.unchanged, J);
+      check('normalized and interleaved attributes retain raw values', r.encoded, J);
+      check('invalid UV coordinates, empty layouts and trailing bytes leave the mounted pool and geometry intact',
+        ['nan', 'empty', 'trailing'].every(f => r[f] === 'lightmap-data') && r.retained, J);
       check('a late load mounts all eleven meshes and a second load replaces the first', r.first === 11 && r.replaced, J);
       check('a mount after start() reads back the analytic light too', r.px.n > 1000 && r.px.mean <= 1 && r.px.p99 <= 3, J);
-      check('remove() takes the pool off the materials and describe forgets it, twice is safe', r.off, J);
+      check('remove() restores the original texture and describe tracks the remaining receivers, twice is safe', r.off, J);
     },
   },
   {
@@ -190,6 +222,141 @@ export const specs = [
       check('a changed material colour is stale on every page it touches and the maps are still used', r.material.meshes === 11 && r.material.placed && r.material.stale.length === 2 && r.material.stale.every(x => x.startsWith('materials (page ')), J);
       check('a new light is stale (lights) and the maps are still used; checkScene says the same', r.light.meshes === 11 && r.light.stale.includes('lights') && r.checkLight.includes('lights'), J);
       check('with the scene as it was baked nothing is stale, skipped or moved', r.clean.stale.length === 0 && r.clean.skipped === 0 && !r.clean.check.moved.length && !r.clean.check.missing.length && !r.clean.check.stale.length, J);
+    },
+  },
+  {
+    name: 'lightmap: removal interrupts stalled page reads and skips late decoder work',
+    software: true,
+    url: '/tests/lightmap/index.html?map=0',
+    async run({ page, check, ev }) {
+      await page.waitForFunction(() => window.lightmapReady, null, { timeout: 60000 });
+      const r = await ev(async () => {
+        const e = engine, original = e.host.fetch, blocked = Promise.withResolvers(), release = Promise.withResolvers();
+        const signals = [];
+        let consumed = 0;
+        e.host.fetch = async function (url, opts) {
+          if (!url.endsWith('.ktx2')) return original.call(this, url, opts);
+          signals.push(opts?.signal); blocked.resolve();
+          await release.promise; // A host that ignores cancellation must still be harmless.
+          return { ok: true, arrayBuffer() { consumed++; return new ArrayBuffer(1); } };
+        };
+        const lm = await e.gfx.lightmap.load(threedogTest.DIR);
+        await blocked.promise;
+        const pending = lm._preparing;
+        lm.remove(); e.host.fetch = original;
+        const ready = await Promise.race([lm.whenReady.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 50))]);
+        release.resolve(); await pending;
+        return { ready, aborted: signals.length > 0 && signals.every(s => s?.aborted), consumed, empty: !lm._job && !lm._bytes.size && !lm._reading.size };
+      });
+      const J = JSON.stringify(r);
+      check('remove wakes readiness and aborts all outstanding page reads', r.ready && r.aborted, J);
+      check('a late response is discarded before consuming its body', !r.consumed && r.empty, J);
+    },
+  },
+  {
+    name: 'lightmap: a late manifest cannot replace a newer mount or resurrect a disposed engine',
+    software: true,
+    url: '/tests/lightmap/index.html?map=0',
+    async run({ page, check, ev }) {
+      await page.waitForFunction(() => window.lightmapReady, null, { timeout: 60000 });
+      const r = await ev(async () => {
+        const T = threedogTest, e = engine, out = {};
+        const pause = async () => {
+          const original = e.host.fetch, started = Promise.withResolvers(), release = Promise.withResolvers();
+          e.host.fetch = async function (...args) {
+            const res = await original.apply(this, args);
+            if (String(args[0]).endsWith('manifest.json')) { started.resolve(); await release.promise; }
+            return res;
+          };
+          const pending = e.gfx.lightmap.load(T.DIR).then(() => 'mounted', err => err.name);
+          await started.promise; e.host.fetch = original;
+          return () => { release.resolve(); return pending; };
+        };
+        const resume = await pause();
+        const newer = await e.gfx.lightmap.load(T.DIR); await newer.whenReady;
+        out.first = await resume();
+        out.current = e._lightmap === newer && !newer.removed;
+        await e._lightmap?.whenReady;
+        const after = await pause();
+        await e.dispose({ keepContext: true });
+        out.last = await after(); out.off = !e._lightmap && !T.material.lightMap;
+        return out;
+      });
+      const J = JSON.stringify(r);
+      check('a superseded manifest cannot remove a newer mounted pool', r.first === 'AbortError' && r.current, J);
+      check('a pending load stops before allocating or mounting after disposal', r.last === 'AbortError' && r.off, J);
+    },
+  },
+  {
+    name: 'lightmap: composite jobs release textures on completion, cancellation and render failure',
+    software: true,
+    url: '/tests/lightmap/index.html?map=1',
+    async run({ page, check, ev }) {
+      await page.waitForFunction(() => window.lightmapReady, null, { timeout: 60000 });
+      const r = await ev(async () => {
+        const lm = engine._lightmap, pool = lm.pool, out = {};
+        await lm.whenReady;
+        const free = () => !pool.sourceBytes && pool._src.value === pool._black && pool._scratchTex.value === pool._black;
+        out.complete = free();
+        pool.budget = pool.size;
+        const job = pool.begin([{ data: new Uint32Array(pool.size ** 2), side: pool.size, k: [1, 1, 1] }]);
+        const partial = !job.step() && pool.sourceBytes > 0;
+        job.cancel(); job.cancel();
+        out.cancel = partial && free();
+        const source = { data: new Uint32Array(1), side: 1, k: [1, 1, 1] };
+        try { pool.begin([source, { ...source, get data() { throw new Error('second layer'); } }]); }
+        catch (err) { out.atomic = err.message === 'second layer' && free(); }
+        const renderer = pool.renderer, target = renderer.getRenderTarget(), clear = renderer.autoClear;
+        const draw = pool._quad.render;
+        for (const [i, [p, resident]] of [...lm._resident].entries()) {
+          const slot = resident.slot, spare = pool.spare;
+          await lm._prepare(p, resident, lm._coef.slice(), lm._tint.map(t => t.slice()));
+          pool._quad.render = () => { throw new Error('injected composite failure'); };
+          try { if (i) await lm._drain(); else lm._pump(); }
+          catch (err) { out.error = err.message; }
+          finally { pool._quad.render = draw; }
+          out['page' + i] = !lm._job && free() && lm.failed.includes(lm.manifest.pages[p].file) &&
+            resident.slot === slot && pool.spare === spare && renderer.getRenderTarget() === target && renderer.autoClear === clear;
+          if (lm._job) { lm._job.job.cancel(); lm._job = null; }
+        }
+        lm.remove();
+        out.removed = !lm._entries.size && !lm._ring.length && !lm._onPage.some(a => a.length) && !lm._resident.size;
+        return out;
+      });
+      const J = JSON.stringify(r);
+      check('partial construction leaves no accounted source bytes', r.atomic, J);
+      check('completion and double cancellation release both texture uniforms and page storage', r.complete && r.cancel, J);
+      check('frame and drain failures release the job, preserve the prior page and restore renderer state', r.page0 && r.page1 && !r.error, J);
+      check('a retained removed handle no longer owns meshes or resident slots', r.removed, J);
+    },
+  },
+  {
+    name: 'lightmap: material ownership across slot swaps and detached meshes',
+    software: true,
+    url: '/tests/lightmap/index.html?map=0',
+    async run({ page, check, ev }) {
+      await page.waitForFunction(() => window.lightmapReady, null, { timeout: 60000 });
+      const r = await ev(async () => {
+        const T = threedogTest, e = engine, [a, b, c] = Object.values(T.meshes);
+        const [active, hidden, glass, unused, detached, replaced] = Array.from({ length: 6 }, () => T.material.clone());
+        hidden.visible = false; glass.transparent = true;
+        a.geometry = a.geometry.clone();
+        a.geometry.clearGroups();
+        a.geometry.addGroup(0, 3, 0); a.geometry.addGroup(3, 3, 1);
+        a.material = [active, hidden, glass, unused];
+        b.material = detached; c.material = replaced;
+        const lm = await e.gfx.lightmap.load(T.DIR); await lm.whenReady;
+        const mounted = [active, hidden, glass, unused, detached, replaced].map(m => m.lightMap === lm.texture);
+        a.material = T.material;
+        b.removeFromParent();
+        for (let i = 0; i < T.QUADS.length; i++) lm._checkMoved();
+        const custom = new T.THREE.Texture(); replaced.lightMap = custom;
+        lm.remove(); lm.remove();
+        return { mounted, swapped: !active.lightMap, detached: !detached.lightMap, unplaced: !T.isPlaced(b), custom: replaced.lightMap === custom };
+      });
+      const J = JSON.stringify(r);
+      check('only receiver slots bind the pool', r.mounted.join() === 'true,false,false,false,true,true', J);
+      check('teardown releases swapped and detached materials and respects user replacements', r.swapped && r.detached && r.unplaced && r.custom, J);
     },
   },
   {

@@ -1,7 +1,10 @@
 // Level + trigger zone test scene: built entirely in code, no model files needed.
 //   floor (40×40, y=0) · ramp (x 2→8, rising from 0 to 2 m) · platform (x 8→14, top at y=2)
 //   three walls col_wall_* (hidden collision boxes, one rotated 30°) · markers spawn、npc_guard、trigger_test、marker_chest
-import { createEngine, presets, world, sky, colliders, rigid, followRig, characters, grids, content, THREE } from '../../index.js';
+import { createEngine, world, colliders, rigid, followRig, grids, THREE } from '../../index.js';
+import { characters, content } from '@threedog/kits/rpg';
+import { sky } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { level } from '../../modules/level/index.js';
 import { triggers } from '../../modules/triggers/index.js';
 

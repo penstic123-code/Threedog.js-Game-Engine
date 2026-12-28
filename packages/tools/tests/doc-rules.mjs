@@ -1,6 +1,6 @@
 // Doc rule tests (no browser): R18 finds stale names in fixture docs and lets placeholders through; R22 checks the AI.md entry table;
 // the GAMEMAP template section renders templates, placements, spawns and a missing op.
-import { checkDoc, checkAnchors, context } from '../rules/R18-doc-refs.mjs';
+import { checkDoc, checkAnchors, checkNativeRefs, checkAuthorEntry, context, docFiles } from '../rules/R18-doc-refs.mjs';
 import { entryTable, tagProblems, sentences, passages, cardProblems } from '../rules/R22-doc-shape.mjs';
 import { publicItems } from '../api-count.mjs';
 import { rows as taskRows, members } from '../apidoc/tables.mjs';
@@ -18,6 +18,28 @@ export async function run({ check }) {
   check('R18: a link to a heading or an <a id> passes', !anchors('[a](y.md#real-heading-with-code) [b](y.md#named) [c](#here)\n## Here\n').length);
   check('R18: a link to a section that is gone is an error', anchors('[a](y.md#gone)').length === 1 && anchors('[a](#gone)').length === 1);
   check('[guard] R18: a stray % in an anchor is reported, not a crash', anchors('[a](#50%-off)\n').length === 1);
+  const overview = 'docs/ENGINE-OVERVIEW.md';
+  const nativeIndex = { topics: { 'services.test': 'local' }, guides: {}, methods: [{ name: 'engine.step' }] };
+  check('R18: a missing Native index is reported instead of skipping the check',
+    checkNativeRefs('`RPC engine.step`', null).some(x => x.level === 'error' && /control index/.test(x.msg)));
+  check('R18: Native topics and RPCs resolve on their own host',
+    !checkNativeRefs('`npm run --silent schema -- services` `--schema services.test` `RPC engine.step`', nativeIndex).length
+    && checkNativeRefs('`--schema services.typo` `RPC services.test`', nativeIndex).length === 2);
+  check('R18: maintainers get the overview in the repository check', docFiles().includes(overview));
+  const starter = 'packages/native/templates/AGENTS.md';
+  check('R18: Native starter commands are checked against Native registration',
+    docFiles().includes(starter) && checkNativeRefs('`npm.cmd run --silent schema -- services.gone`', nativeIndex, starter)[0]?.file === starter);
+  const native = '# Native main.mjs\nnode .threedog/run.mjs tools how "task"';
+  const web = '# Web main.js\nnpx threedog how "task"';
+  check('R18: prevent a mandatory second manual or crossed project instructions',
+    !checkAuthorEntry(starter, native).length && checkAuthorEntry(starter, native + '\nRead AI.md').length === 1
+    && checkAuthorEntry(starter, web).length === 1 && checkAuthorEntry('AGENTS.md', web).length === 1
+    && checkAuthorEntry('AGENTS.md', web + '\n' + native + '\n## Maintainers\nENGINE-OVERVIEW.md').length === 0);
+  const missing = checkAnchors(overview, '[code](../packages/missing.js) [doc](missing.md#x) [web](https://example.org/a.md#x)', () => null);
+  check('R18: missing local overview targets fail even with a fragment, external links stay offline',
+    missing.length === 2 && missing.every(x => x.level === 'error' && /missing/.test(x.msg)));
+  check('R18: existing source, section and in-page links pass', !checkAnchors(overview,
+    '## Local\n[a](#local) [source](../packages/tools/paths.mjs) [doc](design.md#design)', () => '## Design').length);
   const ctx = await context(), doc = `${RECIPES_REL}/99-fixture.md`;
   const errs = text => checkDoc(doc, text, ctx);
   const has = (r, re) => r.some(x => re.test(x.msg));
@@ -54,7 +76,7 @@ export async function run({ check }) {
   // engine.gfx is one row of the template table (water, sky, post ... are its members, the AI.md wheels table lists them): the row names water
   check('the Already-here table covers the systems blind tests wrote by hand', ['engine.dialogue', 'engine.quests', 'engine.interactions', 'engine.inventory', 'engine.pickups', 'engine.terrain', 'water',
     'engine.vegetation', 'engine.cameras', 'engine.characters', 'engine.saves', 'engine.ui', 'engine.audio', 'engine.input'].every(n => layer.includes(n)));
-  check('the Already-here table of the real template is the one the tags give', readFileSync(join(TOOLS, 'templates/game/CLAUDE.md'), 'utf8').includes(layer));
+  check('the Already-here table of the real template is the one the tags give', readFileSync(join(TOOLS, 'templates/game/AGENTS.md'), 'utf8').includes(layer));
   // R22 tags: every engine, gfx, dev member says what it is for and where it is taught
   const real = members(publicItems());
   check('[guard] R22: every engine, gfx and dev member has @task and @recipe (wheels also @why), and each @recipe opens a section', !tagProblems(real, f => existsSync(join(ENGINE, 'docs', f))).length && real.length > 100,
@@ -83,6 +105,8 @@ export async function run({ check }) {
     sentences('One two three four five six seven eight nine ten eleven twelve.\nShort one.\n```\na b c d e f g h i j k l m\n```').length === 1);
   // [守] 一个事实一个出处：30 个词以上的段落出现在两份文档里就报错，29 个词或代码块里的不算
   const w = n => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+  check('R22: a translation may share a passage but a third file may not',
+    passages([['README.md', w(35)], ['README.zh-CN.md', w(35)], ['other.md', w(35)]]).map(x => x.fb).join() === 'other.md');
   check('R22: a 30-word passage in two docs is found once, 29 words is not, code blocks are not',
     passages([['a.md', `Intro.\n${w(40)}\n`], ['b.md', `Other.\n${w(35)} tail\n`]]).length === 1 && !passages([['a.md', w(29)], ['b.md', w(29)]]).length
     && !passages([['a.md', '```\n' + w(40) + '\n```'], ['b.md', '```\n' + w(40) + '\n```']]).length);

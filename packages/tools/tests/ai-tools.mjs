@@ -72,6 +72,11 @@ export async function run({ check }) {
   const d = { perf: { fps: 60 }, time: { real: 12.3, clock: '12:00' }, player: { x: 10, y: 1, z: 5, state: 'idle' }, nearby: [{ name: 'Hen', dist: 3 }, { name: 'Pig', dist: 8 }], quests: { active: [{ id: 'q1', step: 'talk' }] } };
   const pu = pickGameplay({ ui: { windows: [], parts: { 'hud.button': 'default', 'hud.hint': 'off', toast: 'custom' } }, warnings: ['engine said'], player: { x: 1 } });
   check('pickGameplay: ui keeps only the parts the game replaced, warnings are dropped (engine-owned data)', JSON.stringify(pu) === '{"player":{"x":1},"ui":{"parts":{"toast":"custom"},"windows":[]}}', JSON.stringify(pu));
+  const masked = actors => pickGameplay({ actors }, { ignore: ['actors[0]'] });
+  const baseline = JSON.parse(JSON.stringify(masked([1, 2])));
+  check('ignored array slots round-trip and preserve sibling indices', !diffDescribe(baseline, masked([8, 2])).length
+    && diffDescribe(baseline, masked([8, 4]))[0]?.includes('actors[1]')
+    && diffDescribe(masked([]), masked([1])).length === 1 && diffDescribe(masked([1]), masked([])).length === 1);
   const p = pickGameplay(d);
   check('pickGameplay: drops perf and time.real, keeps the rest; only keeps dotted paths', !('perf' in p) && !('real' in p.time) && p.time.clock === '12:00' && JSON.stringify(Object.keys(pickGameplay(d, { only: ['player.x', 'quests'] }))) === '["player","quests"]');
   const cur = JSON.parse(JSON.stringify(d));

@@ -16,12 +16,19 @@ const presetParts = body => [...(balanced(body, 'return [') || '').matchAll(/par
   'on'].includes(x));
 /** The modules an openWorld(args) call installs: the preset's list without the ones args turn off */
 export const openWorldModules = args => {
-  const src = read(join(ENGINE, 'index.js')), off = [...args.matchAll(/(\w+): false/g)].map(x => x[1]);
-  return uniq(presetParts(src.slice(src.indexOf('export function openWorld(')))).filter(x => !off.includes(x));
+  const src = noComments(read(join(ENGINE, 'kits-open-world-internal.js'))), start = src.indexOf('export function openWorld(');
+  if (start < 0) return [];
+  // Both the game map (arguments) and how (a whole call) read the same outer object. A nested option cannot turn off a module.
+  const obj = noComments(args).trim().replace(/^openWorld\s*\(\s*/, ''), off = new Set();
+  if (obj.startsWith('{')) for (const entry of splitTop(obj.slice(1))) {
+    const m = entry.match(/^(['"]?)(\w+)\1\s*:\s*([\s\S]+)$/);
+    if (m) { if (m[3] === 'false') off.add(m[2]); else off.delete(m[2]); }
+  }
+  return uniq(presetParts(src.slice(start))).filter(x => !off.has(x));
 };
 /** The module functions a game's code installs: each engine.use argument, openWorld opened into its parts. The game map and threedog how both read this list */
 export const installedCalls = code => uniq(balancedAll(noComments(code), 'engine.use(').flatMap(u => splitTop(u.body)).flatMap(arg => {
-  const fn = arg.match(/^(\w+)\(/)?.[1];
+  const fn = arg.match(/^(\w+)\s*\(/)?.[1];
   if (fn !== 'openWorld') return fn ? [fn] : [];
   return ['openWorld', ...openWorldModules(arg)];
 }));

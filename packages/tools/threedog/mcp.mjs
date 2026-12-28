@@ -66,6 +66,9 @@ async function callToolRaw(name, input = {}) {
     const close = [...new Set(unknown.flatMap(k => nearest(k, known, 1)))], msg = `${name} takes no argument ${unknown.map(k => `"${k}"`).join(', ')}${close.length ? ` (did you mean ${close.map(k => `"${k}"`).join(', ')}?)` : ''}. It takes: ${known.join(', ') || 'nothing'}`;
     return failed('command-error', msg);
   }
+  // missing required arguments are rejected up front instead of crashing inside t.args() or parseOptions with a raw TypeError
+  const missing = (schema.required ?? []).filter(k => input?.[k] === undefined || input?.[k] === null || input?.[k] === '');
+  if (missing.length) return failed('command-error', `${name} requires ${missing.map(k => `"${k}"`).join(', ')}. It takes: ${known.join(', ')}`);
   const { workspace: wsArg, ...toolInput } = input ?? {};
   let dir;
   try {
@@ -111,7 +114,7 @@ async function handle(m) {
       capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'threedog', version: VERSION }, instructions: INSTRUCTIONS });
     case 'ping': return reply({});
     case 'tools/list': return reply({ tools: list() });
-    case 'tools/call': queue = queue.then(async () => reply(await callTool(m.params?.name, m.params?.arguments))); return queue;
+    case 'tools/call': return reply(await callTool(m.params?.name, m.params?.arguments));
     default:
       if (m.id !== undefined && m.method) send({ id: m.id,
         error: { code: -32601, message: `Method not found: ${m.method}` } });   // notifications (no id) are ignored
@@ -122,6 +125,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (!line.trim()) return;
   let m;
   try { m = JSON.parse(line); } catch { return send({ id: null, error: { code: -32700, message: 'Parse error' } }); }
-  for (const one of Array.isArray(m) ? m : [m]) handle(one).catch(e => one.id !== undefined
-    && send({ id: one.id, error: { code: -32603, message: String(e.message || e) } }));
+  for (const one of Array.isArray(m) ? m : [m]) {
+    const run = () => handle(one).catch(e => one?.id !== undefined
+      && send({ id: one.id, error: { code: -32603, message: String(e?.message || e) } }));
+    if (one?.method === 'tools/call') queue = queue.then(run);
+    else run();
+  }
 }).on('close', () => queue.then(() => process.exit(0)));

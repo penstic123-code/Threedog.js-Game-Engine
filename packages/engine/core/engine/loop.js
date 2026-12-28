@@ -17,13 +17,13 @@
 //
 // Determinism: in engine.dev.step() and headless loading frames, jobs ignore the real-time budget and drain the queue (see Jobs.js),
 // and stream's synchronous builds are attached to the scene before step returns: same input and same seed (engine.random) give the same result.
-import { reportError } from '../base/errors.js';
+import { reportError, failsSoft } from '../base/errors.js';
 import { DEV, fmt, syncOnly } from '../base/validate.js';
 import { codedError } from '../base/errorHints.js';
 import { watchLights } from '../inspect/lightWatch.js';
 import { watchGeometries } from '../inspect/geometryWatch.js';
 import { watchStatic } from '../inspect/staticWatch.js';
-import { STEP } from '../time/time.js';   // fixed step length: 60 per second
+import { STEP, fixedSteps } from '../time/time.js';   // fixed step length: 60 per second
 import { adapt } from '../scene/adaptive.js';
 import { advanceUiClock } from '../time/uiClock.js';
 import { resetStats, programCount, advanceFrame, freshFrame, holdRenderer, releaseRenderer } from '../../render/backend.js';
@@ -45,7 +45,7 @@ function startPlayTiming(e) {
   if (!e.ready || !e.loading.view().done || unsettled(e).length) return;
   e._playTiming = true;
   if (e._prof) e.dev.profile(true);
-  e.dev.budget._clearFrames();
+  e._runtime.budget?._clearFrames();
 }
 /** Close one frame-hook cycle of module timing: each module's ms of the cycle goes into its ring (0 for a module whose hooks did not run).
  *  Each ring counts its own samples: a module first timed late (a level's module, a late use()) is judged on its cycles only, not on zeros for
@@ -79,7 +79,20 @@ export const SOFT = { soft: true };   // core steps (render, stream): report onc
  *  opts: { module } the failing module / SOFT / null (game callback, counts as gameplay).
  *  Takes no ...args and needs no caller closure: the main loop calls this many times a frame, so it must not allocate each time. */
 export function safe(engine, key, fn, opts, self, a, b) {
-  try { syncOnly(fn.call(self, a, b), opts?.module ? `${key} of module ${opts.module}` : key); } catch (err) { reportError(engine, err, key, opts ?? undefined); }
+  try {
+    const result = fn.call(self, a, b);
+    if (result && engine._runtime?.calling && engine._runtime.ownsReceipt(result)) return;
+    const modName = opts?.module ? (opts.module.name ?? String(opts.module)) : '';
+    syncOnly(result, modName && !key.includes(modName) ? `${key} of module ${modName}` : key);
+  } catch (err) {
+    if (engine._runtime?.busy && !opts?.soft && !failsSoft(opts?.module)) {
+      const e = err instanceof Error ? err : new Error(String(err));
+      reportError(engine, e, key, opts ?? undefined);
+      e._reported = true;
+      throw e;
+    }
+    reportError(engine, err, key, opts ?? undefined);
+  }
 }
 /**
  * One engine.onRender hook. What a hook borrows to draw (the target, viewport, scissor, autoClear, scene.overrideMaterial, camera.layers) it gives back on its last lines, which a
@@ -112,89 +125,109 @@ function runDrawList(e, name, list, ctx) {
   for (const f of list) if (live(e, name, list, f)) safe(e, STRINGS.onBeforeDraw, f, null, undefined, ctx);
 }
 
-// The first frame drawn after ready ends the first-frame measure (engine.dev.startup.firstFrameMs, startup.js); one compare per frame after that
+// The first frame drawn after ready ends the first-frame measure (engine._runtime.startup.firstFrameMs, startup.js); one compare per frame after that
 function firstFrame(e, at) {
-  const s = e.dev.startup;
+  const s = e._runtime.startup;
   e._readyAt = null;
   if (s) { s.phases.draw = Math.round(at - (s.phases.script + s.phases.construct + s.phases.setup + s.phases.init + s.phases.preload + s.phases.world + s.phases.compile)); s.firstFrameMs = Math.round(at); s.programs.firstFrame = programCount(e.renderer); }
 }
 
 export const loopMethods = {
-  /**
-   * One fixed step. Returns undefined when it finished, or a Promise (also kept in engine._tickInFlight) when the data world's step is async: the rest of the step
-   * (onFixed 'late', the clock's end of step, input.endFixed) runs when it settles, and that Promise never rejects (a failed data step is reported, the step
-   * still ends). Whoever steps next waits for it: the real loop (_loop), dev.step, StateReplace (stateReplace.js _beforeAccess).
-   * @returns {Promise<void> | undefined}
-   */
   _fixedStep() {
-    // No game time while start() loads (engine.phase): loading takes as long as the machine needs, so a step during it would make the opening
-    // tick and clock depend on machine speed. step() during loading (headless scenario settling) still runs frame
-    // hooks. An engine never started ('constructed': no loop, nothing loading) steps by hand only, for tests and tools that need no world
-    if (this._inStart) return undefined;
-    // input snapshot for this step: keys read in fixed depend only on the step count, not on how many steps a frame ran
+    if (this._inStart || this._runtime.closed) return;
     this.input.beginFixed();
-    let flight = null;
-    try {
-      // gameplay frozen: no clock moves, no channel, no mod({ for }) timer (frame hooks and render continue). uTime is the ambient clock (wind, water,
-      // clouds): it keeps moving behind a pause menu, the common expectation, unless a freezer asked freeze(owner, { still: true })
-      if (this.time.frozen) { this.time._frozenStep(!this.time.still); return undefined; }
-      this.time._beginStep();                  // the one counter (core/time/time.js): this step's commits, ops and input records carry the new tick
-      this._played = true;                     // a step that really ran: what ends "start-up code" for the session scope (the one place this is written)
-      this._inFixed = true;                    // ops log phase 'fixed' and the dev guard lets gameplay writes through
-      // due background results first, so this step's gameplay sees them; an engine stepped by hand before start() applies none (start() rebases them)
-      if (this.ready) this._commits.tick(this.time.tick);
-      runList(this, '_fixed', STRINGS.onFixed, STEP);
-      this._runHooks('fixed', STEP);
-      flight = this._dataStep();
-      if (flight) return flight;               // the flight's tail ends the step (finally below must not)
-      this._fixedTail(true);
-    } finally { if (!flight) { this._inFixed = false; this.input.endFixed(); } }
-    return undefined;
+    if (!this.time.frozen) return this._runtime.advance(this, STEP);
+    try { this.time._frozenStep(!this.time.still); } finally { this.input.endFixed(); }
   },
-  /** After the module fixed hooks: onFixed({ phase: 'late' }) reads this step's result (late false: the data step failed, so there is none), then the clock's end of step */
-  _fixedTail(late) {
-    if (late) runList(this, '_fixedLate', STRINGS.onFixed, STEP);
-    safe(this, STRINGS.clock, this.time._endStep, null, this.time);   // ambient, channel and calendar seconds; timed mods end; timers fire
-    if (this._afterFixed.length) for (const f of this._afterFixed.splice(0)) safe(this, STRINGS.afterStep, f, null);   // the step is whole now: what asked for a moment between steps (a stepped save)
+  _beginFixed(dt) {
+    this.time._beginStep();
+    this._played = true;
+    if (this.ready) this._commits.tick(this.time.tick);
+    runList(this, '_fixed', STRINGS.onFixed, dt);
+    this._runHooks('fixed', dt);
   },
-  /** One step of the data world (engine.data, null on the browser). Sync: undefined. Async: the Promise of the step's tail, already in _tickInFlight @returns {Promise<void> | undefined} */
-  _dataStep() {
-    const data = this.data;
-    if (!data) return undefined;
-    let p;
-    try { p = data.step(STEP); } catch (err) { reportError(this, err, STRINGS.data); return undefined; }   // a throwing sync step is a step that failed: reported, the step goes on
-    if (!p || typeof p.then !== 'function') return undefined;
-    const end = late => { try { if (this.phase !== 'disposed') this._fixedTail(late); } finally { this._inFixed = false; this.input.endFixed(); } };
-    const tracked = p.then(() => end(true), err => { reportError(this, err, STRINGS.data); end(false); })
-      .finally(() => { if (this._tickInFlight === tracked) this._tickInFlight = null; });
-    return this._tickInFlight = tracked;
+  _fixedTail() {
+    runList(this, '_fixedLate', STRINGS.onFixed, STEP);
+    this.time._endStep();
   },
-  /** @internal The loop and the dev tools. Per frame: onFrame callbacks, module frame, stream, jobs. With deterministic true (step, headless loading) jobs ignore real time. */
+  _drawFrame(dt) {
+    if (this._runtime.closed || this._runtime.replacing || this._runtime.failure) return;
+    safe(this, STRINGS.render, this._render, SOFT, this, dt);
+    const renderedAt = performance.now();   // measure
+    this._runHooks('afterRender', dt);
+    return renderedAt;
+  },
+  _step(seconds, { render = true, frameEvery = 2, describe = true } = {}) {
+    const e = this;
+    if (e._runtime.failure) throw e._runtime.failure;
+    if (e._runtime.busy) throw codedError('engine-misuse', 'Cannot re-enter the current simulation step');
+    if (e.phase === 'disposed') return null;            // nothing advances after dispose
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0)
+      throw codedError('step-seconds',
+        `engine.dev.step(${String(seconds)}): seconds must be a finite number >= 0, e.g. engine.dev.step(0.5) (real seconds; 1 / 60 is one fixed step)`);
+    if (seconds === 0) return describe ? e.describe() : null;   // 0 advances nothing (a tiny positive value still runs one fixed step)
+    e._followBox();   // a viewport change while frozen / stepped: canvas, camera and UI root follow before this step reads them
+    const n = fixedSteps(seconds);
+    e.time.stepBlend = 1;   // step() takes the state to the end of each step, so the latest state is what cameras read and what gets drawn
+    let i = 0, since = 0;
+    // After the last step: draw once (waits for the host when it is not ready to), present, answer. Each of the three may be a Promise, only on a host that needs it
+    const finish = () => {
+      if (e._runtime.closed || e._runtime.replacing) return null;
+      if (render) {
+        const wait = e.host.drawReady();
+        if (wait) return wait.then(finish);
+        e._drawFrame(STEP);
+        e.host.present();
+      }
+      return describe ? e.describe() : null;   // describe: false for internal loops that ignore the result (describe() walks every module)
+    };
+    const frame = () => {   // one frame-hook cycle per frameEvery steps (and after the last)
+      if (e._runtime.closed || e._runtime.replacing) { e.input.endFrame(); return; }
+      if (++since >= frameEvery || i === n) {
+        try { e._frameHooks(since * STEP, true); } finally { e.input.endFrame(); }
+        since = 0;
+      }
+    };
+    const next = () => {
+      while (i < n && !e._runtime.closed && !e._runtime.replacing) {   // a hook may dispose the engine
+        if (since === 0) e.host.poll();   // the host's events, once per frame-hook cycle
+        let flight;
+        try { flight = e._fixedStep(); } catch (err) { e.input.endFrame(); throw err; }
+        i++;
+        if (flight) return flight.then(() => { frame(); return next(); }, err => { e.input.endFrame(); throw err; });   // an async data step: the rest of the steps go on when it ends
+        frame();
+      }
+      return finish();
+    };
+    return next();
+  },
+
+  /** @internal */
   _frameHooks(dt, deterministic = false) {
     if (this.phase === 'disposed') return;   // a fixed step of this frame disposed the engine (step() checks the same)
     // one profile frame = one frame-hook cycle (the real loop: one per rendered frame; step(): one per frameEvery fixed steps). Counting rendered frames
     // instead made step(render: false) divide by zero frames and report the whole run's milliseconds as one frame's
     if (this._prof) closeProfFrame(this._prof);
     this._picture?.frameStart();
-    this.rays.fresh = -1;   // frames advance while time is frozen (tick stays): the next ray re-reads the statics' matrices
+    const runtime = this._runtime;   // frames advance while time is frozen (tick stays): the next ray re-reads the statics' matrices
     advanceUiClock(this, dt);   // headless pages: UI display timers run on the stepped time (core/time/uiClock.js)
     writeDaylight(this);   // before the hooks: an onFrame reads this frame's signal
     advancePhases(this);   // wind / cloud / wave phases follow the ambient time shown this frame (render/effects.js)
     // before the onFrame callbacks, not only the module hooks: work a system paces by real time reads it, and engine systems register through onFrame too
     // (render/gi.js bakes by a per-frame ms budget; a stepped frame must finish its batch, or a stepped page waits one frame per capture chunk)
-    this.jobs.stepping = deterministic;
+    runtime.stepping = deterministic;
     try {
       runList(this, '_frame', STRINGS.onFrame, dt);
       // after every onFrame, whoever registered first: an anim.sync / go / set made this frame shows this frame. Before the module frame hooks, which read the pose
       runList(this, '_animate', STRINGS.animate, dt);
-      this.cameras._frame(dt);   // before the module frame hooks: what reads the camera this frame (prompts, markers, culling) sees the live camera's pose
+      runtime.view?.(dt);   // before the module frame hooks: what reads the camera this frame (prompts, markers, culling) sees the live camera's pose
       this._runHooks('frame', dt);
-      safe(this, 'stream.update', this.stream._update, SOFT, this.stream);
-      this.jobs.run({ deterministic });
-    } finally { this.jobs.stepping = false; }   // true only inside a stepped frame: left on, the first fixed steps after step() ended (a save asked there) would still read it
-    safe(this, 'stream.settle', this.stream._settle, SOFT, this.stream);   // after every loader ran: readiness of stream sources
+      runtime.build?.();
+      this.jobs?.run({ deterministic });
+    } finally { runtime.stepping = false; }
+    runtime.settle?.();
     safe(this, 'batching.update', this.gfx.batching.update, SOFT, this.gfx.batching);   // last before rendering: picks up everything built this frame
-    safe(this, 'audio.tick', this.audio._tick, SOFT, this.audio, dt);   // positional sounds follow their objects (returns at once when there are none)
+    runtime.sound?.(dt);   // positional sounds follow their objects (returns at once when there are none)
     // every 30th cycle: loading.view() and unsettled() build arrays, and a game that never settles would pay that every frame
     if (!this._playTiming && (this._settleTick = ((this._settleTick ?? 0) + 1) % 30) === 1) startPlayTiming(this);
   },
@@ -230,11 +263,9 @@ export const loopMethods = {
       if (draws) { this.gfx.batching.skip(); try { this.host.render(this, dt, null); } finally { this.gfx.batching.unskip(); } }
       if (this._picture) this._picture.drawing = false;
       for (const f of after) if (live(this._onRender, 'after', after, f)) safe(this, STRINGS.onRender, drawHook, null, undefined, f, ctx);
-    } finally { this._poses.undraw(); if (own) own.inside--; this._picture?.frameEnd(); }
-    gpu?.end();
-    this._gpu?.computeFrame();   // compute passes by name: a cheap poll every 4 frames, nothing when the renderer has no timestamps
+    } finally { gpu?.end(); this._poses.undraw(); if (own) own.inside--; this._picture?.frameEnd(); }
     // frames that first draw new objects pay their GPU upload here (Budget.js ApplyCost); a frame that compiled shaders is not judged by adaptive resolution
-    this._compiled = this.dev.budget.cost.rendered(performance.now() - t0, programCount(r) ?? -1, t0 / 1000);   // measure
+    this._compiled = this._runtime.budget?.cost.rendered(performance.now() - t0, programCount(r) ?? -1, t0 / 1000);   // measure
     if (DEV && this.ready && !this._probing) {
       watchLights(this);   // dev: a light added / removed mid-play compiled new shaders (one long frame): say so (lightWatch.js)
       watchGeometries(this, dt);   // dev: geometries piling up that nothing in the scene uses (geometryWatch.js)
@@ -245,19 +276,22 @@ export const loopMethods = {
   _runHooks(kind, dt) {
     const p = this._prof;
     const was = this._curModule, list = this._hooks[kind];
-    for (const h of list) {
-      if (this._hooks[kind] !== list && !this._hooks[kind].includes(h)) continue;   // its module went earlier in this pass (unuse, disabled): no hook after its dispose
-      const key = h.key ??= fmt(STRINGS.hook, { name: h.name, kind });   // build the key once
-      const opts = h.opts ??= { module: h.mod };
-      this._curModule = h.mod;   // the module type checks (moduleTypes.js) know whose hook is writing
-      if (!p) { safe(this, key, h.fn, opts, undefined, dt, this); continue; }
-      const t0 = performance.now();   // measure
-      safe(this, key, h.fn, opts, undefined, dt, this);
-      const into = kind === 'fixed' ? p.step : p.cur;   // fixed hooks: this step's ms, kept below as the cycle's dearest step (closeProfFrame)
-      into[h.name] = (into[h.name] || 0) + performance.now() - t0;   // measure
+    try {
+      for (const h of list) {
+        if (this._hooks[kind] !== list && !this._hooks[kind].includes(h)) continue;   // its module went earlier in this pass (unuse, disabled): no hook after its dispose
+        const key = h.key ??= fmt(STRINGS.hook, { name: h.name, kind });   // build the key once
+        const opts = h.opts ??= { module: h.mod };
+        this._curModule = h.mod;   // the module type checks (moduleTypes.js) know whose hook is writing
+        if (!p) { safe(this, key, h.fn, opts, undefined, dt, this); continue; }
+        const t0 = performance.now();   // measure
+        safe(this, key, h.fn, opts, undefined, dt, this);
+        const into = kind === 'fixed' ? p.step : p.cur;   // fixed hooks: this step's ms, kept below as the cycle's dearest step (closeProfFrame)
+        into[h.name] = (into[h.name] || 0) + performance.now() - t0;   // measure
+      }
+      if (p && kind === 'fixed') for (const k in p.step) { if (p.step[k] > (p.fix[k] || 0)) p.fix[k] = p.step[k]; p.step[k] = 0; }
+    } finally {
+      this._curModule = was;
     }
-    if (p && kind === 'fixed') for (const k in p.step) { if (p.step[k] > (p.fix[k] || 0)) p.fix[k] = p.step[k]; p.step[k] = 0; }
-    this._curModule = was;
   },
   // ---------- nextFixed (halt / step / runState live in engine.dev, core/inspect/dev.js; freeze in holds.js) ----------
   /**
@@ -290,6 +324,7 @@ export const loopMethods = {
       const flight = this._fixedStep(); acc -= STEP; n++;
       // an async data step ends the catch-up: later steps need its result, and the frame's draw half waits for it (_loop). What is left of acc stays for the next frame
       if (flight) { this._stepFlight = flight; break; }
+      if (this._runtime.replacing || this._runtime.closed) break;
       const t = performance.now();   // measure
       if (acc >= STEP && t - f0 + (t - s0) > CATCHUP_MS) { lost += acc - acc % STEP; acc %= STEP; break; }   // the next one would go over: drop the rest
       s0 = t;
@@ -297,10 +332,12 @@ export const loopMethods = {
     this._acc = acc;
     this._gameDt = Math.max(0, dt - lost);   // the one time frame hooks get this frame: what the fixed steps took of dt, minus every drop (hooks never run ahead of game logic)
     // held while frozen: with no fixed steps positions stand still, and a moving ratio would make interpolated things shake in place
-    if (!this.time.frozen) this.time.stepBlend = acc / STEP;
+    // Async steps may leave entire ticks pending. Preserve that debt, but present only the latest completed interval.
+    const blend = Math.min(1, acc / STEP);
+    if (!this.time.frozen) this.time.stepBlend = blend;
     // uTime shows the real time past the last step. A still freeze holds it (and so every phase advanced from it); a plain freeze lets ambient keep moving
-    if (!this.time.still) this.time._present(acc / STEP);
-    this.dev.budget.noteSteps(dt, lost);
+    if (!this.time.still) this.time._present(blend);
+    this._runtime.budget?.noteSteps(dt, lost);
     return n;
   },
 
@@ -315,9 +352,9 @@ export const loopMethods = {
       this.host.poll();   // the host's events (a window's, a native one's): once a frame, also while halted, so a halted window still closes
       // The last frame is still waiting for its async data step: no second frame starts on top of it. `last` stays, so the real time that passes
       // adds to the next dt (capped below), the same as a frame that took long
-      if (this._tickInFlight) return;
+      if (this._tickInFlight || this._runtime.replacing) return;
       const dt = Math.min(0.25, Math.max(0, now - last) / 1000); last = now;   // max: the first frame's timestamp can be older than the performance.now() above
-      if (this.dev.halted) { this._acc = 0; return; }        // halted: no advance, no render
+      if (this._runtime.halted) { this._acc = 0; return; }        // halted: no advance, no render
       // Adaptive resolution judges the frames up to the last one (cpuMs, GPU time and _compiled still describe it) and changes the
       // render scale here, before this frame draws. Why not after the render: a canvas resize clears its drawing buffer, so a change made
       // after the draw handed the compositor a blank frame (R2: a screenshot caught the 1 -> 0.9 frame black). Not counted in cpuMs
@@ -341,9 +378,9 @@ export const loopMethods = {
       if (!flight) { this._liveFrame(dt, gameDt, c0, c1, c1); return; }
       // Fixed half done, draw half after the async data step: every frame that ran an async step still draws, however many steps are async
       flight.then(() => {
-        if (this.phase === 'disposed' || this.dev.halted) { this.input.endFrame(); return; }   // halted or disposed while waiting: no draw
+        if (this.phase === 'disposed' || this._runtime.halted) { this.input.endFrame(); return; }   // halted or disposed while waiting: no draw
         this._liveFrame(dt, gameDt, c0, c1, performance.now());   // measure
-      }).catch(err => reportError(this, err, STRINGS.frame));
+      }, err => { this.input.endFrame(); if (!err?._reported) reportError(this, err, STRINGS.frame); }).catch(err => { if (!err?._reported) reportError(this, err, STRINGS.frame); });
     };
     this._raf = this.host.frames.request(tick);
   },
@@ -353,6 +390,7 @@ export const loopMethods = {
    * @param {number} dt @param {number} gameDt @param {number} c0 @param {number} c1 @param {number} cs
    */
   _liveFrame(dt, gameDt, c0, c1, cs) {
+    if (this._runtime.closed || this._runtime.replacing || this._runtime.failure) { this.input.endFrame(); return; }
     let c2, c3, drawn = false;
     try {
       this._frameHooks(gameDt);
@@ -364,18 +402,17 @@ export const loopMethods = {
       if (this.ready && this.page.visible) {
         const wait = this.host.drawReady();   // a Promise while the host's draw pipeline is not ready: this frame is not drawn, the next one asks again
         if (wait) wait.then(undefined, err => reportError(this, err, STRINGS.render, SOFT));
-        else { safe(this, STRINGS.render, this._render, SOFT, this, dt); drawn = true; }
+        else { c3 = this._drawFrame(dt); drawn = c3 != null; }
       }
-      c3 = performance.now();   // measure
-      if (drawn && this._readyAt != null) firstFrame(this, c3);
+      c3 ??= performance.now();   // measure
+      if (drawn && this._readyAt != null) firstFrame(this, performance.now());   // measure
     } finally { this.input.endFrame(); }
-    if (drawn) this._runHooks('afterRender', dt);
     const c4 = performance.now(), P = this._cpuPhases;   // measure
     P.fixed = c1 - c0; P.frame = c2 - cs; P.render = c3 - c2; P.afterRender = c4 - c3;
     this._cpuMs = c1 - c0 + c4 - cs;
-    this.dev.budget.sample(dt);
-    this.dev.fps += (1 / Math.max(dt, 1e-3) - this.dev.fps) * 0.05;
-    if (this.phase !== 'disposed') this.host.present();   // after the timing: a host that waits for the display's refresh does not count as CPU time
+    this._runtime.budget?.sample(dt);
+    if (this.dev) this.dev.fps += (1 / Math.max(dt, 1e-3) - this.dev.fps) * 0.05;
+    if (drawn && this.phase !== 'disposed') this.host.present();   // after the timing: a host that waits for the display's refresh does not count as CPU time
     this._afterTick?.();
   },
 
@@ -395,9 +432,11 @@ export const loopMethods = {
     return { remove: () => { if (this[key]) this[key] = this[key].filter(f => f !== fn); } };
   },
 
-  // Adaptive quality (core/scene/adaptive.js): judged on frame cost; tests drive it with explicit cost / compiled values. It runs on every host: the effects' steps are the same everywhere,
+  // Adaptive quality (core/scene/adaptive.js): judged on frame cost; tests supply the matching frame and GPU times. It runs on every host: the effects' steps are the same everywhere,
   // only the resolution step differs (a host that sizes its picture itself, native, says so with canAdaptResolution() and gives its own step: adaptive.js stepOf)
-  _adapt(dt, cost = Math.max(this._cpuMs, this._gpu?.ms ?? 0), compiled = !!this._compiled, gpuKnown = this._gpu?.ms != null) { adapt(this, dt, cost, compiled, gpuKnown); },
+  _adapt(dt, cost, compiled = !!this._compiled, gpuMs = this._gpu?.ms) {
+    adapt(this, dt, cost ?? Math.max(this._cpuMs, gpuMs ?? 0), compiled, gpuMs);
+  },
 };
 
 export const handRolled = [{ kind: 'loop', seen: 'a requestAnimationFrame game loop of its own', use: 'engine.onFrame(dt => ...) for what is seen, engine.onFixed(dt => ...) for rules: pause, step, tests and saves follow them', code: /\brequestAnimationFrame\s*\(\s*[\w.]+\s*\)|\.setAnimationLoop\s*\(/ }];

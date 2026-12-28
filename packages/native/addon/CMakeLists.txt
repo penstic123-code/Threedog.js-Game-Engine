@@ -22,35 +22,163 @@ target_include_directories(rtxmu_no_vulkan_headers INTERFACE ${CMAKE_CURRENT_SOU
 set(nvrhi_vulkan_headers_target rtxmu_no_vulkan_headers)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi nvrhi EXCLUDE_FROM_ALL)
 
-# NVRHI d3d12-graphics.cpp omits PrimitiveType::LineStrip; d3d12-texture.cpp sets Texture3D UAV WSize = desc.depth instead of max(1, depth >> mip). Patch into build dir so the submodule stays clean.
-set(_nvrhi_gfx_src "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi/src/d3d12/d3d12-graphics.cpp")
-set(_nvrhi_gfx_patched "${CMAKE_BINARY_DIR}/nvrhi-patched/d3d12-graphics.cpp")
+# Patch NVRHI into the build directory so thirdparty/nvrhi stays clean.
+# Because d3d12-backend.h layout changes (strong rootsigCache + rootsigCacheMutex for thread-safe async PSO),
+# stage ALL 16 src/d3d12/* files into ${CMAKE_BINARY_DIR}/nvrhi-patched/d3d12/ so every nvrhi_d3d12 TU shares one ODR layout.
+set(_nvrhi_root "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi")
+set(_nvrhi_patch_dir "${CMAKE_BINARY_DIR}/nvrhi-patched")
+set(_nvrhi_d3d12_patch_dir "${_nvrhi_patch_dir}/d3d12")
+file(MAKE_DIRECTORY "${_nvrhi_d3d12_patch_dir}")
+
+function(_nvrhi_log_sha256 filepath)
+  file(SHA256 "${filepath}" _h)
+  get_filename_component(_bn "${filepath}" NAME)
+  message(STATUS "NVRHI patch input ${_bn} SHA256=${_h}")
+endfunction()
+
+# Copy unmodified src/d3d12 translation units into the staged d3d12 patch dir so #include "d3d12-backend.h" resolves uniformly.
+foreach(_d3d12_copy
+  d3d12-buffer.cpp
+  d3d12-commandlist.cpp
+  d3d12-constants.cpp
+  d3d12-descriptor-heap.cpp
+  d3d12-device.cpp
+  d3d12-meshlets.cpp
+  d3d12-queries.cpp
+  d3d12-shader.cpp
+  d3d12-state-tracking.cpp
+  d3d12-upload.cpp
+)
+  configure_file("${_nvrhi_root}/src/d3d12/${_d3d12_copy}" "${_nvrhi_d3d12_patch_dir}/${_d3d12_copy}" COPYONLY)
+endforeach()
+
+# 1. d3d12-backend.h: strong DeviceResources::rootsigCache + rootsigCacheMutex (ADR-004 P0-1)
+set(_nvrhi_hdr_src "${_nvrhi_root}/src/d3d12/d3d12-backend.h")
+set(_nvrhi_hdr_patched "${_nvrhi_d3d12_patch_dir}/d3d12-backend.h")
+_nvrhi_log_sha256("${_nvrhi_hdr_src}")
+file(READ "${_nvrhi_hdr_src}" _nvrhi_hdr_content)
+string(FIND "${_nvrhi_hdr_content}" "rootsigCacheMutex" _has_rs_mutex)
+if(_has_rs_mutex EQUAL -1)
+  set(_rs_hdr_anchor "std::unordered_map<size_t, RootSignature*> rootsigCache;")
+  string(FIND "${_nvrhi_hdr_content}" "${_rs_hdr_anchor}" _pos_rs_hdr)
+  if(_pos_rs_hdr EQUAL -1)
+    message(FATAL_ERROR "NVRHI patch failed: rootsigCache anchor not found in d3d12-backend.h")
+  endif()
+  string(REPLACE "${_rs_hdr_anchor}" "std::mutex rootsigCacheMutex;\n        std::unordered_map<size_t, RefCountPtr<RootSignature>> rootsigCache;" _nvrhi_hdr_content "${_nvrhi_hdr_content}")
+endif()
+file(CONFIGURE OUTPUT "${_nvrhi_hdr_patched}" CONTENT "${_nvrhi_hdr_content}" @ONLY)
+
+# 2. d3d12-resource-bindings.cpp: lock rootsigCacheMutex in getRootSignature, null-check buildRootSignature, remove erase from ~RootSignature
+set(_nvrhi_rb_src "${_nvrhi_root}/src/d3d12/d3d12-resource-bindings.cpp")
+set(_nvrhi_rb_patched "${_nvrhi_d3d12_patch_dir}/d3d12-resource-bindings.cpp")
+_nvrhi_log_sha256("${_nvrhi_rb_src}")
+file(READ "${_nvrhi_rb_src}" _nvrhi_rb_content)
+string(FIND "${_nvrhi_rb_content}" "rootsigCacheMutex" _has_rb_mutex)
+if(_has_rb_mutex EQUAL -1)
+  set(_rb_get_anchor "        // Get a cached RS and AddRef it (if it exists)\n        RefCountPtr<RootSignature> rootsig = m_Resources.rootsigCache[hash];\n\n        if (!rootsig)\n        {\n            // Does not exist - build a new one, take ownership\n            rootsig = checked_cast<RootSignature*>(buildRootSignature(pipelineLayouts, allowInputLayout, false).Get());\n            rootsig->hash = hash;\n\n            m_Resources.rootsigCache[hash] = rootsig;\n        }")
+  set(_rb_dtor_anchor "    RootSignature::~RootSignature()\n    {\n        // Remove the root signature from the cache\n        const auto it = m_Resources.rootsigCache.find(hash);\n        if (it != m_Resources.rootsigCache.end())\n            m_Resources.rootsigCache.erase(it);\n    }")
+  string(REPLACE "\r\n" "\n" _nvrhi_rb_norm "${_nvrhi_rb_content}")
+  string(FIND "${_nvrhi_rb_norm}" "${_rb_get_anchor}" _pos_rb_get)
+  string(FIND "${_nvrhi_rb_norm}" "${_rb_dtor_anchor}" _pos_rb_dtor)
+  if(_pos_rb_get EQUAL -1 OR _pos_rb_dtor EQUAL -1)
+    message(FATAL_ERROR "NVRHI patch failed: RootSignature anchors not found in d3d12-resource-bindings.cpp")
+  endif()
+  string(REPLACE "${_rb_get_anchor}"
+    "        std::lock_guard<std::mutex> lock(m_Resources.rootsigCacheMutex);\n        auto it = m_Resources.rootsigCache.find(hash);\n        RefCountPtr<RootSignature> rootsig = (it != m_Resources.rootsigCache.end()) ? it->second : nullptr;\n\n        if (!rootsig)\n        {\n            // Does not exist - build a new one, keep a strong reference in DeviceResources\n            rootsig = checked_cast<RootSignature*>(buildRootSignature(pipelineLayouts, allowInputLayout, false).Get());\n            if (!rootsig)\n                return nullptr;\n            rootsig->hash = hash;\n\n            m_Resources.rootsigCache[hash] = rootsig;\n        }"
+    _nvrhi_rb_norm "${_nvrhi_rb_norm}")
+  string(REPLACE "${_rb_dtor_anchor}"
+    "    RootSignature::~RootSignature()\n    {\n        // Cached root signatures are strongly owned by DeviceResources::rootsigCache until device teardown.\n    }"
+    _nvrhi_rb_norm "${_nvrhi_rb_norm}")
+  set(_rb_inc_anchor "#include \"d3d12-backend.h\"")
+  string(REPLACE "${_rb_inc_anchor}"
+    "#include \"d3d12-backend.h\"\nextern \"C\" void threedogTagRootSignature(ID3D12RootSignature* rs, const void* blob, size_t size);"
+    _nvrhi_rb_norm "${_nvrhi_rb_norm}")
+  set(_rb_tag_anchor "        return RootSignatureHandle::Create(rootsig);\n    }\n\n    RefCountPtr<RootSignature> Device::getRootSignature")
+  string(FIND "${_nvrhi_rb_norm}" "${_rb_tag_anchor}" _pos_rb_tag)
+  if(_pos_rb_tag EQUAL -1)
+    message(FATAL_ERROR "NVRHI patch failed: CreateRootSignature return anchor not found in d3d12-resource-bindings.cpp")
+  endif()
+  string(REPLACE "${_rb_tag_anchor}"
+    "        threedogTagRootSignature(rootsig->handle.Get(), rsBlob->GetBufferPointer(), rsBlob->GetBufferSize());\n        return RootSignatureHandle::Create(rootsig);\n    }\n\n    RefCountPtr<RootSignature> Device::getRootSignature"
+    _nvrhi_rb_norm "${_nvrhi_rb_norm}")
+  set(_nvrhi_rb_content "${_nvrhi_rb_norm}")
+endif()
+file(CONFIGURE OUTPUT "${_nvrhi_rb_patched}" CONTENT "${_nvrhi_rb_content}" @ONLY)
+
+# 3. d3d12-graphics.cpp: add PrimitiveType::LineStrip and hook disk PSO cache
+set(_nvrhi_gfx_src "${_nvrhi_root}/src/d3d12/d3d12-graphics.cpp")
+set(_nvrhi_gfx_patched "${_nvrhi_d3d12_patch_dir}/d3d12-graphics.cpp")
+_nvrhi_log_sha256("${_nvrhi_gfx_src}")
 file(READ "${_nvrhi_gfx_src}" _nvrhi_gfx_content)
 string(FIND "${_nvrhi_gfx_content}" "case PrimitiveType::LineStrip:" _has_linestrip)
 if(_has_linestrip EQUAL -1)
   string(FIND "${_nvrhi_gfx_content}" "case PrimitiveType::LineList:" _has_linelist)
   if(_has_linelist EQUAL -1)
-    message(FATAL_ERROR "NVRHI 补丁失败：d3d12-graphics.cpp 里找不到 case PrimitiveType::LineList:，补丁需要重写")
+    message(FATAL_ERROR "NVRHI patch failed: case PrimitiveType::LineList: not found in d3d12-graphics.cpp")
   endif()
   string(REPLACE "case PrimitiveType::LineList:" "case PrimitiveType::LineList:\n        case PrimitiveType::LineStrip:" _nvrhi_gfx_content "${_nvrhi_gfx_content}")
 endif()
+string(FIND "${_nvrhi_gfx_content}" "threedogCreateGraphicsPSO" _has_pso_gfx)
+if(_has_pso_gfx EQUAL -1)
+  set(_gfx_pso_anchor "const HRESULT hr = m_Context.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipelineState));")
+  string(FIND "${_nvrhi_gfx_content}" "${_gfx_pso_anchor}" _pos_pso_gfx)
+  if(_pos_pso_gfx EQUAL -1)
+    message(FATAL_ERROR "NVRHI patch failed: CreateGraphicsPipelineState anchor not found in d3d12-graphics.cpp")
+  endif()
+  string(REPLACE "#include <sstream>" "#include <sstream>\n\nextern \"C\" HRESULT threedogCreateGraphicsPSO(ID3D12Device*, D3D12_GRAPHICS_PIPELINE_STATE_DESC*, ID3D12PipelineState**);" _nvrhi_gfx_content "${_nvrhi_gfx_content}")
+  string(REPLACE "${_gfx_pso_anchor}" "const HRESULT hr = threedogCreateGraphicsPSO(m_Context.device, &desc, &pipelineState);" _nvrhi_gfx_content "${_nvrhi_gfx_content}")
+endif()
 file(CONFIGURE OUTPUT "${_nvrhi_gfx_patched}" CONTENT "${_nvrhi_gfx_content}" @ONLY)
-set(_nvrhi_tex_src "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi/src/d3d12/d3d12-texture.cpp")
-set(_nvrhi_tex_patched "${CMAKE_BINARY_DIR}/nvrhi-patched/d3d12-texture.cpp")
+
+# 4. d3d12-compute.cpp: hook disk PSO cache
+set(_nvrhi_cs_src "${_nvrhi_root}/src/d3d12/d3d12-compute.cpp")
+set(_nvrhi_cs_patched "${_nvrhi_d3d12_patch_dir}/d3d12-compute.cpp")
+_nvrhi_log_sha256("${_nvrhi_cs_src}")
+file(READ "${_nvrhi_cs_src}" _nvrhi_cs_content)
+string(FIND "${_nvrhi_cs_content}" "threedogCreateComputePSO" _has_pso_cs)
+if(_has_pso_cs EQUAL -1)
+  set(_cs_pso_anchor "const HRESULT hr = m_Context.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipelineState));")
+  string(FIND "${_nvrhi_cs_content}" "${_cs_pso_anchor}" _pos_pso_cs)
+  if(_pos_pso_cs EQUAL -1)
+    message(FATAL_ERROR "NVRHI patch failed: CreateComputePipelineState anchor not found in d3d12-compute.cpp")
+  endif()
+  string(REPLACE "#include <sstream>" "#include <sstream>\n\nextern \"C\" HRESULT threedogCreateComputePSO(ID3D12Device*, D3D12_COMPUTE_PIPELINE_STATE_DESC*, ID3D12PipelineState**);" _nvrhi_cs_content "${_nvrhi_cs_content}")
+  string(REPLACE "${_cs_pso_anchor}" "const HRESULT hr = threedogCreateComputePSO(m_Context.device, &desc, &pipelineState);" _nvrhi_cs_content "${_nvrhi_cs_content}")
+endif()
+file(CONFIGURE OUTPUT "${_nvrhi_cs_patched}" CONTENT "${_nvrhi_cs_content}" @ONLY)
+
+# 5. d3d12-texture.cpp: Texture3D UAV WSize mip shift + D3D12-legal nullptr pSrcBox for full depth/stencil readback (ADR-004 P0-4)
+set(_nvrhi_tex_src "${_nvrhi_root}/src/d3d12/d3d12-texture.cpp")
+set(_nvrhi_tex_patched "${_nvrhi_d3d12_patch_dir}/d3d12-texture.cpp")
+_nvrhi_log_sha256("${_nvrhi_tex_src}")
 file(READ "${_nvrhi_tex_src}" _nvrhi_tex_content)
+string(REPLACE "\r\n" "\n" _nvrhi_tex_content "${_nvrhi_tex_content}")
 string(FIND "${_nvrhi_tex_content}" "viewDesc.Texture3D.WSize = desc.depth;" _has_wsize)
 if(_has_wsize EQUAL -1)
   string(FIND "${_nvrhi_tex_content}" "desc.depth >> subresources.baseMipLevel" _wsize_patched)
   if(_wsize_patched EQUAL -1)
-    message(FATAL_ERROR "NVRHI 补丁失败：d3d12-texture.cpp 里找不到 Texture3D.WSize 那一行（NVRHI 升级后改了？），补丁需要重写")
+    message(FATAL_ERROR "NVRHI patch failed: Texture3D.WSize anchor not found in d3d12-texture.cpp")
   endif()
 else()
   string(REPLACE "viewDesc.Texture3D.WSize = desc.depth;" "viewDesc.Texture3D.WSize = (std::max)(1u, desc.depth >> subresources.baseMipLevel);" _nvrhi_tex_content "${_nvrhi_tex_content}")
 endif()
+string(FIND "${_nvrhi_tex_content}" "fullDepthCopy" _has_depth_box)
+if(_has_depth_box EQUAL -1)
+  set(_tex_copy_anchor "        D3D12_TEXTURE_COPY_LOCATION srcLocation;\n        srcLocation.pResource = src->resource;\n        srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;\n        srcLocation.SubresourceIndex = srcSubresource;\n\n        D3D12_BOX srcBox;\n        srcBox.left = resolvedSrcSlice.x;\n        srcBox.top = resolvedSrcSlice.y;\n        srcBox.front = resolvedSrcSlice.z;\n        srcBox.right = resolvedSrcSlice.x + resolvedSrcSlice.width;\n        srcBox.bottom = resolvedSrcSlice.y + resolvedSrcSlice.height;\n        srcBox.back = resolvedSrcSlice.z + resolvedSrcSlice.depth;\n\n        m_ActiveCommandList->commandList->CopyTextureRegion(&dstLocation, resolvedDstSlice.x, resolvedDstSlice.y, resolvedDstSlice.z,\n            &srcLocation, &srcBox);")
+  string(FIND "${_nvrhi_tex_content}" "${_tex_copy_anchor}" _pos_tex_copy)
+  if(_pos_tex_copy EQUAL -1)
+    message(FATAL_ERROR "NVRHI patch failed: staging CopyTextureRegion anchor not found in d3d12-texture.cpp")
+  endif()
+  string(REPLACE "${_tex_copy_anchor}"
+    "        D3D12_TEXTURE_COPY_LOCATION srcLocation;\n        srcLocation.pResource = src->resource;\n        srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;\n        srcLocation.SubresourceIndex = srcSubresource;\n\n        D3D12_BOX srcBox;\n        srcBox.left = resolvedSrcSlice.x;\n        srcBox.top = resolvedSrcSlice.y;\n        srcBox.front = resolvedSrcSlice.z;\n        srcBox.right = resolvedSrcSlice.x + resolvedSrcSlice.width;\n        srcBox.bottom = resolvedSrcSlice.y + resolvedSrcSlice.height;\n        srcBox.back = resolvedSrcSlice.z + resolvedSrcSlice.depth;\n\n        const FormatInfo& srcFormatInfo = getFormatInfo(src->desc.format);\n        const uint32_t mipW = (std::max)(1u, src->desc.width >> resolvedSrcSlice.mipLevel);\n        const uint32_t mipH = (std::max)(1u, src->desc.height >> resolvedSrcSlice.mipLevel);\n        const bool fullDepthCopy = (srcFormatInfo.hasDepth || srcFormatInfo.hasStencil) &&\n            resolvedDstSlice.x == 0 && resolvedDstSlice.y == 0 && resolvedDstSlice.z == 0 &&\n            resolvedSrcSlice.x == 0 && resolvedSrcSlice.y == 0 && resolvedSrcSlice.z == 0 &&\n            resolvedSrcSlice.width == mipW && resolvedSrcSlice.height == mipH;\n        m_ActiveCommandList->commandList->CopyTextureRegion(&dstLocation, resolvedDstSlice.x, resolvedDstSlice.y, resolvedDstSlice.z,\n            &srcLocation, fullDepthCopy ? nullptr : &srcBox);"
+    _nvrhi_tex_content "${_nvrhi_tex_content}")
+endif()
 file(CONFIGURE OUTPUT "${_nvrhi_tex_patched}" CONTENT "${_nvrhi_tex_content}" @ONLY)
-# NVRHI + RTXMU UAF fix: ~AccelStruct frees rtxmuId without purging m_Resources.asBuildsCompleted, and compactBottomLevelAccelStructs omits liveness refs.
-set(_nvrhi_rt_src "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi/src/d3d12/d3d12-raytracing.cpp")
-set(_nvrhi_rt_patched "${CMAKE_BINARY_DIR}/nvrhi-patched/d3d12-raytracing.cpp")
+
+# 6. d3d12-raytracing.cpp: RTXMU UAF fix
+set(_nvrhi_rt_src "${_nvrhi_root}/src/d3d12/d3d12-raytracing.cpp")
+set(_nvrhi_rt_patched "${_nvrhi_d3d12_patch_dir}/d3d12-raytracing.cpp")
+_nvrhi_log_sha256("${_nvrhi_rt_src}")
 file(READ "${_nvrhi_rt_src}" _nvrhi_rt_content)
 string(FIND "${_nvrhi_rt_content}" "g_rtxmuLiveMutex" _has_rtxmu_live)
 if(_has_rtxmu_live EQUAL -1)
@@ -88,10 +216,10 @@ if(_has_rtxmu_live EQUAL -1)
     _nvrhi_rt_content "${_nvrhi_rt_content}")
 endif()
 file(CONFIGURE OUTPUT "${_nvrhi_rt_patched}" CONTENT "${_nvrhi_rt_content}" @ONLY)
-# NVRHI has no RGB9E5 (DXGI_FORMAT_R9G9B9E5_SHAREDEXP: 4 B/texel shared-exponent HDR; sampleable and filterable, not renderable). Add it as the last Format of the public enum, the format-info table and the DXGI mapping table, patched into the build dir so every translation unit of nvrhi / nvrhi_d3d12 / the addon sees the same enum.
-set(_nvrhi_root "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi")
-set(_nvrhi_patch_dir "${CMAKE_BINARY_DIR}/nvrhi-patched")
+
+# 7. RGB9E5 format support across nvrhi / nvrhi_d3d12 / addon
 function(_nvrhi_add_rgb9e5 src dst line_regex addition)
+  _nvrhi_log_sha256("${src}")
   file(READ "${src}" _c)
   string(FIND "${_c}" "R9G9B9E5_SHAREDEXP" _done)
   if(_done EQUAL -1)
@@ -102,7 +230,6 @@ function(_nvrhi_add_rgb9e5 src dst line_regex addition)
   endif()
   file(CONFIGURE OUTPUT "${dst}" CONTENT "${_c}" @ONLY)
 endfunction()
-# BC7_UNORM_SRGB is the last entry of all three; the new one goes right after it (before COUNT in the enum)
 _nvrhi_add_rgb9e5("${_nvrhi_root}/include/nvrhi/nvrhi.h" "${_nvrhi_patch_dir}/include/nvrhi/nvrhi.h"
   "BC7_UNORM_SRGB,[^\n]*\n" "        R9G9B9E5_SHAREDEXP,\n")
 _nvrhi_add_rgb9e5("${_nvrhi_root}/src/common/format-info.cpp" "${_nvrhi_patch_dir}/format-info.cpp"
@@ -114,17 +241,13 @@ list(TRANSFORM _nvrhi_common_srcs REPLACE "src/common/format-info\\.cpp$" "${_nv
 list(TRANSFORM _nvrhi_common_srcs REPLACE "src/common/dxgi-format\\.cpp$" "${_nvrhi_patch_dir}/dxgi-format.cpp")
 set_target_properties(nvrhi PROPERTIES SOURCES "${_nvrhi_common_srcs}")
 target_include_directories(nvrhi BEFORE PUBLIC "${_nvrhi_patch_dir}/include")
-# the patched copies sit outside src/common but include its private headers (dxgi-format.h) by relative name
 target_include_directories(nvrhi PRIVATE "${_nvrhi_root}/src/common")
 target_include_directories(nvrhi_d3d12 PRIVATE "${_nvrhi_root}/src/common")
-target_include_directories(nvrhi_d3d12 BEFORE PRIVATE "${_nvrhi_patch_dir}/include")
+target_include_directories(nvrhi_d3d12 BEFORE PRIVATE "${_nvrhi_patch_dir}/include" "${_nvrhi_d3d12_patch_dir}")
 get_target_property(_nvrhi_srcs nvrhi_d3d12 SOURCES)
 list(TRANSFORM _nvrhi_srcs REPLACE "src/common/dxgi-format\\.cpp$" "${_nvrhi_patch_dir}/dxgi-format.cpp")
-list(TRANSFORM _nvrhi_srcs REPLACE "src/d3d12/d3d12-graphics\\.cpp$" "${_nvrhi_gfx_patched}")
-list(TRANSFORM _nvrhi_srcs REPLACE "src/d3d12/d3d12-texture\\.cpp$" "${_nvrhi_tex_patched}")
-list(TRANSFORM _nvrhi_srcs REPLACE "src/d3d12/d3d12-raytracing\\.cpp$" "${_nvrhi_rt_patched}")
+list(TRANSFORM _nvrhi_srcs REPLACE "src/d3d12/(.+)$" "${_nvrhi_d3d12_patch_dir}/\\1")
 set_target_properties(nvrhi_d3d12 PROPERTIES SOURCES "${_nvrhi_srcs}")
-target_include_directories(nvrhi_d3d12 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi/src/d3d12")
 
 # SDL3: static link, pinned release (video + events + gamepad; sound is node-web-audio-api, not here)
 include(FetchContent)
@@ -146,6 +269,23 @@ FetchContent_Declare(
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(SDL3)
+
+# Keep SDL release assertions useful without embedding the builder's home directory.
+# Test __FILE__ itself, as MSVC can warn and ignore unsupported /pathmap flags.
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+  set(_sdl_probe_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/sdl-pathmap")
+  file(CONFIGURE OUTPUT "${_sdl_probe_dir}/probe.c" CONTENT [=[
+typedef char mapped[(sizeof(__FILE__) == sizeof("SDL3/probe.c")) ? 1 : -1];
+int main(void) { return 0; }
+]=])
+  try_compile(_sdl_pathmap_ok "${_sdl_probe_dir}" "${_sdl_probe_dir}/probe.c"
+    COMPILE_DEFINITIONS /experimental:deterministic /FC "\"/pathmap:${_sdl_probe_dir}=SDL3\"")
+  if(_sdl_pathmap_ok)
+    target_compile_options(SDL3-static PRIVATE /experimental:deterministic /FC "/pathmap:${sdl3_SOURCE_DIR}=SDL3")
+  else()
+    message(WARNING "MSVC could not remap SDL3 __FILE__. The native addon may contain local paths. Check it before distribution.")
+  endif()
+endif()
 
 # DXC headers: the Microsoft.Direct3D.DXC NuGet package, fetched by tools/fetch-dxc.mjs
 set(DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../build/dxc" CACHE PATH "unpacked Microsoft.Direct3D.DXC package")
@@ -195,7 +335,7 @@ execute_process(COMMAND node -p "require('node-addon-api').include" WORKING_DIRE
 string(REPLACE "\"" "" NODE_ADDON_API_DIR "${NODE_ADDON_API_DIR}")
 file(TO_CMAKE_PATH "${NODE_ADDON_API_DIR}" NODE_ADDON_API_DIR)
 
-add_library(threedog_native SHARED addon.cpp d3d12_ext.cpp device.cpp resources.cpp shader.cpp pipeline.cpp commands.cpp framestats.cpp graph.cpp graph_alias.cpp graph_cull.cpp compute.cpp accel.cpp scene_cull.cpp scene_patch.cpp window.cpp swapchain.cpp input.cpp webview.cpp upscale_fsr3.cpp upscale_dlss.cpp framegen.cpp ${CMAKE_JS_SRC})
+add_library(threedog_native SHARED addon.cpp d3d12_ext.cpp device.cpp resources.cpp shader.cpp pso_cache.cpp pipeline.cpp commands.cpp framestats.cpp graph.cpp graph_alias.cpp graph_cull.cpp compute.cpp accel.cpp scene_cull.cpp scene_patch.cpp window.cpp swapchain.cpp input.cpp webview.cpp upscale_fsr3.cpp upscale_dlss.cpp framegen.cpp ${CMAKE_JS_SRC})
 set_target_properties(threedog_native PROPERTIES PREFIX "" SUFFIX ".node")
 target_compile_definitions(threedog_native PRIVATE NAPI_VERSION=8 NAPI_CPP_EXCEPTIONS NODE_ADDON_API_CPP_EXCEPTIONS_ALL NOMINMAX)
 target_include_directories(threedog_native PRIVATE ${CMAKE_JS_INC} ${NODE_ADDON_API_DIR} ${DXC_DIR}/build/native/include ${WEBVIEW2_DIR}/build/native/include ${FFX_SDK_DIR}/ffx-api/include ${STREAMLINE_DIR}/include)

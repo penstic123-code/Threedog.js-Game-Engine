@@ -1,5 +1,7 @@
 // Terrain edit test page: modules for specs/terrain-edit.mjs, which builds its own headless engines (threads on vs off, terrain vs level only).
-import { createEngine, terrain, vegetation, colliders, characters, level, rigid, settings, createTerrain, world, grids, hlod, THREE, applyEffects, materialPatches, openWorld, content } from '../../index.js';
+import { createEngine, colliders, level, rigid, world, grids, hlod, THREE, applyEffects, materialPatches } from '../../index.js';
+import { characters, content } from '@threedog/kits/rpg';
+import { terrain, vegetation, settings, createTerrain, openWorld } from '@threedog/kits/open-world';
 
 import { WebGLRenderer, WebGLRenderTarget } from 'three';   // threedog's THREE is three/webgpu, which has no WebGLRenderer: terrain-shape draws its pixel reference with the plain one
 

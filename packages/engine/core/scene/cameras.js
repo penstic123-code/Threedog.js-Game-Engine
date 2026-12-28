@@ -1,5 +1,5 @@
 // engine.cameras: virtual cameras with priority (design 2026-12-08-camera-design.md §3-§4, §7).
-//   const h = engine.cameras.add(followRig({ distance: 4 }), { priority: 0 });  h.remove();  h.set({ priority: 10 });  h.rig
+//   const h = engine.cameras.add(followRig({ distance: 4 }), { priority: 0 });  h.set({ priority: 10 });  h.rig;  h.remove()
 // One entry per handle on the shared 'camera' stack (core/ops/holds.js, kind 'top', one stack per player): the highest priority is live, the latest among equals.
 // The service writes the live rig's pose into the output camera (engine.camera) once per frame, blending from the camera that was live before.
 // With no handle at all the service never touches engine.camera (a plain three.js game keeps it).
@@ -17,23 +17,24 @@
 // { make(engine) } so a new playthrough can build a fresh rig from the same handle.
 import * as THREE from 'three/webgpu';
 import { codedError, coded } from '../base/errorHints.js';
+import { reportError } from '../base/errors.js';
 import { warnOnce } from '../base/validate.js';
 import { ease as easing } from '../base/easing.js';
 import { ownerArgs } from '../ops/sharedPoint.js';
 import { defineOwned } from '../ops/owned.js';
-import { screenToGround } from './screenToGround.js';
-import { DEFAULT_PLAYER_ID } from '../ops/players.js';
+import { cameraFocus, screenToGround } from './screenToGround.js';
+import { viewCover } from './viewCoverage.js';
+import { DEFAULT_PLAYER_ID, PRIORITY } from './viewDefaults.js';
 
 /**
  * The priorities the engine's own cameras use (the everyday camera is 0, a game's aim camera or chase view picks its own above it): the one table recipe 07 prints.
  * Photo mode and a cutscene are shot rigs; pose is engine.dev.pose, above everything the game does
  */
-export const PRIORITY = Object.freeze({ ride: 10, ragdoll: 10, cutscene: 100, photo: 200, pose: 1000 });
+export { PRIORITY };
 
 const DEFAULT_BLEND = 0.5;   // seconds; the engine default when neither the handle nor cameras.blend says otherwise
-const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _f = new THREE.Vector3(), _d = new THREE.Vector3(), _o = new THREE.Vector3(), _t = new THREE.Vector3();
+const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _f = new THREE.Vector3(), _d = new THREE.Vector3();
 const _earFrom = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() };
-const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]], COVER_STEP = 8;   // the cover moves in steps of 8 m: a zoom does not make every loader look again each frame
 const LEVELS = { manual: "const h = engine.cameras.add(shotRig({ position, lookAt }), { priority: 100 }) (h.remove() gives it back)", back: "engine.view.manual('camera', false)",
   set: 'for a shake or offset, add it inside engine.onRender and put the saved pose back in engine.onRender(fn, { when: \'after\' }) (recipe 07 "Screen shake")' };
 
@@ -49,35 +50,15 @@ export function viewForward(camera, fallback = { x: 0, z: -1 }) {
   return l < 1e-4 ? { x: fallback.x, z: fallback.z } : { x: _d.x / l, z: _d.z / l };
 }
 
-/**
- * How far from the focus the ground in view reaches (meters, horizontal): the four corner rays of the camera's frustum against the horizontal plane through the focus,
- * a ray that does not come down ignored (sky), the result capped at the view's far. Pure plane intersections, no raycast; three's projection matrices already hold the frustum
- * @param {THREE.Camera} camera @param {{ x: number, y: number, z: number }} focus @param {number} far
- */
-function viewCover(camera, focus, far) {
-  camera.updateMatrixWorld(true);
-  let best = 0;
-  for (const [x, y] of CORNERS) {
-    // origin and direction as Raycaster.setFromCamera builds them, not "near point to far point": which NDC z is near depends on the coordinate system and on a reversed
-    // depth buffer, and an orthographic far-minus-near taken the wrong way round points up and drops every ray
-    if (camera.isOrthographicCamera) {
-      _v.setFromMatrixPosition(camera.matrixWorld); _t.set(0, 0, -1).transformDirection(camera.matrixWorld);
-      _o.set(x, y, 0).unproject(camera); _o.addScaledVector(_t, -_d.copy(_o).sub(_v).dot(_t));   // a point on the corner ray, slid back to the camera's plane
-    } else { _o.setFromMatrixPosition(camera.matrixWorld); _t.set(x, y, 0.5).unproject(camera).sub(_o); }
-    const k = _t.y < -1e-6 ? (focus.y - _o.y) / _t.y : -1;   // where the ray meets the plane (negative: it goes up or never comes down)
-    if (k > 0) best = Math.max(best, Math.hypot(_o.x + _t.x * k - focus.x, _o.z + _t.z * k - focus.z));   // a ray that misses the ground sees sky: it adds nothing
-  }
-  return Math.min(far, Math.ceil(best / COVER_STEP) * COVER_STEP);
-}
-
 /** The fov of the perspective view: while a rig's orthographic camera is the output, that is the perspective camera it stands in for @param {any} e @returns {number | undefined} */
-export const lensFov = e => e.camera.fov ?? e.cameras?._home?.fov;
+export { lensFov } from './view.js';
 
 /** Hand everything a camera carries that its class does not decide to the next one, and make it engine.camera @param {any} e @param {any} to */
 function swapCamera(e, to) {
   const from = e.camera;
-  to.near = from.near; to.far = from.far; to.zoom = from.zoom; to.layers.mask = from.layers.mask;
-  to.position.copy(from.position); to.quaternion.copy(from.quaternion); to.up.copy(from.up);
+  // Pose, up and zoom belong to the destination. An orthographic rig is itself the output.
+  to.near = from.near; to.far = from.far; to.layers.mask = from.layers.mask;
+  to.updateProjectionMatrix();
   if (from.parent) { from.parent.add(to); from.removeFromParent(); }
   if (from.children.length) to.add(...from.children);   // what a game hung on the camera stays on the view
   e.camera = to;
@@ -94,8 +75,15 @@ class Handle {
   }
   /** Change the priority (or the blend seconds) without removing the camera: { priority?, blend? } */
   set(o) {
+    if (!this._svc._all.has(this)) return this;
+    // Only a priority asks for a place on the stack: a blend change must not reorder equals.
+    const { priority, blend } = this;
     if (o.blend !== undefined) this.blend = o.blend;
-    if (o.priority !== undefined) { this.priority = o.priority; this._svc._push(this); }   // only a priority asks for a place on the stack: a blend change must not reorder equals
+    if (o.priority !== undefined) {
+      this.priority = o.priority;
+      try { this._svc._push(this); }
+      catch (err) { this.priority = priority; this.blend = blend; throw err; }
+    }
     return this;
   }
   /** Take the camera out; the next one on the stack becomes live (with its own blend) */
@@ -111,7 +99,7 @@ export class Cameras {
     this._n = 0; this._fovAsked = null; this._all = new Set(); this._owned = null; this._home = null; this._fresh = true; this._manual = null;
     this._live = new Map();   // player -> { handle, from?: blend record { pos, quat, fov, t, dur, ease, k, rig, focus, src } }
     this._srcs = new Map();   // another player's (not the local one's) live-camera source: player -> { src, focus }
-    this._part = engine.saves.define('cameras', {
+    this._part = engine.saves?.define('cameras', {
       scope: 'local',
       notAtomic: 'the view is output: no game rule reads it, and a rollback must not move the camera',
       save: () => Object.fromEntries([...this._all].filter(h => h.name && h.rig.save).map(h => [h.name, h.rig.save()])),
@@ -124,8 +112,8 @@ export class Cameras {
       },
     });
   }
-  /** @internal Called once the stream exists: the local player's camera source, at view.focus (where the live camera's focus is written, or where the game puts it) */
-  _startSources() { this._view = this.engine.stream._addSource(this.engine.view.focus, { name: 'camera', physics: false }); }
+  /** @internal The ordinary output source is also used when a rig drives the local view. */
+  _startSources(source) { this._view = source; }
   _stack() { return this.engine.mod.get('camera'); }
   _pid(p) { return p ?? this.engine.players?.localId ?? DEFAULT_PLAYER_ID; }
 
@@ -135,17 +123,20 @@ export class Cameras {
    */
   add(rig, opts = {}) {
     const h = this.addOwn(rig, opts);
-    this.engine.session.adopt(h);   // a camera the game added in play leaves with the playthrough; one added in boot is set-up (session.js scope)
+    this.engine._runtime.adopt(h);   // a camera the game added in play leaves with the playthrough; one added in boot is set-up (session.js scope)
     return h;
   }
   /** @internal add() for the engine's own cameras (photo, ride, cutscene, pose): they end with their owner, not with the playthrough */
   addOwn(rig, opts = {}) {
     const o = ownerArgs(opts, undefined).opts;
     if (!rig || (!rig.make && !rig.camera)) throw codedError('camera-option', `engine.cameras.add(rig): rig is an object with a three camera ({ camera, update }) or a rig factory's result such as followRig({ ... }), got ${rig}`);
+    this._stack()._priority(o.priority);
     const recipe = rig.make ? rig : null, built = recipe ? recipe.make(this.engine) : rig;
-    if (!built.camera?.isCamera) throw codedError('camera-option', 'engine.cameras.add(rig): rig.camera must be a THREE.PerspectiveCamera or THREE.OrthographicCamera');
+    if (!built?.camera?.isCamera) throw codedError('camera-option', 'engine.cameras.add(rig): rig.camera must be a THREE.PerspectiveCamera or THREE.OrthographicCamera');
     const pid = this._pid(o.player), h = new Handle(this, `cam${++this._n}`, recipe, built, { ...o, player: pid });
-    this._all.add(h); this._own(); this._push(h);
+    this._all.add(h);
+    try { this._own(); this._push(h); }
+    catch (err) { this._all.delete(h); if (recipe) this._exit(built); throw err; }
     return h;
   }
   /** @internal The output camera's ownership record, made with the first handle: a pure three.js game has none, so engine.camera is never checked there */
@@ -168,7 +159,7 @@ export class Cameras {
   /** @internal */
   _remove(h) {
     if (!this._all.delete(h)) return;
-    this.engine.session.release(h);
+    this.engine._runtime.release(h);
     h._h?.remove(); h._h = null;   // a live rig's exit() is _switch's, on the next frame (one exit per leave, blended or not)
   }
 
@@ -233,23 +224,39 @@ export class Cameras {
 
   /** @internal Per frame: the live camera of each player updates and its pose is written into the output camera, blended from the previous one */
   _frame(dt) {
-    this._body(this._view, this._pid());   // before the early return: a game with no camera handle still has its view source
+    if (this._view) this._body(this._view, this._pid());   // before the early return: a game with no camera handle still has its view source
     if (!this._all.size && !this._live.size) return;   // no handle and nothing left to hand back
     const e = this.engine, stack = this._stack(), local = this._pid();
+    if (this._local !== local) {
+      this._srcs.get(local)?.src.remove(); this._srcs.delete(local);
+      if (this._local != null) {
+        const old = this._live.get(this._local);
+        if (old?.from) this._blend(old, null);
+        this._cover(local); this._askFov(null);
+        if (this._manual) {
+          const owner = this._manual.owner;
+          this._manual.remove();
+          this._manual = stack.take({ owner, id: local, priority: Infinity, value: { owner } });
+        }
+      }
+      this._local = local;
+    }
     if (!this._fresh) this._owned.check();   // a write since the last frame: the game took the camera (manual entry below)
     for (const pid of new Set([...this._all].map(h => h.player).concat([...this._live.keys()]))) {   // a player whose last camera was just removed is still here: its fov goes back
       const top = stack.value(pid) ?? null, h = top?.rig ? top : null, L = this._live.get(pid) ?? { handle: null, from: null };
-      if (h !== L.handle) this._switch(pid, L, h);
+      if (h !== L.handle && !this._switch(pid, L, h)) continue;
       if (!h) {   // held by someone else (a manual camera): nothing of ours is written, and it is re-recorded when it ends
         if (pid === local) { this._fresh = true; if (top) e.view.focus.copy(this._focusOf(e.camera, _f)); }   // the camera the game moves: the world loads where it looks, every frame
         continue;
       }
-      if (!this._run(h, dt, pid)) continue;
+      // An orthographic rig doubles as output. Start its next update from the target, not the previous interpolation.
+      if (L.from?.target && !this._manual) this._restoreRig(L);
+      if (!this._run(h, dt, pid) || (pid !== local && !this._view)) continue;
       const d = pid === local ? null : this._display(pid);
       this._focusRig(h.rig, d?.focus ?? e.view.focus);   // where the view loads (terrain, models); the simulation centres are the players' bodies
-      (d?.src ?? this._view).cover = viewCover(h.rig.camera, d?.focus ?? e.view.focus, e.camera.far);
+      if (this._view) (d?.src ?? this._view).cover = viewCover(h.rig.camera, d?.focus ?? e.view.focus, e.camera.far);
       if (d) this._body(d.src, pid);
-      if (L.from) this._tickFrom(L.from, pid);
+      if (L.from?.src) this._tickFrom(L.from, pid);
       if (pid !== local) continue;
       this._write(h, L, dt);
       this._owned.mark(); this._fresh = false;
@@ -265,7 +272,7 @@ export class Cameras {
   }
   /** A camera source stands for a player with no body: it then simulates and has colliders, the only thing that does (a player with a body has its own source) */
   _body(src, pid) {
-    const none = this.engine.players.get(pid)?.body == null;
+    const none = this.engine.players?.get(pid)?.body == null;
     if (src.simulate !== none) { src.simulate = src.physics = none; this.engine.stream._version++; }
   }
   /** The leaving camera's source, kept for the length of a blend: focus and cover from its own rig */
@@ -276,13 +283,21 @@ export class Cameras {
   }
   /** No live camera: the source asks for nothing beyond its loaders' own ranges, and another player's source goes */
   _cover(pid) {
+    if (!this._view) return;
     if (pid === this._pid()) this._view.cover = 0;
     else { this._srcs.get(pid)?.src.remove(); this._srcs.delete(pid); }
   }
   /** @internal Set a blend record (null ends it): its camera source goes with it */
-  _blend(L, b) { L.from?.src.remove(); L.from = b; }
+  _blend(L, b) {
+    if (L.from?.target && !this._manual) this._restoreRig(L);
+    L.from?.src?.remove(); L.from = b;
+  }
+  _restoreRig(L) {
+    const target = L.from.target, cam = target.camera;
+    cam.position.copy(target.pos); cam.quaternion.copy(target.quat);
+  }
   /** Where the screen centre meets the ground (the rig declared no focus): the camera's own position when it looks away from the ground */
-  _focusOf(camera, out) { return out.copy(screenToGround(this.engine, 0, 0, { camera }) ?? camera.position); }
+  _focusOf(camera, out) { return cameraFocus(this.engine, camera, out); }
   /** @returns {boolean} false when the rig threw and was removed */
   _run(h, dt, pid) {
     const e = this.engine, rig = h.rig;
@@ -299,22 +314,43 @@ export class Cameras {
   }
   /** @internal live camera changed: exit the old, enter the new, start a blend from what the output camera shows now */
   _switch(pid, L, h) {
-    const out = this.engine.camera;
-    const yaw = L.handle?.rig.getView?.().yaw;
-    L.handle?.rig.exit?.();
-    // between two rigs that turn by yaw (follow, first person, top-down) the view keeps facing the same way: what the player was looking along stays (design §7)
-    if (h && typeof yaw === 'number') h.rig.setView?.({ yaw });
-    h?.rig.enter?.();
+    const out = this.output(pid);
+    let yaw;
+    if (L.handle) {
+      try { yaw = L.handle.rig.getView?.()?.yaw; }
+      catch (err) { reportError(this.engine, err, 'camera.getView', { soft: true }); }
+      this._exit(L.handle.rig);
+    }
+    if (h && !this._enter(h, yaw)) {
+      this._clearLive(pid, L);
+      return false;
+    }
     const secs = !h ? 0 : typeof h.blend === 'object' && h.blend ? h.blend.seconds ?? this.blend : h.blend ?? this.blend;
     // a perspective <-> orthographic change has no meaningful in-between: a cut
     const same = L.handle && h && L.handle.rig.camera.isOrthographicCamera === h.rig.camera.isOrthographicCamera;
     const rig = L.handle?.rig;
-    this._blend(L, rig && same && secs > 0 ? { pos: out.position.clone(), quat: out.quaternion.clone(), fov: out.fov, t: 0, k: 0, dur: secs, ease: typeof h.blend === 'object' && h.blend?.ease ? h.blend.ease : 'inOutCubic',
+    this._blend(L, out && rig && same && secs > 0 ? { pos: out.position.clone(), quat: out.quaternion.clone(), fov: out.fov, t: 0, k: 0, dur: secs, ease: typeof h.blend === 'object' && h.blend?.ease ? h.blend.ease : 'inOutCubic',
       rig, focus: new THREE.Vector3(), src: null } : null);
-    if (L.from) { L.from.src = this.engine.stream._addSource(L.from.focus, { name: 'camera:from', physics: false }); this._tickFrom(L.from, pid); }
+    if (L.from && this.engine.stream) { L.from.src = this.engine.stream._addSource(L.from.focus, { name: 'camera:from', physics: false }); this._tickFrom(L.from, pid); }
     L.handle = h; this._live.set(pid, L);
-    if (!h) { this._live.delete(pid); this._cover(pid); if (pid === this._pid()) this._askFov(null); }
+    if (!h) this._clearLive(pid, L);
     else if (pid === this._pid()) this._fovAsked = undefined;
+    return true;
+  }
+  _clearLive(pid, L) {
+    this._blend(L, null); this._live.delete(pid); this._cover(pid);
+    if (this.output(pid)) this._askFov(null);
+  }
+  _enter(h, yaw) {
+    try {
+      if (typeof yaw === 'number') h.rig.setView?.({ yaw });
+      h.rig.enter?.();
+      return true;
+    } catch (err) {
+      this._exit(h.rig); h.remove();
+      reportError(this.engine, err, 'camera.enter', { soft: true });
+      return false;
+    }
   }
   /** The live rig's own fov as one engine-layer entry of the shared base fov (the player's slider and the game's entries sit above it); null gives it back. Only a change is written */
   _askFov(v) {
@@ -338,6 +374,10 @@ export class Cameras {
     if (swapped && fov != null) e._oFov.drive(fov);   // the perspective camera coming back shows the base fov, not the one it left with
     const b = L.from;
     if (b) {
+      if (src === dst) {
+        const target = b.target ??= { camera: src, pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+        target.pos.copy(src.position); target.quat.copy(src.quaternion);
+      }
       b.t += dt; const k = b.k = easing(b.ease)(Math.min(1, b.t / b.dur));
       dst.position.lerpVectors(b.pos, _v.copy(src.position), k);
       dst.quaternion.slerpQuaternions(b.quat, _q.copy(src.quaternion), k);
@@ -358,40 +398,48 @@ export class Cameras {
    * shortcut: the focus comes from the stack's top now, which may be a camera the old playthrough added and the reclaim after afterLoad removes; upgrade when such a game shows a build-order difference
    */
   _prepareSession(whole) {
-    const e = this.engine, focus = e.view.focus.clone(), cover = this._view.cover, next = new Map(), pid = this._pid();
-    if (whole) for (const h of this._all) {
-      if (!h._recipe) continue;
-      // a named camera's view is save data: the save part (or the new-game state) has just put it on the old rig, and it moves to the new one; the rest starts over as built
-      const view = h.name ? h.rig.save?.() : null, rig = h._recipe.make(e);
-      if (view) rig.load?.(view);
-      next.set(h, rig);
-    }
-    this._next = whole ? next : null;
-    const top = this.live(pid), rig = top?.rig ? next.get(top) ?? top.rig : null;
-    if (rig) {
-      if (next.has(top)) {
-        try { e._poses.around(rig.target ?? null, () => rig.update?.(0, { input: e.players?.get(pid)?.input ?? e.input, player: pid, engine: e })); }
-        catch { /* the frame runs it again and drops the camera if it still throws (_run) */ }
+    const e = this.engine, focus = e.view.focus.clone(), cover = this._view?.cover, next = new Map(), pid = this._pid();
+    const drop = () => {
+      if (whole && this._next !== next) return;
+      if (whole) this._next = null;
+      try { for (const r of next.values()) this._exit(r); }
+      finally { e.view.focus.copy(focus); if (this._view) this._view.cover = cover; }
+    };
+    if (whole) this._next = next;
+    try {
+      if (whole) for (const h of this._all) {
+        if (!h._recipe) continue;
+        const view = h.name ? h.rig.save?.() : null, rig = h._recipe.make(e);
+        next.set(h, rig);   // load or focus can throw, so take responsibility for cleanup first
+        if (view != null) rig.load?.(view);
       }
-      this._focusRig(rig, e.view.focus);
-      this._view.cover = viewCover(rig.camera, e.view.focus, e.camera.far);
-    }
-    return { drop: () => {
-      // exit() undoes what the first update did (a body hidden close up); it also lets go of a pointer lock, which a failed load may cost the player one click
-      if (this._next === next) { for (const r of next.values()) r.exit?.(); this._next = null; }
-      e.view.focus.copy(focus); this._view.cover = cover;
-    } };
+      const top = this.live(pid), rig = top?.rig ? next.get(top) ?? top.rig : null;
+      if (rig) {
+        if (next.has(top)) {
+          try { e._poses.around(rig.target ?? null, () => rig.update?.(0, { input: e.players?.get(pid)?.input ?? e.input, player: pid, engine: e })); }
+          catch { /* the frame runs it again and drops the camera if it still throws (_run) */ }
+        }
+        this._focusRig(rig, e.view.focus);
+        if (this._view) this._view.cover = viewCover(rig.camera, e.view.focus, e.camera.far);
+      }
+      return { drop };
+    } catch (err) { drop(); throw err; }
+  }
+  /** A faulty exit must not strand other cameras or interrupt a state rollback. */
+  _exit(rig) {
+    try { rig?.exit?.(); }
+    catch (err) { reportError(this.engine, err, 'camera.exit', { soft: true }); }
   }
   /** @internal New playthrough: a handle made from a factory switches to the rig _prepareSession built for it (the handle stays); a rig object given directly stays as it is */
   _sessionStart() {
     const next = this._next ?? new Map();
     this._next = null;
     for (const [h, rig] of next) {
-      if (!this._all.has(h)) { rig.exit?.(); continue; }   // removed while the load ran: its new rig is never used
+      if (!this._all.has(h)) { this._exit(rig); continue; }   // removed while the load ran: its new rig is never used
       const live = this._live.get(h.player)?.handle === h;
-      if (live) h.rig.exit?.();
+      if (live) this._exit(h.rig);
       h.rig = rig;
-      if (live) h.rig.enter?.();
+      if (live && !this._enter(h)) this._clearLive(h.player, this._live.get(h.player));
     }
   }
 

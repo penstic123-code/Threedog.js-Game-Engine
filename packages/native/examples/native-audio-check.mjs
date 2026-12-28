@@ -7,11 +7,12 @@
 //   AudioContext keeps node alive for ever). The parent starts the children and times their exit.
 //   node examples/native-audio-check.mjs            (ffmpeg on the PATH adds the music-switch frame measurement)
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+isolateTestSession();
 const self = fileURLToPath(import.meta.url);
 const mode = process.argv.includes('--run') ? 'run' : process.argv.includes('--fatal') ? 'fatal' : process.argv.includes('--throw') ? 'throw' : 'parent';
 
@@ -25,7 +26,7 @@ function child(flag, marker) {
       process.stdout.write(d); buf += d;
       if (!t0 && buf.includes(marker)) t0 = Date.now();
     });
-    p.on('exit', code => { clearTimeout(killer); res({ code, exitMs: t0 ? Date.now() - t0 : Infinity, ranMarker: !!t0 }); });
+    p.on('close', (code, signal) => { clearTimeout(killer); res({ code, signal, exitMs: t0 ? Date.now() - t0 : Infinity, ranMarker: !!t0 }); });
   });
 }
 
@@ -35,8 +36,8 @@ if (mode === 'parent') {
   const n = await child('--run', 'QUIT');
   check(n.code === 0, `the checks pass (exit ${n.code})`);
   check(n.ranMarker && n.exitMs < 5000, `normal quit: the process exits by itself within 5 s (${n.exitMs} ms)`);
-  const f = await child('--fatal', 'FATAL');
-  check(f.ranMarker && f.exitMs < 5000, `fatal fault: the process exits by itself within 5 s (${f.exitMs} ms)`);
+  const f = await child('--fatal', 'FATAL_AUDIO_CLOSED');
+  check(f.code === 0 && !f.signal && f.ranMarker && f.exitMs < 5000, `fatal fault: the process exits by itself within 5 s (${f.exitMs} ms)`);
   const t = await child('--throw', 'never-printed');
   check(t.code === 0, `the dispose-throws child passes (exit ${t.code})`);
   process.exit(failed ? 1 : 0);
@@ -49,8 +50,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const { createEngine } = await import('../src/engine.js');
 const { tagNativeError } = await import('../src/addon.js');
 const eng = await import('../../engine/index.js');
+const { ambience } = await import('../../engine/modules/ambience/Ambience.js');
+const { settings } = await import('../../engine/modules/settings/Settings.js');
 
-const dir = mkdtempSync(join(tmpdir(), 'native-audio-'));
+const dir = tempProject('native-audio-');
 let failed = false;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
 
@@ -65,7 +68,7 @@ function wav(name, freq) {
 const sfxWav = wav('sfx.wav', 440), humWav = wav('hum.wav', 220), calmWav = wav('calm.wav', 330), fightWav = wav('fight.wav', 550), voiceWav = wav('voice.wav', 660);
 
 async function makeEngine(o = {}, withAudio = true) {
-  const engine = createEngine({ title: 'native-audio', name: 'native-audio', width: 64, height: 64, headless: true, warp: true, quality: 'low', saveDir: dir,
+  const engine = createEngine({ tools: true, gameplay: true, streaming: true, cameras: true, state: { files: true, restart: false }, title: 'native-audio', name: 'native-audio', width: 64, height: 64, headless: true, warp: true, quality: 'low', saveDir: dir,
     ...(withAudio ? { audio: { sounds: { beep: sfxWav, hum: { src: humWav, loop: true }, voice: voiceWav }, ambience: [{ sound: 'hum', volume: 1, fade: 0.05 }],
       music: { tracks: { calm: calmWav, fight: fightWav } } } } : {}), ...o });
   return engine;
@@ -119,8 +122,7 @@ if (mode === 'throw') {
   const ctx = engine.audio.ctx;
   engine.hot.close = () => { throw new Error('hot.close failed on purpose'); };
   await engine.dispose().catch(() => {});
-  await sleep(300);
-  check(ctx.state === 'closed', `a dispose that throws halfway still closes the audio context (${ctx.state})`);
+  check(ctx.state === 'closed', `a dispose that throws halfway still closes the audio context immediately (${ctx.state})`);
   process.exit(failed ? 1 : 0);
 } else if (mode === 'fatal') {
   // a fatal fault ends the game through the default onFatal (engine.dispose): the context must be closed on that path too
@@ -129,8 +131,15 @@ if (mode === 'throw') {
   await engine.audio.load(sfxWav);
   engine.audio.playSfx('beep', { loop: true });
   await run(engine, 300);
-  console.log('FATAL');
+  const ctx = engine.audio.ctx;
+  const { untilDisposed } = await import('../src/scripted.js');
   engine.host.frames.request(() => { throw tagNativeError(new Error('NativeBackend: device-removed: DXGI_ERROR_DEVICE_HUNG')); });
+  await untilDisposed(engine);
+  const fault = engine.faults.describe();
+  if (ctx?.state !== 'closed' || !fault.stopped || !fault.last.some(e => e.level === 'fatal' && e.code === 'native-device-removed')) {
+    throw new Error('Expected device removal to dispose the audio context');
+  }
+  console.log('FATAL_AUDIO_CLOSED');
 } else {
 // ---- a lost output device: the clock stops, the host's watch reopens the default device with setSinkId('') (a real unplug cannot be done in a test: the clock of a real none context is frozen the way a lost device's is) ----
 {
@@ -157,7 +166,7 @@ if (mode === 'throw') {
 {
   const engine = await makeEngine();
   await engine.start();
-  engine.use(eng.world(), eng.ambience({ interval: 0.1 }), eng.music(), eng.settings());
+  engine.use(eng.world(), ambience({ interval: 0.1 }), eng.music(), settings());
   engine.cameras.add(eng.followRig());
   engine.assets.manifest({ name: 'na', sounds: { ping: (a, p, out) => { a.playTone({ freq: 660, dur: 1.5, out }); return 1.5; } } });
   const taps = { master: tap(engine, 'master'), sfx: tap(engine, 'sfx'), music: tap(engine, 'music'), ambience: tap(engine, 'ambience') };
@@ -244,7 +253,7 @@ if (mode === 'throw') {
   engine.audio.playTone({ freq: 440, dur: 0.1, volume: 1 });
   await run(engine, 700);
   const tail = db(taps.master.rms());
-  check(quiet < -90 && tail > -100, `reverb has a tail after the dry sound ended (silence ${quiet.toFixed(1)} -> tail ${tail.toFixed(1)} dBFS)`);
+  check(quiet < -90 && tail > -100 && tail > quiet + 6, `reverb has a tail after the dry sound ended (silence ${quiet.toFixed(1)} -> tail ${tail.toFixed(1)} dBFS)`);
 
   // ---- no errors in the log, no audio fault ----
   check(!engine.faults.describe().last.some(e => e.code === 'native-audio-unavailable'), 'headless raises no native-audio-unavailable');

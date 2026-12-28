@@ -22,7 +22,7 @@
 process.env.THREEDOG_TEST = '1';
 import { rmSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { withBrowser, buildAndPreview, newGamePage } from './browser.mjs';
+import { withBrowser, buildAndPreview, newGamePage, withTimeout } from './browser.mjs';
 import { waitEngine } from './wait-engine.mjs';
 import { ENGINE, GAMES, MODE, ROOT, cli, rel } from './paths.mjs';
 import { intOption } from './lib/cli-args.mjs';
@@ -53,10 +53,10 @@ let failed = 0, startFail = null;
 await withBrowser(async ({ base, launch }) => {
   // A fresh browser for every page (leftover work in the software-rendering GPU process from the previous page would slow the next one)
   let said = false;
-  async function open(url, host = base) {
+  async function open(url, host = base, webgl = false) {
     const browser = await launch();
     if (!said) { said = true; console.log(`Renderer: ${browser.render.kind}${browser.render.renderer ? ` (${browser.render.renderer})` : ''}`); }
-    const page = await newGamePage(browser, { viewport: { width: W, height: H } });
+    const page = await newGamePage(browser, { webgl, viewport: { width: W, height: H } });
     page.close = () => browser.close();
     page.on('pageerror', e => console.log('  page error', String(e)));
     try {
@@ -112,11 +112,11 @@ await withBrowser(async ({ base, launch }) => {
   const PHASES = ['script', 'construct', 'setup', 'init', 'preload', 'world', 'compile', 'draw'];
   row('page', 'first frame ms', ...PHASES, 'programs', 'slowest module');
   row('---', '---', ...PHASES.map(() => '---'), '---', '---');
-  async function firstFrame(name, url, host = base) {
+  async function firstFrame(name, url, host = base, webgl = false) {
     const runs = [];
     for (let i = 0; i < 3; i++) {
       let page;
-      try { page = await open(url, host); } catch (e) { row(name, 'failed: ' + String(e.message ?? e).split('\n')[0].slice(0, 120)); return; }
+      try { page = await open(url, host, webgl); } catch (e) { row(name, 'failed: ' + String(e.message ?? e).split('\n')[0].slice(0, 120)); return; }
       runs.push(await page.evaluate(async () => {
         for (const t0 = performance.now(); engine.dev.startup?.firstFrameMs == null;) {
           if (performance.now() - t0 > 30000) throw new Error('no first frame 30 s after ready');
@@ -128,13 +128,13 @@ await withBrowser(async ({ base, launch }) => {
       await page.close();
     }
     const ok = runs.filter(r => !r.error).sort((a, b) => a.firstFrameMs - b.firstFrameMs);
-    if (!ok.length) { row(name, 'failed: ' + runs[0].error); return; }
+    if (!ok.length) { failed++; row(name, 'failed: ' + runs[0].error); return; }
     const s = ok[ok.length >> 1];
     const slow = Object.entries(s.modules).map(([k, v]) => [k, (v.init ?? 0) + (v.ready ?? 0)]).sort((a, b) => b[1] - a[1])[0];
     row(`${name} (${s.backend})`, `${s.firstFrameMs} (${ok.map(r => r.firstFrameMs).join(' / ')})`, ...PHASES.map(k => s.phases[k]), s.programs, slow ? `${slow[0]} ${slow[1]}` : '—');
   }
-  for (const [name, url] of [['open world', '/'], ['open world WebGPU', '/?renderer=webgpu'], ['town', '/tests/city/index.html'], ['perf island', '/perf-island.html'], ['WebGPU TSL', '/webgpu-tsl.html']])
-    await firstFrame(name, url);
+  for (const [name, url, webgl] of [['open world WebGL2', '/', true], ['open world WebGPU', '/?renderer=webgpu'], ['town', '/tests/city/index.html'], ['perf island', '/perf-island.html'], ['WebGPU TSL', '/webgpu-tsl.html']])
+    await firstFrame(name, url, base, webgl);
   // The blank game template: scaffolded into a throwaway games/ folder (so it resolves this repo's packages like a real game), built, removed.
   // games/ itself is removed too when this run made it and it is empty again (the repo has no games/; an empty one used to be left behind)
   const blank = join(GAMES, 'perf-blank-template'), madeGames = !existsSync(GAMES);
@@ -181,20 +181,40 @@ await withBrowser(async ({ base, launch }) => {
     await new Promise(res => setTimeout(res, arg?.warmMs ?? 500));   // let start-up streaming settle a little before sampling
     const heap0 = performance.memory?.usedJSHeapSize;
     const timing = engine.dev.profile() !== null; engine.dev.profile(true);   // module medians and p95 over the sampled frames only (a built page times nothing by default)
-    const gaps = []; let last = performance.now();
-    await new Promise(res => { let k = 0; const t0 = last, tick = () => { const t = performance.now(); gaps.push(t - last); last = t; if (++k < n && t - t0 < (ms || Infinity)) requestAnimationFrame(tick); else res(); }; requestAnimationFrame(tick); });
-    const mid = a => [...a].sort((x, y) => x - y)[a.length >> 1], r1 = v => Math.round(v * 10) / 10;
-    const g = gaps.slice(1), sorted = [...g].sort((x, y) => x - y), md = mid(g);
-    const fps = { avg: Math.round(1000 * g.length / g.reduce((a, b) => a + b, 0)), low1: Math.round(1000 / sorted[Math.min(g.length - 1, Math.floor(g.length * 0.99))]),   // 1% low: the fps of the slowest 1% of frames
-      spikes: g.filter(x => x > Math.max(2 * md, 25)).length, frames: g.length, heap0: heap0 && r1(heap0 / 1048576) };
-    const p = engine.dev.inspect.perf(), rd = engine.renderer;
-    // the five modules with the worst p95: a spike (p95 far over the median) hitches play even when the median looks cheap
-    const modules = Object.entries(engine.dev.profile()).sort((a, b) => b[1].p95 - a[1].p95).slice(0, 5).map(([k, m]) => `${k} ${m.ms}/${m.p95}`).join(', ');
-    if (!timing) engine.dev.profile(false);
-    // WebGPU keeps no program list in renderer.info: count the distinct fragment programs three's pipeline cache holds instead
-    const programs = p.programs ?? rd._pipelines?.programs?.fragment?.size ?? null;
-    return { fps, cpuMs: p.cpuMs, frameMs: r1(md), backend: engine.describe().renderer?.backend ?? '?', reason: engine.describe().renderer?.reason, drawCalls: p.drawCalls, triangles: p.triangles,
-      programs, geometries: p.memory.geometries, textures: p.memory.textures, textureMB: p.textureMB, heapMB: performance.memory ? r1(performance.memory.usedJSHeapSize / 1048576) : null, modules };
+    try {
+      const gaps = [];
+      await new Promise((resolve, reject) => {
+        const start = performance.now();
+        let last, timer, frame;
+        const stalled = () => { cancelAnimationFrame(frame); reject(new Error('no animation frame for 30 s')); };
+        const tick = () => {
+          clearTimeout(timer);
+          const now = performance.now();
+          if (last !== undefined) gaps.push(now - last);
+          last = now;
+          if (gaps.length && (gaps.length + 1 >= n || (ms && now - start >= ms))) return resolve();
+          schedule();
+        };
+        function schedule() {
+          timer = setTimeout(stalled, 30000);
+          frame = requestAnimationFrame(tick);
+        }
+        schedule();
+      });
+      const g = gaps.sort((x, y) => x - y), md = g[g.length >> 1], r1 = v => Math.round(v * 10) / 10;
+      if (!(g.at(-1) > 0)) throw new Error('no measurable frame interval');
+      const fps = { avg: 1000 * g.length / g.reduce((a, b) => a + b, 0), low1: 1000 / g[Math.floor(g.length * 0.99)],   // 1% low: the fps of the slowest 1% of frames
+        spikes: g.filter(x => x > Math.max(2 * md, 25)).length, frames: g.length, heap0: heap0 && r1(heap0 / 1048576) };
+      const p = engine.dev.inspect.perf(), rd = engine.renderer;
+      // the five modules with the worst p95: a spike (p95 far over the median) hitches play even when the median looks cheap
+      const modules = Object.entries(engine.dev.profile()).sort((a, b) => b[1].p95 - a[1].p95).slice(0, 5).map(([k, m]) => `${k} ${m.ms}/${m.p95}`).join(', ');
+      // WebGPU keeps no program list in renderer.info: count the distinct fragment programs three's pipeline cache holds instead
+      const programs = p.programs ?? rd._pipelines?.programs?.fragment?.size ?? null;
+      return { fps, cpuMs: p.cpuMs, frameMs: r1(md), backend: engine.describe().renderer?.backend ?? '?', reason: engine.describe().renderer?.reason, drawCalls: p.drawCalls, triangles: p.triangles,
+        programs, geometries: p.memory.geometries, textures: p.memory.textures, textureMB: p.textureMB, heapMB: performance.memory ? r1(performance.memory.usedJSHeapSize / 1048576) : null, modules };
+    } finally {
+      if (!timing) engine.dev.profile(false);
+    }
   }
 
   if (GAME) {
@@ -209,8 +229,10 @@ await withBrowser(async ({ base, launch }) => {
     rs.sort((a, b) => a.fps.avg - b.fps.avg);
     const r = rs[1], f = r.fps, lo = rs[0].fps.avg, hi = rs[2].fps.avg, spread = Math.round(100 * (hi - lo) / f.avg);
     console.log(`\n## ${rel(GAME)}, in play, standing still (${SECS} s x 3 runs after a 2 s warm-up, median run)\n`);
-    console.log(`FPS ${f.avg} avg, 1% low ${f.low1}, ${f.spikes} spike frames (>2x median and >25 ms) in ${f.frames} frames; JS heap ${f.heap0 ?? '?'} -> ${r.heapMB ?? '?'} MB`);
-    console.log(spread > 10 ? `Runs differ by ${spread}% (${lo}-${hi} fps): noisy machine, trust only a change bigger than that.` : `Runs agree within ${spread}% (${lo}-${hi} fps): a change bigger than that is real.`);
+    const rate = v => v < 1 ? +v.toPrecision(2) : Math.round(v);
+    console.log(`FPS ${rate(f.avg)} avg, 1% low ${rate(f.low1)}, ${f.spikes} spike frames (>2x median and >25 ms) in ${f.frames} frames; JS heap ${f.heap0 ?? '?'} -> ${r.heapMB ?? '?'} MB`);
+    const range = rate(lo) + '-' + rate(hi);
+    console.log(spread > 10 ? `Runs differ by ${spread}% (${range} fps): noisy machine, trust only a change bigger than that.` : `Runs agree within ${spread}% (${range} fps): a change bigger than that is real.`);
     console.log('frame = requestAnimationFrame interval (capped by vsync on a GPU); JS = main-thread ms of update + render submit\n');
     row('backend', 'frame ms', 'JS ms', 'draw calls', 'triangles', 'programs', 'geometries', 'textures', 'texture MB', 'JS heap MB');
     row('---', '---', '---', '---', '---', '---', '---', '---', '---', '---');
@@ -232,19 +254,20 @@ await withBrowser(async ({ base, launch }) => {
         if (extra && route !== 'webgpu') continue;   // cards are WebGPU only: the WebGL row would measure the same meshes
         let page;
         const query = [route === 'webgpu' && 'renderer=webgpu', extra].filter(Boolean).join('&');
-        try { page = await open(url + (query ? '?' + query : '')); } catch (e) { row(name, route, 'failed: ' + String(e.message ?? e).split('\n')[0].slice(0, 120)); continue; }
+        try { page = await open(url + (query ? '?' + query : ''), base, route === 'webgl'); } catch (e) { row(name, route, 'failed: ' + String(e.message ?? e).split('\n')[0].slice(0, 120)); continue; }
         // Standing still means the camera too: the world example flies an intro camera for 5 s after ready (the built page reads no ?cutscene=skip),
         // and draw calls follow the view, so a route whose samples fell inside the flight showed ~60 more than one whose samples came after it
-        const still = await page.evaluate(async () => {
+        const still = await withTimeout(page.evaluate(async () => {
           const m = engine.camera.matrixWorld, last = m.clone(), t0 = performance.now();
           for (let same = 0; same < 30 && performance.now() - t0 < 20000;) {
             await new Promise(r => requestAnimationFrame(r));
             same = m.equals(last) ? same + 1 : 0; last.copy(m);
           }
           return performance.now() - t0 < 20000;
-        });
+        }), 30000, 'camera settle');
         if (!still) console.log(`  (${name} ${route}: the camera was still moving after 20 s; measured anyway)`);
         const r = await median(page, sampleFrames, FRAMES * 2);
+        if (route === 'webgl' && r.backend !== 'webgl2') throw new Error(`${name}: requested WebGL2, got ${r.backend}`);
         if (route === 'webgpu' && r.backend !== 'webgpu') console.log(`  (${name}: no WebGPU adapter, ran on the WebGL2 backend: ${String(r.reason).split('\n')[0]})`);
         row(name, route, r.backend, r.frameMs, r.cpuMs, r.drawCalls, r.triangles, r.programs, r.geometries, r.textures, r.textureMB, r.heapMB);
         spikes.push(`${name} ${route}: ${r.modules || 'none timed'}`);

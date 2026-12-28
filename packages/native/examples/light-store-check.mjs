@@ -3,16 +3,22 @@
 // carries the same dirCount, and ids still find their own records (positions move under remove and the front swaps).
 // Random add, remove, touch (power changes), directional <-> point turns, and regrows, with a fixed seed so a failure repeats.
 import { LightStore } from '../src/lightStore.js';
+import assert from 'node:assert/strict';
 
 const fail = (msg) => { console.error('light-store-check FAIL: ' + msg); process.exit(1); };
 
 // stand-in for the native addon: buffers are byte arrays, so the uploaded light records can be compared too
 const bufs = new Map();
-let nextBuf = 1;
+let nextBuf = 1, failStride = 0, failWrite = 0, writes = 0;
 const native = {
-  createBuffer(size) { const id = nextBuf++; bufs.set(id, new Uint8Array(size)); return id; },
-  release(id) { bufs.delete(id); },
+  createBuffer(size, kind, stride) {
+    if (stride === failStride) throw Error('create failed');
+    const id = nextBuf++; bufs.set(id, new Uint8Array(size)); return id;
+  },
+  release(id) { assert.ok(bufs.delete(id), 'released an unknown buffer'); },
   writeBuffer(id, offset, bytes) {
+    if (id === failWrite) throw Error('write failed');
+    writes++;
     const b = bufs.get(id);
     if (!b || offset + bytes.byteLength > b.byteLength) fail(`writeBuffer out of range (${offset} + ${bytes.byteLength})`);
     b.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset);
@@ -84,3 +90,94 @@ check(steps++);
 write(store.add(), true, 5); write(store.add(), false, 5);
 check(steps++);
 console.log(`light-store-check: ${steps} uploads, invariant held (final n ${store.n}, dirCount ${store.dirCount})`);
+
+function pair(x, power) {
+  const s = new LightStore();
+  for (const w of [power, 1]) {
+    const id = s.add();
+    s.record(id)[0] = x;
+    s.touch(id, w);
+  }
+  return s;
+}
+function checkPair(g, x, power) {
+  assert.equal(new Float32Array(bufs.get(g.lightBufId).buffer)[0], x);
+  assert.equal(new Float32Array(bufs.get(g.aliasBufId).buffer)[2], Math.fround(power / (power + 1)));
+}
+function steady(s, g) {
+  const version = s.upload(native, g).version, before = [nextBuf, writes];
+  assert.equal(s.upload(native, g).version, version);
+  assert.deepEqual([nextBuf, writes], before, 'unchanged lights must not allocate or upload');
+}
+
+// A partial allocation must not release either active buffer or leak the new one.
+for (const stride of [64, 16]) {
+  const s = pair(3, 2), g = {}, heap = new Map();
+  const version = s.upload(native, g, heap).version;
+  const old = [g.lightBufId, g.aliasBufId];
+  for (const id of old) heap.set(id, id);
+  const count = bufs.size;
+  while (s.n < 17) s.touch(s.add(), 1);
+  failStride = stride;
+  assert.throws(() => s.upload(native, g, heap), /create failed/);
+  failStride = 0;
+  assert.equal(bufs.size, count);
+  assert.deepEqual([g.lightBufId, g.aliasBufId, g.cap], [...old, 16]);
+  assert.ok(old.every(id => bufs.has(id) && heap.has(id)));
+  checkPair(g, 3, 2);
+  const t = s.upload(native, g, heap);
+  assert.ok(t.version !== version && t.count === 17 && t.capacity >= 17);
+  assert.equal(bufs.size, count);
+  assert.ok(old.every(id => !bufs.has(id) && !heap.has(id)));
+  assert.equal(new Float32Array(bufs.get(g.aliasBufId).buffer)[2], Math.fround(2 / 18));
+  steady(s, g);
+}
+
+// Different scenes can have identical counts and local versions. ReSTIR must
+// invalidate its history on a change of owner, even if the buffers fit both.
+const a = pair(3, 2), b = pair(8, 4), g = {}, other = {};
+let version = a.upload(native, g).version;
+const allocated = nextBuf;
+for (const s of [b, a, b, a]) {
+  const t = s.upload(native, g);
+  assert.notEqual(t.version, version);
+  version = t.version;
+  checkPair(g, s === a ? 3 : 8, s === a ? 2 : 4);
+  steady(s, g);
+}
+const empty = [new LightStore(), new LightStore()];
+for (let i = 0; i < 12; i++) {
+  const t = empty[i % 2].upload(native, g);
+  assert.equal(t.count, 0);
+  assert.equal(t.capacity, 16);
+}
+assert.equal(nextBuf, allocated, 'switching scenes grew the light buffers');
+
+// One scene on two backends: a dirty upload on one cannot mark the other clean.
+const first = a.upload(native, g);
+assert.notEqual(first, a.upload(native, other));
+const beforeEdit = first.version;
+a.record(0)[0] = 5; a.touch(0, 7);
+a.upload(native, other);
+a.upload(native, g);
+checkPair(g, 5, 7);
+assert.equal(first.version, beforeEdit, 'a value edit invalidated history');
+steady(a, g); steady(a, other);
+
+// Either write can fail after the pair has been reused. Retry a dirty edit,
+// then abandon a failed switch and draw the previous scene again.
+for (const id of [g.lightBufId, g.aliasBufId]) {
+  a.record(0)[0]++; a.touch(0, a.power[0] + 1);
+  failWrite = id;
+  assert.throws(() => a.upload(native, g), /write failed/);
+  failWrite = 0;
+  a.upload(native, g);
+  checkPair(g, a.record(0)[0], a.power[0]);
+  failWrite = id;
+  assert.throws(() => b.upload(native, g), /write failed/);
+  failWrite = 0;
+  a.upload(native, g);
+  checkPair(g, a.record(0)[0], a.power[0]);
+  steady(a, g);
+}
+console.log('light-store-check: both growth failures, ownership, versions, dirty retries and static uploads passed');

@@ -33,21 +33,32 @@ function hashStr(s) {
 
 // Everything that decides how the procedural sky looks right now: when it stays put the environment is not rebuilt. It walks the dome's own uniforms
 // (sun, moon, cloud colour / cover / speed and a game's layer uniforms are all in there, so a new one needs no edit here) and the dome material's
-// shader revision (a changed clouds() / layer() hook). uTime and uSkyCloudPhase (cloud drift) are left out: they move every frame, and drift alone is not worth a rebuild.
+// shader revision (a changed clouds() / layer() hook). Drift alone never rebuilds the PMREM. The small native ray cube tracks moving clouds at 4 Hz.
 // uFogColor is left out while the fog band is off (uFogBand 0): the shader mixes it in by that weight, so it draws nothing, and a colour that moves (the fog
 // module writes it every frame, fog/index.js) would rebuild a map that looks the same
-function skyKey(sky) {
+/** @internal Numeric key for the sky dome as light. The ray cube has a fixed resolution and a quarter-degree sun step. */
+export function skyKey(sky, rays = false) {
   const m = sky.dome.material, U = sky.uniforms;
   _H[0] = 0x811c9dc5 | 0; _H[1] = 0x9e3779b9 | 0;
-  hashStr(m.uuid); hashInt(m.version); hashStr(sky.engine.mod.get('gfx.environment').value());   // a level change rebuilds at the level's face size (FACE)
+  hashStr(m.uuid); hashInt(m.version);
+  if (rays) {
+    hashInt(sky.light.version);
+    const speed = U.uSkyCloudSpeed.value;
+    if (U.uCloudCover.value * U.uWeatherCloud.value > 0.01 && (speed.x || speed.y)) hashInt(Math.floor(U.uTime.value * 4));
+  } else hashStr(sky.engine.mod.get('gfx.environment').value());   // a level change rebuilds at the level's face size (FACE)
+  const q = rays ? 200 : 400;
   for (const k in U) {
     if (k === 'uTime' || k === 'uSkyCloudPhase' || (k === 'uFogColor' && !U.uFogBand?.value)) continue;
+    if (rays && (k === 'uSunDisc' || k === 'uSunRadiance')) continue;   // the captured dome omits the disc
     const v = U[k].value;
-    if (typeof v === 'number') hashInt(Math.round(v * 400));
-    else if (v?.isColor) { hashInt(Math.round(v.r * 400)); hashInt(Math.round(v.g * 400)); hashInt(Math.round(v.b * 400)); }
-    else if (v?.isVector2) { hashInt(Math.round(v.x * 400)); hashInt(Math.round(v.y * 400)); }
-    else if (v?.isVector3) { hashInt(Math.round(v.x * 400)); hashInt(Math.round(v.y * 400)); hashInt(Math.round(v.z * 400)); }
-    else if (v?.isVector4) { hashInt(Math.round(v.x * 400)); hashInt(Math.round(v.y * 400)); hashInt(Math.round(v.z * 400)); hashInt(Math.round(v.w * 400)); }
+    if (rays && k === 'uSunDir') {
+      hashInt(Math.round(Math.asin(Math.max(-1, Math.min(1, v.y))) * 720 / Math.PI));
+      hashInt(Math.round(Math.atan2(v.x, v.z) * 720 / Math.PI));
+    } else if (typeof v === 'number') hashInt(Math.round(v * q));
+    else if (v?.isColor) { hashInt(Math.round(v.r * q)); hashInt(Math.round(v.g * q)); hashInt(Math.round(v.b * q)); }
+    else if (v?.isVector2) { hashInt(Math.round(v.x * q)); hashInt(Math.round(v.y * q)); }
+    else if (v?.isVector3) { hashInt(Math.round(v.x * q)); hashInt(Math.round(v.y * q)); hashInt(Math.round(v.z * q)); }
+    else if (v?.isVector4) { hashInt(Math.round(v.x * q)); hashInt(Math.round(v.y * q)); hashInt(Math.round(v.z * q)); hashInt(Math.round(v.w * q)); }
     else if (v?.isTexture) { hashStr(v.uuid); hashInt(v.version); }
   }
   return (_H[0] >>> 0) * 0x200000 + (_H[1] >>> 11);
@@ -63,11 +74,13 @@ export const environmentMethods = {
     this._envOff();   // a second call replaces the first (a new interval, hot reload, another scene); the old handle's remove() then does nothing
     // interval is read at each frame: the default follows the level (a stored preset arrives after this call, and a later level change reaches it with no listener);
     // a number the game gave never changes
-    const e = this.engine, env = this._env = { into, get interval() { return interval ?? DEFAULT_INTERVAL * SLOWER[e.gfx.quality.running('gfx.environment')]; }, key: null, since: 0, builds: 0, buildMs: Infinity, target: null, queued: false, granted: false, stale: false, deferred: !this._envFramed };
-    // an explicit call takes the map back from a game write; the warning's way back then names this `into`
-    this._oEnv.manual(false); this._oEnv.levels = { ...this._oEnv.levels, back: `engine.gfx.sky.addEnvironment({ into: ${into === e.scene ? 'engine.scene' : 'into'} })` };
-    this._oEnv.mark();   // what `into` holds now is the reference: the first build replaces it, only a later write by the game is a takeover
-    if (!env.deferred) this._envBuild();   // the dome still holds the colours the last frame was drawn with
+    const e = this.engine, env = this._env = { into, get interval() { return interval ?? DEFAULT_INTERVAL * SLOWER[e.gfx.quality.running('gfx.environment')]; }, key: null, since: 0, builds: 0, buildMs: Infinity, target: null, queued: false, granted: false, stale: false, deferred: !this._envFramed, listens: [] };
+    try {
+      // an explicit call takes the map back from a game write; the warning's way back then names this `into`
+      this._oEnv.manual(false); this._oEnv.levels = { ...this._oEnv.levels, back: `engine.gfx.sky.addEnvironment({ into: ${into === e.scene ? 'engine.scene' : 'into'} })` };
+      this._oEnv.mark();   // what `into` holds now is the reference: the first build replaces it, only a later write by the game is a takeover
+      if (!env.deferred) this._envBuild();   // the dome still holds the colours the last frame was drawn with
+    } catch (err) { this._envOff(); throw err; }
     // a lost context takes the map's pixels with it, and the key cannot see that: with the sky standing still (a fixed hour) the map would stay black.
     // A scene state replaced (a load, a scenario such as ?time=23:00 or applyState) moves the sky without the dt the interval counts: the next frame checks it,
     // or a shot right after it draws the night with the map of the hour before (the first build ran during loading, before the state moved the clock).
@@ -86,11 +99,17 @@ export const environmentMethods = {
     const e = this._env;
     if (!e) return;
     e.since += dt;
-    if (e.deferred && !e.builds && !e.queued && this._oEnv.on) {
+    if (e.deferred && !e.builds && !e.queued && !('error' in e) && this._oEnv.on) {
       e.queued = true;
       const sky = this;
-      this.engine.jobs.add(function skyEnvironment() { e.queued = false; if (sky._env === e && sky._oEnv.on && !e.builds) { sky._envBuild(); e.stale = true; } }, { valid: () => sky._env === e, priority: 1 })
-        .catch(err => reportError(sky.engine, err, 'sky environment map'));
+      this.engine.jobs.add(function skyEnvironment() {
+        if (sky._env === e && sky._oEnv.on && !e.builds) { sky._envBuild(); e.stale = !!e.builds; }
+        e.queued = false;
+      }, { valid: () => sky._env === e, priority: 1 }).catch(err => {
+        if (sky._env !== e) return;
+        e.queued = false; e.error = err;   // isReady rejects startup with this cause. A fresh addEnvironment can retry.
+        if (sky.engine.ready) reportError(sky.engine, err, 'sky environment map', { soft: true });
+      });
     }
   },
 
@@ -98,7 +117,9 @@ export const environmentMethods = {
    *  loading screen) draws every surface with no sky light at all, a near-black room that auto exposure then lifts. True when no map is wanted */
   _envSettled() {
     const e = this._env;
-    return !e || !this._oEnv.on || e.builds > 0;
+    if (!e || !this._oEnv.on) return true;
+    if ('error' in e) throw e.error;
+    return e.builds > 0;
   },
 
   // Right before a drawn frame, after the game's onRender (skyModule.js). The map is only ever captured here, where the dome holds the colours it is drawn with:
@@ -111,7 +132,7 @@ export const environmentMethods = {
   // Before the first measured build the cost is unknown: Infinity, the rest of the frame
   _envCheck() {
     const e = this._env;
-    if (!e || !this._envFramed) return;
+    if (!e || !e.builds || !this._envFramed) return;   // only _envFrame queues the first build
     if (!this._oEnv.on) return;   // the game wrote scene.environment: nothing is rebuilt while the sky has yielded (frame.js watchOwned)
     // the turn a job granted, or the loading map made with the frame hooks' colours: built now, from this frame's final colours
     if (e.granted || e.stale) { e.granted = false; e.stale = false; this._envBuild(); return; }
@@ -144,7 +165,11 @@ export const environmentMethods = {
    * @internal
    * @param {boolean} on
    */
-  rayCapture(on) { this.uniforms.uSunDisc.value = on ? 0 : 1; },
+  rayCapture(on) {
+    const disc = this.uniforms.uSunDisc;
+    if (on) { this._savedDisc ??= disc.value; disc.value = 0; }
+    else if (this._savedDisc != null) { disc.value = this._savedDisc; this._savedDisc = null; }
+  },
 
   // Render the dome alone into a cube and prefilter it (PMREM)
   _envBuild(key = skyKey(this)) {
@@ -157,27 +182,34 @@ export const environmentMethods = {
     // WebGPU: the rebuild refills the same target. A new texture there made every material that reads the environment build again: a stall of 100 ms
     // to seconds at each rebuild, measured on the open-world start. three 0.187's WebGL generator has no renderTarget option and returns a new one, which costs nothing there
     // the sun disc is left out of the map: the sun is the light (a ray that misses reads the sky, and the disc counted twice would light a surface by the sun and by the map)
-    this.rayCapture(true);
     // the target is refilled while the level's face size stays; a level change allocates a new one (one material rebuild at the switch)
     const size = FACE[this.engine.mod.get('gfx.environment').value()], old = e.target, reuse = old?.width === size ? old : null;
     let next;
     const t0 = performance.now();   // measure: the prefilter's main-thread cost, which the next grant declares to engine.jobs (_envCheck)
+    this.rayCapture(true);
     try { next = this._pmrem.fromScene(skyScene, 0, 0.1, 100, { size, renderTarget: reuse }); } finally { this.rayCapture(false); }
     e.buildMs = performance.now() - t0;   // measure
     // a map the game wrote there is the game's: the owned check (frame.js) has yielded, and the sky writes it no more
-    if (e.into && this._oEnv.on) { e.into.environment = next.texture; this._oEnv.mark(); }
+    if (e.into && this._oEnv.on) {
+      try { e.into.environment = next.texture; this._oEnv.mark(); }
+      catch (err) { if (next !== old) next.dispose(); throw err; }
+    }
     engineOwned('sky', next.texture);   // describe().render.gi names the maker of scene.environment (method 'sky', from the default)
-    if (old !== next) old?.dispose(); e.target = next;
+    e.target = next;
     e.builds++; e.key = key;
+    if (old !== next) old?.dispose();
   },
 
   // handle.remove() and module dispose: what the engine wrote comes off, the GPU memory is released
   _envOff() {
-    const e = this._env;
-    e?.listens.forEach(l => l.remove());
-    if (e?.into && e.target && e.into.environment === e.target.texture) e.into.environment = null;
-    e?.target?.dispose();
+    const e = this._env, generator = this._pmrem;
+    this._pmrem = null; this._envScene = null;
     this._env = null; this._oEnv?.mark();   // the map it took off is not a write by the game
-    this._pmrem?.dispose(); this._pmrem = null; this._envScene = null;
+    try {
+      e?.listens.forEach(l => l.remove());
+      if (e?.into && e.target && e.into.environment === e.target.texture) e.into.environment = null;
+    } finally {
+      try { e?.target?.dispose(); } finally { generator?.dispose(); }
+    }
   },
 };

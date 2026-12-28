@@ -10,7 +10,7 @@ import { CollisionGrid, gridBlocks, gridSegBlocks } from '../collision/grid.js';
 import { navSearch } from '../nav/navPath.js';
 import { floorOf } from '../../core/scene/floor.js';
 import { PortalGraph, MISSING } from './pathCoarse.js';
-import { buildTile, putTile } from '../nav/tileBuild.js';
+import { buildTile, TileMesh } from '../nav/tileBuild.js';
 
 /** Ground raster (height, water, slope): RES-meter cells, TILE x TILE cells per tile, keyed `${tx}:${tz}`; a cell's top floor is in flat arrays, the floors under it, few cells have any, in a sparse list */
 export const RES = 1, TILE = 32;
@@ -93,20 +93,19 @@ export function pathHandler(load = () => import('@recast-navigation/core'), load
   return msg => {
     if (msg.type === 'mesh') return void then(async () => {
       await recast();
-      const drop = size => { const m = ctx.meshes.get(size); m?.query.destroy(); m?.navMesh.destroy(); ctx.meshes.delete(size); };
+      const drop = size => { const m = ctx.meshes.get(size); m?.query.destroy(); (m?.store ?? m?.navMesh)?.destroy(); ctx.meshes.delete(size); };
       if (msg.version !== version) { [...ctx.meshes.keys()].forEach(drop); version = msg.version; }
       drop(msg.size);
-      let navMesh;
-      if (msg.params) { navMesh = new lib.NavMesh(); navMesh.initTiled(lib.NavMeshParams.create(msg.params)); }   // terrain: empty, its tiles come one by one ('navtile')
-      else navMesh = lib.importNavMesh(msg.data).navMesh;
-      ctx.meshes.set(msg.size, { navMesh, query: new lib.NavMeshQuery(navMesh), links: msg.links });
+      const store = msg.params ? new TileMesh(lib, msg.params) : null;
+      const navMesh = store ? store.navMesh : lib.importNavMesh(msg.data).navMesh;
+      ctx.meshes.set(msg.size, { navMesh, store, query: new lib.NavMeshQuery(navMesh), links: msg.links });
     });
-    if (msg.type === 'navtile') return void then(() => { const m = ctx.meshes.get(msg.size); if (m) putTile(lib, m.navMesh, msg.tx, msg.tz, msg.data); });
+    if (msg.type === 'navtile') return void then(() => { const m = ctx.meshes.get(msg.size); m?.store?.put(msg.tx, msg.tz, msg.data); });
     if (msg.type === 'tile') return then(async () => { await recast(); gen ??= await loadGen(); return buildTile(lib, gen, msg); });
     if (msg.type === 'blocks') return void then(() => { for (const b of msg.drop) coarse.drop(b); coarse.put(msg.put); });
     if (msg.type === 'route') return then(() => {
       coarse.stamp = msg.stamp;
-      const r = runToEnd(coarse.search(msg.s, msg.g, msg.c, msg.links, msg.climb));
+      const r = runToEnd(coarse.search(msg.s, msg.g, msg.c, msg.links, msg.climb, msg.passes));
       return r === MISSING ? { need: [...coarse.missing.values()] } : { route: r };
     });
     if (msg.type === 'colliders') return void then(() => { const g = new CollisionGrid(); for (const it of msg.items) g.add(it, it.box); ctx.grid = g; });

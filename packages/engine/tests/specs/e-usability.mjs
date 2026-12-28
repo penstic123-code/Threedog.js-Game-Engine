@@ -1,5 +1,6 @@
 // Usability bits: openWorld camera option, engine.describe.add, engine.random.seeded. Same format as the other files here.
-import { openWorld, topDownRig } from '../../index.js';
+import { topDownRig } from '../../index.js';
+import { openWorld } from '@threedog/kits/open-world';
 
 export const specs = [
   {

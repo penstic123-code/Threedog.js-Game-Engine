@@ -23,7 +23,7 @@ export const specs = [
         e.ground.addWater({ position: [50, 0, 0], radius: 5, level: 3 });
         W.update(e.view.focus, 0);   // builds the sea mesh
         const meshes = () => [W.sea, ...W.bodies.values()], own = W.material;
-        out.neutral = [own.type, own.color.getHex(), own.opacity, own.transparent, own.flatShading, materialPatches(own).join()];
+        out.neutral = [own.type, own.ior, own.roughness, own.depthWrite, own.color.getHex(), own.opacity, own.transparent, own.flatShading, materialPatches(own).join()];
         const m = new THREE.MeshPhongMaterial({ color: 0x3070a0 });
         W.material = m;
         out.swapped = W.material === m && meshes().every(x => x.material === m);
@@ -31,13 +31,13 @@ export const specs = [
         out.later = meshes().every(x => x.material === m);
         e.gfx.uniforms.uCloudShadow.value = 0.5; e.dev.step(0.1, { render: false });   // cloud shadow on: plain lit materials get the term, this one was given to the engine as it is
         out.given = materialPatches(m).join();
-        W.material = own;
+        W.material = null;
         out.back = meshes().every(x => x.material === own);
         out.bad = err(() => { W.material = 42; });
         e.dispose();
         return out;
       }));
-      check('default: the neutral Lambert with waves, ripples and fresnel, today\'s values', r.neutral.join() === `MeshLambertMaterial,${0x888888},0.85,true,true,waves,waterRipples,fresnel`, JSON.stringify(r.neutral));
+      check('default: smooth dielectric with one reflection lobe, waves and ripples', r.neutral.join() === `MeshPhysicalMaterial,1.333,0.18,false,${0x888888},0.85,true,false,waves,waterRipples,fresnel`, JSON.stringify(r.neutral));
       check('set swaps every mesh, and meshes added later draw it', r.swapped && r.later, JSON.stringify(r));
       check('a set material gets no patch, not even the plain-material cloud shadow', r.given === '', r.given);
       check('the engine\'s material can be set back; a non-material throws the form', r.back && /takes a three.js Material/.test(r.bad), r.bad);

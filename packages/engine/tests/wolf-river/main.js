@@ -1,6 +1,9 @@
 // Shared acceptance scene: a body that is not a human. Ordinary game code on the public API only: a four-legged animal by a curved river, a choice asked in a speech bubble,
 // a quest format of the game's. tests/specs/wolf-river.mjs plays it. No art: the animal is boxes on a skeleton built here.
-import { createEngine, presets, world, sky, colliders, followRig, characters, rigid, content, dialogue, quests, terrain, Character, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, rigid, THREE } from '../../index.js';
+import { characters, content, dialogue, quests, Character } from '@threedog/kits/rpg';
+import { sky, terrain } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // a skeleton with no human bone names: Rump -> Back -> Withers -> Nape -> Skull, a tail, four legs of two parts and a paw. Faces +z, feet at y = 0

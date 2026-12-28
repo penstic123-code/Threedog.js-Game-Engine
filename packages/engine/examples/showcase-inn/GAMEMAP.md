@@ -5,6 +5,18 @@
 
 Content: none (no content/ folder)
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: calendar(), fog(), lightPool(), particles(), settings(), sky()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -50,12 +62,12 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | build.js | 134 | @ts-check Shape builder: collects boxes, extruded prisms and any geometry, then merges them into on… |
 | expect.mjs | 119 | What the light should read at each of the inn's readouts M1-M9 (design docs/plans/2026-12-08-showca… |
 | furniture.js | 85 | @ts-check What stands inside: lobby (rug, long table, benches, bar, shelves and bottles, hearth cha… |
-| inn-gate.mjs | 214 | The inn gate (browser): the light readouts M1-M13 of the design (docs/plans/2026-12-08-showcase-inn… |
+| inn-gate.mjs | 215 | The inn gate (browser): the light readouts M1-M13 of the design (docs/plans/2026-12-08-showcase-inn… |
 | inn.js | 145 | @ts-check The inn: two storeys of rubble stone below and timber-and-plaster above, a slate gable ro… |
 | lamp-table.js | 90 | @ts-check The 14 lamps and fires of the inn as data: where each is, what kind, how much light (lume… |
 | lamps.js | 109 | @ts-check Lamp bodies, lights and flames. The table of what each lamp is (lumens, kelvin, sources) … |
 | light-paths.js | 26 | @ts-check Which path each kind of light takes at the current preset, read from the engine's own des… |
-| main.js | 75 | @ts-check Showcase inn (page /showcase-inn.html): an original two-storey stone-and-timber inn with … |
+| main.js | 77 | @ts-check Showcase inn (page /showcase-inn.html): an original two-storey stone-and-timber inn with … |
 | materials.js | 85 | @ts-check Surfaces. Textured ones (textures.json, CC0 scans, CREDITS.md): a KTX2 albedo, OpenGL nor… |
 | outside.js | 86 | @ts-check Outside the inn: ground, street, two low houses opposite, trough and lantern pole, the ea… |
 | params.js | 30 | URL parameters of the showcase page. `query` is the page's query with a time word (?time=golden) tu… |
@@ -90,7 +102,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

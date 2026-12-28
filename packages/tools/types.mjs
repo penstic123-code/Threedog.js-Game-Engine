@@ -286,7 +286,7 @@ for (const d of diags) {
   const at = d.line ? `${d.file}:${d.line}` : d.file;
   const text = d.code ? translate(d) : d.msg;
   const hint = !d.code ? null : !STRICT_DOM && isDom(d) ? 'web (DOM) type hint' + RUNS_ANYWAY : isTslMember(d) ? TSL_MEMBER : isLostType(d) ? LOST_TYPE : isPlainJs(d) ? 'plain JS TypeScript cannot follow' + RUNS_ANYWAY : null;
-  if (SCOPE?.mine(d.file) === false) SCOPE.other(d.line && d.file, hint ? 'warn' : 'error');
+  if (d.line && SCOPE?.mine(d.file) === false) SCOPE.other(d.file, hint ? 'warn' : 'error');
   else if (hint) { hints.push(`${at}  ${text}  ← ${hint}`); jsonItems.push(item({ code: d.code ? 'TS' + d.code : undefined, level: 'warn', file: d.file, line: d.line, message: `${text}  ← ${hint}` })); }
   else { errors.push(`${at}  ${text}`); jsonItems.push(item({ code: d.code ? 'TS' + d.code : undefined, file: d.file, line: d.line, message: text })); }
 }

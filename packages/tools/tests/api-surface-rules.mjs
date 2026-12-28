@@ -28,6 +28,8 @@ export async function run({ check }) {
     !fw('class A { a(x) { return this._b(x); } _b(x) {} }').length && !fw('class A { a(x) { return this.b(x + 1); } b(x) {} }').length
     && !fw('class A { a(x = 1) { return this.b(1); } b(x) {} }').length && !fw('class A { a(x) { this.n++; return this.b(x); } b(x) {} }').length);
   check('R74: a delegate to a part the class is built from is composition, not an alias', !fw('class A { add(x) { return this.bag.add(x); } }').length);
+  check('R74: forwarding a parameter with a default still provides behavior',
+    !fw("class A { load(slot = 'auto') { return this.engine.saves.load(slot); } }").length);
   // R75
   const fn = (name, sig, group = 'engine sub-objects') => ({ group, name, sig, handle: false });
   check('R75: same leaf and same signature on two names is an error', leafProblems([fn('a.go', '() => void'), fn('b.go', '() => void')], {}).some(r => /'go'.*a\.go, b\.go/.test(r.msg)));

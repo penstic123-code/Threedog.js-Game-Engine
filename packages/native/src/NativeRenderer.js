@@ -1,18 +1,24 @@
 // three's common Renderer on the native backend, with the same node library WebGPURenderer uses.
 import Renderer from 'three/src/renderers/common/Renderer.js';
 import StandardNodeLibrary from 'three/src/renderers/webgpu/nodes/StandardNodeLibrary.js';
+import { reflectionViews, clipReflection } from './scene/reflection.js';
 import NativeBackend from './NativeBackend.js';
+import { usesReceiverPlane } from '../../engine/render/shadowBlur.tsl.js';
+import { copyCoverage } from '../../engine/render/passCompile.js';
 import { smoothSheet, thinSheet } from './lighting.js';
 import { MeshBasicMaterial } from 'three/src/materials/MeshBasicMaterial.js';
 import { Frame } from './frame.js';
 import { installRaytracingLibrary } from './raytracing.js';
+import { resetRTUniforms } from './rtNodes.js';
 import { installDrawingPipeline } from './scene/NativeDrawingPipeline.js';
 import { RecordTable, checkRecordInternals } from './scene/records.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
 import { notePatch } from '../../engine/core/scene/threePatches.js';
-import { NeutralToneMapping } from 'three/src/constants.js';
+import { NATIVE_TONE } from './picturePolicy.js';
+import * as Constants from 'three/src/constants.js';
 import { native } from './addon.js';
 import { pngFromPixels } from '../../tools/lib/pngBuild.mjs';
+import { assertSingleThreeScene, assertSingleThreeObject } from './singleThreeGuard.js';
 
 // What three's Renderer needs from the "page" to run in Node: a canvas-shaped object (width/height/style) and nothing else.
 // The native backend never reads pixels from it; the shot tool reads the backend's own framebuffer.
@@ -60,7 +66,7 @@ const makeCanvas = (width, height) => {
 function assertCameraFinite(camera) {
   camera.updateWorldMatrix(true, false);   // this frame's matrix, so a NaN in a parent shows now and not a frame late; only the camera's own chain, and only at the top-level render
   const p = camera.position, e = camera.matrixWorld.elements;
-  if (Number.isFinite(p.x + p.y + p.z) && Number.isFinite(e[12] + e[13] + e[14])) return;
+  if (Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) && e.every(Number.isFinite)) return;
   throw codedError('native-camera-not-finite', `camera "${camera.name || camera.type}" has a non-finite position (${p.x}, ${p.y}, ${p.z}) or world matrix; nothing can be drawn`);
 }
 
@@ -73,11 +79,9 @@ let _rtOwner = null;
 
 notePatch('native-attribute-create-fail', "Attributes.update of the NativeRenderer's own attribute store (this instance only): a buffer create that throws drops the attribute's half-made entry (src/NativeRenderer.js _dropFailedAttributes)", null,
   { scope: 'engine renderer', lost: "after a create failed (a lost device) the geometry's dispose throws inside three, and the engine's shutdown after a fatal error stops halfway" });
-notePatch('native-node-frame', "NodeFrame.update of the NativeRenderer's own node frame (this instance only): opens the backend frame (submit the last frame's commands, refresh the render graph) and tells renderer.onFrame the frame number (src/NativeRenderer.js)", null,
-  { scope: 'engine renderer', lost: 'native commands would not be submitted per frame and frame generation would get no frame token' });
 
 export default class NativeRenderer extends Renderer {
-  constructor({ width, height, warp = false, windowed = false, canvas, toneMapping = NeutralToneMapping, ...rest } = {}) {
+  constructor({ width, height, warp = false, windowed = false, canvas, toneMapping = Constants[NATIVE_TONE], ...rest } = {}) {
     const dom = canvas || makeCanvas(width, height);
     super(new NativeBackend({ ...rest, canvas: dom, warp, windowed }), rest);
     // Read the pure 3D framebuffer without WebView2 overlay so Photo.take() matches browser canvas.toDataURL().
@@ -95,6 +99,7 @@ export default class NativeRenderer extends Renderer {
     this._raytracing = null;
     /** True once a caller owns frame boundaries (the first beginFrame(), or the engine loop, which opens them with freshFrame): render() then never opens one. */
     this.framesDriven = false;
+    this.frameAutoUpdate = false;   // D3D12 submits on an explicit frame boundary, not on first render.
     /** Called after every node-frame advance with the new frame number (info.frame): the engine's frame generation hands Streamline its frame token here. @type {((frame: number) => void) | null} */
     this.onFrame = null;
     /** Events of this renderer's own window when it is not window 0 (resize, close, focus, blur, mouse; NativeBackend.js routeWindowEvent): the owner resizes
@@ -107,14 +112,12 @@ export default class NativeRenderer extends Renderer {
     // render 深度与最外层 render 纪元：嵌套在同一次最外层 render 里的 pass 复用一份场景采集（src/scene/NativeDrawingPipeline.js）
     this._renderDepth = 0;
     this._renderEpoch = 0;
-    installDrawingPipeline(this);
+    this._nativeDrawing = installDrawingPipeline(this);
     /** Frame id (info.frame) each object was last drawn in, any pass (engine/render/backend.js drawStamps; the Animator's off-screen test). Stamped before the fast road, which skips onBeforeRender. */
     this.drawnAt = new WeakMap();
     this.records = new RecordTable(this);   // 绘制记录的捷径（src/scene/records.js），见 _renderObjectDirect
     this.frame = new Frame(this);   // 渲染图的 JS 入口：节点开关、describe().frame（src/frame.js）
-    // the engine's default tone curve (three's own default, none, clips every light above 1): Khronos PBR Neutral, picked by measurement
-    // (look-audit A in docs/plans/native/history.md: no clipping, and it keeps hue and saturation of bright colours where AgX greys them).
-    // The exposure in front of it is Quality's auto exposure; a game picks another curve with the `toneMapping` option or sets it on the renderer as in three
+    // The bare renderer and the browser reference share the same curve.
     this.toneMapping = toneMapping;
     this.setSize(width, height, false);
   }
@@ -127,11 +130,36 @@ export default class NativeRenderer extends Renderer {
       this.domElement.clientWidth = width;
       this.domElement.clientHeight = height;
     }
-    return super.setSize(width, height, updateStyle);
+    const result = super.setSize(width, height, updateStyle);
+    this.onSurfaceResize?.(width, height);
+    return result;
   }
   // three 逐 RenderObject 的绘制（three 构造时把它存成 _handleObjectFunction，阴影 pass 的过滤函数也经 renderObject 走到这里）：
   // 稳态下走绘制记录的捷径（src/scene/records.js：原生侧拷 uniform 组、写矩阵、重放 DRAW），否则照常走 three 原路径并登记
   _renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId) {
+    // Three maps a front-facing surface to the exit face in its temporary shadow material.
+    // At a wall joint that exit can coincide with the receiver. PCF then admits light along
+    // the joint. Capture the nearer surface of an opaque shell. Never edit the source or
+    // replace an explicit shadowSide (including authored one-sided leaves).
+    if (material.isShadowPassMaterial) {
+      const source = this._currentSourceMaterial;
+      // r188 forwards a map's alpha to the shadow pass but omits the source opacity.
+      // The shadow material is shared. Reset coverage for every subsequent caster.
+      if (source) copyCoverage(material, source);
+      const shell = source?.shadowSide === null && source.side === Constants.FrontSide && !material.transparent &&
+          !source.alphaTest && !source.alphaHash && !source.transmission;
+      // Sampling the entry depth also exposes the receiver to its own shadow.
+      // Cover the PCF footprint in depth *per triangle*, including zero-bias
+      // project lights. This material is reused, so reset all three fields.
+      material.polygonOffset = shell;
+      // The hardware slope is max(|dz/dx|, |dz/dy|). A unit PCF disk
+      // reaches sqrt(2) along that slope, the nearest depth texel another
+      // half step in each axis. A receiver-plane filter already corrects
+      // the disk per tap, so only the depth texel footprint remains there.
+      material.polygonOffsetFactor = shell ? (usesReceiverPlane(camera) ? 1 : 1 + Math.SQRT2) : 0;
+      material.polygonOffsetUnits = shell ? 2 : 0;
+      if (shell) material.side = Constants.DoubleSide;
+    }
     if (thinSheet(material, this.getMRT())) {
       const { r, g, b } = material.color;
       const peak = Math.max(r, g, b);
@@ -155,7 +183,7 @@ export default class NativeRenderer extends Renderer {
     }
     this.drawnAt.set(object, this.info.frame);
     const t = this.records;
-    if (t.enabled && t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId)) return;
+    if (t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId)) return;
     const rec = t.beforeSlow();   // held across the draw: a nested render inside it uses the same table
     super._renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId);
     if (t.enabled) t.capture(rec, object, material, lightsNode, group, clippingContext, passId);
@@ -169,7 +197,7 @@ export default class NativeRenderer extends Renderer {
   }
   get raytracing() { return this._raytracing; }
   set raytracing(cfg) {
-    const on = !!(cfg && (cfg.shadows || cfg.reflections));
+    const on = !!(cfg && (cfg.shadows || cfg.reflections || cfg.probes));
     if (on && this.backend.adapter !== undefined && !this.backend.raytracingSupported) {
       throw codedError('native-raytracing-unsupported', `DXR 1.1 (RayQuery) is not supported on adapter "${this.backend.adapter}"`);
     }
@@ -177,10 +205,15 @@ export default class NativeRenderer extends Renderer {
       throw codedError('native-raytracing-second-renderer', 'NativeRenderer: ray tracing is already on in another renderer of this process; the ray uniforms are shared, so only one renderer may trace rays. Dispose the other renderer or turn its ray tracing off (renderer.raytracing = null) first');
     }
     if (on) _rtOwner = this;
-    else if (_rtOwner === this) _rtOwner = null;
-    this._raytracing = cfg ? { shadows: !!cfg.shadows, reflections: !!cfg.reflections, sunAngularSize: cfg.sunAngularSize || 0 } : null;
+    else if (_rtOwner === this) {
+      _rtOwner = null;
+      resetRTUniforms();   // only the owner can release the shared bindless indices
+    }
+    this._raytracing = cfg ? { shadows: !!cfg.shadows, reflections: !!cfg.reflections, probes: !!cfg.probes, sunAngularSize: cfg.sunAngularSize || 0 } : null;
   }
-  async init() {
+  // Three also calls init() while disposing. Install our node and attribute hooks once.
+  init() { return this._nativeInit ??= this._initNative(); }
+  async _initNative() {
     await super.init();
     checkRecordInternals(this);
     // RenderObject reduces numeric properties to zero/nonzero. A pane and a frosted
@@ -192,15 +225,12 @@ export default class NativeRenderer extends Renderer {
     };
     this._animation.setContext(frameClock);
     this.info.raytracing = { supported: this.backend.raytracingSupported, adapter: this.backend.adapter };
-    Object.defineProperty(this.info, 'upscale', {
-      configurable: true,
-      enumerable: true,
-      get: () => ({ ...this.backend.upscaleInfo }),
-    });
+    // Plain data snapshot (never a side-effecting enumerable getter): updated only when probeUpscale() is explicitly requested.
+    this.info.upscale = { ...this.backend.upscaleInfo };
     // exact texture memory of the live textures (BC by block); non-enumerable because three's Info.reset() zeroes every enumerable field of `memory`
     Object.defineProperty(this.info.memory, 'textureBytes', { configurable: true, enumerable: false, get: () => this.backend.textureBytes });
-    this._hookNodeFrame();
     this._dropFailedAttributes();
+    this._reflectionViews ??= reflectionViews(this._nodes.nodeFrame);
     if (this._raytracing) this.raytracing = this._raytracing;
     return this;
   }
@@ -215,36 +245,24 @@ export default class NativeRenderer extends Renderer {
       catch (e) { if (this.data.get(attribute)?.version === undefined) this.data.delete(attribute); throw e; }
     };
   }
-  /** Start a frame: three's Animation does this per rAF tick, but our loops drive frames themselves, so without it NodeUpdateType.FRAME nodes
-   *  (PassNode, UpscaleNode, ...) run only once and later frames re-present the first one. Call once before each render()/pipeline.render(). */
-  beginFrame() {
+  _updateCamera(camera, useXRCamera) {
+    const current = super._updateCamera(camera, useXRCamera);
+    const view = this._reflectionViews?.get(current);
+    if (view && current.reversedDepth) clipReflection(current, view);
+    return current;
+  }
+  /** Submit the previous command list once, then let Three advance nodes, timers and statistics. */
+  updateFrame(deltaTime) {
+    if (!this.initialized) return super.updateFrame(deltaTime);
     this.framesDriven = true;
-    this._startFrame();
+    this._startFrame(deltaTime);
   }
-  /** beginFrame's work, also run by render() for a program that never calls beginFrame. The backend half of the frame start is in the node-frame wrapper (see _hookNodeFrame). */
-  _startFrame() {
-    if (this.info.autoReset === true) this.info.reset();
-    this._nodes.nodeFrame.update();
-  }
-  /** The one place a frame starts: every advance of three's node frame (beginFrame, render() opening one, three's Animation under setAnimationLoop,
-   *  the engine's freshFrame) first submits what the last frame recorded and refreshes the render-graph state, then tells onFrame the new frame number.
-   *  WebGPU submits in every render's queue.submit; native collects the commands until here, so a program that only drives three's Animation
-   *  (the scoreboard) would otherwise pile dozens of frames into one command list: the GPU idles until the next readback, CPU and GPU run in turn, and a long list hits TDR (DEVICE_HUNG).
-   *  Wraps this renderer's own NodeFrame instance, not three's class. */
-  _hookNodeFrame() {
-    const nodeFrame = this._nodes.nodeFrame;
-    const update = nodeFrame.update;
-    nodeFrame.update = () => {
-      this._openFrame();
-      update.call(nodeFrame);
-      this.info.frame = nodeFrame.frameId;
-      this.onFrame?.(nodeFrame.frameId);
-    };
-  }
-  /** The backend half of a frame start: submit what the last frame recorded, then refresh the render-graph state. */
-  _openFrame() {
+  beginFrame() { this.updateFrame(); }
+  _startFrame(deltaTime) {
     this.backend.beginFrame();
     this.frame.update();
+    super.updateFrame(deltaTime);
+    this.onFrame?.(this.info.frame);
   }
   /** Draws only. The ray-traced scene (TLAS, light table) is not touched here: its one owner calls updateRaytracingScene(renderer, scene) once per frame
    *  (engine.js host.render; low-level loops call it themselves), so a second scene drawn into a render target cannot replace the main scene's.
@@ -257,13 +275,63 @@ export default class NativeRenderer extends Renderer {
       this._startFrame();
       this.autoFrames++;
     }
-    if (this._renderDepth === 0) assertCameraFinite(camera);   // a NaN camera draws only the background and no error: name it at the one top-level entry
+    if (this._renderDepth === 0) {
+      assertCameraFinite(camera);   // a NaN camera draws only the background and no error: name it at the one top-level entry
+      // Native validates during collection and projection. A custom drawing pipeline owns its iteration.
+      if (this.drawingPipeline === this._nativeDrawing) {
+        assertSingleThreeObject(camera);
+        assertSingleThreeObject(scene);
+      } else assertSingleThreeScene(scene, camera);
+    }
     if (this._renderDepth++ === 0) this._renderEpoch++;
-    try { return super.render(scene, camera); } finally { this._renderDepth--; }
+    try {
+      const view = this._reflectionViews?.get(camera);
+      if (view?.active) return this._renderMirror(scene, camera, view);
+      super.render(scene, camera);
+      if (this._renderDepth === 1 && this._mirrorFailure) throw this._mirrorFailure.error;
+    } finally {
+      if (--this._renderDepth === 0) this._mirrorFailure = null;
+    }
+  }
+  // r188 restores the reflector's material, target and recursion guard only after
+  // render returns. Finish its failed pass here, then report the original error
+  // after the enclosing render (or a standalone NodeFrame update) has unwound.
+  _renderMirror(scene, camera, view) {
+    const frame = this._nodes.nodeFrame;
+    const id = frame.renderId, depth = this._callDepth, passes = this.backend._passDepth;
+    const context = this._currentRenderContext, bundle = this._currentRenderBundle;
+    const render = this._currentRenderObjectFunction, handle = this._handleObjectFunction;
+    const calls = this.info._calls.length;
+    try {
+      super.render(scene, camera);
+    } catch (error) {
+      if (this._renderDepth === 1) view.failure = { error };
+      else this._mirrorFailure ??= { error };
+      const failed = this._currentRenderContext;
+      if (this.backend._passDepth > passes) this.backend.finishRender(failed);
+      if (this._callDepth > depth) {
+        this.lighting.finishRender(scene);
+        this._callDepth = depth;
+      }
+      if (this.info._calls.length > calls) {
+        if (failed && failed !== context) this.inspector.finishRender(this.backend.getTimestampUID(failed));
+        this.info.finishRender();
+      }
+      frame.renderId = id;
+      this._currentRenderContext = context;
+      this._currentRenderBundle = bundle;
+      this._currentRenderObjectFunction = render;
+      this._handleObjectFunction = handle;
+    }
   }
   dispose() {
-    if (_rtOwner === this) _rtOwner = null;
-    this._disposingPromise = super.dispose();
+    if (this._disposingPromise) return this._disposingPromise;
+    if (_rtOwner === this) this.raytracing = null;
+    // The backend may already have acquired a shared device when Three's init fails.
+    this._disposingPromise = super.dispose().finally(() => {
+      if (_rtOwner === this) this.raytracing = null;
+      if (this.backend._deviceRef && !this.backend._disposed) this.backend.dispose();
+    });
     return this._disposingPromise;
   }
   /** Present the rendered framebuffer to the swapchain (windowed mode) */

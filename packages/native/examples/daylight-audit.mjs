@@ -26,6 +26,6 @@ for (const style of ['realistic','paint','toon']) {
   run(style,['bin/shot.mjs','bedroom',resolve(dir,style+'.png'),...opts,'--no-rt-quality','--upscale','off','--style',style,'--physical-sky','--frames','240','--exposure','0.057']);
 }
 run('town',['bin/shot.mjs','../engine/examples/procedural-town',resolve(dir,'town.png'),...opts,'--no-rt-quality','--no-upscale','--no-loading-ui','--frames','500']);
-run('villa_mid_day-kitchen_island',['examples/lucent-view/main.js','--model','villa-day','--headless','--cams','kitchen_island','--out',dir,...opts,'--no-rt','--no-upscale','--frames','120']);
+run('room-room',['examples/room-view/main.js','--model','room','--headless','--cams','room','--out',dir,...opts,'--no-rt','--no-upscale','--frames','120']);
 console.table(rows);
 assert.ok(rows.every(r=>r.aliasChanges===0),'GPU memory alias layout changed unsafely in measured frames');

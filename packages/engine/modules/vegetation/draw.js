@@ -358,6 +358,7 @@ export class VegetationDraw {
       im.instanceColor = new THREE.InstancedBufferAttribute(r.c, 3);
       im.matrixAutoUpdate = false;   // frustum culled by three against every camera: cullSphere() below
       im.receiveShadow = sp.receiveShadow;
+      if (!sp.castShadow) drawOnly(im);   // non-shadow grass/flower scatter defaults out of DXR BLAS/TLAS automatically
       im.userData.plants = r; im.userData.species = name; im.userData.cx = c.cx; im.userData.cz = c.cz;  im.userData.base = k.material; im.userData.budgetTag = 'vegetation'; im.userData.lodCamera = this._camera; im.userData.lodViews = this._viewCams;   // cx, cz: plantOf reads them
       R = rec ?? this._chunk(c);
       if (old) { this._dropLow(R, name); R.group.remove(old); old.dispose(); }
@@ -374,7 +375,7 @@ export class VegetationDraw {
     if (I && R) this._packCards(c, R, name, im);
     cullSphere(im, k);
     im.userData.box = originBox(im);
-    this.engine.dev.budget.cost.end('build', t0);
+    this.engine.dev?.budget.cost.end('build', t0);
     this._select(c, R, name);
   }
 
@@ -406,7 +407,7 @@ export class VegetationDraw {
    */
   _syncCamera() {
     const cam = this.engine.camera, p = cam.getWorldPosition(_cam), lens = lensScale(cam), orthoAt = lens === null ? viewDistance(cam, p, lens) : 0;
-    const views = viewSet(this.engine.cameras.renderCameras(), this._views), seen = this._seen;
+    const views = viewSet(this.engine.cameras?.renderCameras() ?? [this.engine.camera], this._views), seen = this._seen;
     let changed = !(p.equals(this._camera) && lens === this._lens && orthoAt === this._orthoAt);
     this._camera.copy(p); this._lens = lens; this._orthoAt = orthoAt;
     this._viewCams.length = seen.length = views.length;

@@ -5,13 +5,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isolateTestSession } from './fixtures/tempProject.mjs';
+isolateTestSession();
 const { createEngine } = await import('../src/engine.js');
 
 const dir = mkdtempSync(join(tmpdir(), 'native-session-'));
 const engines = [];
 
 function trackEngine(opts = {}) {
-  const e = createEngine({
+  const e = createEngine({ state: true, gameplay: true, streaming: true, tools: true, data: true,
     title: 'Session Check',
     name: 'session-check',
     width: 64,

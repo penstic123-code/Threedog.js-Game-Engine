@@ -1,5 +1,5 @@
 // Navmesh nav() → engine.nav (Recast, levels only for now).
-import type { XZ, PositionLike } from './common';
+import type { XZ, PositionLike } from './common.js';
 
 /** Options of nav() */
 export interface NavOptions {
@@ -58,7 +58,7 @@ export interface LinkCrossing {
 }
 
 /**
- * engine.nav: navmesh. Usually not called directly; engine.characters.findPath uses it automatically once ready.
+ * engine.nav: navmesh. For pathfinding in game code, always call the public async API `engine.characters.findPath(from, to, done)` (worker-backed, uses navmesh once ready with A* fallback); `engine.nav.findPath` is only the internal synchronous navmesh query.
  * The mesh comes from the ground API's staticTrimeshes() (the level's walkable mesh);
  * collision boxes / circles (level col_ walls, those added by colliders.add) all become dynamic obstacles and update automatically when added or removed.
  */
@@ -79,9 +79,9 @@ export interface Nav {
   helper: any;
   /** +1 on rebuild / unload: code that cached native objects (crowd agents etc.) must recreate them when it changes @experimental */
   readonly version: number;
-  /** @internal Path from from to to [{ x, y, z }…] (meters); null if not ready or unreachable; radius: the body it must fit, default agentRadius. Use engine.characters.findPath */
+  /** @internal Internal synchronous navmesh query [{ x, y, z }…] (meters); null if not ready or unreachable. Game code must use the public async API `engine.characters.findPath`. */
   findPath(from: PositionLike, to: PositionLike, opts?: { radius?: number; detailed?: false }): NavPathPoint[] | null;
-  /** @internal Pass detailed: true: returns { status: 'ok' | 'noPath' | 'notReady', path }, telling "unreachable" from "mesh not generated yet" */
+  /** @internal Internal synchronous navmesh query with detailed: true: returns { status: 'ok' | 'noPath' | 'notReady', path }. Game code must use the public async API `engine.characters.findPath`. */
   findPath(from: PositionLike, to: PositionLike, opts: { radius?: number; detailed: true }): { status: 'ok' | 'noPath' | 'notReady'; path: NavPathPoint[] | null };
   /** Character size actually in effect (from engine.control.movement, or the override in nav()) @experimental */
   readonly agent: { radius: number; height: number; maxClimb: number; maxSlope: number } | null;

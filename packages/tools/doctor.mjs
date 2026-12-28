@@ -1,16 +1,18 @@
 // One-shot health check: npm run doctor [--ci] [--json]
 // One line per item: ✓ passed / ✗ problem (followed by the fix) / – info only. The browser check runs last: it renders one real engine frame on
-// software rendering (what tests use) and on the hardware GPU path (what shot / gallery / perf / stress prefer), a few seconds; the rest takes milliseconds.
+// hardware and software by default. A forced path (--gpu / --software / THREEDOG_RENDER) only checks the requested path.
 // --json prints the one result shape of tool commands instead of lines (lib/result.mjs: { ok, summary, items }): a problem is level error, an info line level warn, a passed line is left out. Exit code 0 only when ok.
 // --ci only prints and never fails the command (no GPU and the like are normal on CI machines).
 import { item, result } from './lib/result.mjs';
-import { existsSync, readFileSync, mkdirSync, writeFileSync, rmSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, dirname } from 'node:path';
 import { createConnection } from 'node:net';
 import { ROOT, ENGINE, TOOLS, MODE, workspaces, rel, cli, engineMismatch, addonDir } from './paths.mjs';
 import { stalePins } from './lib/pin-range.mjs';
 import { devServerInfo } from './devinfo.mjs';
+import { probe as probeBridge } from './threedog/diagnose.mjs';
+import { outputStat, writeAtomic } from './lib/atomic.mjs';
 import { nodeProblem, NODE_RANGE, NODE_FIX } from './lib/node-version.mjs';
 
 const { opt } = cli(process.argv.slice(2), { workspace: false, flags: ['ci', 'json', 'gpu', 'software', 'fix'] });
@@ -65,7 +67,8 @@ else {
     const file = join(ws, 'package.json'), pkg = JSON.parse(readFileSync(file, 'utf8')), stale = stalePins(pkg, current);
     if (stale.length && opt.fix) {
       for (const [n, dep, , v] of stale) pkg[n][dep] = MODE === 'monorepo' ? '*' : `^${v}`;
-      writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
+      outputStat(file);
+      writeAtomic(file, JSON.stringify(pkg, null, 2) + '\n');
       ok(`fixed ${rel(file)}: ${stale.map(s => s[1]).join(', ')}`);
     } else if (stale.length) no(`${rel(file)}: ${stale.map(([, d, r, v]) => `${d} ${r} does not accept ${v}`).join('; ')}`, 'run threedog doctor --fix, then npm install');
     // a copy of the engine inside the game's own node_modules is never the workspace one
@@ -112,8 +115,15 @@ for (const [label, list] of seen) {
 
 // ── .threedog is writable (cache, error log and dev bridge info live there) ──
 const threedogDir = join(ROOT, '.threedog');
-try { mkdirSync(threedogDir, { recursive: true }); writeFileSync(join(threedogDir, '.doctor'), ''); rmSync(join(threedogDir, '.doctor')); ok('.threedog is writable'); }
-catch (e) { no(`.threedog is not writable (${e.code})`, 'check the repo directory permissions; in PowerShell run icacls . /grant "$env:USERNAME:(OI)(CI)F" /T'); }
+try {
+  outputStat(threedogDir, true);
+  mkdirSync(threedogDir, { recursive: true });
+  const test = mkdtempSync(join(threedogDir, '.doctor-'));
+  try { writeFileSync(join(test, 'check'), '', { flag: 'wx' }); }
+  finally { rmSync(test, { recursive: true, force: true }); }
+  ok('.threedog is writable');
+}
+catch (e) { no(`.threedog is not writable (${e.code ?? e.message})`, 'check the repo directory permissions; in PowerShell run icacls . /grant "$env:USERNAME:(OI)(CI)F" /T'); }
 
 // ── MCP server configs (.mcp.json, .cursor/mcp.json, .vscode/mcp.json): moving a game breaks relative bin paths ──
 for (const ws of workspaces().filter(w => w !== ENGINE)) {
@@ -157,10 +167,11 @@ for (const ws of workspaces()) {
   if (info.state === 'none') continue;
   const where = rel(info.file);
   if (info.state === 'unreadable') { no(`${where} cannot be read`, `delete it (PowerShell: Remove-Item "${where}"), then run npm run dev again`); continue; }
-  const url = `http://127.0.0.1:${info.port}`;
-  const alive = info.state === 'live' && await fetch(url, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
-  if (alive) ok(`dev server running: ${url} (${rel(ws)})`);
-  else no(`the dev server recorded in ${where} is gone (${url})`, `a record left by an unclean shutdown: delete it (PowerShell: Remove-Item "${where}") or run npm run dev again`);
+  const p = await probeBridge(ws, info);
+  if (p.state === 'ok') ok(`dev server running: ${info.origin} (${rel(ws)})`);
+  else if (p.busy && !p.refused) no(`the server in ${where} did not answer in time`, 'wait for the current compile and retry before starting another server');
+  else no(`the dev bridge recorded in ${where} could not be verified (${info.origin})`,
+    p.foreign ? 'a different server owns the port. Check the project and restart its dev server' : 'check the running server and its bridge configuration, then retry');
 }
 
 // ── Browser (slowest, last): one real engine frame per render path ──
@@ -168,10 +179,12 @@ for (const ws of workspaces()) {
 // path, an ANGLE backend that silently falls back), and the shot / test failure that follows looks like a game bug.
 const { launchKind, BROWSER_FIX, SOFTWARE_RENDERER, forcedRender } = await import('./browser.mjs');
 {
-  const page = join(ROOT, '.threedog', 'doctor-page');
-  mkdirSync(page, { recursive: true });
-  writeFileSync(join(page, 'index.html'), '<!doctype html><meta charset="utf-8"><canvas id="view" width="64" height="64"></canvas><script type="module" src="/main.js"></script>');
-  writeFileSync(join(page, 'main.js'), `import * as THREE from 'three';
+  let page, server;
+  try {
+    outputStat(threedogDir, true);
+    page = mkdtempSync(join(threedogDir, 'doctor-page-'));
+    writeFileSync(join(page, 'index.html'), '<!doctype html><meta charset="utf-8"><canvas id="view" width="64" height="64"></canvas><script type="module" src="/main.js"></script>');
+    writeFileSync(join(page, 'main.js'), `import * as THREE from 'three/webgpu';
 import { createEngine } from 'threedog';
 try {
   const canvas = document.getElementById('view');
@@ -179,51 +192,62 @@ try {
   await engine.start();
   engine.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(50, 50), new THREE.MeshBasicMaterial({ color: 0xff0000 })));
   engine.camera.position.set(0, 0, 5); engine.camera.lookAt(0, 0, 0);
-  const gl = engine.renderer.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info'), px = new Uint8Array(4), t0 = performance.now();
+  const { gpu, backend } = engine.describe().renderer, b = engine.renderer.backend;
+  const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const t0 = performance.now();
   engine.dev.step(1 / 60, { render: true, describe: false });
-  gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  window.doctor = { renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown', timer: !!gl.getExtension('EXT_disjoint_timer_query_webgl2'),
+  // Copy now, before a WebGPU canvas releases this frame. Read the actual engine surface on both backends.
+  g.drawImage(canvas, canvas.width >> 1, canvas.height >> 1, 1, 1, 0, 0, 1, 1);
+  const px = g.getImageData(0, 0, 1, 1).data;
+  window.doctor = { renderer: gpu, backend, timer: b.isWebGPUBackend ? b.device.features.has('timestamp-query') : !!b.gl?.getExtension('EXT_disjoint_timer_query_webgl2'),
     drawn: px[0] > 120 && px[0] > 1.6 * px[1] && px[0] > 1.6 * px[2], pixel: [...px], frameMs: Math.round((performance.now() - t0) * 10) / 10 };
 } catch (e) { window.doctor = { error: String(e?.message ?? e) }; }
 `);
-  const { createServer } = await import('vite');
-  const server = await createServer({ root: page, configFile: false, logLevel: 'silent', cacheDir: join(page, '.vite'), server: { port: 0, host: '127.0.0.1', strictPort: false } });
-  await server.listen();
-  const url = server.resolvedUrls?.local?.[0] ?? `http://127.0.0.1:${server.httpServer.address().port}/`;
-  // Each path launched with its own CHROMIUM_ARGS entry directly (no fallback), so the report says what each path really gets
-  const frame = async kind => {
-    let b;
-    try {
-      b = await launchKind(kind);
-      const p = await b.newPage();
-      await p.goto(url, { timeout: 60000 });
-      await p.waitForFunction(() => window.doctor, null, { timeout: 60000 });
-      return await p.evaluate(() => window.doctor);
-    } catch (e) { return { error: e?.why ?? String(e?.message ?? e).split('\n')[0], ...e?.code === 'no-browser' && { missing: true } }; }   // why: the raw cause, the fix is ours
-    finally { await b?.close().catch(() => {}); }
-  };
-  try {
+    const { createServer } = await import('vite');
+    server = await createServer({ root: page, configFile: false, logLevel: 'silent', cacheDir: join(page, '.vite'), server: { port: 0, host: '127.0.0.1', strictPort: false } });
+    await server.listen();
+    const url = server.resolvedUrls?.local?.[0] ?? `http://127.0.0.1:${server.httpServer.address().port}/`;
+    // Each path launched with its own CHROMIUM_ARGS entry directly (no fallback), so the report says what each path really gets
+    const frame = async kind => {
+      let b;
+      try {
+        b = await launchKind(kind);
+        const p = await b.newPage();
+        await p.goto(url, { timeout: 60000 });
+        await p.waitForFunction(() => window.doctor, null, { timeout: 60000 });
+        return await p.evaluate(() => window.doctor);
+      } catch (e) { return { error: e?.why ?? String(e?.message ?? e).split('\n')[0], ...e?.code === 'no-browser' && { missing: true } }; }   // why: the raw cause, the fix is ours
+      finally { await b?.close().catch(() => {}); }
+    };
     // the launch itself is the install check: executablePath() names the full chromium, while headless launches use the headless shell
-    const sw = render.software = await frame('software');
-    if (sw.missing) no('Playwright chromium is not installed', BROWSER_FIX.install);
-    else if (sw.error) no(`the engine cannot render a frame with software rendering (tests use it): ${sw.error}`, BROWSER_FIX.repair);
-    else if (!sw.drawn) no(`software rendering ran but the frame came out wrong (center pixel ${sw.pixel}, renderer ${sw.renderer})`, BROWSER_FIX.reinstall);
-    else ok(`engine frame rendered with software rendering (${sw.renderer}, ${sw.frameMs} ms): tests run on this, the same pixels on every machine`);
-    const gpu = await frame('gpu');
-    const hw = render.hardwareGpu = !gpu.error && gpu.drawn && !SOFTWARE_RENDERER.test(gpu.renderer);
-    if (hw) ok(`a hardware GPU is available to headless (${gpu.renderer}, ${gpu.frameMs} ms): shot, gallery --shots, perf and stress use it; tests use it too, except those that read pixels (they stay on software)`);
-    else info(`no hardware GPU reachable headless (${gpu.error ?? (gpu.drawn ? gpu.renderer : `frame came out wrong on ${gpu.renderer}`)}): shot / gallery / perf / stress fall back to software rendering (slower, GPU ms not real). ` +
-      'Normal on CI and remote machines; on a desktop update the graphics driver' + (process.platform === 'linux' ? ' and install the Mesa Vulkan driver (mesa-vulkan-drivers)' : ''));
-    const best = hw ? gpu : sw;
-    if (best.timer) ok(`GPU timer (EXT_disjoint_timer_query_webgl2) on the ${hw ? 'GPU' : 'software'} path: stress and perf report GPU ms`);
-    else info(`GPU timer (EXT_disjoint_timer_query_webgl2) not available on the ${hw ? 'GPU' : 'software'} path: stress reports frame time only; games and tests are unaffected`);
     const forced = forcedRender();
-    if (forced) info(`THREEDOG_RENDER / a flag forces ${forced} rendering for every browser the tools launch${forced === 'gpu' ? ' (tests included: pixel comparisons may then differ)' : ''}`);
-  } finally { await server.close(); rmSync(page, { recursive: true, force: true }); }
+    if (forced) info(`Checking the ${forced} path only (requested by flag or THREEDOG_RENDER)`);
+    for (const kind of forced ? [forced] : ['gpu', 'software']) {
+      const test = await frame(kind);
+      if (test.missing) { no('Playwright chromium is not installed', BROWSER_FIX.install); break; }
+      const hw = !!(test.renderer && !SOFTWARE_RENDERER.test(test.renderer));
+      const fault = test.error ?? (!test.drawn ? `unexpected center pixel ${test.pixel}` :
+        !test.renderer ? 'renderer identity unavailable' : (kind === 'gpu') !== hw ? `got ${test.renderer}` : null);
+      if (kind === 'gpu') render.hardwareGpu = !fault;
+      if (fault) {
+        if (kind === 'gpu' && !forced) info(`could not verify headless hardware GPU (${fault}). The software check follows.`);
+        else no(`the ${kind} engine frame could not be verified: ${fault}`, BROWSER_FIX.repair);
+        continue;
+      }
+      const what = hw ? 'a hardware GPU is available to headless' : 'engine frame rendered with software rendering';
+      ok(`${what} (${test.backend}, ${test.renderer}, ${test.frameMs} ms). GPU timer ${test.timer ? 'available' : 'unavailable'}`);
+    }
+  } catch (e) {
+    no(`browser check failed: ${e.message}`, 'check installed dependencies and .threedog permissions');
+  } finally {
+    await server?.close().catch(e => info(`preview server cleanup failed: ${e.message}`));
+    if (page) try { rmSync(page, { recursive: true, force: true, maxRetries: 3 }); }
+    catch (e) { info(`preview cleanup failed: ${e.message}`); }
+  }
 }
 
 // summary keeps the one fact tools asked `render` for: which path a shot will take
-const gpuNote = 'hardwareGpu' in render ? `; hardware GPU ${render.hardwareGpu ? 'available' : 'not reachable headless'}` : '';
+const gpuNote = 'hardwareGpu' in render ? `; hardware GPU ${render.hardwareGpu ? 'available' : 'not verified'}` : '';
 if (json) console.log(JSON.stringify(result(items, `${bad ? `${bad} problems` : 'All passed'}${gpuNote}`)));
 else console.log(bad ? `\n${bad} problems, follow the fixes after "→"` : '\nAll passed');
 process.exit(bad && !ci ? 1 : 0);

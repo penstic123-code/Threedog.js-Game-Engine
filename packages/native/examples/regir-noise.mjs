@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startRays } from './ray-path.mjs';
 // ReSTIR 的单帧噪点：manylights（种子固定）在 high 档跑，读回 restir.radiance（重建降噪之前、没有时域历史，
 // 网格关时是 init 的 RIS 加一次空域合并；网格开时没有历史的像素着色的是 temporal pass 用网格候选建的当帧储层，不经空域合并，src/restir.js），对同一帧 `restir: 'reference'`（逐盏灯暴力求和、每盏一条阴影光线）求相对 MSE：
 // MSE / 参考图均值²，按 RGB 三通道平均。除以均值²后不同灯数的数字可以放在一起比。
@@ -9,7 +10,7 @@
 //
 // 五组（docs/plans/done/2026-12-05-r4-regir-design.md 第 0、2 步）：
 //   a   1024 盏、每像素 8 个候选、ReGIR 网格关
-//   a'  1024 盏、8 个候选、网格强制开（regir: 'on'；auto 在 1024 盏时不开）
+//   a'  1024 盏、8 个候选、网格强制开（regir: 'on'）
 //   b   50000 盏、8 个候选、网格关
 //   b'  50000 盏、8 个候选、网格开（auto：超过 REGIR_MIN_LIGHTS 盏就开）
 //   c   50000 盏、64 个候选、网格关（restir.setCandidates，只为看候选数是不是瓶颈；--skip-c 跳过）
@@ -29,6 +30,7 @@ const arg = (name, def) => { const i = process.argv.indexOf(name); return i > 0 
 const size = arg('--size', '960x540');
 const K = +arg('--frames', '16');
 // 第 0 步按当时的 (a)(b)(c) 推出来、定死的目标：50000 盏开网格 <= (b + c) / 2，1024 盏强制开网格 <= 1.05 a
+if (!Number.isSafeInteger(K) || K < 1) throw new Error('expected a positive integer --frames');
 const TARGET_50K = 117.3, TARGET_1K = 163.8;
 
 if (process.argv.includes('--child')) {
@@ -41,13 +43,17 @@ if (process.argv.includes('--child')) {
   const { build } = await import('../scene/manylights.js');
   const { scene, camera } = build({ lights });
   // 固定曝光：曝光不进 radiance，但自动曝光按墙钟收敛，固定掉省得两次运行的管线状态有差别
-  const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', restir: mode === 'reference' ? 'reference' : 'on', regir, exposure: { ev100: exposureToEv100(1) } } });
-  await engine.start();
+  const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, restir: mode === 'reference' ? 'reference' : 'on', regir, exposure: { ev100: exposureToEv100(1) } } });
   try {
+    if (await startRays(engine)) await measure();
+  } finally { await engine.dispose(); }
+  process.exit(0);
+
+  async function measure() {
     engine.scene = scene; engine.camera = camera;
     await engine.quality.prepare(scene, camera);
     const restir = engine.quality.restir;
-    if (!restir) { console.log(`skip: no ReSTIR at tier high here (${engine.quality.restirWhy})`); process.exit(0); }
+    if (!restir) throw new Error(`ReSTIR missing on ray path: ${engine.quality.restirWhy}`);
     restir.setCandidates(cand);
     let d, frames = [];
     for (let f = 0; f < K; f++) {
@@ -57,6 +63,7 @@ if (process.argv.includes('--child')) {
       if (d.frames !== f + 1) throw new Error(`regir-noise: ReSTIR ran ${d.frames} frames, expected ${f + 1}`);
       const [w, h] = d.renderSize;
       const half = await engine.renderer.backend.copyTextureToBuffer(restir.radiance, 0, 0, w, h);
+      if (!(w > 0 && h > 0 && half instanceof Uint16Array && half.length === w * h * 4)) throw new Error('invalid ReSTIR readback');
       const rgb = new Float32Array(w * h * 3);
       for (let k = 0; k < w * h; k++) for (let c = 0; c < 3; c++) rgb[k * 3 + c] = halfToFloat(half[k * 4 + c]);
       frames.push(rgb);
@@ -67,10 +74,7 @@ if (process.argv.includes('--child')) {
     const g = engine.quality.describe().regir;
     if ((regir !== 'off') !== g.on) throw new Error(`regir-noise: grid ${g.on ? 'on' : 'off'} (${g.why}), asked ${regir}`);
     console.log(JSON.stringify({ w: d.renderSize[0], h: d.renderSize[1], frames: K, lights: d.lights, candidates: d.candidates, mode: d.mode, regir: g.on ? `on (${g.slots} slots, cell ${g.cellSize} m)` : 'off' }));
-  } finally {
-    await engine.dispose();
   }
-  process.exit(0);
 }
 
 function halfToFloat(h) {
@@ -93,6 +97,7 @@ function run(name, lights, cand, mode, regir = 'off') {
   const info = JSON.parse(lines.find(l => l.startsWith('{')));
   console.log(`  ${name}: ${info.lights} lights, ${info.candidates} candidates, ${info.mode}, grid ${info.regir}, ${info.w}x${info.h} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   const b = readFileSync(out), all = new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4), per = info.w * info.h * 3;
+  if (info.frames !== K || !per || b.byteLength !== per * K * 4) throw new Error('regir-noise: invalid frame size');
   return { ...info, rgb: Array.from({ length: info.frames }, (_, k) => all.subarray(k * per, (k + 1) * per)) };
 }
 
@@ -108,6 +113,7 @@ function relMSE(img, ref) {
       e[k] = s; se += s;
     }
     const n = x.length, mean = sum / n;
+    if (!(mean > 0 && Number.isFinite(mean) && Number.isFinite(se))) throw new Error('regir-noise: empty reference or invalid radiance');
     e.sort();
     let top = 0;
     for (let k = px - Math.ceil(px * 0.001); k < px; k++) top += e[k];
@@ -134,4 +140,4 @@ if (c) show('(c) 50000 lights, 64 cand, grid off', c);
 const verdict = (v, t) => `${v.toFixed(3)} ${v <= t ? '<=' : '>'} ${t} ${v <= t ? 'PASS' : 'FAIL'}`;
 console.log(`target (step 0, fixed): 50000 lights grid on ${verdict(b2.relMSE, TARGET_50K)}; 1024 lights grid on ${verdict(a2.relMSE, TARGET_1K)}`);
 console.log(`this run: b'/b ${(b2.relMSE / b.relMSE).toFixed(3)}, a'/a ${(a2.relMSE / a.relMSE).toFixed(3)}${c ? `, (b + c) / 2 = ${((b.relMSE + c.relMSE) / 2).toFixed(3)}` : ''}`);
-if (b2.relMSE > TARGET_50K || a2.relMSE > TARGET_1K) process.exitCode = 1;
+if (!(b2.relMSE <= TARGET_50K && a2.relMSE <= TARGET_1K)) process.exitCode = 1;

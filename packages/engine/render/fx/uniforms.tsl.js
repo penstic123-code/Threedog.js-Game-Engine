@@ -28,15 +28,17 @@ export const valueNode = o => readBack(() => o.value);
 /**
  * Turn a table of uniforms into nodes, skipping textures and unsupported values: a node (an engine uniform such as engine.gfx.uniforms.uSunDir,
  * shared into sky.uniforms) is used as it is, a { value } object becomes a read-back node.
- * @param {Record<string, any>} u @returns {any}
+ * @param {Record<string, any>} u live handles
+ * @param {Record<string, any>} [initial] staged values for type inference before committing a hook change
+ * @returns {any}
  */
-export function uniformNodes(u) {
+export function uniformNodes(u, initial) {
   const n = {};
   for (const [k, o] of Object.entries(u)) {
     if (o?.isNode) { n[k] = o; continue; }
-    const v = o.value;
+    const v = initial?.[k]?.value ?? o.value;
     if (typeof v !== 'number' && !v?.isVector2 && !v?.isVector3 && !v?.isVector4 && !v?.isColor) continue;
-    n[k] = valueNode(o);
+    n[k] = readBack(() => o.value, v);
   }
   return n;
 }

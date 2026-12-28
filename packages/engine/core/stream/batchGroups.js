@@ -11,7 +11,14 @@ import { placeOf, isPool, NOT_THERE, ST_ATTRIBUTE } from '../../render/lightmapP
 export const BATCH_LAYER = RESERVED_LAYERS.batched;
 const WHITE = new THREE.Color(1, 1, 1);
 const _m = new THREE.Matrix4(), _c = new THREE.Color();
-const hold = (B, x, d) => { const n = (B.held.get(x) ?? 0) + d; if (n > 0) B.held.set(x, n); else B.held.delete(x); };
+const hold = (B, x, d) => {
+  const prev = B.held.get(x) ?? 0;
+  const n = prev + d;
+  if (n > 0) B.held.set(x, n);
+  else B.held.delete(x);
+  if (prev === 0 && n > 0) B._emitHoldEdge?.(x, true);
+  else if (prev > 0 && n <= 0) B._emitHoldEdge?.(x, false);
+};
 
 function makeMesh(B, g, capacity) {
   const im = new THREE.InstancedMesh(g.geometry, g.material, capacity);
@@ -26,9 +33,11 @@ function makeMesh(B, g, capacity) {
   if (!B.root.parent) B.engine.scene.add(B.root);   // joins at the first batch: a scene with none is the game's alone
   g.watch?.remove();
   let version = -1;   // the box follows the instances: a stale one would hide what stands elsewhere now
+  const world = new THREE.Box3();
   g.watch = B.engine.gfx.occlusion.watch([im], () => {
     if (version !== im.instanceMatrix.version) { version = im.instanceMatrix.version; im.computeBoundingBox(); }
-    return im.boundingBox;
+    im.updateWorldMatrix(true, false);
+    return world.copy(im.boundingBox).applyMatrix4(im.matrixWorld);
   });
   return im;
 }
@@ -41,6 +50,15 @@ export function build(B, g) {
   hold(B, g.geometry, 1); hold(B, g.material, 1);
   for (const e of g.members) join(B, e);
 }
+// Instances are children of a batch under the scene. Apply the scene transform
+// once, even when an author moves the whole scene to change the world origin.
+export function instancePose(m) {
+  if (m.parent?.isScene) return m.matrix;
+  _m.copy(m.matrix);
+  for (let p = m.parent; p && !p.isScene; p = p.parent) _m.premultiply(p.matrix);
+  return _m;
+}
+
 /** Put one entry into its group's InstancedMesh and hide its own mesh */
 export function join(B, e) {
   const g = e.group, m = e.mesh;
@@ -48,13 +66,19 @@ export function join(B, e) {
   if (g.items.length >= im.instanceMatrix.count) im = grow(B, g);
   e.slot = g.items.length; g.items.push(e);
   im.count = g.items.length;
-  if (B.orig.has(m)) { m.material.dispose(); m.material = B.orig.get(m); B.orig.delete(m); }   // a local tint clone: the instance color takes over
+  releaseTint(B, m);   // instance color takes over
   m.updateWorldMatrix(true, false);
-  im.setMatrixAt(e.slot, m.matrixWorld); im.instanceMatrix.needsUpdate = true;
+  im.setMatrixAt(e.slot, instancePose(m)); im.instanceMatrix.needsUpdate = true;
   if (g.colored || B.tints.has(m)) color(B, e);
   writeST(im, e);
+  // Save authored non-internal layer bits so internal BATCH_LAYER never destroys user layers or edits made while batched.
+  const batchBit = (1 << BATCH_LAYER) >>> 0;
+  e._userLayerMask = (m.layers.mask & ~batchBit) >>> 0;
   m.layers.set(BATCH_LAYER); m.userData.batched = true;   // not visible = false: visibility stays the game's
-  g.dirty = true; B.live.add(e.info); B._skipChanged(e);
+  g.dirty = true; e.info.instances++;
+  if (e.info.frozen && !e.info.root.matrixAutoUpdate) B.frozenLive.add(e.info);
+  else B.live.add(e.info);
+  B._skipChanged(e);
 }
 /** Swap-remove an entry from its InstancedMesh and show its mesh again */
 export function leave(B, g, e) {
@@ -67,22 +91,34 @@ export function leave(B, g, e) {
   }
   im.count = g.items.length; im.instanceMatrix.needsUpdate = true; g.dirty = true;
   e.slot = -1;
-  // a mesh someone holds away (a far cell draws its stand-in instead) stays on the batch layer: only the hold's own release brings it back, as plain 0
-  const m = e.mesh; if (isHeldFar(m)) rebaseFar(m, 1); else m.layers.set(0);
+  // Restore user layers cleanly: strip internal BATCH_LAYER, preserve any user layers added while batched, and restore original authored layers.
+  const m = e.mesh;
+  const batchBit = (1 << BATCH_LAYER) >>> 0;
+  const savedUser = e._userLayerMask ?? 1;
+  if (isHeldFar(m)) {
+    rebaseFar(m, savedUser || 1);
+  } else if ((m.layers.mask & batchBit) !== 0) {
+    const addedWhileBatched = (m.layers.mask & ~batchBit) >>> 0;
+    m.layers.mask = (savedUser | addedWhileBatched) >>> 0;
+  }
+  delete e._userLayerMask;
   delete m.userData.batched; B._skipChanged(e);
   localTint(B, m);
-  if (!e.info.entries.some(x => x.slot >= 0)) B.live.delete(e.info);
+  if (--e.info.instances === 0) { B.live.delete(e.info); B.frozenLive.delete(e.info); }
 }
 /** Back to plain meshes (the group dropped under half of minCount, or batching was switched off) */
 export function dissolve(B, g) {
   for (const e of [...g.items].reverse()) leave(B, g, e);
   g.watch?.remove(); g.watch = null;
+  B.byMesh.delete(g.mesh);
   g.mesh.removeFromParent(); g.mesh.dispose(); g.mesh = null; g.colored = false;
+  if (!B.root.children.length) B.root.removeFromParent();
   hold(B, g.geometry, -1); hold(B, g.material, -1);
 }
 /** Double the capacity (InstancedMesh buffers are fixed size) */
 function grow(B, g) {
   const old = g.mesh, n = old.instanceMatrix.count * 2;
+  B.byMesh.delete(old);
   old.removeFromParent(); old.dispose();
   const im = makeMesh(B, g, n);
   im.instanceMatrix.array.set(old.instanceMatrix.array);
@@ -106,14 +142,32 @@ export function color(B, e) {
   if (!im.instanceColor) { im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(im.instanceMatrix.count * 3).fill(1), 3); g.colored = true; im.material.needsUpdate = true; }   // three built this batch's shader (and its vertex buffers) before any instance color existed; without a rebuild the color never reaches the GPU
   im.setColorAt(e.slot, B.tints.get(e.mesh) ?? WHITE); im.instanceColor.needsUpdate = true;
 }
-/** An unbatched mesh shows its tint through a cloned material (patches carried over); the original is kept for grouping and restored on clear */
+// Only the clone belongs to batching. A project can replace material while a mesh is plain.
+function releaseTint(B, m) {
+  const local = B.local.get(m);
+  if (!local) return;
+  B.local.delete(m);
+  if (m.material === local.clone) m.material = local.base;
+  local.clone.dispose();
+}
+export function baseMaterial(B, m) {
+  const local = B.local.get(m);
+  if (local && local.clone === m.material) return local.base;
+  if (local) releaseTint(B, m);
+  return m.material;
+}
+/** A plain mesh shows its tint through a clone. Keep its base for grouping and restoration. */
 export function localTint(B, m) {
-  const t = B.tints.get(m), base = B.orig.get(m) ?? m.material;
-  if (!base || Array.isArray(base) || !base.color) return;
-  if (t) {
-    if (!B.orig.has(m)) { B.orig.set(m, base); m.material = cloneMaterial(base); }
-    m.material.color.copy(base.color).multiply(t);
-  } else if (B.orig.has(m)) { m.material.dispose(); m.material = base; B.orig.delete(m); }
+  const t = B.tints.get(m);
+  if (!t) return releaseTint(B, m);
+  const base = baseMaterial(B, m);
+  if (!base?.color || Array.isArray(base)) return;
+  if (!B.local.has(m)) {
+    const clone = cloneMaterial(base);
+    B.local.set(m, { base, clone });
+    m.material = clone;
+  }
+  m.material.color.copy(base.color).multiply(t);
 }
 /** Bounds follow the instances (frustum culling) */
 export function bounds(g) { const im = g.mesh; if (!im) return; im.computeBoundingSphere(); im.computeBoundingBox(); }
@@ -138,7 +192,7 @@ export function same(o, s) {
   for (let i = 0; i < 16; i++) if (s[i] !== o.matrix.elements[i]) return false;
   return true;
 }
-/** Instance matrices are float32: compare against the float32 rounding of matrixWorld */
+/** Instance matrices are float32: compare against the float32 rounding of the scene-local transform */
 export function stored(a, slot, mw) { const el = mw.elements, o = slot * 16; for (let i = 0; i < 16; i++) if (a[o + i] !== Math.fround(el[i])) return false; return true; }
 /** Is o inside a THREE.BundleGroup? three replays a bundle as recorded, so what is inside belongs to it: hiding a child from outside (a batch, an hlod swap) would do nothing */
 export function inBundle(o) { for (let p = o; p; p = p.parent) if (p.isBundleGroup) return true; return false; }

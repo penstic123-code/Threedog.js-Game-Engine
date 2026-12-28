@@ -10,6 +10,6 @@ export default {
   id: 'R79', title: 'Public names nothing uses (candidates to delete)', game: false,
   async run() {
     const r = await apiCount();
-    return r.unused.map(i => ({ level: 'warn', file: i.decl, line: 1, msg: `${i.group} | ${i.name} is used nowhere${i.what ? ` (${i.what})` : ''}`, fix: 'delete it at the milestone review (lock + CHANGELOG), or add it to the kept list in api-count.mjs with the reason' }));
+    return r.unused.map(i => ({ level: 'warn', file: i.decl, line: 1, msg: `${i.group} | ${i.name} has no reference in scanned sources, examples, templates or recipe code${i.what ? ` (${i.what})` : ''}`, fix: 'delete it at the milestone review (lock + CHANGELOG), or add it to the kept list in api-count.mjs with the reason' }));
   },
 };

@@ -9,7 +9,8 @@
 //   window.lodPerf()    draw calls and CPU per frame of a forest (reported, not checked)
 //   ?view               the forest of lodPerf as a page for `threedog shot` 
 import * as THREE from 'three';
-import { createEngine, terrain, vegetation, mergeColored } from '../../index.js';
+import { createEngine, mergeColored } from '../../index.js';
+import { terrain, vegetation } from '@threedog/kits/open-world';
 import { stats } from '../../render/backend.js';
 
 const Q = new URLSearchParams(location.search), W = Q.has('view') ? 960 : 320, H = Q.has('view') ? 540 : 200;

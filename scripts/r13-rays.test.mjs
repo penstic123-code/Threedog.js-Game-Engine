@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import * as T from 'three/webgpu';
+import { Rays } from '../packages/engine/core/scene/Rays.js';
+import { faceNormal } from '../packages/engine/core/scene/hitNormal.js';
+import { Decals } from '../packages/engine/modules/decals/Decals.js';
+
+const scene = new T.Scene(), time = { tick: 1, _amb: 1 }, engine = {scene,time};
+const cast = new T.Raycaster(), floor = new T.BoxGeometry(1,1,1), material = new T.MeshBasicMaterial();
+const group = new T.Group(), objects = [];
+scene.add(group);
+for(let i=0; i<2048; i++) {
+  const m = new T.Mesh(floor,material);
+  m.position.set(2*(i%64),0,2*Math.floor(i/64));
+  group.add(m); objects.push(m);
+}
+scene.updateMatrixWorld();
+const origins = Array.from({length:96},(_,i)=>new T.Vector3((i*17)%128+.15,10,(i*8)%64+.25));
+const down = new T.Vector3(0,-1,0);
+const run = fn => origins.map(o=>fn(o)?.object?.id);
+const reference = o => {cast.set(o,down);return cast.intersectObjects(scene.children,true)[0];};
+const measure = fn => {
+  const start=performance.now(), value=fn();
+  return [performance.now()-start,value];
+};
+const naive = new Rays(engine), fixed = new Rays(engine);
+const live = naive.addStatic(group);
+const reg = fixed.addStatic(group, {fixed:true,occluder:true});
+const scan = o => naive.cast(o,down);
+const indexed = o => fixed.cast(o,down);
+const [first,expected] = measure(()=>run(reference));
+const [scanned,linear] = measure(()=>run(scan));
+const [built,chosen] = measure(()=>run(indexed));
+assert.ok(expected.some(Boolean) && expected.some(x=>!x));
+assert.deepEqual(linear,expected);
+assert.deepEqual(chosen,expected);
+assert.ok(fixed._index?.tree);
+const results = {objects:objects.length, queries:origins.length, firstPassMs:{reference:first,linear:scanned,fixed:built}};
+for(const [key,fn] of Object.entries({reference,scan,indexed})) {
+  const samples = [];
+  for(let i=0;i<12;i++) {
+    time.tick++;
+    const [elapsed,v] = measure(()=>run(fn));
+    assert.deepEqual(v,expected); samples.push(elapsed);
+  }
+  samples.sort((a,b)=>a-b);
+  results[key]=+samples[5].toFixed(3);
+}
+console.log(JSON.stringify(results));
+const start=origins[0], firstBox=objects[0];
+assert.equal(indexed(start).object,firstBox);
+assert.equal(fixed.cast(start,down,{far:9.49}),null);
+assert.equal(fixed.cast(start,down,{far:9.5}).object,firstBox);
+group.visible=false;
+assert.equal(indexed(start),null);
+assert.equal(fixed.cast(start,down,{occluders:true}).object,firstBox);
+group.visible=true;
+const other=new T.Mesh(floor,material);
+other.position.y=2;
+scene.add(other);
+const stationary=fixed._index.tree;
+const moving=fixed.addStatic(other);
+assert.equal(fixed._index.tree,stationary);
+assert.equal(indexed(start).object,other);
+const filtered=fixed.cast(start,down,{filter:h=>{assert.equal(indexed(start).object,other);return h.object!==other;}});
+assert.equal(filtered.object,firstBox);
+other.position.x=77;other.updateMatrixWorld();
+assert.equal(indexed(start).object,firstBox);
+other.position.x=0;time.tick++;
+assert.equal(indexed(start).object,other);
+moving.remove();scene.remove(other);assert.equal(fixed._index.tree,stationary);
+const dual = fixed.addStatic(firstBox);
+firstBox.position.y=2;firstBox.updateMatrixWorld();
+assert.equal(indexed(start).distance,7.5);
+firstBox.position.y=0;firstBox.updateMatrixWorld();dual.remove();
+assert.equal(indexed(start).distance,9.5);
+reg.remove();live.remove();
+assert.equal(indexed(start),null);
+assert.equal(fixed.statics.size,0);
+scene.remove(group);
+const geom=new T.SphereGeometry(1,32,18), indices=geom.index.array.slice();
+const mesh=new T.Mesh(geom,material);
+scene.add(mesh);
+const custom = new T.Mesh(geom,material), ownRay=custom.raycast=()=>{};
+const customHandle=fixed.addStatic(custom);
+assert.ok(!geom.boundsTree);
+const reg2=fixed.addStatic(mesh);
+assert.ok(geom.boundsTree);
+assert.deepEqual(geom.index.array,indices);
+assert.ok(indexed(start));
+mesh.geometry=geom.toNonIndexed();
+assert.ok(indexed(start));assert.equal(mesh.geometry.index,null);
+assert.equal(geom.boundsTree,null);
+assert.equal(custom.raycast,ownRay);
+mesh.geometry=null;
+assert.equal(indexed(start),null);assert.equal(fixed.statics.has(mesh),false);
+reg2.remove();customHandle.remove();
+const axis=new T.Vector3(1,1,0).normalize();
+const inst=new T.InstancedMesh(floor,material,1);
+inst.setMatrixAt(0,new T.Matrix4().makeScale(4,1,2));
+inst.rotation.z=Math.PI/2;inst.updateMatrixWorld();
+const n=faceNormal({object:inst,instanceId:0,face:{normal:axis}});
+assert.ok(n.distanceTo(new T.Vector3(-1,.25,0).normalize())<1e-6);
+const end=fixed.addStatic(firstBox,{fixed:true});
+scene.add(firstBox);
+assert.equal(indexed(start)?.object,firstBox);
+floor.dispose();
+assert.equal(indexed(start),null);
+end.remove();fixed.dispose();naive.dispose();
+
+const marks=new Decals({scene,mod:{has:()=>false},ground:{height:()=>0},rays:{cast:(o,d,opts)=>{
+  assert.ok(Math.abs(opts.far-0.9)<1e-6);
+  throw Error('checked probe range');
+}}},{max:12});
+assert.throws(()=>marks.add([0,4,0]),/checked probe range/);
+marks.dispose();
+console.log('PASS three-way ray hits, visibility, exact range, nested filters, mixed registrations, geometry replacement, normals and disposal');

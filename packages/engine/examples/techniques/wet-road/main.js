@@ -2,7 +2,9 @@
 // Wet-road demo (page /wet-road.html): a neutral gray street, lamps and lit windows at night, the technique of wetRoad.js on the road.
 // URL: ?time=HH:MM ?weather=rain|clear (the engine reads both) &wet=0..1 (hold wetness) &mask=1 (show the puddle mask) &streaks=0 &puddles=0
 // Test page for tests/specs/wet-road.mjs: window.wetRoadTest = { wet, road, THREE, lamps, picture }. Shapes only here; the whole picture is picture/.
-import { createEngine, pageParams, calendar, sky, weather, fixedRig, lightPool, presets, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, lightPool, THREE } from 'threedog';
+import { calendar, sky, weather } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createWetRoad } from './wetRoad.js';
 import { createPicture } from './picture/index.js';
 

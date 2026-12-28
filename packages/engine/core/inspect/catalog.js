@@ -15,18 +15,18 @@ import { parseSchema, schemaInfo } from '../base/params.js';
 import { ENGINE_PARAMS } from '../engine/engineParams.js';
 import { SKIP_KINDS, TIME_HOOKS, mountPoint } from '../engine/moduleTypes.js';
 import { pictureMenu } from './pictureMenu.js';
-import { keysOf, track } from './catalogClaims.js';
+import { keysOf, catalogOwner } from './catalogClaims.js';
 
 const MAX_API = 200;   // the dev bridge narrows this to what the api page lists (tools/threedog/catalog.mjs)
 
 /** Who registered this 'op:x' / 'save:x' / 'describe:x' name: a module name, 'core' or 'game' */
 function ownerOf(e, key) {
-  const c = track(e), claimed = c.owner.get(key);
+  const claimed = catalogOwner(e, key);
   if (claimed && e._modules.has(claimed)) return claimed;
   const [type, name] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
   const guess = type === 'op' ? name.split('.')[0] : name;
   if (e._modules.has(guess)) return guess;
-  return c.core?.has(key) ? 'core' : 'game';
+  return claimed === 'core' ? 'core' : 'game';
 }
 function owned(e, id) {
   const out = { op: [], save: [], describe: [] };
@@ -136,7 +136,7 @@ const isCapability = (e, n) => n === 'picture' || (Object.hasOwn(CAPABILITIES, n
 function lookup(e, kind, n, o) {
   if ((!kind || kind === 'capability') && isCapability(e, n)) return n === 'picture' ? pictureMenu(e, o) : capabilityEntry(e, n);
   if ((!kind || kind === 'module') && e._modules.has(n)) return moduleEntry(e, e._modules.get(n));
-  if ((!kind || kind === 'op') && e.ops.defs.has(n)) return opInfo(e, n, true);
+  if ((!kind || kind === 'op') && e.ops?.defs.has(n)) return opInfo(e, n, true);
   if (!kind && (n === 'core' || n === 'game')) return looseEntry(e, n);
   return null;
 }
@@ -185,7 +185,7 @@ function entries(e) {
  */
 export function catalog(e, id, o) {
   if (typeof id === 'string') {
-    const i = id.indexOf(':'), kind = KINDS.includes(id.slice(0, i)) ? id.slice(0, i) : null, name = kind ? id.slice(i + 1) : id;
+    const i = id.indexOf(':'), kind = i > 0 && KINDS.includes(id.slice(0, i)) ? id.slice(0, i) : null, name = kind ? id.slice(i + 1) : id;
     const x = lookup(e, kind, name, o);
     // a capability name the game also gave a module (the game template's 'picture' module): the bare name stays the capability, the module is a prefix away
     if (x && !kind && x.kind !== 'module' && e._modules.has(name)) x.sameNameModule = `module:${name}`;

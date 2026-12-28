@@ -65,7 +65,7 @@ function candidates(value, fromRel) {
 }
 
 class Board {
-  constructor(dir) { this.dir = dir; this.items = []; this.byFile = new Map(); this.named = new Map(); this.dynamic = []; this.problems = []; this.registered = new Set(); this.manifestFiles = new Set(); }
+  constructor(dir) { this.dir = dir; this.items = []; this.byFile = new Map(); this.named = new Map(); this.dynamic = []; this.problems = []; this.registered = new Set(); }
   add({ kind, name, file = null, size = null, extra }) {
     const it = { kind, name: this.free(kind, name), file, size, status: 'unused', uses: [], maybe: [], ...extra };
     this.items.push(it); this.named.set(`${kind}:${it.name}`, it);
@@ -132,18 +132,17 @@ const defLine = (src, name, from = 0) => {
 async function scanManifests(b, sources) {
   const assets = await gameAssets(b.dir), file = sources.find(s => s.rel === 'assets.js');
   if (assets.error) b.problems.push(assets.error);
-  if (file) b.manifestFiles.add(file.rel);
   for (const pack of assets.packs) for (const [key, kind] of PACK_KEYS) {
     for (const [name, v] of Object.entries(pack?.[key] ?? {})) register(b, kind, name, v, pack.base, file ? defLine(file, name) : 'assets.js');
   }
   for (const s of sources) for (const m of s.text.matchAll(/\.manifest\(\s*\{/g)) {
-    b.manifestFiles.add(s.rel);
     const body = balanced(s.text, '{', m.index) ?? '';
+    (s.manifests ??= []).push([m.index, m.index + m[0].length + body.length]);
     for (const [key, kind] of PACK_KEYS) {
       const k = new RegExp(`\\b${key}\\s*:\\s*\\{`).exec(body);
       for (const part of k ? splitTop(balanced(body, '{', k.index) ?? '') : []) {
         const e = !part.startsWith('...') && /^['"]?([\w.-]+)['"]?(?:\s*:\s*(?:(['"`])([^'"`]*)\2)?)?/.exec(part);
-        if (e && !b.get(kind, e[1])) register(b, kind, e[1], e[3] ?? null, null, defLine(s, e[1], m.index));
+        if (e && !b.get(kind, e[1])?.defAt) register(b, kind, e[1], e[3] ?? null, null, defLine(s, e[1], m.index));
       }
     }
   }
@@ -222,7 +221,8 @@ function scanRefs(b, sources) {
       const slot = theirs ? undefined : SLOTS.find(([r]) => r.test(before))?.[1], built = /\$\{|\*/.test(value), path = bare(value);
       if (ART_FILE.test(path)) {
         if (built) { b.dynamic.push({ at, text: value, re: patternOf(path) }); continue; }
-        if (b.registered.has(value) && b.manifestFiles.has(s.rel)) continue;   // the manifest line registers the file, it does not use it
+        if (b.registered.has(value) && (s.manifests?.some(([start, end]) => start <= m.index && m.index < end)
+          || (s.rel === 'assets.js' && !call))) continue;   // exclude declarations, not calls in the same file
         const places = candidates(value, s.rel);
         if (!places) continue;
         const hit = places.find(p => b.byFile.has(p));
@@ -271,14 +271,30 @@ const LIMITS = [
 
 /** Merge what the running game reports (panel/art.js loadedArt): loaded is proof of use, not loaded proves nothing */
 function mergeLive(b, live) {
-  const stem = u => { const n = basename(bare(String(u ?? ''))); try { return decodeURIComponent(n); } catch { return n; } };   // a url is percent-encoded, a file name is not
+  const pathOf = u => {
+    const path = bare(u).replace(/^(?:https?:)?\/\/[^/]+/i, '');
+    try { return decodeURIComponent(path); } catch { return path; }
+  };
   const seen = (kind, name, url, extra) => {
-    const it = b.get(kind, name) ?? (url && b.items.find(i => i.kind === kind && i.file && stem(i.file) === stem(url))) ?? b.add({ kind, name, file: url ?? null, extra: { runtimeOnly: true, ...extra } });
+    let it = b.get(kind, name);
+    if (!url && name && ART_FILE.test(bare(name))) url = name;
+    if (url) {
+      const path = pathOf(url), paths = candidates(path, '') ?? [];
+      const matches = b.items.filter(i => i.kind === kind && i.file && basename(i.file) === basename(path));
+      const exact = matches.filter(i => paths.includes(i.file) || i.file === url);
+      const choices = exact.length ? exact : matches;
+      if (choices.length === 1) it = choices[0];
+      else if (choices.length > 1 && !(it?.defAt && choices.includes(it))) {
+        for (const item of choices) item.maybe.push({ at: 'running game', how: 'same filename' });
+        return;
+      }
+    }
+    it ??= b.add({ kind, name, file: url ?? null, extra: { runtimeOnly: true, ...extra } });
     it.loaded = true; it.uses.push({ at: 'running game', how: 'loaded' });
   };
   for (const a of live.assets ?? []) if (a.loaded && !a.builtIn && PACK_KEYS.some(([, k]) => k === a.type)) seen(a.type, a.name, a.url);
   for (const m of live.materials ?? []) seen(m.shader ? 'shader' : 'material', m.name, null, { class: m.type });
-  for (const t of live.textures ?? []) if (t.url) seen('texture', stem(t.url).replace(/\.\w+$/, ''), t.url);
+  for (const t of live.textures ?? []) if (t.url) seen('texture', basename(pathOf(t.url)).replace(/\.\w+$/, ''), t.url);
 }
 
 /** The status rule at the top of this file, in one place */
@@ -331,7 +347,7 @@ export async function scanArt(folder, { lib = null, live = null } = {}) {
   }
   const order = { missing: 0, 'not-traced': 1, unused: 2, used: 3 };
   const items = b.items.sort((x, y) => order[x.status] - order[y.status] || KINDS.indexOf(x.kind) - KINDS.indexOf(y.kind) || x.name.localeCompare(y.name));
-  const by = s => items.filter(i => i.status === s).map(i => i.ref), sized = items.filter(i => i.size);
+  const by = s => items.filter(i => i.status === s).map(i => i.ref), sized = items.filter(i => i.size && b.byFile.get(i.file) === i);
   const summary = {
     counts: Object.fromEntries(KINDS.map(k => [k, items.filter(i => i.kind === k).length]).filter(([, n]) => n)),
     total: items.length, totalBytes: sized.reduce((n, i) => n + i.size, 0),

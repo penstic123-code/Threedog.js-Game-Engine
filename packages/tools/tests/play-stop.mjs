@@ -20,6 +20,13 @@ export async function run({ check }) {
     writeFileSync(join(dir, '.threedog', 'dev.json'), JSON.stringify({ pid: 2 ** 22 + 2, port: 1 }));
     const r = await stopServer(dir);
     check('a hand-killed server: stop reports success and clears both records', r.ok && !existsSync(join(dir, '.threedog', 'play.json')) && !existsSync(join(dir, '.threedog', 'dev.json')), r.text);
+    const file = join(dir, '.threedog/dev.json');
+    writeFileSync(file, '{');
+    const partial = await stopServer(dir, { session: false });
+    check('a record being written is preserved', !partial.ok && existsSync(file), partial.text);
+    writeFileSync(file, JSON.stringify({ pid: process.pid, port: 1 }));
+    const refused = await stopServer(dir, { session: false });
+    check('refused connection with a live pid keeps the record', !refused.ok && refused.kind === 'unreachable' && existsSync(file), refused.text);
   } finally { rmSync(dir, { recursive: true, force: true }); }
   check('a process that survives the kill is returned (the caller keeps the records)', left2.join() === '22', JSON.stringify(left2));
 }

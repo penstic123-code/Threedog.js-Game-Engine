@@ -1,9 +1,17 @@
 // input.*, ui.*, and game.* control methods (real sdlDevices input path, WebView2 UI bridge, generic game state).
 import { native } from '../addon.js';
-import { RpcError, frameMeta } from './index.js';
+import { RpcError, frameMeta, validateParams } from './index.js';
 
 const MAX_UI_MSGS = 256;
 const MAX_EVENTS = 512;
+const keyParams = { code: { type: 'string', required: true } };
+const moveParams = { x: { type: 'number', required: true }, y: { type: 'number', required: true }, dx: { type: 'number' }, dy: { type: 'number' } };
+const buttonParams = { x: { type: 'number' }, y: { type: 'number' }, button: { type: 'number', integer: true, min: 0, max: 4 } };
+const scrollParams = { dy: { type: 'number', required: true } };
+
+function needsSlots(engine) {
+  if (!engine.saves || !engine.saves.files) return 'Enable state:true or state:{files:true} at startup. Only registered save providers participate.';
+}
 
 export function registerInputUiGameMethods(reg, engine, ctx) {
   const sdl = ctx.sdl;
@@ -17,40 +25,62 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     sdl.handle(ev);
   }
 
-  function releaseAll() {
-    for (const code of [...heldKeys]) { emitSdl({ type: 'keyup', code }); heldKeys.delete(code); }
-    for (const btn of [...heldButtons]) { emitSdl({ type: 'mouseup', button: btn, code: `Mouse${btn}`, x: lastX, y: lastY }); heldButtons.delete(btn); }
+  function key(code, down) {
+    emitSdl({ type: down ? 'keydown' : 'keyup', code });
+    if (down) heldKeys.add(code);
+    else heldKeys.delete(code);
+    return { code, down };
+  }
+
+  function mouse({ button = 0, x = lastX, y = lastY }, down) {
+    emitSdl({ type: down ? 'mousedown' : 'mouseup', button, code: `Mouse${button}`, x, y });
+    lastX = x; lastY = y;
+    if (down) heldButtons.add(button);
+    else heldButtons.delete(button);
+  }
+
+  function move({ x, y, dx = x - lastX, dy = y - lastY }) {
+    emitSdl({ type: 'mousemove', x, y, dx, dy });
+    lastX = x; lastY = y;
+  }
+
+  function scroll({ dy, flipped = false }) {
+    emitSdl({ type: 'wheel', dy, flipped });
+    return { dy };
+  }
+
+  function releaseAll(keepKeys, keepButtons) {
+    for (const code of heldKeys) if (!keepKeys?.has(code)) key(code, false);
+    for (const button of heldButtons) if (!keepButtons?.has(button)) mouse({ button }, false);
   }
 
   // --- input.* ---
   reg.register('input.keyDown', {
     summary: 'Press and hold a key via the real SDL input path.',
     mutates: true,
-    params: { code: { type: 'string', required: true } },
-    handler({ code }) { heldKeys.add(code); emitSdl({ type: 'keydown', code }); return { code, down: true }; },
+    params: keyParams,
+    handler: ({ code }) => key(code, true),
   });
 
   reg.register('input.keyUp', {
     summary: 'Release a key via the real SDL input path.',
     mutates: true,
-    params: { code: { type: 'string', required: true } },
-    handler({ code }) { heldKeys.delete(code); emitSdl({ type: 'keyup', code }); return { code, down: false }; },
+    params: keyParams,
+    handler: ({ code }) => key(code, false),
   });
 
   reg.register('input.press', {
     summary: 'Hold a key for durationFrames (stepping engine when paused/headless), then release.',
     mutates: true,
     advances: true,
-    params: { code: { type: 'string', required: true }, durationFrames: { type: 'number', integer: true, min: 1, max: 600 }, step: { type: 'boolean' } },
-    async handler({ code, durationFrames = 2, step = true }) {
-      heldKeys.add(code);
-      emitSdl({ type: 'keydown', code });
+    params: { ...keyParams, durationFrames: { type: 'number', integer: true, min: 1, max: 600 }, step: { type: 'boolean' }, render: { type: 'boolean' } },
+    async handler({ code, durationFrames = 2, step = true, render = true }) {
+      key(code, true);
       try {
-        if (step) await reg.invoke('engine.step', { frames: durationFrames });
+        if (step) await reg.invoke('engine.step', { frames: durationFrames, render });
         else await new Promise(r => setTimeout(r, Math.round(durationFrames * 16.67)));
       } finally {
-        heldKeys.delete(code);
-        emitSdl({ type: 'keyup', code });
+        key(code, false);
       }
       return { code, durationFrames, ...frameMeta(engine) };
     },
@@ -59,11 +89,9 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
   reg.register('input.mouseMove', {
     summary: 'Move mouse pointer to screen (x, y) via SDL input path.',
     mutates: true,
-    params: { x: { type: 'number', required: true }, y: { type: 'number', required: true }, dx: { type: 'number' }, dy: { type: 'number' } },
+    params: moveParams,
     handler({ x, y, dx, dy }) {
-      const rx = dx ?? (x - lastX), ry = dy ?? (y - lastY);
-      lastX = x; lastY = y;
-      emitSdl({ type: 'mousemove', x, y, dx: rx, dy: ry });
+      move({ x, y, dx, dy });
       return { x, y, ndcX: +engine.input.pointer.ndcX.toFixed(4), ndcY: +engine.input.pointer.ndcY.toFixed(4) };
     },
   });
@@ -72,7 +100,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     summary: 'Click mouse button at (x, y) (or current position). Routes to WebView2 if routeUI=true and hit.',
     mutates: true,
     advances: true,
-    params: { x: { type: 'number' }, y: { type: 'number' }, button: { type: 'number', integer: true, min: 0, max: 4 }, holdFrames: { type: 'number', integer: true, min: 1, max: 120 }, routeUI: { type: 'boolean' }, step: { type: 'boolean' } },
+    params: { ...buttonParams, holdFrames: { type: 'number', integer: true, min: 1, max: 120 }, routeUI: { type: 'boolean' }, step: { type: 'boolean' } },
     async handler({ x = lastX, y = lastY, button = 0, holdFrames = 1, routeUI = false, step = true }) {
       lastX = x; lastY = y;
       if (routeUI && native.webviewHitTest?.(x, y)) {
@@ -84,15 +112,12 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
         if (step) await reg.invoke('engine.step', { frames: holdFrames });
         return { x, y, button, target: 'ui' };
       }
-      const code = `Mouse${button}`;
-      emitSdl({ type: 'mousemove', x, y, dx: 0, dy: 0 });
-      heldButtons.add(button);
-      emitSdl({ type: 'mousedown', button, code, x, y });
+      move({ x, y, dx: 0, dy: 0 });
+      mouse({ button }, true);
       try {
         if (step) await reg.invoke('engine.step', { frames: holdFrames });
       } finally {
-        heldButtons.delete(button);
-        emitSdl({ type: 'mouseup', button, code, x, y });
+        mouse({ button }, false);
       }
       return { x, y, button, target: 'game', ...frameMeta(engine) };
     },
@@ -109,22 +134,17 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
       steps: { type: 'number', integer: true, min: 1, max: 120 },
     },
     async handler({ fromX, fromY, toX, toY, button = 0, steps = 6 }) {
-      const code = `Mouse${button}`;
-      lastX = fromX; lastY = fromY;
-      emitSdl({ type: 'mousemove', x: fromX, y: fromY, dx: 0, dy: 0 });
-      heldButtons.add(button);
-      emitSdl({ type: 'mousedown', button, code, x: fromX, y: fromY });
+      move({ x: fromX, y: fromY, dx: 0, dy: 0 });
+      mouse({ button }, true);
       try {
         for (let i = 1; i <= steps; i++) {
           const t = i / steps;
           const x = fromX + (toX - fromX) * t, y = fromY + (toY - fromY) * t;
-          emitSdl({ type: 'mousemove', x, y, dx: x - lastX, dy: y - lastY });
-          lastX = x; lastY = y;
+          move({ x, y });
           await reg.invoke('engine.step', { frames: 1 });
         }
       } finally {
-        heldButtons.delete(button);
-        emitSdl({ type: 'mouseup', button, code, x: toX, y: toY });
+        mouse({ button }, false);
       }
       return { from: [fromX, fromY], to: [toX, toY], steps };
     },
@@ -133,56 +153,89 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
   reg.register('input.scroll', {
     summary: 'Send mouse wheel delta (positive away from user, matching SDL).',
     mutates: true,
-    params: { dy: { type: 'number', required: true }, flipped: { type: 'boolean' } },
-    handler({ dy, flipped = false }) { emitSdl({ type: 'wheel', dy, flipped }); return { dy }; },
+    params: { ...scrollParams, flipped: { type: 'boolean' } },
+    handler: scroll,
   });
 
+  const gamepadActions = [
+    { properties: { action: { enum: ['connect', 'disconnect'] } } },
+    { required: ['code'], properties: { action: { enum: ['down', 'up'] }, code: { minLength: 1 } } },
+    { required: ['axis', 'value'], properties: { action: { enum: ['axis'] } } },
+  ];
   reg.register('input.gamepad', {
     summary: 'Inject gamepad connect/disconnect, button, or axis event.',
     mutates: true,
     params: {
-      action: { type: 'string', enum: ['connect', 'disconnect', 'down', 'up', 'axis'], required: true },
+      action: { type: 'string', enum: gamepadActions.flatMap(a => a.properties.action.enum), required: true },
       code: { type: 'string' },
       axis: { type: 'number', integer: true, min: 0, max: 5 },
       value: { type: 'number', min: -1, max: 1 },
     },
+    anyOf: gamepadActions,
     handler({ action, code, axis, value }) {
       if (action === 'connect') emitSdl({ type: 'padadded' });
       else if (action === 'disconnect') emitSdl({ type: 'padremoved' });
       else if (action === 'down' || action === 'up') {
-        if (!code) throw new RpcError('arg.missing', 'gamepad button action requires code');
         emitSdl({ type: action === 'down' ? 'paddown' : 'padup', code });
       } else if (action === 'axis') {
-        if (axis === undefined || value === undefined) throw new RpcError('arg.missing', 'gamepad axis requires axis and value');
         emitSdl({ type: 'padaxis', axis, value });
       }
       return { action, code, axis, value };
     },
   });
 
+  const sequenceOps = {
+    keyDown: [keyParams, s => key(s.code, true)],
+    keyUp: [keyParams, s => key(s.code, false)],
+    mouseMove: [moveParams, move],
+    mouseDown: [buttonParams, s => mouse(s, true)],
+    mouseUp: [buttonParams, s => mouse(s, false)],
+    scroll: [scrollParams, scroll],
+  };
+  const stepShape = {
+    op: { type: 'string', required: true, enum: Object.keys(sequenceOps) },
+    atFrame: { type: 'number', integer: true, min: 0, max: 3599 },
+  };
   reg.register('input.sequence', {
-    summary: 'Run a frame-timed input sequence [{ atFrame, op, ... }].',
+    summary: 'Replay short keyboard and mouse input sequences. atFrame is zero-based, below totalFrames. Successful holds persist until keyUp, mouseUp or input.releaseAll.',
     mutates: true,
     advances: true,
-    params: { steps: { type: 'array', required: true }, totalFrames: { type: 'number', integer: true, min: 1, max: 3600 } },
-    async handler({ steps, totalFrames }) {
-      const sorted = [...steps].sort((a, b) => (a.atFrame ?? 0) - (b.atFrame ?? 0));
-      const end = totalFrames ?? ((sorted.at(-1)?.atFrame ?? 0) + 1);
-      let idx = 0;
-      for (let f = 0; f < end; f++) {
-        while (idx < sorted.length && (sorted[idx].atFrame ?? 0) <= f) {
-          const s = sorted[idx++];
-          if (s.op === 'keyDown') { heldKeys.add(s.code); emitSdl({ type: 'keydown', code: s.code }); }
-          else if (s.op === 'keyUp') { heldKeys.delete(s.code); emitSdl({ type: 'keyup', code: s.code }); }
-          else if (s.op === 'mouseMove') { lastX = s.x; lastY = s.y; emitSdl({ type: 'mousemove', x: s.x, y: s.y, dx: 0, dy: 0 }); }
-          else if (s.op === 'mouseDown') { heldButtons.add(s.button ?? 0); emitSdl({ type: 'mousedown', button: s.button ?? 0, code: `Mouse${s.button ?? 0}`, x: s.x ?? lastX, y: s.y ?? lastY }); }
-          else if (s.op === 'mouseUp') { heldButtons.delete(s.button ?? 0); emitSdl({ type: 'mouseup', button: s.button ?? 0, code: `Mouse${s.button ?? 0}`, x: s.x ?? lastX, y: s.y ?? lastY }); }
-          else if (s.op === 'scroll') emitSdl({ type: 'wheel', dy: s.dy ?? 0, flipped: false });
-          else throw new RpcError('arg.invalid', `unknown sequence op "${s.op}"`);
+    params: {
+      steps: { type: 'array', required: true, items: { ...stepShape,
+        byOp: Object.fromEntries(Object.entries(sequenceOps).map(([op, [params]]) => [op, params])) } },
+      totalFrames: { type: 'number', integer: true, min: 1, max: 3600 },
+      render: { type: 'boolean' },
+    },
+    async handler({ steps, totalFrames, render = true }) {
+      // Compile and validate the entire plan before touching input or time.
+      const plan = steps.map((s, index) => {
+        const label = `input.sequence.steps[${index}]`;
+        const [params, send] = Object.hasOwn(sequenceOps, s?.op) ? sequenceOps[s.op] : [];
+        validateParams(label, s, { ...stepShape, ...params });
+        const atFrame = s.atFrame ?? 0;
+        if (atFrame >= totalFrames) throw new RpcError('arg.range', `${label}: atFrame must be below totalFrames`);
+        return { atFrame, send, s };
+      }).sort((a, b) => a.atFrame - b.atFrame);
+      const end = totalFrames ?? ((plan.at(-1)?.atFrame ?? 0) + 1);
+      const keys = new Set(heldKeys), buttons = new Set(heldButtons);
+      let executed = 0, frames = 0, rendered = 0;
+      try {
+        while (frames < end) {
+          while (plan[executed]?.atFrame === frames) {
+            const { send, s } = plan[executed];
+            send(s);
+            executed++;
+          }
+          const next = plan[executed]?.atFrame ?? end;
+          const { value } = await reg.invoke('engine.step', { frames: next - frames, render });
+          frames += value.stepped;
+          rendered += value.rendered;
         }
-        await reg.invoke('engine.step', { frames: 1 });
+      } catch (err) {
+        releaseAll(keys, buttons);
+        throw err;
       }
-      return { executed: sorted.length, frames: end, ...frameMeta(engine) };
+      return { executed, frames, rendered, held: { keys: [...heldKeys], buttons: [...heldButtons] }, ...frameMeta(engine) };
     },
   });
 
@@ -218,6 +271,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     },
   });
 
+  const visible = "!el.hidden && cs.display !== 'none' && cs.visibility !== 'hidden' && b.width > 0 && b.height > 0";
   function evalDom(script, timeoutMs = 3000) {
     if (typeof native.webviewEval !== 'function') return { unavailable: true, reason: 'webviewEval requires rebuilt native addon' };
     try {
@@ -235,6 +289,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     summary: 'Click WebView2 by (x, y) coordinates or CSS selector (dev mode).',
     mutates: true,
     params: { x: { type: 'number' }, y: { type: 'number' }, selector: { type: 'string' }, button: { type: 'number', integer: true, min: 0, max: 4 } },
+    anyOf: [{ required: ['selector'], properties: { selector: { minLength: 1 } } }, { required: ['x', 'y'] }],
     async handler({ x, y, selector, button = 0 }) {
       if (selector) {
         const r = evalDom(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.click(); const b = el.getBoundingClientRect(); return { tag: el.tagName, text: (el.textContent||'').trim().slice(0,80), x: Math.round(b.left+b.width/2), y: Math.round(b.top+b.height/2) }; })()`);
@@ -244,7 +299,6 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
         engine.ui._poll?.();
         return { clicked: true, selector, ...r.value };
       }
-      if (x === undefined || y === undefined) throw new RpcError('arg.missing', 'ui.click requires selector or (x, y)');
       native.webviewSendMouse?.('mousemove', 0, x, y, 0);
       const down = !!native.webviewSendMouse?.('mousedown', button, x, y, 0);
       await new Promise(r => setTimeout(r, 16));
@@ -285,7 +339,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     summary: 'Find DOM elements by CSS selector or text substring (dev-only).',
     params: { selector: { type: 'string' }, text: { type: 'string' }, limit: { type: 'number', integer: true, min: 1, max: 100 } },
     handler({ selector = '*', text, limit = 20 }) {
-      const r = evalDom(`(() => { const q = ${JSON.stringify(text ? text.toLowerCase() : null)}; const out = []; for (const el of document.querySelectorAll(${JSON.stringify(selector)})) { if (out.length >= ${limit}) break; const t = (el.textContent||'').trim(); if (q && !t.toLowerCase().includes(q)) continue; const b = el.getBoundingClientRect(); const cs = getComputedStyle(el); out.push({ tag: el.tagName.toLowerCase(), id: el.id || undefined, text: t.slice(0,120), visible: !el.hidden && cs.display !== 'none' && cs.visibility !== 'hidden' && b.width > 0 && b.height > 0, disabled: !!el.disabled, rect: [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] }); } return { count: out.length, items: out }; })()`);
+      const r = evalDom(`(() => { const q = ${JSON.stringify(text ? text.toLowerCase() : null)}; const out = []; for (const el of document.querySelectorAll(${JSON.stringify(selector)})) { if (out.length >= ${limit}) break; const t = (el.textContent||'').trim(); if (q && !t.toLowerCase().includes(q)) continue; const b = el.getBoundingClientRect(); const cs = getComputedStyle(el); out.push({ tag: el.tagName.toLowerCase(), id: el.id || undefined, text: t.slice(0,120), visible: ${visible}, disabled: !!el.disabled, rect: [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] }); } return { count: out.length, items: out }; })()`);
       return r.unavailable ? { available: false, status: 'unavailable', reason: r.reason } : r.value;
     },
   });
@@ -304,7 +358,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     summary: 'Read bounding rect and visibility of a selector (dev-only).',
     params: { selector: { type: 'string', required: true } },
     handler({ selector }) {
-      const r = evalDom(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const b = el.getBoundingClientRect(); const cs = getComputedStyle(el); return { x: b.x, y: b.y, width: b.width, height: b.height, visible: !el.hidden && cs.display !== 'none' && cs.visibility !== 'hidden' }; })()`);
+      const r = evalDom(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const b = el.getBoundingClientRect(); const cs = getComputedStyle(el); return { x: b.x, y: b.y, width: b.width, height: b.height, visible: ${visible} }; })()`);
       if (r.unavailable) return { available: false, status: 'unavailable', reason: r.reason };
       if (!r.value) throw new RpcError('not_found', `UI element not found: ${selector}`);
       return r.value;
@@ -329,7 +383,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     async handler({ selector, text, timeoutMs = 5000 }) {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
-        const r = evalDom(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; const cs = getComputedStyle(el); const b = el.getBoundingClientRect(); if (el.hidden || cs.display === 'none' || b.width <= 0 || b.height <= 0) return false; const q = ${JSON.stringify(text ?? null)}; return q ? (el.textContent||'').includes(q) : true; })()`, 1000);
+        const r = evalDom(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; const cs = getComputedStyle(el); const b = el.getBoundingClientRect(); if (!(${visible})) return false; const q = ${JSON.stringify(text ?? null)}; return q ? (el.textContent||'').includes(q) : true; })()`, 1000);
         if (r.unavailable) return { available: false, status: 'unavailable', reason: r.reason };
         if (r.value) return { found: true, selector };
         await new Promise(res => setTimeout(res, 50));
@@ -352,7 +406,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
   }
 
   reg.register('game.status', {
-    summary: 'Generic game status from engine.describe (player, session, time, vars).',
+    summary: 'Read game status and player progress from engine.describe. Includes session, time and vars when present.',
     handler() {
       const d = engine.describe();
       return {
@@ -368,17 +422,21 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
   });
 
   reg.register('game.state', {
-    summary: 'Read a describe() path/section or apply dev.state key/value overrides.',
+    summary: 'Query game state by reading a describe() path such as round.score. Optional set applies a dev scenario before reading. A refusal can leave partial changes. Never use fresh on player saves.',
+    mutates: true,
+    advances: true,
     params: { path: { type: 'string' }, set: { type: 'object' } },
     async handler({ path, set }) {
       if (set) {
-        if (typeof engine.dev.state?.apply === 'function') await engine.dev.state.apply(set);
-        else throw new RpcError('unavailable', 'engine.dev.state.apply is not available');
+        if (typeof engine.dev?.state?.apply !== 'function') throw new RpcError('unavailable', 'engine.dev.state.apply is not available');
+        const result = await engine.dev.state.apply(set);
+        if (result?.ok !== true) throw new RpcError('state', 'Scenario refused. Check the current state before retrying. Some fields may have changed.', result);
       }
       if (!path) return engine.describe();
-      let cur = engine.describe();
-      for (const seg of path.split('.')) {
-        if (cur === null || cur === undefined || !(seg in cur)) throw new RpcError('not_found', `state path "${path}" not found at "${seg}"`);
+      const parts = path.split('.');
+      let cur = engine.describe(parts[0]);
+      for (const seg of parts) {
+        if (cur == null || !Object.hasOwn(cur, seg)) throw new RpcError('not_found', `state path "${path}" not found at "${seg}"`);
         cur = cur[seg];
       }
       return cur;
@@ -395,45 +453,25 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     },
   });
 
-  reg.register('game.save', {
-    summary: 'Save game state to a slot via engine.saves.',
-    mutates: true,
-    params: { slot: { type: 'string' } },
-    async handler({ slot = 'ai-slot' }) {
-      const ok = await engine.saves.save(slot);
-      return { saved: ok === true, slot };
-    },
-  });
-
-  reg.register('game.load', {
-    summary: 'Load game state from a slot via engine.saves.',
-    mutates: true,
-    params: { slot: { type: 'string' } },
-    async handler({ slot = 'ai-slot' }) {
-      const ok = await engine.saves.load(slot);
-      return { loaded: ok === true, slot };
-    },
-  });
-
-  reg.register('game.checkpoint', {
-    summary: 'Save a named checkpoint slot (prefixed ai-ckpt-).',
-    mutates: true,
-    params: { name: { type: 'string' } },
-    async handler({ name = 'default' }) {
-      const slot = `ai-ckpt-${name}`;
-      return { checkpoint: name, slot, saved: (await engine.saves.save(slot)) === true };
-    },
-  });
-
-  reg.register('game.restore', {
-    summary: 'Restore a named checkpoint slot.',
-    mutates: true,
-    params: { name: { type: 'string' } },
-    async handler({ name = 'default' }) {
-      const slot = `ai-ckpt-${name}`;
-      return { checkpoint: name, slot, loaded: (await engine.saves.load(slot)) === true };
-    },
-  });
+  // A checkpoint is just a namespaced save slot, with identical prerequisites and scope.
+  for (const [method, action, named] of [
+    ['game.save', 'save', false], ['game.load', 'load', false],
+    ['game.checkpoint', 'save', true], ['game.restore', 'load', true],
+  ]) {
+    const write = action === 'save';
+    reg.register(method, {
+      summary: `${write ? 'Save registered state to' : 'Load and restore registered state from'} ${named ? 'checkpoint ai-ckpt-<name>' : 'a slot'} without restarting. Requires state:true with files. Unregistered closures are excluded.`,
+      mutates: true,
+      unavailable: needsSlots,
+      params: { [named ? 'name' : 'slot']: { type: 'string' } },
+      async handler({ name = 'default', slot = 'ai-slot' }) {
+        if (named) slot = `ai-ckpt-${name}`;
+        const ok = await engine.saves[action](slot);
+        return { ...(named ? { checkpoint: name } : {}), slot, [write ? 'saved' : 'loaded']: ok === true,
+          providers: Object.keys(engine.saves.versions) };
+      },
+    });
+  }
 
   reg.register('game.timeScale', {
     summary: 'Read or set a time channel scale via engine.mod.',
@@ -448,11 +486,13 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
   });
 
   reg.register('game.randomSeed', {
-    summary: 'Report or reseed engine.random if supported.',
+    summary: 'Read or reseed the gameplay random stream. Does not reset world state or independent random streams.',
+    mutates: true,
     params: { seed: { type: 'number', integer: true } },
     handler({ seed }) {
-      if (seed !== undefined && typeof engine.random?.seed === 'function') engine.random.seed(seed);
-      return { seed: engine.random?.currentSeed ?? null, supported: typeof engine.random?.seed === 'function' };
+      const supported = typeof engine.random?.setSeed === 'function';
+      if (seed !== undefined && supported) engine.random.setSeed(seed);
+      return { seed: engine.random?.toJSON?.().seed ?? null, supported };
     },
   });
 

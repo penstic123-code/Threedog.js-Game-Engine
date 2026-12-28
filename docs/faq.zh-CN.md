@@ -56,18 +56,11 @@ AI 或者你自己。引擎不带美术，也不带成品效果。能复用的�
 
 ### 选 WebGL 还是 WebGPU？
 
-开工之前就要选，因为两边的着色器写法不同，中途换要重写画面代码。新游戏默认走 WebGPU 加 TSL；加 `--webgl` 则用 GLSL，这是 AI 见得最多的写法。只有 TSL 节点才有的效果需要 WebGPU。浏览器没有 WebGPU 时，游戏在 three 的 WebGL2 后端上跑。三个只有 TSL 版的效果（`reflections`、`temporalAA`、`autoExposure`）在各种情况下的表现（暂停指效果关着，原因写在 `describe().render.post`）：
-
-| 情况 | reflections | temporalAA |
-|---|---|---|
-| 真 WebGPU | 能跑（低档设备暂停） | 能跑 |
-| WebGL2 后端（没有 WebGPU，或 `forceWebGL`） | 能跑（低档设备暂停） | 能跑 |
-| 退回了 `WebGLRenderer` | 暂停 | 暂停 |
-| 游戏自己选了 WebGL | 报错 | 报错 |
+[Web 游戏](WEB-OVERVIEW.md)使用 TSL 和节点材质。浏览器缺少 WebGPU 时，WebGPURenderer 可使用内置 WebGL2 后端。脚手架已拒绝旧的 `--webgl` 参数。用 `engine.describe().renderer` 和 `engine.gfx.post.status()` 核对实际后端及暂停原因。[Native 游戏](NATIVE-OVERVIEW.md)走 Direct3D 12。
 
 ### 有实时全局光照、烘焙光照、光照贴图、遮挡剔除和体积效果吗？
 
-three.js 0.187 里有现成的部件，我们做过一次实测。大部分已经进了引擎（入口在最后一列；只有屏幕空间全局光照没做）。下面的数字来自一个很轻的测试场景，1280×720，显卡是 AMD Radeon 780M 核显。
+下表保留 Three.js 0.187 时的浏览器历史对照。测试使用轻量场景、1280×720 和 AMD Radeon 780M 核显。当前默认值、Native 帧耗和功能支持需按对应版本另查。
 
 | 功能 | WebGL | WebGPU | 每帧多花 | 结果 | 引擎里的入口 |
 |---|---|---|---|---|---|

@@ -102,7 +102,7 @@ export class LightStore {
     this.cpuMs = 0;                        // JS time spent on lights (pool update + hand sync + upload), summed; the owner resets it
     this.uploads = { records: 0, writes: 0, alias: 0 };   // last upload, for describe(); one object, rewritten each upload
     this.dirCount = 0;                     // records [0, dirCount) are the directional lights, all of them (_fixDirFront keeps it so)
-    this._table = { count: 0, capacity: 0, version: 0, dirCount: 0 };   // what upload() returns, rewritten each call (readers use it at once)
+    this._revision = 0;                   // last published contents; another backend may still have an older copy
     this._bytes = null;                    // byte view of raw (made again if raw was reallocated)
     // Steps: a light whose colour x intensity jumped (by more than LIGHT_JUMP of itself) after holding still, and then holds still again for one upload: a lamp switched,
     // dimmed or recoloured at once. Counted per id, compared at upload with the colour last uploaded. Lights that change every frame (flicker, a fade, dusk) never count:
@@ -144,8 +144,9 @@ export class LightStore {
     if (p !== last) {
       this.raw.copyWithin(p * F, last * F, last * F + F);
       this.power[p] = this.power[last]; this.isDir[p] = this.isDir[last]; this.idAt[p] = this.idAt[last]; this.posOf[this.idAt[p]] = p;
-      this._mark(p); this.version++;
+      this._mark(p);
     }
+    this.version++;   // even removing the last light can replace its index before the next upload
     this._known[id] = 0; this._stepAt[id] = -1;   // a step it had waiting goes with it (the light count changed anyway)
     this.freeIds.push(id); this.powerDirty = true;
   }
@@ -217,49 +218,75 @@ export class LightStore {
     if (hand.size !== lights.length) for (const [L, e] of hand) if (e.gen !== gen) { this.remove(e.id); hand.delete(L); }
   }
 
-  /** Bring the GPU buffers up to date: only the dirty records, the alias table only when a power changed. `gpu` = { lightBufId, aliasBufId, cap, store } owned by the caller.
-   *  Returns the light table { count, capacity, version, dirCount } rays and ReSTIR read. */
-  upload(native, gpu) {
+  /** Grow the two buffers as a pair. No live handle or heap entry changes if either allocation fails. */
+  _allocate(native, gpu, heap) {
+    const { lightBufId, aliasBufId, cap = 0 } = gpu;
+    const capacity = Math.max(16, this.n > cap ? cap * 2 : cap, this.n);
+    const light = native.createBuffer(capacity * LIGHT_STRIDE, 'structured', LIGHT_STRIDE);
+    let alias;
+    try { alias = native.createBuffer(capacity * ALIAS_STRIDE, 'structured', ALIAS_STRIDE); }
+    catch (error) { native.release(light); throw error; }
+    gpu.lightBufId = light; gpu.aliasBufId = alias; gpu.cap = capacity; gpu.store = null;
+    if (lightBufId) { heap?.delete(lightBufId); native.release(lightBufId); }
+    if (aliasBufId) { heap?.delete(aliasBufId); native.release(aliasBufId); }
+    if (this.powerDirty) this.allDirty = true; // sort the first upload and regrows, not every change of scene
+  }
+
+  /** The buffer pair and the history version belong to the backend. Scenes can have identical local versions.
+   *  A second backend which missed a dirty upload needs a full copy once, not another allocation. */
+  upload(native, gpu, heap) {
     const n = this.n;
-    if (gpu.store !== this || !gpu.lightBufId || n > gpu.cap) {
-      if (gpu.lightBufId) native.release(gpu.lightBufId);
-      if (gpu.aliasBufId) native.release(gpu.aliasBufId);
-      gpu.cap = Math.max(16, gpu.cap ? gpu.cap * 2 : 16, n);
-      gpu.lightBufId = native.createBuffer(gpu.cap * LIGHT_STRIDE, 'structured', LIGHT_STRIDE);
-      gpu.aliasBufId = native.createBuffer(gpu.cap * ALIAS_STRIDE, 'structured', ALIAS_STRIDE);
-      gpu.store = this; this.allDirty = true; this.powerDirty = true; this.version++;
-    }
+    if (!gpu.lightBufId || !gpu.aliasBufId || n > gpu.cap) this._allocate(native, gpu, heap);
     if (this.powerDirty) { if (this.allDirty) this._sortByPower(); this._fixDirFront(); }
-    const up = this.uploads, u = ++this._up;
-    up.writes = 0; up.records = 0;
-    if (this.allDirty) {
+    const table = gpu.table ??= { count: 0, capacity: 0, version: 0, dirCount: 0 };
+    const switched = gpu.store !== this, full = switched || this.allDirty || gpu.revision !== this._revision;
+    const changed = this.allDirty || this.nDirty || this.powerDirty;
+    const up = this.uploads;
+    up.writes = up.records = up.alias = 0;
+    if (!full && !changed) { this._confirmSteps(++this._up); return table; }
+
+    // A write can fail after overwriting part of the previous scene. Publish ownership
+    // and consume dirty marks / colour history only after all writes have succeeded.
+    gpu.store = null;
+    if (full) {
       if (n) this._put(native, gpu, 0, n);
-      for (let p = 0; p < n; p++) this._noteColor(p, u);
-      this.dirty.fill(0, 0, this.cap); this.nDirty = 0; this.allDirty = false;
     } else if (this.nDirty) {
       const list = this.dirtyList.subarray(0, this.nDirty).sort();
       let a = -1, b = -1;
       for (const p of list) {
-        this.dirty[p] = 0;
         if (p >= n) continue;   // removed since it was marked
-        this._noteColor(p, u);
         if (a >= 0 && p - b <= MERGE_GAP) { b = p + 1; continue; }
         if (a >= 0) this._put(native, gpu, a, b);
         a = p; b = p + 1;
       }
       if (a >= 0) this._put(native, gpu, a, b);
-      this.nDirty = 0;
     }
-    this._confirmSteps(u);   // after this upload's colours were noted: a light that changed again now cancels its step
-    up.alias = 0;
-    if (this.powerDirty) {
+    if (n && (full || this.powerDirty)) {
       const w = new Float32Array(n);
       for (let i = 0; i < n; i++) { w[i] = this.isDir[i] ? 0 : this.power[i]; }   // ReSTIR samples local lights only
-      if (n) native.writeBuffer(gpu.aliasBufId, 0, buildAliasTable(w));
-      this.powerDirty = false; up.alias = 1;
+      native.writeBuffer(gpu.aliasBufId, 0, buildAliasTable(w));
+      up.alias = 1;
     }
-    const table = this._table;
-    table.count = n; table.capacity = gpu.cap; table.version = this.version; table.dirCount = this.dirCount;
+
+    const u = ++this._up;
+    if (changed) {
+      if (this.allDirty) {
+        for (let p = 0; p < n; p++) this._noteColor(p, u);
+        this.dirty.fill(0);
+      } else {
+        for (let i = 0; i < this.nDirty; i++) {
+          const p = this.dirtyList[i];
+          this.dirty[p] = 0;
+          if (p < n) this._noteColor(p, u);
+        }
+      }
+      this.nDirty = 0; this.allDirty = this.powerDirty = false;
+      this._revision++;
+    }
+    this._confirmSteps(u);
+    if (switched || gpu.layout !== this.version || table.count !== n) table.version++;
+    table.count = n; table.capacity = gpu.cap; table.dirCount = this.dirCount;
+    gpu.store = this; gpu.revision = this._revision; gpu.layout = this.version;
     return table;
   }
 

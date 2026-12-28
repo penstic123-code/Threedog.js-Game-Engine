@@ -15,10 +15,17 @@
 // shortcut: plain InstancedMesh / BatchedMesh (ground vegetation, crowds) are left out whole; a game that instances its walls by hand needs them as plain meshes here.
 import { RenderTarget, NodeMaterial, BlendMode, NoBlending, MaterialBlending, CustomBlending, AddEquation, OneFactor, DoubleSide, OrthographicCamera, Matrix4, Vector4, NearestFilter, FloatType, HalfFloatType, RedFormat, RGBAFormat, DataUtils } from 'three/webgpu';
 import { float, int, ivec2, vec2, vec4, uniform, texture, select, positionWorld, frontFacing, step, max, sqrt, cos, sin, mrt } from 'three/tsl';
-import { borrowRenderer, readLayer, backendName } from './backend.js';
+import { borrowRenderer, readLayer } from './backend.js';
 import { RESERVED_LAYERS } from './layers.js';
 import { staticSets } from './staticGeometry.js';
 import { codedError } from '../core/base/errorHints.js';
+
+/** @internal A read started before a generator yields. Observe it now, keep the original rejection for the batch.
+ * @template T @param {Promise<T>} read */
+export function pendingRead(read) {
+  read.catch(() => {});   // silent-ok: Promise.all reports the failure unless the generator was disposed
+  return read;
+}
 
 /** Horizontal distances of the horizon taps of skyShare, metres: the first under a 3 m ceiling already gives a 70 degree horizon, the last reaches a building across a lane */
 const RADII = [0.5, 1.5, 4, 10];
@@ -226,7 +233,7 @@ export function heightField(renderer, { size = 256, fromBelow = false, castersOn
       const px = await readLayer(renderer, rt, w, h, 0), data = new Float32Array(w * h);
       // the red channel of each texel: WebGPU (and native) hand back the R32F rows as stored, each row padded to 256 bytes; WebGL2 hands back unpadded rows of
       // `stride / w` channels. A strip 16 texels wide is padded, so the row stride is not w
-      const stride = px.length / h, step = backendName(renderer) === 'webgpu' ? 1 : stride / w;
+      const stride = px.length / h, step = renderer.backend?.isWebGPUBackend ? 1 : stride / w;
       // the row stride comes from how the backend pads: unpadded (w texels) or, on WebGPU, whole 256-byte rows, the last included (three's copyTextureToBuffer). A backend
       // that left the last row short would give another stride and every index would read the wrong texel or undefined, i.e. silently "nothing here": refuse instead
       const whole = Number.isInteger(stride) && Number.isInteger(step) && (stride === w * step || (step === 1 && (stride * 4) % 256 === 0));
@@ -301,7 +308,7 @@ export function solidCount(renderer, { size, castersOnly = true }) {
         rows.forEach((u, a) => u.value.set(...[0, 1, 2, 3].map(c => { const k = p * SOLID_ROWS + a * 4 + c; return k < n ? ys[k] : NO_ROW; })));
         drawStatic(renderer, scene, cam, rt, mat, castersOnly, w, h, targets);
         // queued now: the next pass may draw into the target before these resolve. Read g holds rows 4g..4g+3
-        for (let a = 0; a < ATTACHMENTS && p * SOLID_ROWS + a * 4 < n; a++) reads.push(readLayer(renderer, rt, w, h, 0, 0, 0, a));
+        for (let a = 0; a < ATTACHMENTS && p * SOLID_ROWS + a * 4 < n; a++) reads.push(pendingRead(readLayer(renderer, rt, w, h, 0, 0, 0, a)));
       }
       return Promise.all(reads).then(all => {
         const out = new Int8Array(w * h * n);

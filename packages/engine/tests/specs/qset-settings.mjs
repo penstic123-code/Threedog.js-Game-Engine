@@ -6,6 +6,60 @@ const J = JSON.stringify;
 
 export const specs = [
   {
+    name: '[guard] settings ownership: failed and repeated rows, slider preview, hidden choices and missing storage',
+    url: '/tests/threads/',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const T = threedogThreads, E = T.mk(T.createEngine, 'setting-owners'), out = {};
+        const storageKey = E.storageKey('settings'), point = 'post.probeFx.enabled', levels = ['low', 'high'];
+        const storage = E.host.storage();
+        storage.setItem(storageKey, JSON.stringify({ v: 2, values: { quality: 'low', probeFx: false, 'gfx.probeFx': 'low' } }));
+        try {
+          E.use(T.all.settings({ sections: [{ id: 'graphics', omit: ['quality', point, 'gfx.probeFx'] }, 'controls'] }));
+          await E.start();
+          const S = E.settings;
+          E.mod.define(point, { kind: 'value', base: true, save: false });
+          E.mod.define('gfx.probeFx', { levels, unnamed: 'high', switch: point });
+          out.hidden = S.get('quality') === 'auto' && E.mod.get(point).value() && !E.mod.get('gfx.probeFx').has('settings');
+          S.reset();
+          const saved = JSON.parse(storage.getItem(storageKey)).values;
+          out.preserved = saved.probeFx === false && saved['gfx.probeFx'] === 'low' && saved.quality === 'low';
+          const fails = fn => { try { fn(); return false; } catch (e) { return e.code === 'settings-row'; } };
+          const flag = E.mod.define('probe.enabled', { kind: 'value', save: false, settingsSet: true }).point;
+          const custom = S.define('once', false, { limits: 'probe.enabled' });
+          const limited = flag.has('settings'), replacement = S.define('once', true);
+          custom.remove();
+          out.once = limited && !flag.has('settings') && S.get('once') === true;
+          replacement.remove();
+          try { S.define('detailTest', 'high', { levels, switch: null, apply() { throw Error('setup failed'); } }); }
+          catch (err) { out.failed = err.message === 'setup failed' && !E.mod.has('gfx.detailTest'); }
+          const row = S.define('detailTest', 'high', { levels, switch: null });
+          out.duplicate = fails(() => S.define('gfx.detailTest', 'high', { levels, switch: null }));
+          row.remove();
+          out.released = !E.mod.has('gfx.detailTest');
+          const camera = S.defineSection('camera'), sensitivity = E.mod.get('look.sensitivity'), base = sensitivity.value();
+          S._handleUIAction({ type: 'rangeInput', key: 'camera.sensitivity', value: 2 });
+          out.preview = sensitivity.value() === base * 2 && !('camera.sensitivity' in JSON.parse(storage.getItem(storageKey)).values);
+          S._handleUIAction({ type: 'rangeChange', key: 'camera.sensitivity', value: 2 });
+          camera.remove();
+          out.off = sensitivity.value() === base;
+          S.defineSection('camera');
+          out.reinstalled = sensitivity.value() === base * 2;
+          const original = E.host.storage;
+          try { E.host.storage = () => null; out.unsaved = S.save() === false; }
+          finally { E.host.storage = original; }
+          E.unuse('settings');
+          out.gone = !sensitivity.has('settings');
+          return out;
+        } finally { E.dispose(); storage.removeItem(storageKey); }
+      });
+      check('failed rows unwind, ordinary rows transfer ownership and level names stay unique', r.failed && r.duplicate && r.once && r.released, J(r));
+      check('hidden choices survive reset without taking control', r.hidden && r.preserved, J(r));
+      check('preview takes effect once and the tab gives it back', r.preview && r.off && r.reinstalled && r.gone, J(r));
+      check('missing storage reports a failed write', r.unsaved, J(r));
+    },
+  },
+  {
     name: "[guard] settings: a game's level row joins its presets; presets changed / added / taken out; one row moved reads 'custom'; 'auto' unpins; stored choice and old keys read back",
     url: '/tests/threads/',
     async run({ check, ev }) {
@@ -228,8 +282,8 @@ export const specs = [
         S.applyPreset('auto'); S.set('myFx', false); out.playerOff = { quality: S.get('quality'), on: a.on };
         S.set('myFx', true); out.playerOn = { quality: S.get('quality'), on: a.on };
         E.mod('offFx.enabled', { owner: 'game', set: false });   // the game turns it off in 'auto': no step, and auto never turns it on
-        const win = cost => { for (let i = 0; i < 8; i++) E._adapt(0.125, cost, false, true); };
-        Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {}, steps: null });
+        const win = cost => { for (let i = 0; i < 8; i++) E._adapt(0.125, cost, false, cost); };
+        Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, age: 10, costs: [], gpuCosts: [], gaps: [], refresh: Infinity, raisedAt: {}, wait: {}, notBefore: {}, steps: null });
         out.ladder = a.steps === null ? [...a.registered.keys()] : a.steps;
         for (let i = 0; i < 12; i++) win(60);
         out.down = { running: q.running('gfx.myFx'), point: q.get('myFx'), off: q.running('gfx.offFx'), offRan: ran.offFx.length, offSwitch: E.mod.get('offFx.enabled').value(), by: q.describe().myFx.by };

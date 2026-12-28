@@ -3,7 +3,8 @@
 // looks over the far rings, so what it sees of the trees is the far drawing: draws, tree pixels and their colour are compared, then every far
 // tree is felled on the card engine and its cards must go.
 import * as THREE from 'three';
-import { createEngine, terrain, vegetation, mergeColored } from '../../index.js';
+import { createEngine, mergeColored } from '../../index.js';
+import { terrain, vegetation } from '@threedog/kits/open-world';
 import { stats } from '../../render/backend.js';
 import { materialPatches } from '../../render/patches.js';
 import { bake } from '../../render/impostor.tsl.js';
@@ -21,7 +22,7 @@ async function make(impostor) {
   const crown = new THREE.ConeGeometry(1.6, 5, 7).translate(0, 4.5, 0), trunk = new THREE.CylinderGeometry(0.25, 0.3, 2, 6).translate(0, 1, 0);
   e.vegetation.define('tree', { geometry: mergeColored([[crown, 0xc8322a], [trunk, 0x8a3a24]]), wind: 0, lodDistance: 20, lodBand: 8, castShadow: false, rule: { perChunk: 40, scale: [0.9, 1.3] },
     densityMap: (x, z) => (x >= 0 && x < 64 && z >= 0 && z < 64 ? 0 : 1),   // none in the chunk the camera stands in: every tree it sees is a far one
-    ...(impostor && { impostor: true }) });
+    ...(impostor && { impostor }) });
   await e.start();
   e.dev.halt();
   // stand in the middle of chunk (0, 0), look along +x over the far chunks
@@ -42,6 +43,14 @@ function shot(e) {
   for (let i = 0; i < a.length; i += 4) if (a[i] > a[i + 1] + 40 && a[i] > a[i + 2] + 40) { n++; r += a[i]; g += a[i + 1]; b += a[i + 2]; }
   return { draws, trees: n, color: n ? [r / n, g / n, b / n].map(Math.round) : null };
 }
+
+window.singleView = async () => {
+  const e = await make({ views: 1 });
+  try {
+    const I = e.gfx.vegetation.kind('tree').impostor;
+    return { ...shot(e), views: I.bake.views, array: !!I.bake.albedo.isArrayTexture, count: I.mesh.geometry.instanceCount };
+  } finally { e.dispose(); }
+};
 
 window.impostorCards = async () => {
   const mesh = meshEngine, card = await make(true);
@@ -113,6 +122,11 @@ window.impostorMeasure = async () => {
   const mesh = meshEngine, card = await make(true), out = { lights: [] };
   card.scene.traverse(o => { if (o.isLight) out.lights.push(o.type); });
   out.A = await albedoReading(card);
+  // This is the bake performed during startup, before any animation frame. The isolated bake above runs later.
+  const { data } = await card.dev.pixels(card.gfx.vegetation.kind('tree').impostor.bake.albedo.renderTarget, { layer: 0 });
+  let peak = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 127) peak = Math.max(peak, data[i]);
+  out.startupRed = peak / 255;
   const ratio = (m, c) => ({ mesh: m, card: c, ratio: +(c.lum / m.lum).toFixed(4) });
   const under = async (keep, extra) => {
     const back = [lightsOnly(mesh, keep), lightsOnly(card, keep)], add = extra?.();

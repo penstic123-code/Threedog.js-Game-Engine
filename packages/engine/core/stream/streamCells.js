@@ -1,4 +1,11 @@
 // Per-chunk view of stream sources for loaders that sync whole chunks (physics terrain): has any picked source crossed a chunk border since the last call.
+import { codedError } from '../base/errorHints.js';
+
+/** Shared by the terrain generator (including its worker) and the stream tables before dividing by the chunk edge. @internal */
+export function checkChunkSize(size) {
+  if (!(size > 0 && Number.isFinite(size))) throw codedError('stream-option', 'chunkSize must be a finite positive number of metres');
+  return size;
+}
 
 /**
  * Refresh memo (a flat array of [cx, cz, ring, ...] per picked source; chunk size `size`, ring capped at `maxRing`) in place and return true when it

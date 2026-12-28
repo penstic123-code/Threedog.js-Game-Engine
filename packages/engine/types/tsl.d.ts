@@ -9,6 +9,9 @@ type Node = any;
  * vec3 threedogWind(vec3 position, vec3 origin, float amplitude): object-space sway offset, higher vertices sway more.
  * position: object space before the instance transform (positionGeometry); origin: the object's world origin (objectOrigin());
  * amplitude: metres per metre of height. Reads uWindPhase (advanced from uTime, uWind, uWindFreq), uWind.
+ * Optional geometry attribute windWeight replaces local Y with effective bend length in local units.
+ * Set one float per vertex before first draw (e.g. y - rootY for merged grass, 0 at a flagpole).
+ * Nonpositive values stay pinned. The same attribute works with applyEffects(mat, { wind: amplitude }).
  * @example
  * mat.positionNode = positionLocal.add(wind(positionGeometry, objectOrigin(), float(0.3)));   // plain Mesh (InstancedMesh: wrap the offset in instanceOffset())
  * @experimental
@@ -60,6 +63,19 @@ export function detailNoise(p: Node, kind: Node | 0 | 1 | 2 | 3, octaves: Node |
  */
 export function detailBump(surfPos: Node, surfNorm: Node, h: Node, k: Node | number, faceDir: Node | number): Node;
 /**
+ * 1-line Mikkelsen screen-space derivative bump for any procedural scalar height/noise/luminance node.
+ * Returns a view-space normal ready to assign directly to `material.normalNode`.
+ * @example mat.normalNode = bumpNormal(luminance(colorNode), 0.4);
+ * @experimental
+ */
+export function bumpNormal(heightNode: Node, strength?: Node | number, normalNode?: Node): Node;
+/** Reversed-depth-safe linear depth [0, 1] (near to far) of the opaque scene behind this pixel @experimental */
+export const sceneLinearDepth: Node;
+/** Reversed-depth-safe distance in meters between this transparent surface and the opaque background behind it, clamped to `[0, maxDistance]` @experimental */
+export function sceneDepthGap(maxDistance?: Node | number): Node;
+/** Screen-space background refraction via `viewportSharedTexture` with foreground depth-bleed rejection @experimental */
+export function screenRefract(offsetOrNormalView: Node, strength?: Node | number): Node;
+/**
  * vec3 threedogWrapDiffuse(float nl, float wrap, vec3 lightColor, float shadow, vec3 albedo): the half-lambert light beyond plain Lambert,
  * to add to directDiffuse. nl = dot(normal, sunDir). Call it from your LightingModel's direct() (lightColor there already carries the shadow: pass shadow 1).
  * @experimental
@@ -93,13 +109,6 @@ export function translucency(normal: Node, viewDir: Node, sunDir: Node, lightCol
  */
 export function pcss(o?: { lightSize?: number; samples?: number; maxDistance?: number }): any;
 
-// three reads light.shadow.filterNode on WebGPURenderer (ShadowNode); @types/three does not declare it, so `sun.shadow.filterNode = pcss()` would not type-check
-declare module 'three/src/lights/LightShadow.js' {
-  interface LightShadow<TCamera extends import('three').Camera = import('three').Camera> {
-    /** A TSL shadow filter ({ depthTexture, shadowCoord, shadow, depthLayer }) => float lit, e.g. pcss(); read when the shadow node builds */
-    filterNode: any;
-  }
-}
 /**
  * float threedogWaterWave(vec3 p, float t): the built-in wave sum (height before waveHeight). p = world position * waveScale, t = time * waveSpeed.
  * @example
@@ -112,14 +121,46 @@ export function waterWave(p: Node, t: Node | number): Node;
 export function waterRipple(xz: Node, count: Node | number, slots: Node[]): Node;
 /**
  * The built-in water surface as TSL: returns a function with the signature (base, wave, facing, worldPos, time) -> vec4 (rgb, opacity).
- * Only the parts given exist (depth: shallow / deep by viewing angle or wave height; foam on crests); values are numbers / colors or nodes.
+ * Only the parts given exist (depth: shallow / deep by viewing angle, wave height, or a normalized scene depthFactor; foam on crests); values are numbers / colors or nodes.
  * wave is waterWave's height, facing = 1 looking straight down.
  * @experimental
  */
-export function waterSurface(spec?: { depth?: { shallow?: any, deep?: any, curve?: any, by?: 'view' | 'wave' }, foam?: { color?: any, start?: any, end?: any, opacity?: any }, waveMax?: number }):
+export function waterSurface(spec?: { depth?: { shallow?: any, deep?: any, curve?: any, by?: 'view' | 'wave' | 'scene', depthFactor?: any }, foam?: { color?: any, start?: any, end?: any, opacity?: any }, waveMax?: number }):
   (base: Node, wave: Node, facing: Node, worldPos: Node, time: Node) => Node;
 /** The water's fresnel blend: color mixed toward `towards` (the engine uses the fog color) by pow(1 - |viewDir . normal|, 3) * strength, view space @experimental */
 export function waterFresnel(color: Node, normal: Node, viewDir: Node, strength: Node | number, towards: Node): Node;
+/**
+ * float threedogToonBand(float value, float steps, float softness): quantizes a 0-1 scalar into `steps` cel-shading bands.
+ * softness (0-0.49) smooths transitions between steps; steps <= 1 returns 0 safely without division by zero.
+ * @example
+ * mat.colorNode = color(0xd07050).mul(toonBand(uv().x, 3, 0.05));
+ * @experimental
+ */
+export function toonBand(value: Node, steps: Node | number, softness: Node | number): Node;
+/**
+ * float threedogOrderedDither(vec2 pixelCoord): 4x4 Bayer ordered dither offset in [-0.46875, +0.46875] with zero mean.
+ * Pure arithmetic (no texture or uniform); pass screenCoordinate.xy and feed into quantizeColor().
+ * @example
+ * mat.colorNode = quantizeColor(vec3(uv().x), 4, orderedDither(screenCoordinate.xy));
+ * @experimental
+ */
+export function orderedDither(pixelCoord: Node): Node;
+/**
+ * vec3 threedogQuantizeColor(vec3 col, float levels, float dither): quantizes each RGB channel to `levels` discrete steps in 0-1.
+ * Pass 0 for crisp posterized steps or orderedDither(screenCoordinate.xy) for Bayer-dithered palette reduction.
+ * @example
+ * mat.colorNode = quantizeColor(color(0x90b0c8), 4, orderedDither(screenCoordinate.xy));
+ * @experimental
+ */
+export function quantizeColor(col: Node, levels: Node | number, dither: Node | number): Node;
+/**
+ * vec3 threedogPaperGrain(vec3 col, vec2 p, float strength, float scale): modulates a color with procedural paper grain from detailNoise.
+ * No uniforms: p is any 2D coordinate (e.g. uv() or screenUV); strength 0 returns col unchanged.
+ * @example
+ * mat.colorNode = paperGrain(color(0xc8b496), uv(), 0.4, 8);
+ * @experimental
+ */
+export function paperGrain(col: Node, p: Node, strength: Node | number, scale: Node | number): Node;
 /**
  * GPU frustum culling and indirect draw for an InstancedMesh (WebGPU backend only; update() throws [gpu-cull-webgpu] on WebGL2).
  * Call update(renderer) once per frame before rendering. A castShadow mesh needs `shadowLights` (the lights whose shadow passes draw it;

@@ -12,10 +12,12 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { keyName } from './ast-value.mjs';
+import { writeAtomic } from './atomic.mjs';
 import { noComments } from './text.mjs';
 import { contentFiles } from './lib-records.mjs';
 import { copyTemplates } from './scaffold.mjs';
-import { splitTop } from './text.mjs';
+import { classifyEngineSymbol } from './engine-symbols.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CODE = /\.m?js$/;
@@ -66,24 +68,30 @@ const placesOf = (e, game) => contentFiles(e.dir).map(f => {
  * Why section by section: a bare spread (`...tide`) replaces a section the game already has, so a pulled system with an `items` section would wipe the game's own items.
  * sections: { name: 'list' | 'object' } of the system's content. Handles `export default { a, b, c: expr }`; after a merge the entry reads `items: { ...items, ...tide.items }`.
  */
-function withContent(text, id, path, sections) {
-  const at = text.search(/export default\s*\{/);
-  if (at < 0) return null;
-  const open = text.indexOf('{', at);
-  let depth = 0, close = -1;
-  for (let i = open; i < text.length && close < 0; i++) { if (text[i] === '{') depth++; else if (text[i] === '}' && --depth === 0) close = i; }
-  if (close < 0) return null;
-  // a comment inside the object cannot be merged by splitting on commas (it would swallow the closing brace, or hide a key): the caller prints the manual line
-  if (/\/\/|\/\*/.test(text.slice(open + 1, close))) return null;
-  const parts = splitTop(text.slice(open + 1, close));
-  for (const [name, shape] of Object.entries(sections)) {
-    const i = parts.findIndex(x => x === name || x.startsWith(name + ':'));
-    const mine = `${id}.${name}`;
-    if (i < 0) { parts.push(`${name}: ${mine}`); continue; }
-    const there = parts[i] === name ? name : parts[i].slice(name.length + 1).trim();
-    parts[i] = `${name}: ${shape === 'list' ? `[...${there}, ...${mine}]` : `{ ...${there}, ...${mine} }`}`;
+async function withContent(text, id, path, sections) {
+  const { parse } = await import('acorn');
+  const source = `import ${id} from '${path}';\n` + text;
+  // Parse with the proposed binding so a name collision also leaves the index alone.
+  const comments = [];
+  let ast;
+  try { ast = parse(source, { sourceType: 'module', ecmaVersion: 'latest', onComment: comments, preserveParens: true }); }
+  catch (error) { if (error instanceof SyntaxError) return null; throw error; }
+  const obj = ast.body.find(s => s.type === 'ExportDefaultDeclaration')?.declaration;
+  if (obj?.type !== 'ObjectExpression' || comments.some(c => c.start > obj.start && c.end < obj.end)) return null;
+  const seen = new Set(), output = [];
+  for (const name of Object.keys(sections)) if (!/^[A-Za-z_$][\w$]*$/.test(name) || name === '__proto__') return null;
+  for (const prop of obj.properties) {
+    if (prop.type !== 'Property' || prop.method || prop.kind !== 'init') return null;
+    const key = keyName(prop);
+    if (key == null || seen.has(key)) return null;
+    seen.add(key);
+    if (!Object.hasOwn(sections, key)) { output.push(source.slice(prop.start, prop.end)); continue; }
+    const there = source.slice(prop.value.start, prop.value.end), mine = `${id}.${key}`;
+    const label = source.slice(prop.key.start, prop.key.end);
+    output.push(`${label}: ${sections[key] === 'list' ? `[...${there}, ...${mine}]` : `{ ...${there}, ...${mine} }`}`);
   }
-  return `import ${id} from '${path}';\n` + text.slice(0, open) + `{ ${parts.join(', ')} }` + text.slice(close + 1);
+  for (const name of Object.keys(sections)) if (!seen.has(name)) output.push(`${name}: ${id}.${name}`);
+  return source.slice(0, obj.start) + `{ ${output.join(', ')} }` + source.slice(obj.end);
 }
 
 /** The ids the system's content would add that the game's content already has with another value, as "items.sword"; null when the game's content cannot be loaded here */
@@ -134,12 +142,11 @@ export async function pullSystem(e, game, { force = false, dry = false, plugText
     }
   }
   if (dry || (conflicts.length && !force)) return r;
+  const merge = sys.content && !was?.includes(path);
+  const now = merge && await withContent(was ?? 'export default {};\n', id, path, sections);
   for (const [from, to] of places) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); }
-  if (sys.content) {
-    if (was?.includes(path)) return r;   // pulled before: the line is there
-    const baseIndex = was ?? 'export default {};\n';
-    const now = withContent(baseIndex, id, path, sections);
-    if (now) { mkdirSync(dirname(index), { recursive: true }); writeFileSync(index, now); r.contentNote = `content/index.js now merges systems/${e.name}/${sys.content} section by section`; }
+  if (merge) {
+    if (now) { mkdirSync(dirname(index), { recursive: true }); writeAtomic(index, now); r.contentNote = `content/index.js now merges systems/${e.name}/${sys.content} section by section`; }
     else r.contentNote = `add to the game's content: import ${id} from '${path}'; and merge its sections (${Object.keys(sections).join(', ')}) into the object content.load gets, e.g. items: { ...items, ...${id}.items }`;
   }
   return r;
@@ -168,7 +175,15 @@ export async function proveEntry(e, from, pull) {
     const wiring = (pulled?.wiring?.text ?? '').split('\n'), imports = wiring.filter(l => /^import /.test(l)), calls = wiring.filter(l => l && !/^import /.test(l));
     if (extra.length || wiring.length > 1) {
       const main = join(game, 'main.js'), text = readFileSync(main, 'utf8');
-      writeFileSync(main, [...imports, ...(extra.length ? [`import { ${extra.join(', ')} } from 'threedog';`] : [])].join('\n') + '\n' + text.replace(/^(engine\.use\(world\(\).*)$/m, `$1\n${[...(extra.length ? [`engine.use(${extra.map(m => m + '()').join(', ')});`] : []), ...calls].join('\n')}`));
+      const byPkg = new Map();
+      for (const m of extra) {
+        const pkg = classifyEngineSymbol(m);
+        const from = pkg === 'threedog/core' ? 'threedog' : pkg;
+        if (!byPkg.has(from)) byPkg.set(from, []);
+        byPkg.get(from).push(m);
+      }
+      const extraImports = [...byPkg].map(([from, ms]) => `import { ${ms.join(', ')} } from '${from}';`);
+      writeFileSync(main, [...imports, ...extraImports].join('\n') + '\n' + text.replace(/^(engine\.use\(world\(\).*)$/m, `$1\n${[...(extra.length ? [`engine.use(${extra.map(m => m + '()').join(', ')});`] : []), ...calls].join('\n')}`));
     }
     const r = spawnSync(process.execPath, [join(HERE, '..', 'bin', 'threedog.mjs'), 'test'], { cwd: game, encoding: 'utf8', timeout: 300000 });
     const lines = `${r.stdout}\n${r.stderr}`.trim().split('\n'), total = lines.filter(l => /^Total: /.test(l)).pop();

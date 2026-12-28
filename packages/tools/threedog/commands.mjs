@@ -19,9 +19,9 @@ import { isStepsScript, stepsReport } from './steps.mjs';
 import { waitLoaded } from '../wait-engine.mjs';
 import { parseOptions, intOption } from '../lib/cli-args.mjs';
 import { drawnBy } from '../lib/page-url.mjs';
-const num = (s, name) => {
-  const n = parseFloat(s);
-  if (!(n > 0)) throw new Error(`${name} must be a positive number, e.g. threedog ${name === 'seconds' ? 'step 2' : '…'}`);
+const num = (s, name, { allowZero = false } = {}) => {
+  const n = String(s).trim() ? Number(s) : NaN;
+  if (!Number.isFinite(n) || (allowZero ? n < 0 : n <= 0)) throw new Error(`${name} must be a ${allowZero ? 'non-negative' : 'positive'} number, e.g. threedog ${name === 'seconds' ? 'step 2' : '…'}`);
   return n;
 };
 /** The first n lines; dropped lines are said, an answer that just stops reads as the whole answer */
@@ -158,7 +158,7 @@ export async function run(driver, cmd, args = [], { dir = process.cwd() } = {}) 
       if ((o.to === undefined) === (o.seconds === undefined)) throw new Error(usage);
       for (const k of Object.keys(o)) if (!['to', 'seconds', 'fade', 'save'].includes(k)) throw new Error(`Unknown skip argument "${k}". ` + usage);
       if (o.to !== undefined) opts.to = o.to; else opts.seconds = num(o.seconds, 'seconds');
-      if (o.fade !== undefined) opts.fade = num(o.fade, 'fade');
+      if (o.fade !== undefined) opts.fade = num(o.fade, 'fade', { allowZero: true });
       if (o.save !== undefined) opts.save = o.save;
       const res = await ev(driver, 'skip', { opts, desc: o.to !== undefined ? 'to ' + o.to : o.seconds + ' s', withRuntime: true });
       const text = typeof res === 'string' ? res : res.text, runtime = typeof res === 'object' ? res?.runtime : undefined;

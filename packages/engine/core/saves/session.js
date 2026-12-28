@@ -36,10 +36,10 @@
 // and clocks stay as they were, background results still land, no 'session:start' or title follows, 'session:failed' { kind, slot? } fires instead (flow goes back to the state it left).
 // What session:end already ended stays ended (the music stopped, a running cutscene was dropped).
 import { codedError, coded } from '../base/errorHints.js';
-import { removeEach, reportError } from '../base/errors.js';
+import { removeEach } from '../base/errors.js';
 import { DEV as IS_DEV, fmt } from '../base/validate.js';
 import { applySave, partData } from './saveApply.js';
-import { readSave, parseSave } from './saveVersions.js';
+import { readSave, parseSave, syncPartData } from './saveVersions.js';
 import { stringifySave } from './saveTyped.js';
 
 const DEV = {
@@ -63,27 +63,27 @@ export function autosaveHook(saves, every, keep, onRemove) {
   const e = saves.engine;
   let t = 0;
   const tick = e.onFixed(dt => {
-    if (!e.session.playing || e.dev.error) { t = 0; return; }   // nothing of a playthrough to keep: start counting again once one runs
+    if (!e.session.playing || e._runtime.failure || e._runtime.error) { t = 0; return; }   // nothing of a playthrough to keep: start counting again once one runs
     if ((t += dt) < every || saves._replace.turns) return;
     t = 0; saves._ask(saves.autoSlot(), true);
   });
   // the tab went to the background: the browser may freeze or drop it without another word (a phone), so the progress since the last autosave is saved now.
   // Only for a hidden tab (page:hidden, also after a blur: an alt-tab on a visible one would push the older rotation slots out for nothing); saves.save takes the
   // parts in one go then, since a hidden page has no frames to spread them over
-  const away = e.events.on('page:hidden', () => { if (e.session.playing && !e.dev.error && !saves._replace.turns) saves._ask(saves.autoSlot(), true); });
+  const away = e.events.on('page:hidden', () => { if (e.session.playing && !e._runtime.failure && !e._runtime.error && !saves._replace.turns) saves._ask(saves.autoSlot(), true); });
   return { keep, remove: () => { tick.remove(); away.remove(); onRemove(); } };
 }
 
 /** engine.session: new game / continue / back to title, each from a clean slate. */
 export class Session {
   /** @internal */
-  constructor(engine) {
+  constructor(engine, { restart = true } = {}) {
     /** @internal */ this.engine = engine;
+    this.restart = restart;
+    this._configured = false;
     /** @internal JSON of the state when start() finished */ this._base = null;
     /** @internal clock function timers at that moment, with their remaining delay */ this._timers = [];
-    /** @internal the scope: handles of this playthrough, removed by every successful state replacement (reclaim) */ this._tracked = new Set();
     /** @internal how many state replacements are between "read" and "settled" (saveApply.js applyRead): quick loads included, which _busy is not */ this._swaps = 0;
-    /** @internal parts _late captured from a module still installing */ this._lateParts = new Set();
     /** @internal true after a quit with no title to stand for it, until a save or new game starts a playthrough: nothing else would say no playthrough runs */ this._over = false;
     /** @internal true while newGame / load / quit replace the state. Shorter than the turn (stateReplace.js): session:start listeners run inside the turn and are in play */ this._busy = false;
     /** @internal Which playthrough this is: 1 after the page opens, one more with each newGame / load / quit that went through (a quick saves.load stays in the playthrough). Not saved. Ops carry it as ctx.session */
@@ -96,7 +96,7 @@ export class Session {
    * @type {boolean}
    * @experimental
    */
-  get playing() { return !!this._base && !this._busy && !this._over && !this.engine.ui.isOpen('title'); }
+  get playing() { return this._configured && !this._busy && !this._over && !this.engine.ui?.isOpen('title'); }
 
   /** @internal start() finished: the new-game state is captured and what changes now is not in it (not the scope's question: that is _phase) */
   get captured() { return !!this._base; }
@@ -111,82 +111,50 @@ export class Session {
    * @returns {'boot' | 'setup' | 'play'}
    */
   _phase() {
-    if (!this._base) return 'boot';
-    if (this._busy || this._swaps || this.engine._things.setup) return 'setup';
-    if (this._over || !this.engine._played || this.engine.ui.isOpen('title')) return 'boot';
+    if (!this._configured) return 'boot';
+    if (this._busy || this._swaps || this.engine._things?.setup) return 'setup';
+    if (this._over || !this.engine._played || this.engine.ui?.isOpen('title')) return 'boot';
     return 'play';
   }
 
-  /**
-   * @internal Put a handle of the engine's own making in the scope when it was made outside boot (_phase; always: whatever the phase). Returns whether it joined. Its remove() takes it out of the set again (a window the
-   * player closed, a context popped), so the set does not grow with the handles that ended; what ends without remove() (a timer that fired) calls release
-   */
-  adopt(handle, always = false) {
-    if (!always && this._phase() === 'boot') return false;
-    const end = handle.remove;
-    handle.remove = () => { this._tracked.delete(handle); end.call(handle); };
-    this._tracked.add(handle);
-    return true;
-  }
   /** @internal newGame / load / quit are replacing the state; saves.load and saves.apply are not this */
   get replacing() { return this._busy; }
 
   /** @internal A state to play went in, by any door: it runs from here. The door decides, not each menu: a load from the settings over the title left the title up on a frozen game */
-  _started() { this._over = false; this.engine.ui.close('title'); }
+  _started() { this._over = false; this.engine.ui?.close('title'); }
 
   /** @internal Called by start() once the world is ready: what newGame returns to */
   _capture() {
-    const base = this.engine.saves.collect();
+    if (this._configured) return;
+    if (!this.restart) { this._configured = true; return; }
+    const { data: base, failed } = this.engine.saves._collect();
+    if (failed.length) throw failed[0][1];
     // each part checks its own new-game data (world: no records placed by code). Core only hands the data over: it never reads a part's format
     if (IS_DEV) for (const [key, p] of this.engine.saves.providers) if (p.checkNewGame && Object.hasOwn(base.parts, key)) p.checkNewGame(base.parts[key]);
     this._base = stringifySave(base);
     this._timers = this.engine.time._snapshotFn();
+    this._configured = true;
     // a property the game wrote in boot is found now, while it is still boot: it is the game's set-up, not a takeover of the playthrough (owned.js scope)
     for (const o of this.engine._owned?.values() ?? []) o.check();
   }
 
-  /** @internal Capture one late save part's current state into the parsed new-game baseline */
-  _captureLatePart(base, key, p) {
-    delete base.parts[key];
-    delete base.versions[key];
-    // its save() cannot run yet, or has nothing to save (like collectParts): newGame leaves this part as it is. Data a save cannot hold is said now: it would refuse every save too
-    try {
-      const d = partData(key, p);
-      if (d != null) {
-        base.parts[key] = d;
-        base.versions[key] = p.version;
-      }
-    } catch (err) {
-      if (err?.code === 'save-part-threw') reportError(this.engine, err, `new-game baseline of save part '${key}'`);
-    }
+  /** An installation batch can restore its baseline if a later registration fails. */
+  _checkpointBaseline() {
+    const base = this._base;
+    return () => { this._base = base; };
   }
 
-  /**
-   * @internal A save part registered after start() (engine.use later): its state now is its new-game state, so newGame resets it too. Data of that key stays while this part can
-   * read it, by the same check a load makes; left from a part it replaced at another version, it would refuse every new game for good.
-   */
-  _late(key) {
+  /** Late registration must supply the opening value explicitly. */
+  _late(key, provider) {
     if (!this._base) return;
     const base = parseSave(this._base), p = this.engine.saves.providers.get(key);
     if (Object.hasOwn(base.parts, key) && 'list' in readSave(base, new Map([[key, p]]), '(new game)')) return;
-    this._lateParts.add(key);
-    this._captureLatePart(base, key, p);
+    if (!Object.hasOwn(provider, 'initial')) throw codedError('save-initial-required', `Save part '${key}' needs initial data for restart.`);
+    const data = syncPartData(key, typeof provider.initial === 'function' ? provider.initial() : provider.initial, 'initial');
+    if (data == null) throw codedError('save-initial-required', `Save part '${key}' needs synchronous initial data for restart.`);
+    base.parts[key] = partData(key, { ...p, save: () => data });
+    base.versions[key] = p.version;
     this._base = stringifySave(base);
-  }
-
-  /** @internal A module used after start() finished init: what its parts took from install was half built, and boot parts are captured after init too */
-  _lateInit(keys) {
-    if (!this._base) return;
-    const base = parseSave(this._base);
-    let changed = false;
-    for (const key of keys) {
-      if (!this._lateParts.delete(key)) continue;
-      const p = this.engine.saves.providers.get(key);
-      if (!p) continue;
-      this._captureLatePart(base, key, p);
-      changed = true;
-    }
-    if (changed) this._base = stringifySave(base);
   }
 
   /** @internal A function timer made in boot after capture, or one a module tracked while it installed after start(): install() will not run again to set it up, so it comes back at every new playthrough like a boot-time one */
@@ -206,19 +174,23 @@ export class Session {
    */
   track(handle) {
     if (typeof handle?.remove !== 'function') throw codedError('module-handle', fmt(DEV.badHandle, { got: String(handle) }));
-    this.adopt(handle, true);   // adopt: remove() also takes it out of the set, so a short-lived handle (events.once) does not pile up until the next state replacement
+    const runtime = this.engine._runtime;
+    // Only foreign handles need a release hook. Engine handles already release when they end.
+    if (!runtime.scope.has(handle)) {
+      const end = handle.remove;
+      handle.remove = function (...args) { runtime.release(handle); return end.apply(handle, args); };
+      runtime.adopt(handle, true);
+    }
     return handle;
   }
 
-  /** @internal A handle that outlives the playthrough after all (a module's hold), or that ended by itself. Returns the handle */
-  release(handle) { this._tracked.delete(handle); return handle; }
 
   /** @internal The scope as it stands: what a state replacement removes once it succeeded (anything adopted while the parts load is the new playthrough's) */
-  _scopeNow() { return [...this._tracked]; }
+  _scopeNow() { return [...this.engine._runtime.scope]; }
 
   /** @internal A state replacement succeeded: remove what the old playthrough held. One remove() that throws is reported and the rest still go: stopping would leave the new data in with the rest of the old playthrough on it */
   _reclaim(old) {
-    removeEach(this.engine, old, 'remove() of a handle the playthrough held', h => this._tracked.delete(h));
+    removeEach(this.engine, old, 'remove() of a handle the playthrough held', h => this.engine._runtime.release(h));
   }
 
   /**
@@ -230,7 +202,7 @@ export class Session {
    * // a "Restart" button in a game-over screen
    * restartBtn.onclick = () => engine.session.newGame();
    */
-  newGame({ turn } = {}) { return this._turn('new', () => this._begin('newGame', () => this._applyBase(), { kind: 'new' }), turn); }
+  newGame({ turn } = {}) { this._requireRestart(); return this._turn('new', () => this._begin('newGame', () => this._applyBase(), { kind: 'new' }), turn); }
 
   /**
    * Continue from a save (or retry from a checkpoint) with nothing of the current playthrough left over: the new-game state with the save on top,
@@ -244,6 +216,8 @@ export class Session {
    */
   load(slot, { turn } = {}) {
     const S = this.engine.saves;
+    S._requireFiles();
+    if (!this.restart) return S.load(slot, { turn });
     return this._turn(`load ${slot}`, async () => {
       // the record is read once and handed to the load: a big save is read and parsed once, and the load applies the very record this check passed
       const rec = await S._record(slot), r = readSave(rec?.json ?? null, S.providers, slot);
@@ -260,10 +234,11 @@ export class Session {
    * @example settingsBackToTitle.onclick = () => engine.session.quit();
    */
   quit({ turn } = {}) {
+    this._requireRestart();
     return this._turn('quit', async () => {
       const ok = await this._reset('quit', () => this._applyBase());
-      if (ok) this.engine.cameras._sessionStart();   // behind the title stands the new-game state, its cameras too (the rigs the load prepared)
-      if (ok) this._over = !this.engine.ui.open('title');   // ui.open answers false with no title part   // session-scope: after quit the phase is boot: the title stays, nothing adopted
+      if (ok) this.engine.cameras?._sessionStart();   // behind the title stands the new-game state, its cameras too (the rigs the load prepared)
+      if (ok) this._over = !this.engine.ui?.open('title');   // ui.open answers false with no title part   // session-scope: after quit the phase is boot: the title stays, nothing adopted
       else this.engine.events.emit('session:failed', { kind: 'quit' });   // rolled back: the old playthrough goes on, so no title over it
       return ok;
     }, turn);
@@ -274,7 +249,14 @@ export class Session {
    * Restart); another one waits: joined, a load asked during ?play's new game answered true and never loaded.
    * turn: the running request's own, when it asks (applyState): then it runs inside that request, as level.load({ turn }) does.
    */
-  _turn(what, run, turn) { return this.engine.saves._replace.run(what, run, { turn }); }
+  _turn(what, run, turn) {
+    const q = this.engine.saves._replace;
+    return q.submit(() => q.run(what, run, { turn }));
+  }
+
+  _requireRestart() {
+    if (!this.restart) throw codedError('session-restart-disabled', 'A restart baseline was not selected.');
+  }
 
   /** @internal the new-game state as save data (_reset already refused a call before start() finished) */
   _baseData() { return parseSave(this._base); }
@@ -285,12 +267,13 @@ export class Session {
   /** @internal end the playthrough, apply, then announce the new one */
   async _begin(fn, apply, info) {
     const ok = await this._reset(fn, apply);
+    if (this.engine.saves._replace.closed || this.engine.signal?.aborted) return false;
     if (ok) {
       this._started();
       if (info.kind === 'load') this.engine.events.emit('save:loaded', info.slot);
-      this.engine._things.setupTurn();   // step 4, core first: what the hooks and listeners below add is setup, rebuilt by code every playthrough
-      this.engine.cameras._sessionStart();   // a camera made from a factory switches to the fresh rig the load prepared (saveApply.js), the handle stays
-      this.engine._resetStep('sessionStart', info);
+      this.engine._things?.setupTurn();   // step 4, core first: what the hooks and listeners below add is setup, rebuilt by code every playthrough
+      this.engine.cameras?._sessionStart();   // a camera made from a factory switches to the fresh rig the load prepared (saveApply.js), the handle stays
+      this.engine._resetStep?.('sessionStart', info);
     }
     this.engine.events.emit(ok ? 'session:start' : 'session:failed', info);
     // ?play starts the first run inside engine.start(), so a session:start listener attached after `await engine.start()` misses it silently; hint once.
@@ -305,11 +288,12 @@ export class Session {
     if (!this._base) throw codedError('session-early', fmt(DEV.early, { fn }));
     const prevBusy = this._busy, q = e.saves._replace;
     this._busy = true;
+    q.begin();
     // the old playthrough stands still from here: until the state is replaced it would run fixed steps over a game that already ended (the apply drops this hold when it ends)
     q.hold();
     try {
-      e.events._call('session:end', () => e.control.endTasks(null, 'replaced'), []);   // step 1, core first: no walk runs on into the swap (a throwing task callback is reported, as from the listener it was)
-      e._resetStep('sessionEnd');   // modules end their part: a cutscene dropped, the music stopped
+      e.events._call('session:end', () => e.control?.endTasks(null, 'replaced'), []);   // step 1, core first: no walk runs on into the swap (a throwing task callback is reported, as from the listener it was)
+      e._resetStep?.('sessionEnd');   // modules end their part: a cutscene dropped, the music stopped
       e.events.emit('session:end');   // then the game hears it (a running engine.time.skip listens here and is cancelled)
       await new Promise(r => setTimeout(r, 0));   // main-loop: one macrotask, so what session:end started (a dropped cutscene handing back what it held) settles first
       if (e.phase === 'disposed') return false;   // disposed in that macrotask: there is no state left to replace
@@ -325,11 +309,11 @@ export class Session {
       // the scope was emptied inside apply (saveApply.js applyRead), the same for a quick load
       this.id++;
       e.time._restoreFn(this._timers);   // event timers came back with the save; function timers are the boot-time ones, each with its original delay, and those apply set up
-      e._commits.rebase();   // requests that outlived the load (a nextFixed, terrain colliders) were due on the old tick count, minutes away now that tick restarted
+      e._commits?.rebase();   // requests that outlived the load (a nextFixed, terrain colliders) were due on the old tick count, minutes away now that tick restarted
       return true;
-    } finally { this._busy = prevBusy; if (!q.replacing) q.end(); }
+    } finally { this._busy = prevBusy; q.end(); }
   }
 
   /** @internal for describe */
-  describe() { return { tracked: this._tracked.size, playing: this.playing }; }
+  describe() { return { tracked: this.engine._runtime.scope.size, playing: this.playing }; }
 }

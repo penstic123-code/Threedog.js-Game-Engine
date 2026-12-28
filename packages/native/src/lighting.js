@@ -62,10 +62,11 @@ class Slot {
     p.color.copy(s.color); p.intensity = s.intensity; p.distance = s.distance; p.decay = s.decay;
     p.matrixWorld.copy(s.matrixWorld);
     const ss = s.shadow;
+    ps.camera.layers.mask = ss.camera.layers.mask;
     ps.bias = ss.bias; ps.normalBias = ss.normalBias; ps.radius = ss.radius; ps.blurSamples = ss.blurSamples; ps.intensity = ss.intensity;
     if (!ps.mapSize.equals(ss.mapSize)) ps.mapSize.copy(ss.mapSize);
     if (ps.camera.near !== ss.camera.near || ps.camera.far !== ss.camera.far) { ps.camera.near = ss.camera.near; ps.camera.far = ss.camera.far; ps.camera.updateProjectionMatrix(); }
-    if (s.isSpotLight) { p.angle = s.angle; p.penumbra = s.penumbra; ps.focus = ss.focus; p.target.matrixWorld.copy(s.target.matrixWorld); }
+    if (s.isSpotLight) { p.angle = s.angle; p.penumbra = s.penumbra; ps.focus = ss.focus; ps.aspect = ss.aspect; p.target.matrixWorld.copy(s.target.matrixWorld); }
     // the owner of the real light's shadow settings (Quality, or the game for a static map) writes them on the real light: autoUpdate is read as it is, a one-shot needsUpdate
     // is consumed here (nothing else would clear it: the real light has no shadow node). A freshly given light needs one map draw as soon as maps matter.
     ps.autoUpdate = ss.autoUpdate;

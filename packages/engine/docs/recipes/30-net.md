@@ -10,7 +10,7 @@ owns the game state; friends are **clients** that mirror it and ask for changes 
 **What it is not (yet)**: action netcode. There is no client prediction or rollback, so a client's attack / roll / shot waits one round trip.
 
 ## 1. Install
-The same game code runs on every machine; only `role` and the transport differ.
+The same simulation code runs on every machine; `role` and transport differ. Net requires gameplay and state services. In Native enable `gameplay: true, state: true` in `runGame` options and supply the host role explicitly. The URL and DOM examples below are browser code.
 ```js
 import { net, webSocket } from 'threedog';
 

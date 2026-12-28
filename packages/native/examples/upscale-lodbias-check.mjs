@@ -7,6 +7,7 @@
 //   2. 材质贴图那个采样器绑定的键带着这个偏置，它的绑定组 ids 里放的正是这个键对应的原生采样器。
 // 用法：node examples/upscale-lodbias-check.mjs [--warp]（需要 FSR 3；适配器没有时跳过）
 import '../src/register.js';
+import assert from 'node:assert/strict';
 
 const warp = process.argv.includes('--warp');
 const THREE = await import('three');
@@ -15,11 +16,44 @@ const { RenderPipeline } = await import('three/webgpu');
 const { pass } = await import('three/tsl');
 const { upscale, upscaleMRT, QUALITY_RATIOS } = await import('../src/upscale/UpscaleNode.js');
 
+// Exercise overlapping pipelines even on machines without the vendor SDK.
+const stub = { setResolutionScale() {}, getMRT: () => ({}), getTextureNode: () => ({ build() {} }) };
+for (const invalid of ['constructor', '__proto__', 'toString']) {
+  assert.throws(() => upscale(stub, { quality: invalid }), { code: 'native-upscale-quality' });
+  assert.throws(() => upscale(stub, { prebuild: [invalid] }), { code: 'native-upscale-quality' });
+}
+for (const reverse of [false, true]) {
+  const probes = [];
+  const backend = { isNativeBackend: true, textureLodBias: .25, upscaleInfo: { fsr3: 'unknown' },
+    probeUpscale(opts) { probes.push(opts); return { fsr3: false }; } };
+  const builder = { renderer: { backend }, context: {} };
+  const a = upscale(stub), b = upscale(stub, { quality: 'performance' });
+  a.setup(builder);
+  b.setup(builder);
+  a.setup(builder);
+  a.setQuality('native');
+  assert.throws(() => a.setQuality('constructor'), { code: 'native-upscale-quality' });
+  assert.equal(backend.textureLodBias, -2);
+  assert.throws(() => b.updateBefore(builder), { code: 'native-fsr3-unsupported' });
+  assert.deepEqual(probes, [{ fsr3: true }]);
+  const [first, last] = reverse ? [b, a] : [a, b];
+  first.dispose();
+  first.dispose();
+  assert.equal(backend.textureLodBias, reverse ? -1 : -2);
+  last.dispose();
+  const bad = upscale({ ...stub, getMRT: () => null });
+  assert.throws(() => bad.setup(builder), { code: 'native-upscale-mrt' });
+  assert.equal(backend.textureLodBias, .25);
+  bad.dispose();
+}
+
 const W = 320, H = 180;
 const renderer = await new NativeRenderer({ width: W, height: H, warp }).init();
-if (!renderer.info.upscale.fsr3) {
-  console.log(`skip: no FSR 3 on this adapter (${renderer.info.upscale.reason || renderer.backend.adapter})`);
+const supported = renderer.backend.probeUpscale({ fsr3: true }).fsr3;
+if (supported !== true) {
   await renderer.dispose();
+  if (supported !== false) throw new Error('Unresolved FSR 3 capability');
+  console.log(`skip: no FSR 3 on this adapter (${renderer.info.upscale.reason || renderer.backend.adapter})`);
   process.exit(0);
 }
 const backend = renderer.backend;

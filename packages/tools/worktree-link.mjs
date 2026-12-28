@@ -4,11 +4,10 @@
 //   node packages/tools/worktree-link.mjs unlink   remove those junctions (never their targets)
 //   node packages/tools/worktree-link.mjs check    print where each workspace package resolves; exit 1 if it leaves the worktree
 // Never run npm install in a linked worktree: it writes through the junctions into the main checkout's node_modules.
-// Run it from inside the worktree. Which names are local is read from the worktree's packages/*, so a package
+// Run it from inside the worktree. Which names are local is read from the worktree's package.json, so a package
 // that was removed or added on a branch needs no change here.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,15 +16,56 @@ const SKIP = new Set(['.vite', '.vite-temp', '.cache']);
 
 const lstat = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
 
-/** Name -> folder of every workspace package in the worktree's packages/ (the root package.json workspaces list; packages/native is not a workspace). */
+// Links live at package names only. A redirected node_modules or @scope would send writes into the other checkout.
+// Check the entire destination before changing even the first package.
+function localModules(worktree) {
+  const root = path.join(worktree, 'node_modules');
+  const folder = p => {
+    const st = lstat(p);
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error(`Expected a local directory at ${p}`);
+    return !!st;
+  };
+  if (folder(root)) for (const name of fs.readdirSync(root)) if (name.startsWith('@')) folder(path.join(root, name));
+  return root;
+}
+
+// Node 20 bootstrap: this repository uses explicit directories and one-level globs.
+// Reject unknown patterns instead of silently linking a local workspace to main.
+function workspaceDirs(root, pattern) {
+  const parts = pattern.replace(/^\.\//, '').replace(/\/$/, '').split('/');
+  const wildcard = parts.at(-1) === '*';
+  if (wildcard) parts.pop();
+  let dir = root;
+  for (const part of parts) {
+    if (!part || part === '..' || part === '.' || /[\\:*?![\]{}]/.test(part)) throw new Error('Unsupported workspace: ' + pattern);
+    dir = path.join(dir, part);
+    const st = lstat(dir);
+    if (!st) return [];
+    if (!st.isDirectory()) throw new Error('Expected a local workspace directory: ' + dir);
+  }
+  if (!wildcard) return [dir];
+  const dirs = [];
+  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (item.name.startsWith('.') || item.name === 'node_modules') continue;
+    if (item.isSymbolicLink()) throw new Error('Redirected workspace: ' + path.join(dir, item.name));
+    if (item.isDirectory()) dirs.push(path.join(dir, item.name));
+  }
+  return dirs;
+}
+
+// Derive the same package destinations for both link and check.
 function localPackages(worktree) {
-  const root = path.join(worktree, 'packages');
   const out = new Map();
-  const workspaces = JSON.parse(fs.readFileSync(path.join(worktree, 'package.json'), 'utf8')).workspaces;
-  for (const dir of fs.readdirSync(root)) {
-    if (!workspaces.includes(`packages/${dir}`)) continue;
-    const file = path.join(root, dir, 'package.json');
-    if (fs.existsSync(file)) out.set(JSON.parse(fs.readFileSync(file, 'utf8')).name, path.join(root, dir));
+  const { workspaces } = JSON.parse(fs.readFileSync(path.join(worktree, 'package.json'), 'utf8'));
+  for (const pattern of workspaces.packages ?? workspaces) for (const dir of workspaceDirs(worktree, pattern)) {
+    const file = path.join(dir, 'package.json');
+    const st = lstat(file);
+    if (!st) continue;
+    if (!st.isFile()) throw new Error('Expected a local manifest: ' + file);
+    const { name } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (typeof name !== 'string' || !/^(?:@[^/\\:]+\/)?[^.@/\\:][^/\\:]*$/.test(name)) throw new Error('Invalid package name in ' + file);
+    if (out.has(name) && out.get(name) !== dir) throw new Error('Duplicate workspace: ' + name);
+    out.set(name, dir);
   }
   return out;
 }
@@ -41,7 +81,7 @@ function junction(target, at) {
 export function link(worktree, main) {
   const local = localPackages(worktree);
   const from = path.join(main, 'node_modules');
-  const to = path.join(worktree, 'node_modules');
+  const to = localModules(worktree);
   let made = 0;
   const each = (name) => {
     const target = path.join(from, name);
@@ -87,18 +127,20 @@ export function unlink(worktree) {
     }
     if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
   };
-  const root = path.join(worktree, 'node_modules');
+  const root = localModules(worktree);
   if (lstat(root)) walk(root);
   return kept;
 }
 
 /** Where each local package resolves from the worktree: [{ name, file, ok }]. */
 export function check(worktree) {
-  const require = createRequire(path.join(worktree, 'package.json'));
-  const real = fs.realpathSync(worktree);
-  return [...localPackages(worktree).keys()].map((name) => {
-    const file = require.resolve(`${name}/package.json`);
-    return { name, file, ok: file.startsWith(real + path.sep) };
+  // A workspace may deliberately omit package.json from exports. Check the actual
+  // link here, without falling back to a package in an ancestor node_modules.
+  const modules = localModules(worktree);
+  return [...localPackages(worktree)].map(([name, dir]) => {
+    const manifest = path.join(modules, name, 'package.json');
+    const file = fs.existsSync(manifest) ? fs.realpathSync(manifest) : null;
+    return { name, file: file ?? manifest, ok: file === fs.realpathSync(path.join(dir, 'package.json')) };
   });
 }
 

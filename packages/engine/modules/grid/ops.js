@@ -2,11 +2,13 @@
 // can() is exactly Grid.check, so a button can grey out, the preview can turn red and the dev bridge can list reasons from one rule.
 // A placed thing is one world record: { kind, position (footprint center), rot (yaw, for presenters), grid: { id, cell, size, rotation, item } }.
 // Occupancy is derived from rec.grid by the index in index.js; nothing else stores it. A named item's occupancy layer comes from its rule (grids._ruleOf).
+import { codedError } from '../../core/base/errorHints.js';
+
 const REASONS = {
   noGrid: 'No grid with that name (engine.grids.add)',
   outOfBounds: 'Part of the footprint is outside the grid',
   occupied: 'A cell is already taken (grid.at(cell) says by what)',
-  wrongGround: 'Ground type (engine.ground.type) is not one the item allows',
+  wrongGround: 'Ground is missing or its type is not one the item allows',
   notFlat: 'Ground under the footprint is too uneven',
   unknown: 'No world record with that id',
   notPlaced: 'That record is not on a grid',
@@ -18,8 +20,10 @@ const RESERVED = ['id', 'kind', 'grid', 'position', 'rot'];
 /** The placed-record fields for a footprint; level is written only when not 0, so older saves read the same. size and occupy are written only for a
  *  record without an item name (inline rule): a named item's size and layer are read from its rule (grids._ruleOf), never copied, so new content and old saves agree @internal */
 export function placed(g, rule, item, cell, rotation, level = 0) {
+  const position = g._anchor(cell, rule.size, rotation, level);
+  if (!Number.isFinite(position.y)) throw codedError('grids-misuse', `Grid '${g.name}' has no ground at the placement center for cell ${cell}`);
   return {
-    position: g.toWorld(cell, rule.size, rotation, level), rot: rotation * Math.PI / 2,
+    position, rot: rotation * Math.PI / 2,
     grid: { id: g.name, cell: [cell[0], cell[1]], rotation, ...(item ? { item } : { size: [rule.size[0], rule.size[1]] }),
       ...(!item && rule.occupy && rule.occupy !== 'main' ? { occupy: rule.occupy } : {}), ...(level ? { level } : {}) },
   };

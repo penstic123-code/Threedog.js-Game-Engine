@@ -25,5 +25,5 @@ export function toggleOnKey(engine: Engine, win: {
     toggle(on?: boolean): void;
 }, action: string): void;
 export { uiFocus };
-import type { Engine } from '../../core';
+import type { Engine } from '../../core.js';
 import { uiFocus } from './Focus.js';

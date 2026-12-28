@@ -76,7 +76,7 @@ function sceneMode(mode) {
     const mat = mode === 'normals' ? new THREE.MeshNormalMaterial() : mode === 'overdraw' ? new THREE.MeshBasicMaterial(add) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });   // debug view only
     const was = scene.overrideMaterial, hidden = [];
     scene.overrideMaterial = mat;
-    if (mode === 'shadow') scene.traverse(o => { if ((o.isAmbientLight || o.isHemisphereLight || o.isLightProbe) && o.visible) { o.visible = false; hidden.push(o); } });
+    if (mode === 'shadow') scene.traverse(o => { if ((o.isAmbientLight || o.isHemisphereLight || o.isLightProbeGrid) && o.visible) { o.visible = false; hidden.push(o); } });
     const noEnv = mode === 'shadow' ? withoutEnvironment(scene) : null;
     return () => {
       if (scene.overrideMaterial === mat) scene.overrideMaterial = was;

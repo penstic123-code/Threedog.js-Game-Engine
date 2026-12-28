@@ -1,0 +1,18 @@
+{
+  "name": "threedog-devtools-semantic-how",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone optional offline semantic retrieval builder & worker for threedog how (never added to root workspaces or shipped in games).",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "onnxruntime-node": "1.21.0"
+  },
+  "scripts": {
+    "corpus": "node build.mjs --corpus-only",
+    "verify:fixtures": "node verify.mjs --fault-fixtures",
+    "eval:dev": "node eval.mjs --split dev --arms A,B"
+  }
+}

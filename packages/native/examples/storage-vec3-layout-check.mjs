@@ -28,6 +28,7 @@ const splat = instancedArray(N, 'vec3');    // 整个 .xyz 赋一个标量（thr
 const ints = instancedArray(N, 'ivec3');
 // three 的 WebGPU 后端不补 mat3（instancedArray(N, 'mat3') 只有 36 B 一个，WGSL 按 48 B 取）：照 WGSL 布局自己给 12 个 float 一个
 const mats = storage(new THREE.StorageInstancedBufferAttribute(new Float32Array(N * 12), 12), 'mat3', N);
+const columns = storage(new THREE.StorageInstancedBufferAttribute(new Float32Array(N * 12), 12), 'mat3', N);
 const prod = instancedArray(N, 'vec3');     // 整读 mat3 后乘 (1, 2, 3)
 
 // 结构体里的 mat3：元素 i 的 m 三列 (i+1,2,3) (4,5,6) (7,8,9+i) 各占 4 个 float，s = 100+i 在第 13 个，整个元素 16 个 float
@@ -44,6 +45,7 @@ const kernel = Fn(() => {
   splat.element(i).xyz = float(i).add(0.5);
   ints.element(i).assign(ivec3(int(i), int(i).negate(), 5));
   mats.element(i).assign(mat3(vec3(1, 2, 3), vec3(4, 5, 6), vec3(7, 8, float(i))));
+  columns.element(i).element(i.mod(3)).assign(mats.element(i).element(1));
   prod.element(i).assign(mats.element(i).mul(vec3(1, 2, 3)));
   fromStruct.element(i).assign(elems.element(i).get('m').mul(vec3(1, 2, 3)).add(elems.element(i).get('s')));
 })().compute(N, [64]);
@@ -76,6 +78,8 @@ try {
   check(m.length === N * 12, `mat3 storage reads back 48 B per element (${m.length / N} floats)`);
   check([...Array(N).keys()].every(i => same([...m.subarray(i * 12, i * 12 + 12)], [1, 2, 3, PAD, 4, 5, 6, PAD, 7, 8, i, PAD])), `mat3 columns padded to 4: ${[...m.subarray(0, 12)]} ...`);
 
+  const indexed = await read(columns);
+  check(indexed.every((x, k) => x === (Math.floor(k / 4) % 3 === Math.floor(k / 12) % 3 ? [4, 5, 6, PAD][k % 4] : 0)), 'dynamic column writes preserve adjacent columns and padding');
   const pr = await read(prod);
   // mat3 * (1,2,3) = c0 + 2 c1 + 3 c2
   check([...Array(N).keys()].every(i => same([...pr.subarray(i * 4, i * 4 + 3)], [1 + 8 + 21, 2 + 10 + 24, 3 + 12 + 3 * i])), `mat3 whole read then multiply: ${[...pr]}`);

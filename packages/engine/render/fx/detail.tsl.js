@@ -2,7 +2,7 @@
 // Why not import detail.js: it registers a ShaderChunk and pulls in the WebGL patch machinery, which threedog/tsl must not.
 // The projections (world / triplanar / screen) and the fade are part of the `detail` patch (its uniforms), not callable functions, so they
 // belong to the patch's tsl field; a NodeMaterial gets the same pattern by feeding detailNoise any 2D position it likes.
-import { Fn, vec2, vec3, vec4, float, int, sin, cos, floor, mix, smoothstep, length, cross, dot, normalize, abs, sign, dFdx, dFdy, Loop, Break, If, hash as tslHash, mx_noise_float } from 'three/tsl';
+import { Fn, vec2, vec3, vec4, float, int, sin, cos, floor, mix, smoothstep, length, cross, dot, normalize, abs, sign, dFdx, dFdy, positionView, normalView, faceDirection, Loop, Break, If, hash as tslHash, mx_noise_float } from 'three/tsl';
 import { DETAIL as D } from '../fxNumbers.js';
 
 /** @template {string} T @typedef {import('three/webgpu').Node<T>} N */
@@ -66,5 +66,19 @@ export const detailBump = Fn(/** @param {[N<'vec3'>, N<'vec3'>, N<'float'>, N<'f
   return normalize(abs(det).mul(surfNorm).sub(float(k).mul(sign(det)).mul(dFdx(h).mul(r1).add(dFdy(h).mul(r2)))));
 });
 
+/**
+ * 1-line Mikkelsen screen-space derivative bump for any procedural scalar height/noise/luminance node.
+ * Returns a view-space normal ready to assign directly to `material.normalNode`.
+ * @param {any} heightNode scalar height TSL node
+ * @param {any} [strength=1.0] bump strength
+ * @param {any} [normalNode=normalView] base view-space normal
+ */
+export function bumpNormal(heightNode, strength = 1.0, normalNode = normalView) {
+  return detailBump(positionView, normalNode, float(heightNode), float(strength), faceDirection);
+}
+
 // bumpMap() reads a texture's slope; given a height computed in a shader it bumps nothing and throws nothing. Quiet when the file already calls detailBump.
-export const handRolled = [{ kind: 'bump', docRef: 'recipes/22-shaders.md §"The engine"', seen: 'a bumpMap() call (it does nothing for a height computed in the shader)', use: "detailBump(positionView, normal, height, strength, faceDirection) from 'threedog/tsl' turns a procedural height node into a bumped normal; bumpMap stays right for a real texture", quiet: /\bdetailBump\b/, code: /\bbumpMap\s*\(/ }];
+export const handRolled = [
+  { kind: 'bump', docRef: 'recipes/22-shaders.md §"The engine"', seen: 'a bumpMap() call (it does nothing for a height computed in the shader)', use: "detailBump(positionView, normal, height, strength, faceDirection) from 'threedog/tsl' turns a procedural height node into a bumped normal; bumpMap stays right for a real texture", quiet: /\bdetailBump\b/, code: /\bbumpMap\s*\(/ },
+  { kind: 'shaderNoise', layer: 'optional-preset', docRef: 'recipes/22-shaders.md §2', seen: 'a hand-rolled TSL noise function (voronoi / curlNoise / fbm)', use: '@threedog/shaders (voronoiNoise / curlNoise / triplanarMap / tslTextures): pure-TSL procedural noise, textures, FX and 3D LUT nodes', quiet: /\b(?:voronoiNoise|curlNoise|triplanarMap|tslTextures|createProceduralMaterial|detailNoise)\b/, quietRaw: /@threedog\/shaders\b/, code: /\b(?:const|let|function)\s+\w*(?:voronoi|curlNoise|fbm)\w*\s*(?:=\s*Fn\s*\(|\()/i, near: [{ re: /\b(?:Fn|Loop|mx_noise_float|three\/tsl)\b/, lines: 8, on: 'raw' }] },
+];

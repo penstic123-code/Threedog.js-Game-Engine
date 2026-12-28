@@ -15,14 +15,14 @@ export function pickBatch(g: Gi, seen: (b: Brick) => boolean, cam: THREE.Vector3
  */
 export function startBatch(g: Gi, bricks: any, sig: any, refine: any, account: Account): void;
 /**
- * The scene of an SH capture, one for the bake (captureSteps) and the startup compile of its programs (compileCapture): include leaves out transparent and
- * transmissive meshes; around turns fog off and the lights marked userData.static = false, shows the environment as background when there is none, points the pool light at the bake pool and swaps in
+ * The scene of an SH capture, one for the bake (captureSteps) and the startup compile of its programs (compileCapture): hidden lists transparent and
+ * transmissive materials (opaque groups and children stay visible); around turns fog off and the lights marked userData.static = false, shows the environment as background when there is none, points the pool light at the bake pool and swaps in
  * the stand-in sun over box, and returns the put-back
- * @param {THREE.Box3} box the union of the resident bricks @returns {{ include: (m: any) => boolean, around: () => () => void }}
+ * @param {THREE.Box3} box the union of the resident bricks @returns {{ hidden: () => (THREE.Object3D | THREE.Material)[], around: () => () => void }}
  * @param {Gi} g
  */
 export function captureScene(g: Gi, box: THREE.Box3): {
-    include: (m: any) => boolean;
+    hidden: () => (THREE.Object3D | THREE.Material)[];
     around: () => () => void;
 };
 /** What draws on the GI budget spends from (Pace, or an unlimited one): draw while balance > 0, then spend the measured ms

@@ -3,6 +3,54 @@ const PAGE = '/tests/threads/';
 
 export const specs = [
   {
+    name: '[guard] dialogue ownership: switching scripts and replacing a bubble cannot resume stale steps',
+    url: PAGE,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, 'dlg-owner');
+        E.use(T.dialogue({ bubbleChoice: 'ask', charsPerSecond: 0 }));
+        await E.start(); E.dev.halt();
+        const d = E.dialogue, hits = [];
+        d.define('b', { other: { text: 'b', do: () => hits.push('b') } });
+        d.define('a', { start: { text: 'a', do: () => hits.push('a') } });
+        E.events.on('dialogue:start', id => { if (id === 'a') d.start('b', 'other'); });
+        d.start('a');
+        const speaking = d.speaking;
+        d.end();
+        const at = [0, 0, 0], opt = { channel: 'bubble', at };
+        const p = d.say({ start: { text: 'old', choices: [{ text: 'pick', do: () => hits.push('picked') }] } }, opt);
+        p.then(() => hits.push('settled'));
+        d.say('new', { ...opt, queue: false });
+        await Promise.resolve(); await Promise.resolve();
+        return { speaking, hits, lines: d.bubbles().map(x => x.text) };
+      });
+      check('only the replacement runs', r.speaking === 'b' && r.hits.join() === 'b,settled' && r.lines.join() === 'new', JSON.stringify(r));
+    },
+  },
+  {
+    name: '[guard] quest redefinition: keep the current id when earlier steps disappear and reject malformed parallel goals',
+    url: PAGE,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const T = threedogThreads.all, E = threedogThreads.mk(T.createEngine, 'quest-id');
+        E.use(T.world(), T.quests({ notify: false }));
+        await E.start(); E.dev.halt();
+        const q = E.quests, step = id => ({ id, text: id, done: () => false });
+        let paid = 0, rejected = 0;
+        const define = steps => q.define('q', { title: 'q', steps, reward: () => paid++ });
+        define([step('a'), step('b')]);
+        E.ops.allow(() => { q.start('q'); q.advance('q'); });
+        define([step('b')]);
+        for (const steps of [[], [{ all: [{}] }], [{ all: [step('x'), step('x')] }]]) {
+          try { define(steps); } catch (err) { if (err.code === 'quest-step') rejected++; }
+        }
+        E.dev.step(1, { render: false });
+        return { paid, rejected, current: q.list()[0].steps.find(s => s.current)?.text };
+      });
+      check('failed replacements preserve the running quest', r.paid === 0 && r.rejected === 3 && r.current === 'b', JSON.stringify(r));
+    },
+  },
+  {
     name: '[guard] two seats: the second player walks into an auto pickup and a zone with the default who, as itself',
     url: PAGE,
     async run({ check, ev }) {
@@ -109,10 +157,10 @@ export const specs = [
         E.dialogue.start('elder');
         E.ops.run('dialogue.advance', {}); E.ops.run('dialogue.choose', { index: 0 }); E.ops.run('dialogue.advance', {});
         o.afterTalk = { active: E.quests.isActive('find'), speaking: E.dialogue.speaking };
-        P.placeAt({ x: 10.5, z: 0 }); steps(0.2);
+        E.ops.allow(() => P.placeAt({ x: 10.5, z: 0 })); steps(0.2);
         o.gems = bag.count('gem'); o.ground = E.world.query({ kind: 'pickup' }).length;
         o.step = E.quests.state('find').step;
-        P.placeAt({ x: 30, z: 0 }); steps(0.1);
+        E.ops.allow(() => P.placeAt({ x: 30, z: 0 })); steps(0.1);
         o.inCut = { zone, line: E.dialogue.speaking?.startsWith('__say_'), contexts: E.input.contexts.join() };
         // save with the line up and the cutscene running, then finish the play
         await E.saves.save('mid'); await E.saves.flush();

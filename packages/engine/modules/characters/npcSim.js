@@ -59,9 +59,9 @@ export function advance(e, W, rec, seconds) {
   let x = p.x, z = p.z;
   const walk = (i, sec) => { ({ x, z } = alongRoute(e, W, rec, x, z, s[i], rec.speed * sec)); };
   const cal = e.calendar;
-  if (!cal) walk(stopIndex(s, 0), seconds);
+  if (!cal || cal.dayLength === Infinity) walk(stopIndex(s, timeOfDay(e)), seconds);
   else {
-    // channel seconds for a full day (infinite when the calendar is stopped: far NPCs do not walk)
+    // Only a cycling calendar can cross a schedule boundary during the walk.
     const k = e.time.scale(npcChannel(rec), rec.id), perDay = cal.dayLength * k / e.time.speed, now = timeOfDay(e);
     let left = Math.min(1, seconds / perDay);   // more than one day counts as one day: every stop is visited once, more would only repeat
     let t = ((now - left) % 1 + 1) % 1;
@@ -78,8 +78,8 @@ export function advance(e, W, rec, seconds) {
   rec.nav.stop = idx;
   const moving = Math.hypot(g.x - x, g.z - z) > rec.arriveDistance;
   // a point on the way between two portals may lie in a wall or in water: the nearest stand-in the spawn search finds (moveHelpers.js). An NPC at its stop stays where it was put
-  if (moving && W.inZone(rec) && e.colliders && !e.colliders.walkableAt(x, z, undefined, p.y)) {
-    ({ x, z } = findSpawn(e, { x, y: p.y, z }, {}));
+  if (moving && W.inZone(rec) && e.colliders && !e.colliders.walkableAt(x, z, rec.look?.radius, p.y, rec.look?.passes)) {
+    ({ x, z } = findSpawn(e, { x, y: p.y, z }, {}, rec.look));
     // the route's "where the walker is" follows the move: left behind, the next step sees a record moved by something else (more than 1 m off) and drops the route to ask again, then is moved again: a loop with the NPC standing still
     const r = rec.nav.route; if (r) { r.x = x; r.z = z; }
   }
@@ -100,7 +100,7 @@ export function settle(e, W, rec, x, z, moving, refY = rec.position.y) {
   const nav = rec.nav;
   if (nav.link) {   // no model to cross with: it has crossed. Cleared before the move: a model still standing hears the move as a placement and would end the crossing itself (NPC._dropPath), a second exit with no crossing
     const link = nav.link; nav.link = null;
-    ({ x, z } = link.to); W.move(rec.id, link.to); leaveLink(e, rec.id, null, link);
+    ({ x, z } = link.to); refY = link.to.y ?? refY; W.move(rec.id, link.to); leaveLink(e, rec.id, null, link);
   }
   const p = rec.position; nav.path = null; nav.repath = 0;
   const m = rec.motion ??= {};

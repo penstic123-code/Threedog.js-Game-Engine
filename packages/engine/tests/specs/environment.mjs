@@ -1,7 +1,154 @@
 // engine.gfx.sky.environment (modules/sky/environment.js): the sky starts it itself into the scene (the sky owns scene.environment) unless the game's own map is there; written only into what it is handed, rebuilt on an interval not per frame,
 // released on remove and dispose. The picture check is only "a frame renders"; the harness counts console errors as failures.
 
+// The real Sky module and job queue, with no renderer or GPU context.
+async function fixture() {
+  const T = await import('three/webgpu');
+  const { sky } = await import('../../modules/sky/skyModule.js');
+  const { createUniforms } = await import('../../render/effects.js');
+  const { Events } = await import('../../core/base/events.js');
+  const scene = new T.Scene(), sun = new T.DirectionalLight(), handles = [];
+  scene.add(sun);
+  const handle = () => ({ remove() {} });
+  let level = 'low';
+  const point = { value: () => level, watch: handle }, empty = { value: () => 0, forEachValue() {} };
+  const e = { scene, renderer: { initialized: true }, _renderProfile: {}, i18n: { set() {} }, time: { freeze() {} }, _hookErrors: new Set(), _commits: { epoch: 0 }, _phases: { list: [] },
+    has: () => false, events: new Events(), onBeforeDraw: handle, _runtime: { adopt() {} },
+    gfx: { lights: { sun }, uniforms: createUniforms(), quality: { running: () => level, addAutoStep: handle } },
+    mod: { define: handle, has: () => true, get: n => n === 'gfx.environment' ? point : empty } };
+  const def = sky(), s = def.install(e, { track: h => handles.push(h) });
+  return { e, s, level: v => { level = v; }, dispose() { for (const h of handles.reverse()) h.remove(); def.dispose(e); } };
+}
+
 export const specs = [
+  {
+    name: '[guard] sky: default dome switches to a physical table and failed hooks leave the current stack and dome intact',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node TSL hooks and CPU atmosphere tables',
+    async run({ check }) {
+      const { s, dispose } = await fixture();
+      const L = s.light, U = s.uniforms, m = s.dome.material, dummy = U.uSkyView.value;
+      const refused = fn => { try { fn(); } catch (err) { return err.code === 'sky-option'; } return false; };
+      try {
+        s.update();
+        check('reading the planet preserves the default analytic sky', s.atmosphere.height > 0 && L.mode === 'stylized' && !L.atm && !L.view && U.uSkyView.value === dummy);
+        const planet = s.atmosphere, first = planet.rayleighScattering[0];
+        planet.rayleighScattering[0] *= 2;
+        check('editing a snapshot leaves the shared defaults alone', s.atmosphere.rayleighScattering[0] === first);
+        let ok = true;
+        s.layer('probe', { tsl: c => ok ? c.tsl.vec4(c.color, 0) : null });
+        ok = false; const before = m.colorNode;
+        check('a rejected rebind keeps the analytic sky', refused(() => { s.atmosphere = {}; }) &&
+          L.mode === 'stylized' && !L.atm && U.uSkyView.value === dummy && m.colorNode === before);
+        ok = true; s.atmosphere = {}; s.update();
+        const map = U.uSkyView.value, physical = m.colorNode;
+        check('one new color node for the real table', physical !== before && physical.isNode && map !== dummy && map.image.width === L.view.width &&
+          map.image.data.some((v, i) => i % 4 !== 3 && v > 0) && U.uSkyMode.value === 1 && U.uSkyStylized.value === 0);
+        s.atmosphere = {}; s.update();
+        check('the same texture and node are reused on a table refill', U.uSkyView.value === map && m.colorNode === physical);
+        check('bad radiance leaves the original stack and gain', refused(() => s.override({ radiance: () => null, sky: { gain: 3 } })) &&
+          !L.overrides.length && m.colorNode === physical && U.uSkyGain.value.x === 1);
+        const color = c => c.tsl.vec4(1);
+        s.clouds({ uniforms: { uAlpha: 0.3 }, tsl: c => c.clouds });
+        const alpha = U.uAlpha;
+        s.layer('reader', { tsl: c => c.tsl.vec4(c.uniforms.uAlpha.mul(2)) });
+        const withReader = m.colorNode, version = m.version;
+        check('built-in, duplicate and still referenced uniforms cannot be replaced or dropped',
+          refused(() => s.clouds({ uniforms: { uAlpha: 1, uFogColor: 1 }, tsl: color })) &&
+          refused(() => s.layer('bad', { uniforms: { uSunDir: 1 }, tsl: color })) &&
+          refused(() => s.layer('bad', { uniforms: { uAlpha: 1 }, tsl: color })) && refused(() => s.clouds(null)) &&
+          U.uAlpha === alpha && alpha.value === 0.3 && m.colorNode === withReader && m.version === version);
+        s.layer('reader', null);
+        s.clouds({ uniforms: { uAlpha: [1, 2, 3] }, tsl: c => c.uniforms.uAlpha.value.isVector3 ? c.clouds : null });
+        check('a new hook sees the new type and keeps the old handle', U.uAlpha === alpha && alpha.value.isVector3);
+        s.clouds(null);
+        check('removing a provider after its reader releases the key', !('uAlpha' in U));
+        let valid = true;
+        s.override({ name: 'first', radiance: c => valid ? c.radiance : null });
+        const last = s.override({ name: 'last', radiance: c => c.radiance }), current = m.colorNode;
+        valid = false;
+        check('failed remove keeps the working hook on top', refused(last.remove) && m.colorNode === current && L.overrides.at(-1) === 'last');
+        valid = true; last.remove(); last.remove();
+        check('the same handle can retry exactly once', m.colorNode !== current && L.overrides.join() === 'first');
+      } finally { dispose(); }
+    },
+  },
+  {
+    name: '[guard] sky: failed PMREM builds settle or throw once, retain borrowed textures and can be retried',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node jobs with an injected PMREM generator',
+    async run({ check }) {
+      const { s, e, level, dispose } = await fixture();
+      const fault = new Error('capture'), build = s._envBuild, disc = s.uniforms.uSunDisc;
+      let fail = true, attempts = 0, freed = 0;
+      const refused = fn => { try { fn(); } catch (err) { return err === fault; } return false; };
+      s._envBuild = function () {
+        this._pmrem ??= {
+          fromScene(scene, blur, near, far, { size, renderTarget }) {
+            attempts++;
+            if (fail) throw fault;
+            return renderTarget ?? { texture: {}, width: size, dispose() { freed++; } };
+          },
+          dispose() {},
+        };
+        return build.call(this);
+      };
+      try {
+        const tick = () => { s._envFrame(0); e.jobs.run({ deterministic: true }); };
+        e.renderer.initialized = false; tick();
+        check('an uninitialized renderer still waits', !s._envSettled() && attempts === 0);
+        disc.value = 0.35;
+        e.renderer.initialized = true; tick(); await Promise.resolve(); tick();
+        check('the first failed job reports the original error without a retry loop', refused(() => s._envSettled()) && attempts === 1 && !e.jobs.pending && !refused(() => s._envCheck()));
+        check('synchronous retry cleans up a failed capture', refused(() => s.addEnvironment()) && !s._env && !s._pmrem && disc.value === 0.35);
+        fail = false;
+        const borrowed = { dispose() { throw new Error('foreign texture'); } };
+        let value = borrowed, locked = true;
+        const into = { get environment() { return value; }, set environment(v) { if (locked) throw fault; value = v; } };
+        check('a refused destination frees the new target only', refused(() => s.addEnvironment({ into })) && !s._env && value === borrowed && freed === 1);
+        locked = false;
+        const h = s.addEnvironment({ into }), old = h.texture;
+        check('a clean retry publishes and settles', old && old === value && s._envSettled());
+        locked = true;
+        check('refilling an existing target does not free it on failure', refused(() => s._envBuild()) && h.texture === old && freed === 1);
+        level('high');
+        check('failed resize keeps the published target', refused(() => s._envBuild()) && h.texture === old && freed === 2);
+        locked = false; s._envBuild(); h.remove(); h.remove();
+        check('resize and removal release each owned target once', value === null && freed === 4);
+      } finally { dispose(); }
+    },
+  },
+  {
+    name: '[guard] sky: ray sky cache responds to azimuth, layers and weather, while cloud motion remains throttled',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node sky signature, no ray tracing',
+    async run({ check }) {
+      const { e, s, dispose } = await fixture();
+      try {
+        s.update();
+        const U = s.uniforms, key = e.scene.userData.raySky.key, initial = key();
+        U.uTime.value = 1; U.uSkyCloudPhase.value.set(1, 1);
+        check('a static dome needs no recapture', key() === initial);
+        U.uSunDir.value.x *= -1;
+        check('same elevation and colors, different azimuth', key() !== initial);
+        const rotate = deg => { const a = deg * Math.PI / 180; U.uSunDir.value.set(Math.sin(a), 0, Math.cos(a)); return key(); };
+        const north = rotate(0);
+        check('azimuth remains quantized to quarter degrees', rotate(0.1) === north && rotate(0.25) !== north);
+        s.layer('extra', { uniforms: { uGlowLevel: 0.25 }, tsl: c => c.tsl.vec4(c.color, c.uniforms.uGlowLevel) });
+        const layer = key(); U.uGlowLevel.value = 0.9;
+        check('a live layer uniform changes the key', key() !== layer);
+        const clear = key(); U.uWeatherCloud.value = 1;
+        check('weather can dim stars even without a cloud layer', key() !== clear);
+        U.uCloudCover.value = 1;
+        const moving = key(); U.uTime.value = 1.24; U.uSkyCloudPhase.value.x += 0.1;
+        const still = key(); U.uTime.value = 1.25;
+        check('drifting clouds advance at quarter seconds', moving === still && key() !== still);
+        U.uSkyCloudSpeed.value.set(0, 0);
+        const stopped = key(); U.uTime.value = 20;
+        check('static clouds stay cached', key() === stopped);
+      } finally { dispose(); }
+    },
+  },
   {
     name: '[guard] engine.gfx.sky.rayCapture: the sky hands a ray tracer the dome in a scene of its own on scene.userData.raySky, capture(on) takes the sun disc out of it, a hidden dome or a disposed sky gives nothing',
     url: '/tests/threads/',

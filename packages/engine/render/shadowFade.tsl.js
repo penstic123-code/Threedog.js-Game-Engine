@@ -33,9 +33,9 @@ export class FadeShadowNode extends Base {
   }
 }
 
-/** Put a fading node on a light that has none (three tests `!== undefined`), so a cascade, a cache or a game's own node is never replaced @param {any} light @returns {boolean} mounted */
+/** Put a fading node on a light that has none (Three r188 initializes this slot to null), so a cascade, a cache or a game's own node is never replaced @param {any} light @returns {boolean} mounted */
 export function mountShadowFade(light) {
-  if (light.shadow.shadowNode !== undefined) return false;
+  if (light.shadow.shadowNode != null) return false;
   light.shadow.shadowNode = new FadeShadowNode(light);
   rebuildShadow(light);
   return true;
@@ -45,7 +45,7 @@ export function mountShadowFade(light) {
 export function dropShadowFade(light) {
   const n = light.shadow.shadowNode;
   if (!n?.isFadeShadowNode || n.isCachedShadowNode) return;
-  delete light.shadow.shadowNode;
+  light.shadow.shadowNode = null;
   n.dispose();
   rebuildShadow(light);
 }

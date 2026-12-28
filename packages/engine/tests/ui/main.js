@@ -4,7 +4,10 @@
 //   custom   every part replaced by a recorder writing to window.uiLog
 //   &at=name adds content() with the place pier (?at= needs a module that knows places)
 //   skin     every default part, with the short style.ui of recipe 11 (window.skin): all of them must take it
-import { createEngine, presets, world, hud, quests, settings, dialogue, interactions, followRig, firstPersonRig, characters, colliders, content, toast, THREE } from '../../index.js';
+import { createEngine, world, followRig, firstPersonRig, colliders, toast, THREE } from '../../index.js';
+import { hud, quests, dialogue, interactions, characters, content } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 
 const mode = new URLSearchParams(location.search).get('mode') || 'default';
 const log = window.uiLog = [];

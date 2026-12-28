@@ -27,6 +27,10 @@ export const specs = [
       check(`half of 10000 instances are in view: kept ${r.half} (4900 to 5200)`, r.half >= 4900 && r.half <= 5200, String(r.half));
       check(`camera moved away: kept ${r.none} (0)`, r.none === 0, String(r.none));
       check(`camera back: kept ${r.again}, same as the first time (the counter is reset each update)`, r.again === r.half, `${r.again} vs ${r.half}`);
+      check('indirect binding is private and disposal restores the mesh', r.isolated && r.restored);
+      check('parent and local translations affect world bounds once', r.translated === 0 && r.returned === r.half);
+      check('recreation reads the full matrix set', r.rebuilt === r.half);
+      check('unsupported instance colors are refused before compaction', r.color === 'gpu-cull-input');
       check('instanceMatrix is now the GPU storage attribute', r.keepsMatrixOwner, String(r.keepsMatrixOwner));
       check('a castShadow mesh without shadowLights throws [gpu-cull-shadow-lights]', r.noLights === 'gpu-cull-shadow-lights', String(r.noLights));
       check(`renderer.shadowMap.enabled false: no shadow pass, camera only (${r.mapOff})`, r.mapOff === 0, String(r.mapOff));

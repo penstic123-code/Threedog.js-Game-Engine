@@ -9,16 +9,14 @@ export function listSessions(root = process.cwd()) {
 
 export function resolveSession({ root = process.cwd(), pid, name, sessionId } = {}) {
   const abs = resolve(root);
-  const all = readSessions(abs);
-  let match = null;
-  if (sessionId) match = all.find(s => s.sessionId === sessionId);
-  else if (pid !== undefined) match = all.find(s => s.pid === Number(pid));
-  else if (name) match = all.find(s => s.name === name);
-  else match = all[0] ?? null;
+  // Every supplied selector identifies the same session, including in the legacy file.
+  const matches = s => (pid === undefined || s.pid === Number(pid))
+    && (name === undefined || s.name === name) && (sessionId === undefined || s.sessionId === sessionId);
+  let match = readSessions(abs).find(matches);
   if (!match) {
     try {
       const dev = JSON.parse(readFileSync(join(abs, '.threedog', 'dev.json'), 'utf8'));
-      if (isPidAlive(dev.pid) && (pid === undefined || dev.pid === Number(pid))) match = dev;
+      if (isPidAlive(dev.pid) && matches(dev)) match = dev;
     } catch { /* none */ }
   }
   if (!match) throw new Error(`no live native session found under ${abs}`);
@@ -55,7 +53,7 @@ export class NativeClient {
     const id = body.id ?? `r${this._nextId++}`;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    let res;
+    let res, json;
     try {
       res = await fetch(`${this.session.origin}/__threedog/cmd`, {
         method: 'POST',
@@ -63,13 +61,14 @@ export class NativeClient {
         body: JSON.stringify({ ...body, id }),
         signal: ctrl.signal,
       });
+      json = await res.json();
     } catch (e) {
       if (e?.name === 'AbortError') throw new Error(`RPC timeout after ${timeoutMs} ms (${body.method || body.op})`);
+      if (res) throw new Error(`invalid JSON reply (HTTP ${res.status})`);
       throw new Error(`cannot reach native bridge at ${this.session.origin} (pid ${this.session.pid}): ${e?.message || e}`);
     } finally {
       clearTimeout(timer);
     }
-    const json = await res.json().catch(() => { throw new Error(`invalid JSON reply (HTTP ${res.status})`); });
     if (!json.ok) {
       const msg = typeof json.error === 'string' ? json.error : (json.error?.message || 'RPC failed');
       const err = new Error(msg);

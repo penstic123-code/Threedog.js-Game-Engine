@@ -1,3 +1,4 @@
+import { adoptTransient, releaseTransient } from '../../core/engine/runtime.js';
 // Conforming surface decals: bullet holes, footprints, bloodstains, scorch marks, wall graffiti and ground rings -> engine.gfx.decals.
 // Clips against target meshes (DecalGeometry) or conforms to engine.ground.height(x, z) on procedural ground, with a ring-buffer cap and fade-out.
 // Works on both backends of WebGPURenderer (WebGPU and WebGL2); neutral gray until the game supplies a color, texture or material.
@@ -7,7 +8,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { neutralMaterial } from '../../render/neutral.js';
 import { placeholderTexture } from '../../render/effects.js';
 import { cloneMaterial } from '../../render/patches.js';
-import { engineOwned } from '../../core/scene/things.js';
+import { engineOwned, moduleOwnerOf } from '../../core/scene/things.js';
+import { faceNormal } from '../../core/scene/hitNormal.js';
 import { vec3 } from '../../core/base/math.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
@@ -70,6 +72,7 @@ function collectMeshes(root, box, out) {
   root.updateWorldMatrix(true, true);
   root.traverseVisible(o => {
     if (!o.isMesh && !o.isBatchedMesh) return;
+    if (moduleOwnerOf(o) === 'engine:decals') return;   // attached marks are not projection surfaces
     // a skinned mesh would clip its bind pose (the mark would not follow the animation); a BatchedMesh has no single geometry to clip
     if (o.isSkinnedMesh || o.isBatchedMesh) { skipped ??= o; return; }
     if (!o.geometry?.attributes?.position) return;
@@ -198,11 +201,7 @@ export class Decals {
     let target = spec.target ?? (isHit ? at.object : null);
     if (isHit) {
       _pos.copy(at.point);
-      const rawN = spec.normal ? vec3(spec.normal, _nrm) : (at.normal ?? at.face?.normal);
-      if (rawN) {
-        _nrm.copy(rawN);
-        if (!spec.normal && at.face?.normal === rawN && at.object?.matrixWorld) _nrm.transformDirection(at.object.matrixWorld);
-      } else _nrm.copy(UP);
+      if (spec.normal) vec3(spec.normal, _nrm); else _nrm.copy(faceNormal(at, _nrm) ?? at.normal ?? UP);
     } else {
       vec3(at, _pos);
       if (spec.normal) vec3(spec.normal, _nrm); else _nrm.copy(UP);
@@ -217,11 +216,11 @@ export class Decals {
     if (!target) {
       _rayOrig.copy(_pos).addScaledVector(_nrm, depth * 0.5);
       _rayDir.copy(_nrm).negate();
-      const hit = this.engine.rays.cast(_rayOrig, _rayDir, { maxDistance: depth * 1.5 });
+      const hit = this.engine.rays.cast(_rayOrig, _rayDir, { far: depth * 1.5 });
       if (hit?.object?.isMesh) {
         target = hit.object;
         _pos.copy(hit.point);
-        if (!spec.normal && hit.face?.normal) _nrm.copy(hit.face.normal).transformDirection(target.matrixWorld).normalize();
+        if (!spec.normal) _nrm.copy(hit.normal ?? faceNormal(hit, _nrm) ?? UP).normalize();
       }
     }
 
@@ -307,7 +306,7 @@ export class Decals {
       remove: () => {
         if (entry.dead) return;
         entry.dead = true;
-        this.engine.session.release(handle);   // it expired or was capped away: nothing left for the scope to remove
+        releaseTransient(this.engine, handle);   // it expired or was capped away: nothing left for the scope to remove
         const idx = this._live.indexOf(entry);
         if (idx >= 0) this._live.splice(idx, 1);
         mesh.removeFromParent();
@@ -317,7 +316,7 @@ export class Decals {
     };
     const handle = { get object() { return mesh; }, get kind() { return kindName; }, set: entry.set, remove: entry.remove };
     this._live.push(entry);
-    this.engine.session.adopt(handle);   // a decal made in play goes with the playthrough; one made in boot is set-up and stays (session.js scope)
+    adoptTransient(this.engine, handle);   // a decal made in play goes with the playthrough; one made in boot is set-up and stays (session.js scope)
     return handle;
   }
 

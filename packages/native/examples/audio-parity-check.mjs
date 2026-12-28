@@ -5,8 +5,8 @@
 // plain and the filtered signal are compared). Real time on both ends, a few seconds each.
 //   node examples/audio-parity-check.mjs
 process.env.THREEDOG_TEST = '1';   // the engine's vite config adds the tests/<name>/ pages only then (the same switch tools/run.mjs sets)
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
+import { tempProject } from './fixtures/tempProject.mjs';
 import { join } from 'node:path';
 import { withBrowser, buildAndPreview, newGamePage } from '../../tools/browser.mjs';
 import { ENGINE } from '../../tools/paths.mjs';
@@ -17,11 +17,11 @@ const { runParityScenario, parityChecks } = await import('../../engine/tests/aud
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- native: a headless engine; the first load makes the context (a context is made by the first sound, as in a game) ----
-const dir = mkdtempSync(join(tmpdir(), 'audio-parity-'));
+const dir = tempProject('audio-parity-');
 const wavFile = join(dir, 'init.wav');
 { const b = Buffer.alloc(46); b.write('RIFF', 0); b.writeUInt32LE(38, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
   b.writeUInt32LE(8000, 24); b.writeUInt32LE(16000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(2, 40); writeFileSync(wavFile, b); }
-const engine = createEngine({ title: 'audio-parity', name: 'audio-parity', width: 64, height: 64, headless: true, warp: true, quality: 'low', saveDir: dir });
+const engine = createEngine({ tools: true, audio: {}, title: 'audio-parity', name: 'audio-parity', width: 64, height: 64, headless: true, warp: true, quality: 'low', saveDir: dir });
 let nat;
 try {
   await engine.start();

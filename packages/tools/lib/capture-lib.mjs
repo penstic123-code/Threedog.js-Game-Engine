@@ -75,7 +75,7 @@ export function summarize(frame, { top: N = 8, gl = null } = {}) {
   L.push(`Frame: ${draws.length} draw calls in ${passes.length} render passes · shadow-map draws ${shadow.length} · scene and post draws ${main.length} · triangles ${main.reduce((a, d) => a + d.tris, 0)} (shadow ${shadow.reduce((a, d) => a + d.tris, 0)})`);
   L.push('', 'Passes (in order):');
   passes.forEach((p, i) => L.push(`  ${pad(i + 1, 3)} ${pad(p.name, 28)} ${pad(p.draws + ' draws', 11)} ${p.tris} tris${p.depthOnly ? '  (depth only: shadow map)' : ''}`));
-  const post = passes.filter((p, i) => !p.depthOnly && p.name !== 'screen' && i > 0).length;
+  const post = passes.filter(p => !p.depthOnly && p.name !== 'screen').length;
   L.push(`  -> post-effect or off-screen colour passes: ${post}`);
   const by = (list, key) => { const m = new Map(); for (const d of list) { const k = key(d) ?? '(none)', s = m.get(k) ?? { draws: 0, tris: 0 }; s.draws++; s.tris += d.tris; m.set(k, s); } return m; };
   const line = (k, s) => `  ${pad(k, 34)} ${pad(s.draws + ' draws', 11)} ${s.tris} tris`;

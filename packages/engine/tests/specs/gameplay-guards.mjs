@@ -92,7 +92,8 @@ export const specs = [
         }
         return out;
       });
-      const { openWorld, pickTarget } = await import('../../index.js');   // pure option checks: run here in node
+      const { pickTarget } = await import('../../index.js');   // pure option checks: run here in node
+      const { openWorld } = await import('@threedog/kits/open-world');
       try { openWorld({ camera: false, vegetation: { density: 2 } }); r.veg = 'no throw'; } catch (err) { r.veg = err.message; }
       try { pickTarget({ x: 0, z: 0 }, 0, [], { range: 5 }); r.range = 'no throw'; } catch (err) { r.range = err.message; }
       check('a simulate source at [x, y, z] simulates the records near it', r.nearHits > 5, JSON.stringify(r));
@@ -231,6 +232,11 @@ export const specs = [
         const took = e.ops.run('pickup.take', { id: 'gr-pick' });
         out.pick = { ok: took.ok, got: I.of().count('gr-arrow'), left: W.get('gr-pick')?.pickup.left };
         bag.maxWeight = Infinity;
+        const drop = W.get('gr-pick');
+        drop.pickup.left = -1;   // simulate an old save that bypassed the part check
+        const bad = e.ops.run('pickup.take', { id: 'gr-pick' });
+        out.invalid = [bad.code, bag.count('gr-arrow'), W.get('gr-pick') === drop];
+        drop.pickup.left = 2;
 
         const npc = A(() => e.characters.npcs.add({ id: 'gr-w', behavior: 'wander', mind: { radius: 30, pause: [0, 0] }, position: [x + 4, 0, z + 4] }));
         W.refresh(); step(0.1);
@@ -260,7 +266,12 @@ export const specs = [
         A(() => { e.players.local.remove(); W.add({ id: 'player', kind: 'player', position: at, vehicle: 'gr-car' }); });
         const p = e.players.add({ body: {} }).character;
         e.dev.step(0.05);
-        out.car = { seated: p.vehicle === car, keys: e.input.holders.some(h => h.context === 'vehicle'), camera: !!p._rideCam && e.cameras.list().some(c => c.priority === 10) };   // the page's own cutscene (priority 100) may be the live camera: the ride camera (10) is what must be in the stack
+        const driving = () => !!p._rideCam && e.cameras.list().some(c => c.priority === 10) && e.input.holders.some(h => h.context === 'vehicle');
+        out.car = { seated: p.vehicle === car, driving: driving() };
+        const away = e.players.local.possess(null);
+        out.car.away = p.vehicle === car && !p._rideCam && !e.cameras.list().some(c => c.priority === 10) && !e.input.holders.some(h => h.context === 'vehicle');
+        away.remove();
+        out.car.back = p.vehicle === car && driving();
         A(() => { p.exit(); car.remove(); });
 
         A(() => e.characters.npcs.add({ name: 'gr-bob', position: [x + 8, 0, z] }));
@@ -268,13 +279,15 @@ export const specs = [
         try { A(() => e.characters.npcs.add({ name: 'gr-bob', position: [x + 8, 0, z] })); out.again = true; } catch (err) { out.again = err.message; }
         return out;
       });
+      check('a corrupt remainder cannot subtract items or delete the pickup', r.invalid.join() === 'invalidCount,3,true', JSON.stringify(r.invalid));
       check('a bag with room for 3 of 5 takes 3 and 2 stay on the ground', r.pick.ok && r.pick.got === 3 && r.pick.left === 2, JSON.stringify(r.pick));
       check('a wander NPC picking a new target drops what is left of the old path', r.wander.built && !r.wander.kept, JSON.stringify(r.wander));
       check('npc.placeAt drops a path answer still on its way', r.placeAt.asked && r.placeAt.dropped, JSON.stringify(r.placeAt));
       check('a dialogue:line listener may end the dialogue', r.dialogue === true, String(r.dialogue));
       check('a container a load made first gets its items list: a save without it refills it', r.refill === 2, String(r.refill));
       check('a rigid body state of the wrong length is refused', r.short === 'save-bad-record', String(r.short));
-      check('a player created from a record in a car gets the driving keys and the camera', r.car.seated && r.car.keys && r.car.camera, JSON.stringify(r.car));
+      check('a player created from a record in a car gets the driving keys and the camera', r.car.seated && r.car.driving, JSON.stringify(r.car));
+      check('leaving a seated character releases the vehicle keys and camera until possession returns', r.car.away && r.car.back, JSON.stringify(r.car));
       check('newGame frees the names: setup adding them again is no same-name error', r.again === true, String(r.again));
     },
   },

@@ -26,7 +26,7 @@ import { resolve, relative, dirname, extname, basename, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isTrustedPage, readBody } from './local.js';
 import { createCacheStore, parseCacheName } from './cache-store.js';
-import { ROOT as REPO, abs, rel, posix, ENGINE_PKG, INDEX_JS_REL, BAKED_REL, ENGINE_CODE_DIRS_REL, optionalEntry, SKIP_DIRS as SKIP_DIR_NAMES } from '../paths.mjs';
+import { ROOT as REPO, abs, rel, within, posix, ENGINE_PKG, INDEX_JS_REL, BAKED_REL, ENGINE_CODE_DIRS_REL, optionalEntry, SKIP_DIRS as SKIP_DIR_NAMES } from '../paths.mjs';
 
 const SKIP_DIRS = new Set(SKIP_DIR_NAMES);
 const normPath = p => process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p);
@@ -34,7 +34,7 @@ const normPath = p => process.platform === 'win32' ? resolve(p).toLowerCase() : 
 const ENGINE_CODE = new Set(ENGINE_CODE_DIRS_REL.map(p => normPath(abs(p))));
 const BARREL = normPath(abs(INDEX_JS_REL));
 const NAMED_RE = /(?:import|export)\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g;
-const names = list => list.split(',').map(x => x.trim().split(/\s+as\s+/)[0]).filter(Boolean);
+const names = (list, side = 0) => list.split(',').map(x => x.trim().split(/\s+as\s+/).at(side)).filter(Boolean);
 const SRC_EXT = new Set(['.js', '.mjs', '.ts']);
 const IMPORT_RE = /(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|import\s*['"]([^'"]+)['"]/g;
 const sha = s => createHash('sha1').update(s).digest('hex');
@@ -75,15 +75,17 @@ export function keyMaker(root) {
     if (!/^\.{1,2}\/|^\//.test(spec)) return null;
     let p = spec.startsWith('/') ? resolve(root, '.' + spec) : resolve(dirname(file), spec);
     if (!extname(p) && existsSync(p + '.js')) p += '.js';
-    const r = relative(REPO, p);
-    if (r.startsWith('..') || r.split(/[\\/]/).some(s => SKIP_DIRS.has(s))) return null;
+    // Native can launch a standalone game by absolute path from the tools checkout.
+    // Follow that game's helpers as well as workspace and engine sources.
+    const base = within(p, root) ? root : within(p, REPO) ? REPO : null;
+    if (!base || relative(base, p).split(/[\\/]/).some(s => SKIP_DIRS.has(s))) return null;
     return p;
   };
   const isBarrel = p => normPath(p) === BARREL;
   /** Which file each name in the entry file comes from */
   const barrelMap = p => {
     const map = new Map();
-    for (const m of read(p).text.matchAll(NAMED_RE)) { const src = resolveSpec(p, m[2]); if (src) for (const n of names(m[1])) map.set(n, src); }
+    for (const m of read(p).text.matchAll(NAMED_RE)) { const src = resolveSpec(p, m[2]); if (src) for (const n of names(m[1], -1)) map.set(n, src); }
     return map;
   };
   const deps = (file, out) => {
@@ -215,7 +217,7 @@ export function genIndex(root, dirs = GEN_DIRS, keyOf = keyMaker(root)) {
  * again (every changed module in it carries its own ?t=, vite's usual HMR stamp), and engine.gen loads it, gives the same url to the gen worker, and swaps what is drawn (Gen.hot).
  */
 export function threedogGen({ gen = GEN_DIRS } = {}) {
-  let root = process.cwd(), keyOf = null;
+  let root = process.cwd(), keyOf = null, refresh;
   return {
     name: 'threedog-gen',
     enforce: 'pre',   // '#gen-kinds' is a package import that vite's own resolver would answer with noKinds.js before a plain plugin saw it
@@ -225,18 +227,7 @@ export function threedogGen({ gen = GEN_DIRS } = {}) {
     transformIndexHtml(html, ctx) { return ctx.server ? [{ tag: 'script', attrs: { type: 'module', src: '/@id/__x00__' + GEN_HOT }, injectTo: 'body' }] : []; },
     configureServer(server) {
       // the code hash of every kind file as the page has it: a save that changes none (a comment in a file nobody imports) swaps nothing
-      let hashes = new Map(genModules(root, gen).map(f => [f, keyOf.filesHash([rel(f)])]));
-      server.hotHashes = () => hashes;   // read by handleHotUpdate below
-
-      // a generator file added or removed changes the list: the virtual module is built again (a changed file reloads through vite's own graph)
-      const dirsNow = () => genDirs(root, gen).map(d => posix(d) + '/');
-      const relist = f => {
-        if (!dirsNow().some(d => posix(f).startsWith(d))) return;
-        const m = server.moduleGraph.getModuleById(GEN_RESOLVED);
-        if (m) server.moduleGraph.invalidateModule(m);
-      };
-      server.watcher.on('add', relist); server.watcher.on('unlink', relist);
-
+      let hashes = kindHashes(genModules(root, gen), keyOf);
       // the files kinds read as inputs live in public/, which vite does not watch: watch the listed ones, and when one's content hash changes the page asks the hashes again (engine.gen.filesChanged)
       let fileHashes = fileInputHashes(root, genModules(root, gen));
       const pub = posix(resolve(root, 'public')) + '/';
@@ -250,20 +241,42 @@ export function threedogGen({ gen = GEN_DIRS } = {}) {
       };
       watchFiles();
       for (const ev of ['change', 'add', 'unlink']) server.watcher.on(ev, fileEvent);
-      server.watchGenFiles = watchFiles;   // called again by handleHotUpdate when a kind changed (it may name other files)
+      refresh = () => {
+        const next = kindHashes(genModules(root, gen), keyOf);
+        const changed = changedKeys(hashes, next);
+        hashes = next;
+        if (changed.length) {
+          watchFiles();
+          fileHashes = fileInputHashes(root, [...next.keys()]);
+        }
+        return changed.map(rel);
+      };
+      // Vite only calls handleHotUpdate for edits. A changed file list must advance the same snapshot.
+      const relist = f => {
+        const path = resolve(f);
+        if (!SRC_EXT.has(extname(path))) return;
+        if (!hashes.has(path) && !genDirs(root, gen).includes(dirname(path))) return;
+        if (!refresh().length) return;
+        const m = server.moduleGraph.getModuleById(GEN_RESOLVED);
+        if (m) server.moduleGraph.invalidateModule(m);
+      };
+      server.watcher.on('add', relist); server.watcher.on('unlink', relist);
     },
     handleHotUpdate({ modules, server, timestamp }) {
-      const was = server.hotHashes?.(), now = new Map(genModules(root, gen).map(f => [f, keyOf.filesHash([rel(f)])]));
-      if (!was) return;
-      server.hotHashes = () => now;
-      server.watchGenFiles?.();
-      const files = changedKeys(was, now).map(rel);
-      if (!files.length) return;
+      const files = refresh?.();
+      if (!files?.length) return;
       // stamp the changed modules and everything that imports them (the virtual module included) as updated now: the rebuilt virtual module imports the changed ones with ?t=
       const graph = server.environments.client.moduleGraph, virtual = graph.getModuleById(GEN_RESOLVED);
       for (const m of [...modules.map(m => graph.getModuleById(m.id)), virtual]) if (m) graph.invalidateModule(m, new Set(), timestamp, true);   // ctx.modules are the mixed-environment nodes: ask the client graph for its own
       server.ws.send({ type: 'custom', event: 'threedog:gen', data: { url: server.config.base + '@id/__x00__' + GEN_VIRTUAL + '?t=' + timestamp, files } });
-      return [];   // no page reload: the generator code is not the page's, engine.gen swaps it
+      // Only suppress Vite's reload if all import paths end at the generator boundary.
+      const seen = new Set();
+      const usedByPage = m => {
+        if (m === virtual || seen.has(m)) return false;
+        seen.add(m);
+        return !m.importers.size || [...m.importers].some(usedByPage);
+      };
+      if (!modules.some(m => usedByPage(graph.getModuleById(m.id) ?? m))) return [];
     },
   };
 }

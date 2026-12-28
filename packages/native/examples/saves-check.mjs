@@ -7,12 +7,25 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { isolateTestSession } from './fixtures/tempProject.mjs';
+isolateTestSession();
 const { createEngine } = await import('../src/engine.js');
+
+// Never switch to another save location after a permissions failure.
+{
+  const { FsSaveStore } = await import('../src/saveStoreFs.js');
+  for (const code of ['EPERM', 'EACCES', 'EROFS', 'EIO']) {
+    const fault = Object.assign(new Error('mkdir'), { code });
+    const store = new FsSaveStore('probe', { dir: 'requested', fs: { promises: { async mkdir() { throw fault; } } } });
+    await assert.rejects(store.open(), e => e === fault && e.message.includes('saveDir') === (code !== 'EIO'));
+    assert.equal(store.dir, 'requested');
+  }
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'native-saves-'));
 const engines = [];
 async function makeSaves(storeOpts = {}, { start = true } = {}) {
-  const engine = createEngine({ headless: true, warp: true, width: 64, height: 64, draw: () => {}, saveDir: dir, storeOpts });
+  const engine = createEngine({ state: { files: true, restart: !start }, tools: !start, headless: true, warp: true, width: 64, height: 64, draw: () => {}, devRoot: dir, saveDir: dir, storeOpts });
   engines.push(engine);
   if (start) await engine.start();
   else await engine.saves.whenReady;
@@ -42,7 +55,9 @@ try {
   a2.define('bag', { save: () => ({ gold }), load: d => { gold = d.gold; } });
   assert.equal(await a2.load('s1'), true);
   assert.equal(gold, 5, '旧档应原样保留');
-  assert.ok(readdirSync(dir).some(f => f.endsWith('.tmp')), '崩溃现场留下 .tmp，但不算存档');
+  assert.ok(!readdirSync(dir).some(f => f.endsWith('.tmp')), 'a failed rename cleans up its temporary files');
+  writeFileSync(join(dir, 's1.json.interrupted.tmp'), 'incomplete');
+  assert.deepEqual((await a2.store.slots()).map(x => x.slot), ['s1'], 'temporary files are never offered as saves');
   assert.deepEqual(a2.list().map(s => s.slot), ['s1']);
 
   // 2. 旧版本（version 1，无 versions 表的旧信封）经 migrate 读出
@@ -135,7 +150,7 @@ try {
     await st.putSlot('side', 5, JSON.stringify({ savedAt: 5, parts: {} }), 'r', undefined, { v: { hero: 1 }, parts: { hero: { gold: 3 } } });
     assert.ok(existsSync(join(dir, 'side.meta')), 'putSlot 写旁文件');
     assert.ok(!meta.includes('side.meta'));
-    // 旁文件在，全文被换成读不出来的内容：列表仍来自旁文件（证明没读全文）
+    // 旁文件在，正文指纹发生变化且内容损坏时仍保留上次的摘要，允许修复。
     writeFileSync(join(dir, 'side.json'), '{broken');
     let row = (await st.slots()).find(r => r.slot === 'side');
     assert.equal(row.savedAt, 5); assert.deepEqual(row.summary, { v: { hero: 1 }, parts: { hero: { gold: 3 } } });
@@ -146,7 +161,10 @@ try {
     row = (await st.slots()).find(r => r.slot === 'side');
     assert.equal(row.savedAt, 9); assert.equal(row.summary, null);
     assert.equal(JSON.parse(readFileSync(join(dir, 'side.meta'), 'utf8')).savedAt, 9);
+    assert.notEqual(row.rev, 'r');
     await st.putSummary('side', 'r', { v: {}, parts: {} });
+    assert.equal((await st.slots()).find(r => r.slot === 'side').summary, null);
+    await st.putSummary('side', row.rev, { v: {}, parts: {} });
     assert.deepEqual((await st.slots()).find(r => r.slot === 'side').summary, { v: {}, parts: {} });
     await st.deleteSlot('side');
     assert.ok(!existsSync(join(dir, 'side.meta')) && !existsSync(join(dir, 'side.json')));

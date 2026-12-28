@@ -58,7 +58,7 @@ export function toolFieldGaps() {
       // optional field: it must change the command line; required one is in base already, so its sample value must appear in it
       if (field in required ? !joined.includes(String(required[field])) : joined === base) { why('args() drops it'); continue; }
       try {
-        if (cmd.startsWith('picture-')) pictureArgs(argv); else if (OWN[cmd]) parseOptions(argv, OWN[cmd]); else options(cmd, argv);
+        if (cmd.startsWith('picture-')) pictureArgs(argv, cmd.slice('picture-'.length)); else if (OWN[cmd]) parseOptions(argv, OWN[cmd]); else options(cmd, argv);
       } catch (e) { why('the command line refuses it: ' + e.message); continue; }
       for (const w of argv) {
         const named = w.match(/^([a-zA-Z]+)=/), word = w.startsWith('--') ? w : named ? named[0] : /^[0-9]+$/.test(w) || w.includes(SAMPLE) || w.includes(String(NUM)) ? null : w;
@@ -78,6 +78,14 @@ export async function run({ check }) {
 }
 
 async function steps(check, plain) {
+  // Schema parity alone cannot catch a broken handler. Count only successful replies.
+  const succeeded = new Set(), send = plain.rpc;
+  plain.rpc = async (method, params) => {
+    const reply = await send(method, params);
+    if (method === 'tools/call' && !reply.isError && reply.structuredContent?.ok === true
+        && reply.content.some(c => c.type === 'image' || c.text?.trim())) succeeded.add(params.name);
+    return reply;
+  };
   // 1. initialize + tools/list: the expected tools, each with a schema and a description; js only with --allow-js
   const withJs = mcp('-w', 'engine', '--allow-js');
   try {
@@ -103,6 +111,12 @@ async function steps(check, plain) {
       !names(list).includes('js') && denied.isError && denied.content[0].text.includes('--allow-js') && /DANGEROUS/.test(js?.description), denied.content[0].text);
     const unknown = await plain.rpc('nope/method').then(() => 'answered', e => e.message);
     check('unknown method: JSON-RPC "Method not found" error', unknown.includes('Method not found'), unknown);
+    const missPress = await plain.rpc('tools/call', { name: 'press', arguments: {} });
+    const missCompare = await plain.rpc('tools/call', { name: 'picture_compare', arguments: {} });
+    check('[guard] missing required arguments return a clean command-error naming the field, never a raw TypeError',
+      missPress.isError && missPress.structuredContent?.code === 'command-error' && missPress.content[0].text.includes('"key"') && !/TypeError|Cannot read/i.test(missPress.content[0].text)
+      && missCompare.isError && missCompare.structuredContent?.code === 'command-error' && missCompare.content[0].text.includes('"reference"') && missCompare.content[0].text.includes('"screenshot"'),
+      JSON.stringify([missPress.content[0].text, missCompare.content[0].text]));
   } finally { withJs.close(); }
 
   const gaps = toolFieldGaps();
@@ -112,7 +126,7 @@ async function steps(check, plain) {
   const how = await plain.rpc('tools/call', { name: 'how', arguments: { task: 'tone mapping' } });
   check('how: static, the same one answer as the CLI, plain three.js recommended first (no dev server needed)', !how.isError && /^Recommended \(.*not the only.*\): plain three\.js/.test(how.content[0].text) && how.structuredContent.ok, how.content[0].text.slice(0, 300));
   // [guard] a list of strings was joined: the op got the one string "a,b,c", with no way to tell ['a,b', 'c'] from ['a', 'b', 'c']
-  check('[guard] op arguments: a string list goes as JSON, numbers stay x,y,z', pairs({ tags: ['a,b', 'c'], at: [1, 2, 3], n: 2 }).join(' ') === 'tags=["a,b","c"] at=1,2,3 n=2');
+  check('[guard] op arguments: a string list goes as JSON, numbers stay x,y,z', pairs({ tags: ['a,b', 'c'], at: [1, 2, 3], empty: [], one: [1], n: 2 }).join(' ') === 'tags=["a,b","c"] at=1,2,3 empty=[] one=[1] n=2');
   // [guard] a child that cannot start had no error listener: the error ended the MCP server
   const noCheck = await STATIC_TOOLS.check.run(join(ROOT, '.threedog', 'no-such-folder'), {});
   check('[guard] check that cannot start answers with a failure', !noCheck.ok, noCheck.text);
@@ -186,6 +200,28 @@ async function steps(check, plain) {
       c.on('close', status => { clearTimeout(t); res({ status, out }); });
     });
     check('threedog explain thing <id> --full: CLI prints the JSON and exits 0', cli.status === 0 && cli.out.includes(id ?? '?'), `${cli.status} ${cli.out.slice(0, 200)}`);
+
+    // Exercise the other paths on the test world's dev server, never a user's game.
+    const probes = [
+      ['lib_list', { examples: true }], ['impact', { target: 'inventory' }],
+      ['play', {}], ['catalog', { id: 'inventory' }], ['op', {}], ['errors', { latest: 5 }],
+      ['state', { time: '12:00' }], ['step', { seconds: 0.1 }], ['press', { key: 'KeyJ', for: 0.02 }],
+      ['skip', { seconds: 1 }], ['resume', {}], ['reload', {}], ['verify', { name: 'barter' }],
+    ];
+    for (const [tool, args] of probes) {
+      const result = await plain.rpc('tools/call', { name: tool, arguments: args });
+      check('MCP live: ' + tool, !result.isError && result.structuredContent?.ok === true,
+        JSON.stringify(result.structuredContent).slice(0, 400));
+    }
+    const optIn = mcp('-w', 'engine', '--allow-js');
+    try {
+      await optIn.init;
+      const result = await optIn.rpc('tools/call', { name: 'js', arguments: { code: 'return 17 + 25' } });
+      check('MCP live: js with explicit opt-in', !result.isError && /\b42\b/.test(result.content[0].text),
+        JSON.stringify(result.structuredContent).slice(0, 400));
+    } finally { optIn.close(); }
+    const missing = Object.keys(MCP_TOOLS).filter(k => !succeeded.has(k));
+    check('every default tool returned a usable result', !missing.length, missing.join(', '));
   } finally {
     await server.close();
   }

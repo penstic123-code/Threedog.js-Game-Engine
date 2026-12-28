@@ -44,10 +44,10 @@ export class Timeline {
      */
     skip(run?: any): void;
 }
-import type { TimelineOptions } from '../../../gameplay';
-import type { ModuleDef } from '../../../core';
-import type { TweenTo } from '../../../gameplay';
-import type { Ease } from '../../../common';
-import type { TweenPromise } from '../../../gameplay';
-import type { TimelineStep } from '../../../gameplay';
-import type { TimelinePlayOptions } from '../../../gameplay';
+import type { TimelineOptions } from '../../../gameplay.js';
+import type { ModuleDef } from '../../../core.js';
+import type { TweenTo } from '../../../gameplay.js';
+import type { Ease } from '../../../common.js';
+import type { TweenPromise } from '../../../gameplay.js';
+import type { TimelineStep } from '../../../gameplay.js';
+import type { TimelinePlayOptions } from '../../../gameplay.js';

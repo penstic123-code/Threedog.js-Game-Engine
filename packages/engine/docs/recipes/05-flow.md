@@ -7,13 +7,12 @@
 
 Needs the module `flow()` (not in openWorld; add it yourself: `engine.use(openWorld({ camera: 'follow', ...}), flow())`).
 - **Flow states**: title, playing (built-in `playing`), paused (built-in `paused`: freezes gameplay + locks input), ending, ... Only one is active at a time.
-- **Scene transition** `transition(fn)`: lock input -> fade to black -> fade music out -> (with `{ autosave: 'auto' }` save slot 'auto'; off by If the world does not settle within `engine.loading.timeoutMs`, it rejects with `module-not-ready` and gives the screen and input back. Autosave waits for the end of a transition.
-  default) -> run fn -> wait until every module is ready -> fade in -> unlock. Repeated calls queue up automatically.
+- **Scene transition** `transition(fn)`: lock input -> fade to black -> fade music out -> optional save (`{ autosave: 'auto' }`, off by default) -> run fn -> wait for readiness -> fade in -> unlock. Repeated calls queue. If readiness exceeds `engine.loading.timeoutMs`, it rejects with `module-not-ready` and restores the screen and input. Periodic autosaves wait until the transition ends.
 
 ## 1. Pause, title, game over screen (when a lamp, timer or health runs out), win screen / ending (`flow`, in main.js)
 ```js
 import { flow, toast } from 'threedog';
-const titleEl = document.getElementById('title'), startBtn = document.getElementById('start');  // elements you wrote in the page html
+const titleEl = document.getElementById('title'), startBtn = document.getElementById('start');  // browser page elements; use your host's UI for a Native project
 engine.use(flow({ start: 'title' }));  // start in the title state (entered after engine:ready)
 
 engine.flow.define('title', {
@@ -64,7 +63,7 @@ To open straight into play, pick the start state up front instead of leaving the
 own URL keys (`?time=22:20&weather=storm`, applied after `engine:ready`, weather at once, then `wait` seconds are advanced), so only the game's
 own state needs a key of its own.
 ```js fragment
-const q = new URLSearchParams(location.search), moment = q.get('moment');  // the game's own key: which lamps are lit, the score ...
+const q = engine.host.params(), moment = q.get('moment');  // the game's own key: which lamps are lit, the score ...
 engine.use(openWorld({ camera: 'follow' }), flow({ start: moment ? 'playing' : 'title' }));
 engine.flow.define('title', { freeze: true, lockInput: true,
   enter: () => showTitle({ canContinue: engine.saves.list().some(s => s.slot === 'auto') }), exit: () => hideTitle() });
@@ -88,6 +87,8 @@ advances only on `engine.dev.step`, so a `weather.set(name, { seconds: 0.1 })` m
 color is one frame old (share `engine.gfx.uniforms.uSkyHorizon` instead, recipe 18).
 
 ## 3. Changing scene / teleporting / spawning at a chosen spot (testing)
+Use `engine.flow.transition` to fade to black while loading another room. It locks input during the change. To freeze gameplay while a menu is open, use the paused state (§1).
+
 ```js fragment
 // A level-based game: switch to another map
 await engine.flow.transition(async () => {

@@ -1,7 +1,8 @@
 // The shipped pack of generated outputs (core/gen/pack.js): region files written by `threedog bake --gen` and read back through ranged fetches; the `auto` ship rule; which kinds a
 // changed generator makes the bake write again (the fingerprint of a kind's keys); far stand-ins simplified for the pack.
 import { packKind, PackReader, autoShip, fingerprint, regionOf } from 'threedog/gen-pack';
-import { simplifyProxyOut } from '../lib/genPack.mjs';
+import { encodeBin } from 'threedog/gen-store';
+import { buildPack, simplifyProxyOut } from '../lib/genPack.mjs';
 import { createRequire } from 'node:module';
 
 export const name = 'gen pack: region files round-trip through ranged reads, the auto rule picks by cost per byte, a kind\'s fingerprint moves only with its own keys, stand-ins are simplified';
@@ -81,6 +82,14 @@ export async function run({ check }) {
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) { position.set([x, 0, z], (z * N + x) * 3); uv.set([x / N, z / N], (z * N + x) * 2); }
   for (let z = 0; z < N - 1; z++) for (let x = 0; x < N - 1; x++) { const a = z * N + x; index2.push(a, a + N, a + 1, a + 1, a + N, a + N + 1); }
   const out = { meshes: [{ material: 'plaster', position, uv, index: new Uint32Array(index2) }] };
+  const data = encodeBin(out), bake = (proxy, old) => buildPack({
+    records: [{ kind: 'wall', key: 'grid', cell: [0, 0], target: true, data, bytes: data.byteLength, ms: 3, outHash: 'grid' }],
+    kinds: { wall: { ship: 'pack', proxy } }, S: MeshoptSimplifier, old: old?.index,
+  });
+  for (const mode of [true, false]) {
+    const baked = bake(mode);
+    check('proxy mode ' + mode + ' reuses only an equivalent pack', bake(mode, baked).keep.includes('wall') && bake(!mode, baked).write.size > 0);
+  }
   const small = simplifyProxyOut(MeshoptSimplifier, out);
   check('a stand-in has fewer triangles and fewer vertices after, with its uv kept in step', small.out.meshes[0].index.length < index2.length / 3 && small.out.meshes[0].uv.length / 2 === small.out.meshes[0].position.length / 3, JSON.stringify([index2.length, small.out.meshes[0].index.length]));
   check('and a new output hash', small.outHash && small.outHash !== undefined && /^[0-9a-f]{16}$/.test(small.outHash));

@@ -1,13 +1,13 @@
 # Audio: sound, music, ambience
 
-> **Covers:** sound: buses, sounds by name, ambience rules, music, footsteps, ducking, settings, reverb, low-pass filter and acoustic zones.
+> **Covers:** playback, buses, ambience rules, music, ducking, settings, reverb, low-pass filters, acoustic zones and lightweight WebAudio DSP. For recorded steps see §5. For procedural voices and `createFootstepSynth` see §11.
 > **Use when:** anything the player hears.
 > **Shortest:** `createEngine({ audio: { levels: { music: 0.4 } } })`, then sounds by name.
-> **Sections:** 1 Config in one place · 2 Buses and sounds by name · 3 Ambience: sounds by place (a rule · 4 Music: rules, cross-fade, stems · 5 Footsteps by surface · 6 Ducking · 7 Settings · 8 Sounds as content data · 9 Reverb, low-pass filter and acoustic zones
+> **Sections:** 1 Config in one place · 2 Buses and sounds by name · 3 Ambience: sounds by place (a rule · 4 Music: rules, cross-fade, stems · 5 Footsteps by surface · 6 Ducking · 7 Settings · 8 Sounds as content data · 9 Reverb, low-pass filter and acoustic zones · 10 Lightweight WebAudio DSP (high-pass, EQ, compressor) · 11 Procedural SFX, physical footsteps and adaptive music (@threedog/synth)
 
 The engine ships no sound files and plays nothing the game did not name; built-in synths (`footstep`, `shutter`,
-`wind`, `rain`, `water`, `birds`, `crickets`) stay silent until `audio.sounds` asks for them. Signatures: `api/audio.md`,
-`api/ambience.md`, `api/music.md`.
+`wind`, `rain`, `water`, `birds`, `crickets`) stay silent until `audio.sounds` asks for them. To inspect WAV/OGG assets or batch-transcode `art/audio/` into `public/audio/` offline, run `threedog assets audio check` or `threedog assets audio convert`. Signatures: `api/audio.md`,
+`api/ambience.md`, `api/music.md`. Playback requires a usable host AudioContext. Native uses node-web-audio-api (or a supplied context); headless runs use a silent sink, so successful scheduling is not evidence of audible output.
 
 ## 1. Config in one place
 **The asset manifest says what a sound is** (a file or a synth function, registered by name like a model); **`audio.sounds` says how it plays** (variants, volume, bus, cooldown...).
@@ -170,4 +170,34 @@ underwater.remove();
 ```js fragment
 { when: { zone: 'cave' }, reverb: 0.7, filter: 1200, fade: 1.5 },
 { when: { zone: 'underwater' }, filter: { sfx: 500, ambience: 400 }, fade: 0.5 },
+```
+
+## 10. Lightweight WebAudio DSP (high-pass, EQ, compressor)
+Insert native Web Audio DSP nodes declaratively onto `'master'` or any bus (including custom `addBus` buses) via `engine.audio.addDsp(bus, spec)`. Zero nodes are allocated until audio unlocks; `set(patch, { fade })` smooths `AudioParam` updates, `bypass(on)` cleanly detaches/re-attaches the node without losing parameters, and `remove()` is idempotent. Supported `kind` values: `'lowpass'`, `'highpass'`, `'bandpass'`, `'lowshelf'`, `'highshelf'`, `'peaking'`, `'compressor'`, `'gain'`.
+```js fragment
+const hp = engine.audio.addDsp('sfx', { kind: 'highpass', frequency: 400 });
+const comp = engine.audio.addDsp('master', { kind: 'compressor', threshold: -18, ratio: 6 });
+hp.set({ frequency: 900 }, { fade: 0.1 });
+hp.bypass(true);   // detach from bus chain while keeping params
+hp.bypass(false);  // restore in original insert order
+hp.remove(); comp.remove();
+```
+
+## 11. Procedural SFX, physical footsteps and adaptive music (@threedog/synth)
+This optional extension is separate from file playback and bus management. Verify its dependencies and audio output on the target host; this example is not a cross-platform validation result.
+`@threedog/synth` (in-repo workspace; standalone: `npm i @threedog/synth`) synthesizes file-free PCM SFX via `zzfx` (`synthSfx`, `registerSfx`, `registerDefaultSfx`), physical surface footsteps by `groundType` (`createFootstepSynth`), and wind/rain ambience (`createWeatherAmbience`). For headless/Node pure-PCM synthesis without an `AudioContext`, call `synthSfxSamples` or `synthFootstepSamples`. Optional subpath `@threedog/synth/music` provides Tone.js adaptive music (`createAdaptiveMusic`) sharing `engine.audio`'s single `AudioContext` and DSP bus chain.
+```js fragment
+import { synthSfx, registerSfx, createFootstepSynth, createWeatherAmbience } from '@threedog/synth';
+import { createAdaptiveMusic } from '@threedog/synth/music';
+
+const jumpBuf = synthSfx('jump', { engine });
+const coin = registerSfx(engine, 'coin', 'coin', { bus: 'sfx' });
+coin.play();
+const steps = createFootstepSynth(engine, { bus: 'sfx' });
+steps.play('stone');
+const storm = createWeatherAmbience(engine, { wind: 0.4, rain: 0.6 });
+storm.start();
+const bgm = createAdaptiveMusic(engine, { mood: 'explore', bpm: 108, bus: 'music' });
+bgm.start();
+bgm.setMood('combat');
 ```

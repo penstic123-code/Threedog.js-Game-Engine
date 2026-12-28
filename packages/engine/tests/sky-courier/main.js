@@ -1,6 +1,9 @@
 // Shared acceptance scene: flight. Ordinary game code on the public API only: a courier flies between floating islands, through a waterfall, on paths the game plans itself.
 // tests/specs/sky-courier.mjs plays it. No art: gray boxes; the two looks are the starter pictures a game would pull.
-import { createEngine, presets, world, sky, colliders, followRig, characters, rigid, content, triggers, terrain, level, compositeGround, Character, THREE } from '../../index.js';
+import { createEngine, world, colliders, followRig, rigid, level, compositeGround, THREE } from '../../index.js';
+import { characters, content, triggers, Character } from '@threedog/kits/rpg';
+import { sky, terrain } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { vignette } from '@threedog/post-effects';
 
 const dayLook = () => ({

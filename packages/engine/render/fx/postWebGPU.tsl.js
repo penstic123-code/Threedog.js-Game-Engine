@@ -15,14 +15,14 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { fsr1 } from 'three/addons/tsl/display/FSR1Node.js';
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
-import { codedError } from '../../core/base/errorHints.js';
+import { coded, codedError } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
 import { indirectAO, extraPass } from '../aoCore.js';
-import { freeImpl } from '../postSpec.js';
+import { restorePostEffects } from '../postSwap.js';
 import { OUTPUT_TWICE } from '../postRuns.js';
 import './compareLevel.tsl.js';   // a side effect on three's WGSL builder: a shadow compare inside a loop (pcss) must compile under FXC (the file says why)
 import { MSAA_SAMPLES, borrowRenderer } from '../backend.js';
-import { setFramePass } from '../passCompile.js';
+import { setFramePass, registerGuide } from '../passCompile.js';
 import * as FX from './library.tsl.js';
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 
@@ -37,9 +37,13 @@ const VELOCITY_METAL_ROUGH = vec4(/** @type {any} */ (velocity), BUFFERS.metalRo
 const NO_ROOM = Object.freeze({ attachments: Infinity, bytes: Infinity });
 
 /** Resolve static or param-dependent needsBuffers on an effect handle */
-const buffersOf = e => {
+const buffersOf = (e, external = false, params = e.params) => {
   const b = e._def.needsBuffers;
-  return (typeof b === 'function' ? b(e.params) : b) ?? [];
+  const names = (typeof b === 'function' ? b(params) : b) ?? [];
+  if (!Array.isArray(names) || names.some(name => !POST_BUFFER_NAMES.includes(name)))
+    throw codedError(external ? 'native-post-conflict' : 'post-effect',
+      `post effect '${e.name}': invalid needsBuffers (${String(names)}). Expected an array of ${POST_BUFFER_NAMES.join(', ')}.`);
+  return names;
 };
 
 /** How many scene targets and per-pixel bytes the device takes (output/normal/velocity = 8 B, BYTE_BUFFERS = 4 B); Infinity before the device exists */
@@ -67,10 +71,41 @@ function writeUniform(u, v) {
   else if (typeof u.value === 'number') u.value = +v;
   else u.value.copy(v);
 }
+function snapshotUniformValue(v) {
+  return typeof v === 'number' ? v : v.clone();
+}
+function cloneUniformMap(prevU, nextParams) {
+  const nextU = {};
+  for (const [k, v] of Object.entries(nextParams)) {
+    const prev = prevU?.[k];
+    if (prev && fits(prev, v)) {
+      if (prev.value?.isColor) nextU[k] = uniform(prev.value.clone().set(v));
+      else if (typeof prev.value === 'number') nextU[k] = uniform(+v);
+      else nextU[k] = uniform(v.clone());
+    } else {
+      const u = liveUniform(v);
+      if (u) nextU[k] = u;
+    }
+  }
+  return nextU;
+}
 /** The effect's uniform nodes by param name, made once per effect and kept across chain rebuilds (so set() keeps working on the same nodes) */
 function uniformsOf(h) {
   if (!h._u) { h._u = {}; for (const [k, v] of Object.entries(h.params)) { const u = liveUniform(v); if (u) h._u[k] = u; } }
   return h._u;
+}
+
+/**
+ * Pure read-only classifier for a param patch: evaluates candidate needsBuffers without mutating h.params or h._u.
+ * Returns 'uniform' (live uniform write), 'graph' (effect node rebuild, same scene buffers), or 'layout' (scene attachment change).
+ */
+function planParamChange(h, patch) {
+  const nextParams = { ...h.params, ...patch };
+  const hasFn = typeof h._def.needsBuffers === 'function';
+  const nextBufKey = hasFn ? buffersOf(h, false, nextParams).join(',') : (h._bufKey ?? '');
+  if (hasFn && nextBufKey !== (h._bufKey ?? '')) return { kind: 'layout', nextParams, nextBufKey };
+  const uniformOnly = Object.entries(patch).every(([k, v]) => fits(h._u?.[k], v) && !h._read?.has(k));
+  return { kind: uniformOnly ? 'uniform' : 'graph', nextParams, nextBufKey };
 }
 
 /**
@@ -116,6 +151,10 @@ function displayFor(made, scenePass, scene, camera, post = null) {
   };
   return { bloom: (...a) => { const n = rec(bloom)(...a), own = n.getResolutionScale(); return follow(n, s => n.setResolutionScale(own * s)); },
     denoise: owned(denoise), fxaa: owned(fxaa), sharpen: owned(sharpen), fsr1: owned(fsr1), taau: owned(taau), pass: (...a) => { const n = rec((...p) => extraPass(pass, ...p))(...a); return follow(n, s => n.setResolutionScale(s)); }, texture, own: n => { made.push(n); return n; },
+    indirectSpecular: (source, guide) => {
+      if (guide) made.push(registerGuide(scenePass, guide));
+      useLighting(made, scenePass, TSL.builtinIndirectSpecularContext(source));
+    },
     indirectAO: strength => aoOnScenePass(made, scenePass, scene, camera, strength, post) };
 }
 
@@ -124,8 +163,9 @@ function displayFor(made, scenePass, scene, camera, post = null) {
  * and without it again once the effect's nodes are disposed (removed, turned off, rebuilt). Returns aoCore's handles (gtao for its radius / resolutionScale).
  */
 function aoOnScenePass(made, scenePass, scene, camera, strength, post) {
-  const a = indirectAO(scene, camera, { tsl: TSL, three: { NodeMaterial, DoubleSide }, pass, gtao: ao, denoise, strength });
-  made.push(...a.nodes);
+  // Browser probe volumes can join an existing chain without a pipeline rebuild.
+  const a = indirectAO(scene, camera, { tsl: TSL, three: { NodeMaterial, DoubleSide }, pass, gtao: ao, denoise, strength, bentNormals: !!post?.engine?.gfx?.gi });
+  made.push(...a.nodes, registerGuide(scenePass, a.prePass));
   // the AO is drawn at the scene pass's pixels: it follows s (aoCore's setScale: prepass and denoised map; GTAO's own getter reads a.scale) and leaves with its stage
   if (post) {
     const f = { setResolutionScale: s => a.setScale(s) };
@@ -133,27 +173,87 @@ function aoOnScenePass(made, scenePass, scene, camera, strength, post) {
     post._followers.add(f);
     made.push({ dispose: () => post._followers.delete(f) });
   }
-  // needsUpdate bumps the pass's version: PassNode caches the context it merges with the renderer's by that version, so a new context node is seen
-  const set = v => { scenePass.contextNode = v; scenePass.needsUpdate = true; };
-  set(a.context);
-  made.push({ dispose() { if (scenePass.contextNode === a.context) set(null); } });
+  useLighting(made, scenePass, a.context);
   return a;
 }
 
+// Keep the host's context and the contributions of surviving stages when a rebuild
+// rolls back or a stage is removed. Never install a second lighting model on a material.
+const passLighting = new WeakMap();
+export function useLighting(made, pass, contribution) {
+  let state = passLighting.get(pass);
+  if (!state || state.node !== pass.contextNode) {
+    const base = pass.contextNode;
+    if (!base) pass.contextNode = TSL.context({});
+    state = { base, node: pass.contextNode, initial: pass.contextNode.value, active: new Map() };
+    passLighting.set(pass, state);
+  }
+  const sync = () => {
+    const { base, node, initial, active } = state;
+    // A retired graph can release its effects after the host has replaced or disposed the pass.
+    if (node !== pass.contextNode || passLighting.get(pass) !== state) return;
+    node.value = active.size ? Object.assign({}, initial, ...active.values()) : initial;
+    if (!active.size) {
+      if (!base) pass.contextNode = null;
+      passLighting.delete(pass);
+    }
+    pass.needsUpdate = true;
+  };
+  state.active.set(contribution, contribution.getFlowContextData());
+  sync();
+  made.push({ dispose() { if (state.active.delete(contribution)) sync(); } });
+}
+
 /** Shared stage build wrapper so both syncChain and external hosts attribute node errors and warn on duplicate renderOutput(). */
-function buildEffectNode(e, color, ctxOf) {
+function buildEffectNode(e, color, ctxOf, declared) {
   const label = `[threedog] post effect '${e.name}'`;
   return nameNodeBuild(lostStatements(label, () => {
     const made = [];
-    e._impl = { nodes: made, dispose(final = false) { for (const n of made) n.dispose?.(final); made.length = 0; } };
+    e._impl = { nodes: made, dispose(final = false) {
+      // Cleanup is irreversible. A faulty owner must not undo a committed graph or mask a build failure.
+      for (const n of made.splice(0)) {
+        try { n.dispose?.(final); }
+        catch (error) {
+          // A cleanup warning must not count as a failed draw in the host's failure streak.
+          warnOnce(coded('post-effect', label + ': dispose failed, check display.own() cleanup: ' + String(error)), 'post-dispose:' + e.name);
+        }
+      }
+    } };
     e._read = new Set(); e._building = true;
     try {
-      const out = e._def.node(color, ctxOf(e, made));
+      const ctx = ctxOf(e, made);
+      const read = ctx.buffer;
+      ctx.buffer = name => {
+        if (!POST_BUFFER_NAMES.includes(name)) throw codedError('post-effect',
+          `${label}: unknown buffer '${name}'. Use ${POST_BUFFER_NAMES.join(', ')} or ctx.scenePass.getLinearDepthNode() for depth.`);
+        if (!declared.includes(name)) throw codedError('post-effect',
+          `${label}: buffer('${name}') requires needsBuffers: ${JSON.stringify([...declared, name])} on this effect.`);
+        return read(name);
+      };
+      attachViewSampling(ctx, () => ctx.display.texture(color));
+      const out = e._def.node(color, ctx);
       // a node that calls renderOutput() itself is tone mapped a second time by the engine's own output stage: said once, never guessed away
       if (e.slot !== 'tone' && out?.traverse) {
         const had = new Set(); color.traverse(x => x.isRenderOutputNode && had.add(x));
         let again = false; out.traverse(x => { if (x.isRenderOutputNode && !had.has(x)) again = true; });
         if (again) warnOnce(OUTPUT_TWICE(e.name));
+      }
+      // Self-heal vec3 / float returns from custom post effects (e.g. lut3d() or color.rgb.mul(...)):
+      // render targets expect vec4, so promote smoothly using the incoming alpha while printing a one-line hint.
+      if (out && typeof out === 'object' && out.isNode && !out.isTextureNode && !out.isPassNode && !out.isRenderOutputNode) {
+        // Keep the expression in the graph for traversal, ownership and diagnostics.
+        return TSL.Fn(([value], builder) => {
+          const t = value.getNodeType?.(builder);
+          if (t === 'vec3') {
+            warnOnce(`[threedog] post effect '${e.name}': node() returned vec3; auto-wrapping as vec4(out, input.a). Return vec4(..., input.a) directly to silence this note.`, `post-vec3:${e.name}`);
+            return vec4(value, color.a);
+          }
+          if (t === 'float') {
+            warnOnce(`[threedog] post effect '${e.name}': node() returned float; auto-wrapping as vec4(vec3(out), input.a).`, `post-float:${e.name}`);
+            return vec4(value, value, value, color.a);
+          }
+          return value;
+        })(out);
       }
       return out;
     } finally { e._building = false; }
@@ -163,24 +263,67 @@ function buildEffectNode(e, color, ctxOf) {
 const SCENE = 'scene render', OUTPUT = 'output (tone mapping)';   // the engine's own stages in P.stages and post.order
 
 /**
- * Param change: number / color params only write their uniforms; another kind (a texture, a mode string), a value of another kind than its
- * uniform (a Color for a param that started as a number, or a live value replacing null: the uniform is replaced / added), or a param node() read as a plain value from ctx.params
- * (built into the graph as a constant, so its uniform reaches nothing), asks the caller (PostFX._change) to rebuild the chain. Returns true when a rebuild is needed.
+ * Apply a pre-planned param change without mutating old objects when a rebuild is required.
+ * Uniform-only changes validate and write in place with full batch rollback on throw; graph/layout changes stage independent candidate
+ * params/uniforms and defer retiring the previous impl until the caller commits the rebuilt chain.
  */
-export function setParams(post, h, p) {
-  const bufChanged = typeof h._def.needsBuffers === 'function' && buffersOf(h).join(',') !== (h._bufKey ?? '');
-  if (!bufChanged && Object.entries(p).every(([k, v]) => fits(h._u?.[k], v) && !h._read?.has(k))) { for (const [k, v] of Object.entries(p)) writeUniform(h._u[k], v); return false; }
-  for (const [k, v] of Object.entries(p)) {
-    if (fits(h._u?.[k], v)) writeUniform(h._u[k], v);
-    else if (h._u) {
-      if (kindOf(v)) h._u[k] = liveUniform(v);
-      else delete h._u[k];
+export function stageParamChange(post, h, patch) {
+  const plan = planParamChange(h, patch);
+  if (plan.kind === 'uniform') {
+    const entries = Object.entries(patch);
+    const saved = entries.map(([k]) => [k, snapshotUniformValue(h._u[k].value)]);
+    try {
+      for (const [k, v] of entries) writeUniform(h._u[k], v);
+    } catch (err) {
+      for (const [k, prev] of saved) writeUniform(h._u[k], prev);
+      throw err;
     }
+    Object.assign(h.params, patch);
+    h._swaps = undefined;
+    return { rebuild: false, kind: plan.kind };
   }
-  if (!h.enabled || (!post._own.on && post._pipe)) return false;
-  h._impl?.dispose?.(false); h._impl = null;
+  const nextU = cloneUniformMap(h._u, plan.nextParams);
+  if (!h.enabled || !post._own.on) {
+    h.params = plan.nextParams;
+    h._u = nextU;
+    h._paramsProxy = null;
+    h._swaps = undefined;
+    return { rebuild: false, kind: plan.kind };
+  }
+  const prev = {
+    params: h.params,
+    u: h._u,
+    proxy: h._paramsProxy,
+    impl: h._impl,
+    read: h._read,
+    bufKey: h._bufKey,
+    swaps: h._swaps,
+    pipeKey: post._pipe?.key,
+  };
+  h.params = plan.nextParams;
+  h._u = nextU;
+  h._paramsProxy = null;
+  h._impl = null;
+  h._swaps = undefined;
   if (post._pipe) post._pipe.key = null;
-  return true;
+  return {
+    rebuild: true,
+    kind: plan.kind,
+    commit() {
+      if (prev.impl && prev.impl !== h._impl) prev.impl.dispose?.(false);
+    },
+    rollback() {
+      if (h._impl && h._impl !== prev.impl) h._impl.dispose?.(false);
+      h.params = prev.params;
+      h._u = prev.u;
+      h._paramsProxy = prev.proxy;
+      h._impl = prev.impl;
+      h._read = prev.read;
+      h._bufKey = prev.bufKey;
+      h._swaps = prev.swaps;
+      if (post._pipe) post._pipe.key = prev.pipeKey;
+    },
+  };
 }
 export const chainSamples = post => (post.active ? post._pipe?.samples ?? (post._msaa ? MSAA_SAMPLES : 0) : post.engine.renderer.samples);
 export function syncChain(post) {
@@ -188,9 +331,13 @@ export function syncChain(post) {
   const on = post._sorted().filter(e => e.enabled);
   // nothing on: the frame goes straight to the canvas, so the scene pass's color, depth and MSAA targets are freed now, not at engine.dispose
   // (the next effect builds a new pipeline) (GPT review l2-render 6)
-  if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(true); e._impl = null; } disposeChain(post); return; }
+  if (!on.length) {
+    retireAll(post);
+    disposeChain(post);
+    return;
+  }
   // the union over the effects that are on, in one fixed order: one setMRT for all of them, and none at all (no extra targets) when nobody asks
-  const buffers = Object.keys(BUFFERS).filter(b => on.some(e => buffersOf(e).includes(b)));
+  const { buffers, requests } = planBuffers(on);
   const packed = buffers.includes('velocity') && buffers.includes('metalRough'), room = roomOf(renderer);
   const targets = Object.fromEntries(buffers.filter(b => !(packed && b === 'metalRough')).map(b => [b, packed && b === 'velocity' ? VELOCITY_METAL_ROUGH : BUFFERS[b]]));
   const targetNames = Object.keys(targets);
@@ -200,31 +347,25 @@ export function syncChain(post) {
   if (n > room.attachments || bytes > room.bytes) {
     const needBytes = Number.isFinite(room.bytes) ? bytes : n * 8;
     const maxBytes = Number.isFinite(room.bytes) ? room.bytes : room.attachments * 8;
-    throw codedError('post-effect', `[threedog] post effects ${on.filter(e => buffersOf(e).length).map(e => `${e.name} (${buffersOf(e).join(', ')})`).join(', ')} ` +
+    throw codedError('post-effect', `[threedog] post effects ${on.filter(e => requests.get(e).length).map(e => `${e.name} (${requests.get(e).join(', ')})`).join(', ')} ` +
       `need ${n} scene targets (${needBytes} bytes per pixel), this device takes ${room.attachments} (${maxBytes} bytes): turn off the one that matters least`);
   }
   // velocity means a temporal resolve follows: it is the antialiasing, and MSAA under it would only cost
   const samples = post._msaa && !buffers.includes('velocity') ? MSAA_SAMPLES : 0;
-  for (const e of on) e._bufKey = buffersOf(e).join(',');
-  // Same effects, same build, same samples: the graph is current (a set() of a number param never gets here)
-  // who upscales now (null at s = 1): an effect that read ctx.upscaled built for the old answer, so it is freed and its stage and every later one rebuilt
+  // An upscale reader depends on the mode captured by its own build.
   const up = post.sceneScale < 1 ? post._upscaleHow() : null;
   const key = `${samples}|${buffers}|${room.attachments}:${room.bytes}|${up}|${on.map(e => e.name).join(',')}`;
   if (post._pipe?.key === key && post._pipe.camera === camera && post._pipe.scene === scene) return;
   let P = post._pipe;
-  if (!P) P = post._pipe = { pipeline: new RenderPipeline(renderer), scenePass: null, samples: -1, buffers: '', key: null, order: [], upscaled: up };
-  if (P.upscaled !== up) { for (const e of post._readsUpscaled) freeImpl(e); post._readsUpscaled.clear(); P.upscaled = up; }
-  P.key = null;   // the graph is coming down: when a node() throws below, PostFX syncs the old list again, and that sync must rebuild, not find its key current
-  P.room = room; P.packed = packed;
-  if (P.samples !== samples || P.buffers !== `${buffers}` || P.camera !== camera || P.scene !== scene) {
-    P.scenePass?.dispose(); P.scenePass = pass(scene, camera, { samples });
-    post.engine.gfx.forgetCompiled();   // programs compiled for the old pass (other samples, MRT, camera) are not this one's: engine.gfx.prepare compiles content again
-    P.samples = samples; P.buffers = `${buffers}`; P.camera = camera; P.scene = scene;
-    P.scenePass.setResolutionScale(post.sceneScale);   // a new pass starts at the current s (the other scene pass scale write is PostFX.setSceneScale)
-    setFramePass(renderer, P.scenePass);   // the frame draws the scene through it, not to the canvas: startup and engine.gfx.prepare compile for it (render/passCompile.js)
-    if (buffers.length) P.scenePass.setMRT(mrt({ output, ...targets }));
-    for (const b of targetNames) if (BYTE_BUFFERS.includes(b)) P.scenePass.getTexture(b).type = UnsignedByteType;
-    P.stages = [];   // a new scene pass (samples, MRT, camera): every stage reads it, none is kept
+  if (!P) P = post._pipe = { pipeline: new RenderPipeline(renderer), scenePass: null, samples: -1, buffers: '', key: null, order: [] };
+  const prevPass = P.scenePass, prevSamples = P.samples, prevBuffers = P.buffers, prevCamera = P.camera, prevScene = P.scene, prevRoom = P.room, prevPacked = P.packed, prevKey = P.key;
+  const needNewPass = P.samples !== samples || P.buffers !== `${buffers}` || P.camera !== camera || P.scene !== scene;
+  let nextPass = prevPass;
+  if (needNewPass) {
+    nextPass = pass(scene, camera, { samples });
+    nextPass.setResolutionScale(post.sceneScale);
+    if (buffers.length) nextPass.setMRT(mrt({ output, ...targets }));
+    for (const b of targetNames) if (BYTE_BUFFERS.includes(b)) nextPass.getTexture(b).type = UnsignedByteType;
   }
   const size = post._size();
   const effectTime = mod(post.engine.gfx.uniforms.uTime, 64);
@@ -234,67 +375,165 @@ export function syncChain(post) {
   // the upscale point (file head): the temporal antialias effect's stage, else the resolve slot. Stages up to it draw their textures at s
   const temporal = post._taauEffect(), at = temporal ? want.indexOf(temporal) : -1;
   const low = new Set(want.filter((w, i) => typeof w !== 'string' && (at >= 0 ? i <= at : w.slot !== 'ldr' && w.slot !== 'final')));
-  const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass: P.scenePass,
-    get upscaled() { post._readsUpscaled.add(e); return up; },
-    buffer: b => (b === 'metalRough' && P.packed ? P.scenePass.getTextureNode('velocity').zw : buffers.includes(b) ? P.scenePass.getTextureNode(b) : null), tsl: TSL, fx: FX, time: effectTime, display: displayFor(made, P.scenePass, scene, camera, low.has(e) ? post : null), p: uniformsOf(e), borrowRenderer });
-  const run = (e, color) => buildEffectNode(e, color, ctxOf);
+  const ctxOf = (e, made, impl = e._impl) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass: nextPass,
+    get upscaled() { impl.upscaled = up; return up; },
+    buffer: b => (b === 'metalRough' && packed ? nextPass.getTextureNode('velocity').zw : buffers.includes(b) ? nextPass.getTextureNode(b) : null), tsl: TSL, fx: FX, time: effectTime, display: displayFor(made, nextPass, scene, camera, low.has(e) ? post : null), p: uniformsOf(e), borrowRenderer });
+  const run = (e, color) => buildEffectNode(e, color, ctxOf, requests.get(e));
   // Why stages are kept: an effect's input is the node before it, so only what follows the first changed stage has to be rebuilt. Toggling a
   // cheap final effect left voxel GI re-voxelising and TRAA / reflections losing their history (GPT review l2-render 5). A stage is the same when
   // it is the same effect at the same place and still holds the nodes it was built with (set() of a baked-in param or freeImpl dropped them)
-  const was = P.stages ?? [];
-  let k = 0;
-  while (k < want.length && k < was.length && was[k].e === want[k] && (typeof want[k] === 'string' || want[k]._impl === was[k].impl)) k++;
-  const kept = new Set(was.slice(0, k).map(s => s.e)), onSet = new Set(on);
-  for (const e of post._list) if (!kept.has(e)) { e._impl?.dispose?.(!onSet.has(e)); e._impl = null; }
-  const stages = was.slice(0, k);
-  P.stages = stages;   // set before the build: a node() that throws below leaves only stages that are still whole
-  let color = k ? stages[k - 1].out : P.scenePass.getTextureNode();
-  for (const w of want.slice(k)) {
-    if (w === OUTPUT) color = renderOutput(color);
-    else if (w !== SCENE) color = run(w, color);
-    stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
+  const pending = [];
+  const prevStages = P.stages ?? [];
+  const stages = retainStages(post, on, want, needNewPass ? [] : prevStages, pending, up);
+  const k = stages.length;
+  let color = k ? stages[k - 1].out : nextPass.getTextureNode();
+  try {
+    for (const w of want.slice(k)) {
+      if (w === OUTPUT) color = renderOutput(color);
+      else if (w !== SCENE) color = run(w, color);
+      stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
+    }
+  } catch (error) {
+    restorePostEffects(pending);
+    if (needNewPass && nextPass && nextPass !== prevPass) nextPass.dispose();
+    P.scenePass = prevPass; P.samples = prevSamples; P.buffers = prevBuffers; P.camera = prevCamera; P.scene = prevScene;
+    P.room = prevRoom; P.packed = prevPacked; P.stages = prevStages; P.key = prevKey;
+    throw error;
   }
+  if (needNewPass) {
+    prevPass?.dispose();
+    post.engine.gfx.forgetCompiled();
+    P.scenePass = nextPass; P.samples = samples; P.buffers = `${buffers}`; P.camera = camera; P.scene = scene;
+    setFramePass(renderer, P.scenePass);
+  }
+  for (const e of on) e._bufKey = requests.get(e).join(',');
+  P.room = room; P.packed = packed;
+  retireStages(post, pending);
+  P.stages = stages;
   const order = stages.map(s => (typeof s.e === 'string' ? s.e : s.e.name));
   P.pipeline.outputColorTransform = false;
   P.pipeline.outputNode = color; P.pipeline.needsUpdate = true;
   P.output = color; P.order = order; P.key = key;
 }
-/**
- * An external host (native Quality) owns the scene pass: an effect that replaces the scene render or asks for scene buffers cannot run there. Throws naming it.
- * @param {any[]} on the effects that are on
- */
-export function checkExternalEffects(on) {
-  for (const e of on) {
-    const bufs = buffersOf(e);
-    if (e.slot === 'scene' || bufs.length > 0) {
-      throw codedError('native-post-conflict', `post effect '${e.name}': ${e.slot === 'scene' ? "slot 'scene'" : `needsBuffers (${bufs.join(', ')})`} conflicts with native Quality's scene pass; pass createEngine({ draw }) to own the pipeline`);
-    }
+
+function retireStages(post, pending) {
+  if (Array.isArray(post._stagingRetire)) post._stagingRetire.push(...pending);
+  else for (const { impl, final } of pending) impl?.dispose?.(final);
+}
+
+function retireAll(post) {
+  const pending = [];
+  for (const e of post._list) if (e._impl) {
+    pending.push({ e, impl: e._impl, read: e._read, bufKey: e._bufKey, final: true });
+    e._impl = null;
   }
+  retireStages(post, pending);
+}
+
+// Only the unchanged prefix can keep its input nodes and temporal resources.
+function retainStages(post, on, want, was, pending, up = null) {
+  let k = 0;
+  while (k < want.length && k < was.length && was[k].e === want[k]) {
+    const { e, impl } = was[k];
+    if (typeof e !== 'string' && e._impl !== impl) break;
+    if (impl?.upscaled !== undefined && impl.upscaled !== up) break;
+    k++;
+  }
+  const stages = was.slice(0, k);
+  const kept = new Set(stages.map(s => s.e)), onSet = new Set(on);
+  for (const e of post._list) if (!kept.has(e)) {
+    const final = !onSet.has(e);
+    pending.push({ e, impl: e._impl, read: e._read, bufKey: e._bufKey, final });
+    e._impl = null;
+  }
+  return stages;
+}
+const POST_BUFFER_NAMES = Object.keys(BUFFERS);
+
+// One snapshot per graph plan. The layout is shared, permission to read it belongs to each effect.
+function planBuffers(on, external = false, allowBuffers = true) {
+  const requests = new Map();
+  for (const e of on) {
+    const label = `post effect '${e.name}'`;
+    if (external && e.slot === 'scene') throw codedError('native-post-conflict',
+      `${label}: Quality owns slot 'scene'. Use quality.sceneColor before exposure and upscaling, or slot 'hdr' afterwards.`);
+    const names = buffersOf(e, external);
+    if (names.length && !allowBuffers) throw codedError('native-post-conflict',
+      `${label}: needsBuffers (${names.join(', ')}) disabled. Set quality.postBuffers: true to keep the managed pipeline.`);
+    requests.set(e, [...names]);
+  }
+  const buffers = POST_BUFFER_NAMES.filter(b => on.some(e => requests.get(e).includes(b)));
+  return { requests, buffers };
 }
 /**
- * Build PostFX hdr / tone / ldr / final stages onto an external pipeline's linear baseNode (used by native Quality).
- * @param {any} post @param {any} baseNode @param {{ scenePass: any, scene: any, camera: any }} ctx
- * @returns {{ outputNode: any, stages: any[] } | null}
+ * Host boundary. Effects and private handles stay in core. Snapshot one ordered
+ * list for both attachment allocation and graph compilation.
+ * @param {any} post
+ * @param {string[]} roles stages already rendered by the host
  */
-export function buildExternalChain(post, baseNode, { scenePass, scene, camera, driven = () => false }) {
-  const on = post._sorted().filter(e => e.enabled && !driven(e));
-  if (!on.length) { for (const e of post._list) { e._impl?.dispose?.(true); e._impl = null; } return null; }
-  checkExternalEffects(on);
-  const onSet = new Set(on);
-  for (const e of post._list) { e._impl?.dispose?.(!onSet.has(e)); e._impl = null; }
+export function externalPost(post, roles) {
+  const driven = h => roles.includes(h._def.about?.acts);
+  return {
+    attach: driver => post._attachDriver(driver),
+    detach: () => post._detachPipeline(),
+    refresh: () => post._sync(),
+    held: () => !post._own.on,
+    plan(allowBuffers) {
+      const effects = post._sorted().filter(h => h.enabled && !driven(h));
+      const { buffers, requests } = planBuffers(effects, true, allowBuffers);
+      return {
+        buffers, samples: post._msaa ? MSAA_SAMPLES : 0,
+        build: (base, ctx) => buildExternalChain(post, base, { ...ctx, allowBuffers }, requests),
+      };
+    },
+  };
+}
+
+/**
+ * Build PostFX hdr / tone / ldr / final stages onto an external pipeline's linear baseNode (used by native Quality).
+ * @param {any} post @param {any} baseNode @param {{ scenePass: any, scene: any, camera: any, driven?: (e: any) => boolean, allowBuffers?: boolean, buffer?: ((name: string) => any) | null }} ctx
+ * @param {Map<any, string[]>} [planned] already validated effects
+ * @returns {{ outputNode: any, hdrNode: any, stages: any[] } | null}
+ */
+export function buildExternalChain(post, baseNode, { scenePass, scene, camera, driven = () => false, allowBuffers = false, buffer = null }, planned) {
+  const on = planned ? [...planned.keys()] : post._sorted().filter(e => e.enabled && !driven(e));
+  if (!on.length) {
+    retireAll(post);
+    return null;
+  }
+  const requests = planned ?? planBuffers(on, true, allowBuffers).requests;
   const size = post._size(), effectTime = mod(post.engine.gfx.uniforms.uTime, 64);
   // native: the host's upscaler owns the resolution, s stays 1 and nothing follows it
   const ctxOf = (e, made) => ({ engine: post.engine, scene, camera, width: size.x, height: size.y, params: paramsOf(e), scenePass, upscaled: null,
-    buffer: () => null, tsl: TSL, fx: FX, time: effectTime, display: displayFor(made, scenePass, scene, camera), p: uniformsOf(e), borrowRenderer });
+    buffer: b => (buffer ? buffer(b) : null), tsl: TSL, fx: FX, time: effectTime, display: displayFor(made, scenePass, scene, camera), p: uniformsOf(e), borrowRenderer });
   const slot = s => on.filter(e => e.slot === s);
   const want = [...slot('hdr'), slot('tone')[0] ?? OUTPUT, ...slot('resolve'), ...slot('ldr'), ...slot('final')];
-  const stages = [];
-  let color = baseNode;
-  for (const w of want) {
-    color = w === OUTPUT ? renderOutput(color) : buildEffectNode(w, color, ctxOf);
-    stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
+  const was = post._pipe?.stages ?? [], prev = was[0]?.source;
+  const width = size.x, height = size.y;
+  const source = { baseNode, scenePass, scene, camera, width, height };
+  const same = prev && Object.keys(source).every(key => prev[key] === source[key]);
+  // External hosts may reject a scene swap. Retain the old graph until every node accepts the replacement.
+  const pending = [];
+  const stages = retainStages(post, on, want, same ? was : [], pending);
+  let color = stages.at(-1)?.out ?? baseNode;
+  try {
+    for (const w of want.slice(stages.length)) {
+      if (w === OUTPUT) color = renderOutput(color);
+      else {
+        w._bufKey = requests.get(w).join(',');
+        color = buildEffectNode(w, color, ctxOf, requests.get(w));
+      }
+      stages.push({ e: w, impl: typeof w === 'string' ? null : w._impl, out: color });
+    }
+  } catch (error) {
+    restorePostEffects(pending);
+    throw error;
   }
-  return { outputNode: color, stages };
+  retireStages(post, pending);
+  stages[0].source = source;
+  const outputIndex = want.indexOf(OUTPUT);
+  const hdrNode = outputIndex > 0 ? stages[outputIndex - 1].out : baseNode;
+  return { outputNode: color, hdrNode, stages };
 }
 /**
  * The effect whose own pass draws with this material, or null: a display node keeps its fullscreen materials as plain fields (three's GTAO, bloom,
@@ -362,3 +601,29 @@ function onTarget(r, target, draw) {
   borrowRenderer(r, () => { r.setRenderTarget(target); draw(); });
 }
 
+
+/** @internal The stage supplies the texture and owns its lifetime. Screen units are live pass pixels.
+ * @param {any} ctx @param {() => any} texture */
+export function attachViewSampling(ctx, texture) {
+  // One managed snapshot per effect, only if another coordinate is read.
+  // Offsets use this pass's live viewport, including after resize.
+  let source;
+  ctx.uv = screenUV;
+  ctx.pixelSize = screenSize.reciprocal();
+  ctx.sample = uv => (source ??= texture()).sample(uv);
+  ctx.sampleOffset = (x, y) => ctx.sample(screenUV.add(vec2(x, y).mul(ctx.pixelSize)));
+  // A fullscreen pass has its own camera. Bind the scene lens and pose instead.
+  ctx.projectWorld = point => {
+    const view = TSL.uniform(ctx.camera.matrixWorldInverse).mul(TSL.vec4(point, 1));
+    const clip = TSL.uniform(ctx.camera.projectionMatrix).mul(view);
+    const uv = clip.xy.div(clip.w.max(1e-7)).mul(vec2(0.5, -0.5)).add(0.5);
+    const depth = view.z.negate();
+    const near = TSL.reference('near', 'float', ctx.camera);
+    const far = TSL.reference('far', 'float', ctx.camera);
+    const onScreen = depth.greaterThanEqual(near).and(depth.lessThanEqual(far))
+      .and(uv.x.greaterThanEqual(0)).and(uv.x.lessThanEqual(1))
+      .and(uv.y.greaterThanEqual(0)).and(uv.y.lessThanEqual(1));
+    return { uv, depth, onScreen };
+  };
+  return ctx;
+}

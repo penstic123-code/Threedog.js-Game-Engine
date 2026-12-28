@@ -6,7 +6,8 @@
 import * as THREE from 'three';
 import { MeshStandardNodeMaterial, MeshToonNodeMaterial } from 'three/webgpu';
 import { color as tslColor } from 'three/tsl';
-import { createEngine, terrain, vegetation, water, sky, particles, weather, mergeColored, applyEffects } from '../../index.js';
+import { createEngine, particles, mergeColored, applyEffects } from '../../index.js';
+import { terrain, vegetation, water, sky, weather } from '@threedog/kits/open-world';
 import { bloom } from '@threedog/post-effects';
 import { materialPatches, patchMaterial, cloneMaterial } from '../../render/patches.js';
 
@@ -213,6 +214,8 @@ window.textureBeforeStart = async () => {
   try {
     const t = await e.assets.texture(c.toDataURL('image/png'));
     await e.start(); e.dev.halt();
+    // The WebGPU output pass tone-maps even unlit materials. Measure the texture in display sRGB.
+    e.renderer.toneMapping = THREE.NoToneMapping;
     const m = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ map: t, toneMapped: false }));
     e.add(m); e.camera.position.set(0, 0, 5); e.camera.lookAt(0, 0, 0); e.camera.updateMatrixWorld();
     e.dev.step(0.1);
@@ -450,13 +453,16 @@ window.vegetationGameMaterial = async () => {
   e.assets.manifest({ models: { bushy: () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.ConeGeometry(), new THREE.MeshLambertMaterial())); return g; } } });
   await e.vegetation.define('named', { model: 'bushy', positions: [[2, 2]] }).ready;
   const n = e.gfx.vegetation.kind('named').material[0];
-  // colors on one mesh only: the merged species geometry drops them, and says so
+  // Colors survive a mixed model. A custom channel with no defined default must be reported.
   const painted = new THREE.BoxGeometry();
   painted.setAttribute('color', new THREE.Float32BufferAttribute(new Array(painted.attributes.position.count * 3).fill(1), 3));
   const mixed = new THREE.Group(); mixed.add(new THREE.Mesh(painted, new THREE.MeshLambertMaterial({ vertexColors: true })), new THREE.Mesh(new THREE.ConeGeometry(), new THREE.MeshLambertMaterial()));
+  painted.setAttribute('customWeight', new THREE.Float32BufferAttribute(new Array(painted.attributes.position.count).fill(1), 1));
   const quiet = !e.describe().warnings.list.some(w => w.code === 'vegetation-ignored');
   e.vegetation.define('mixed', { model: mixed, positions: [[4, 4]] });
-  const out = { notice: quiet && e.describe().warnings.list.some(w => w.code === 'vegetation-ignored' && /mixed.*color/.test(w.text)), copied: l !== leaf && b !== bark, colorNode: l.colorNode === paint, lighting: l.setupLightingModel({})?.game === 'soft', look: l.look?.rim === 0.2,
+  const merged = e.gfx.vegetation.kind('mixed').geometry;
+  const out = { colors: merged.attributes.color?.count === merged.attributes.position.count,
+    notice: quiet && e.describe().warnings.list.some(w => w.code === 'vegetation-ignored' && /mixed.*customWeight/.test(w.text)), copied: l !== leaf && b !== bark, colorNode: l.colorNode === paint, lighting: l.setupLightingModel({})?.game === 'soft', look: l.look?.rim === 0.2,
     patches: materialPatches(l).join(','),
     named: !!n.isMeshToonNodeMaterial && n.setupLightingModel({})?.game === 'soft' };
   // a copy of a copy: the engine's wrappers are unwrapped to the game's part each time, so nothing nests and every patch is there once

@@ -4,7 +4,7 @@
 // (engine.mod.define('gfx.<name>', { levels })), so an effect that is not there has no setting, and a game's own effect is one more point
 // like the engine's. Its switch stays on the effect's enabled point (post.<name>.enabled, shadows.enabled); 'gfx.<name>' holds only the level.
 // Layers on a point: base = what this device's preset gives it (here), the settings layer = the player's level or preset (modules/settings).
-// Auto quality never writes a point: it moves each effect's cheap parameters through autoStep (below), between the table's lowest level for that
+// Auto quality never writes a point: it moves each effect's cheap parameters through addAutoStep (below), between the table's lowest level for that
 // effect and the point's level, so it never rebuilds a map, re-bakes GI or recompiles a material. A step sits in a group (post, effects, lighting, shadows: the
 // order auto quality lowers them in, core/scene/adaptive.js) and runs only in the settings' 'auto' mode: a fixed preset holds auto quality off, the resolution too.
 //
@@ -12,6 +12,9 @@
 // (renderScale, viewDistance, density; assetMemory and audioVoices are read by the engine only). A point a preset does not name runs at its top level, so a game's new effect is not pressed down
 // by a preset that never heard of it. Presets never pick a method (antialias, upscaler, ray tracing): those are not precisions.
 import { codedError } from '../core/base/errorHints.js';
+import { PRESETS } from './pictureOptions.js';
+/** @internal */
+export { PRESETS } from './pictureOptions.js';
 import { tier as detectTier } from './backend.js';
 import { rebaseRatio } from '../core/scene/pixelRatio.js';
 
@@ -23,17 +26,6 @@ export const POINT_LEVELS = { shadows: ['low', 'medium', 'high', 'ultra'], light
 export const SHARE_ROWS = ['renderScale', 'viewDistance', 'density'];
 /** Share rows the engine reads itself and no settings row shows: assetMemory is the share of the device's memory budget for cached models (core/assets/assetEntry.js), audioVoices the share of the voice cap (core/audio/Audio.js) */
 const QUIET_SHARES = ['assetMemory', 'audioVoices'];
-
-// The default table. Every preset draws the same picture with less precision (smaller maps, fewer samples, fewer updates); nothing is left
-// out. 'high' names shadows because shadows alone has an 'ultra' level above it; everything else it leaves at the top.
-export const PRESETS = {
-  low: { shadows: 'low', lightShadows: 'low', ao: 'low', gi: 'low', fog: 'low', lightShafts: 'low', reflections: 'low', reflectionProbes: 'low', lightmap: 'low', environment: 'low', bloom: 'low', dof: 'low',
-    water: 'low', weather: 'low', particles: 'low', decals: 'low', terrain: 'low', clouds: 'low', renderScale: 0.75, viewDistance: 0.6, density: 0.5, assetMemory: 0.5, audioVoices: 0.5 },
-  medium: { shadows: 'medium', ao: 'medium', gi: 'medium', fog: 'medium', reflectionProbes: 'medium', environment: 'medium', water: 'medium', weather: 'medium', terrain: 'medium', clouds: 'medium',
-    renderScale: 1, viewDistance: 0.8, density: 0.75, assetMemory: 0.75, audioVoices: 0.75 },
-  high: { shadows: 'high', renderScale: 1, viewDistance: 1, density: 1, assetMemory: 1, audioVoices: 1 },
-  ultra: { renderScale: 1, viewDistance: 1, density: 1, assetMemory: 1, audioVoices: 1 },
-};
 
 /**
  * The render path and the upscaler as shared points, on every backend: 'render.rayTracing' (true | false) and 'render.upscaler' ('auto' | 'off' | 'dlss' | 'fsr3'). They are methods, not
@@ -136,7 +128,7 @@ export class GfxQuality {
     /** @internal 'gfx.<name>' -> the level a game's settings.define gave it where a preset does not name it */ this._unnamed = new Map();
     /** @internal 'gfx.<name>' -> the shared point of its on / off, or null for an effect that cannot be turned off (declared at define: switch) */ this._switches = new Map();
     /** @internal the 'gfx.' points a game's settings.define made (a post effect of that name may follow one; any other point of its name is another effect's) */ this._rowMade = new Set();
-    /** @internal 'gfx.<name>' -> its auto step (autoStep) @type {Map<string, { level(): string | null }>} */ this._auto = new Map();
+    /** @internal 'gfx.<name>' -> its auto step (addAutoStep) @type {Map<string, { level(): string | null }>} */ this._auto = new Map();
     /** @internal 'gfx.<name>' -> who follows the level an effect runs at (watchRunning) */ this._run = new Map();
     /** @internal who follows points coming and going (the settings menu draws a row per point) */ this._followers = new Set();
   }
@@ -145,7 +137,7 @@ export class GfxQuality {
    * them here instead of polling. fn gets the effect's short name ('fog', a post effect's 'bloom') and whether it came (true) or went (false), so a follower
    * touches that one row only. @param {(name: string, came: boolean) => void} fn @returns {{ remove(): void }}
    */
-  followPoints(fn) { this._followers.add(fn); return { remove: () => { this._followers.delete(fn); } }; }
+  watchPoints(fn) { this._followers.add(fn); return { remove: () => { this._followers.delete(fn); } }; }
   /**
    * @internal a precision point defined or removed (engine.mod.define, its handle's remove()), or a post effect added or removed (its switch row)
    * @param {string} name 'gfx.<name>' or a post effect's name @param {boolean} came
@@ -167,7 +159,7 @@ export class GfxQuality {
       throw codedError('shared-value', `engine.mod.define('${name}', { levels }): a gfx point names its levels low to high from ${LEVELS.join(' | ')}, e.g. { levels: ['low', 'high'], switch: '${short}.enabled' }; got ${JSON.stringify(levels)}`);
     if (o.unnamed != null && !levels.includes(o.unnamed)) throw codedError('shared-value', `settings.define('${short}', ${JSON.stringify(o.unnamed)}, { levels }): the default level is one of ${JSON.stringify(levels)}`);
     const bad = Object.keys(o).filter(k => !['levels', 'onChange', 'manual', 'unnamed', 'switch'].includes(k));
-    if (bad.length) throw codedError('shared-value', `engine.mod.define('${name}', { ${bad.join(', ')} }): a gfx point takes levels and switch, optionally onChange; its kind, base and saving are fixed (render/graphics.js). Auto quality moves an effect's cheap parameters through engine.gfx.quality.autoStep, never the point`);
+    if (bad.length) throw codedError('shared-value', `engine.mod.define('${name}', { ${bad.join(', ')} }): a gfx point takes levels and switch, optionally onChange; its kind, base and saving are fixed (render/graphics.js). Auto quality moves an effect's cheap parameters through engine.gfx.quality.addAutoStep, never the point`);
     if (!(o.switch === null || typeof o.switch === 'string')) throw codedError('shared-value', `engine.mod.define('${name}', { switch }): switch names the shared point that turns the effect on and off ('${short}.enabled'), or null when it cannot be turned off; got ${JSON.stringify(o.switch)}`);
     const { unnamed, switch: sw, ...rest } = o;   // unnamed: settings.define's default level, kept here because rebase needs it again
     if (unnamed != null) this._unnamed.set(name, unnamed); else this._unnamed.delete(name);
@@ -204,7 +196,7 @@ export class GfxQuality {
     return Object.fromEntries(this.points().map(p => [p.name.slice(4), { level: p.value(), levels: [...p.levels], base: p.base, by: p.top()?.layer ?? 'device' }]));
   }
   /**
-   * The level an effect's cheap parameters run at now: its auto step's (autoStep, never above the point's), else the point's own. What rebuilds (a grid,
+   * The level an effect's cheap parameters run at now: its auto step's (addAutoStep, never above the point's), else the point's own. What rebuilds (a grid,
    * a map count) reads the point; what is cheap to change (a redraw interval, a bake budget) reads this. @param {string} full 'gfx.<name>' @returns {string | null}
    */
   running(full) { return this._auto.get(full)?.level() ?? this.get(full); }
@@ -236,7 +228,7 @@ export class GfxQuality {
    * at: its group (core/scene/adaptive.js); can: false while the effect cannot take a lower level cheaply now (a post effect whose param is no live uniform)
    * @returns {{ level(): string, remove(): void }}
    */
-  autoStep(full, { name, at, apply, can }) {
+  addAutoStep(full, { name, at, apply, can }) {
     const e = this._e, ran = () => { apply?.(level()); for (const fn of [...(this._run.get(full) ?? [])]) fn(); };
     let down = 0, removed = false;
     const level = () => {
@@ -254,7 +246,15 @@ export class GfxQuality {
       },
       up: () => { if (down <= 0) return; down--; if (!removed) ran(); },
     }, { at });
-    const h = { level, remove: () => { if (removed) return; removed = true; reg.remove(); down = 0; if (this._auto.get(full) === h) this._auto.delete(full); } };
+    const h = { level, remove: () => {
+      if (removed) return;
+      const restore = down > 0;
+      removed = true;
+      reg.remove();
+      down = 0;
+      if (this._auto.get(full) === h) this._auto.delete(full);
+      if (restore && e.mod.has(full)) ran();
+    } };
     this._auto.set(full, h);
     return h;
   }
@@ -270,4 +270,8 @@ export class GfxQuality {
     for (const p of this.points()) p.setBase(levelIn(table[this.preset], p.name.slice(4), p.levels, this._unnamed.get(p.name)));
     if (this._e.mod.has('render.pixelRatio')) rebaseRatio(this._e);   // the resolution is the preset's share too
   }
+  /** @internal Compatibility for projects using the original JS names. */
+  followPoints(fn) { return this.watchPoints(fn); }
+  /** @internal Compatibility for projects using the original JS names. */
+  autoStep(full, options) { return this.addAutoStep(full, options); }
 }

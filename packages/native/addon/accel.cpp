@@ -53,9 +53,8 @@ Napi::Value GetHeapIndex(const Napi::CallbackInfo& i) {
     if (it == g_heapIdx.end()) fail("handle " + std::to_string(id) + " has no bindless heap index");
     auto kit = g_handleKind.find(id);
     if (kit != g_handleKind.end() && kit->second != HandleKind::Sampler) {
-        g_indirectIds.insert(id);
-        g_indirectDirty = true;
-        // JS 会存下这个堆索引：贴图从此不当临时贴图。已经在别名堆里的，帧末原槽搬出（graph_alias.cpp），堆索引不变
+        markIndirectAdded(id);
+        // JS holds this heap index: pin texture so it is never treated as transient.
         if (kit->second == HandleKind::TextureSrv) aliasPin(id);
     }
     return Napi::Number::New(i.Env(), it->second);
@@ -205,7 +204,11 @@ Napi::Value BuildTLAS(const Napi::CallbackInfo& i) {
         rt::AccelStructHandle tlas = g_nv->createAccelStruct(desc);
         if (!tlas) { dumpDebug(); fail("createAccelStruct (TLAS) failed"); }
         rt::IAccelStruct* tp = tlas.Get();
-        auto writer = [tp](uint32_t slot, uint32_t) { g_nv->writeDescriptorTable(g_resTable, BindingSetItem::RayTracingAccelStruct(slot, tp)); };
+        auto writer = [tp](uint32_t slot, uint32_t) {
+            if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::RayTracingAccelStruct(slot, tp))) {
+                fail("writeDescriptorTable(RayTracingAccelStruct) failed");
+            }
+        };
         if (g_tlasId == 0) {
             g_tlasId = registerHandle(tlas, HandleKind::AccelStruct, SlotTable::Res, writer);
         } else {
@@ -232,7 +235,6 @@ Napi::Value BuildTLAS(const Napi::CallbackInfo& i) {
         rgFn([tlas, descs = std::move(descs), flags] { g_cl->buildTopLevelAccelStruct(tlas, descs.data(), descs.size(), flags); });
     }
     g_tlasBlas = std::move(blasIds);
-    g_indirectIds.insert(g_tlasId);
-    g_indirectDirty = true;
+    markIndirectAdded(g_tlasId);
     return Napi::Number::New(i.Env(), g_tlasId);
 }

@@ -1,6 +1,7 @@
 // Post effect validation, slot rules and handle lifecycle helpers (split from PostFX.js).
 import { codedError } from '../core/base/errorHints.js';
 import { readParams } from '../core/base/params.js';
+import { warnOnce } from '../core/base/validate.js';
 import { LEVELS } from './graphics.js';
 
 export const SLOTS = ['scene', 'hdr', 'tone', 'ldr', 'final'];
@@ -10,11 +11,29 @@ export const ORDER = ['scene', 'hdr', 'tone', 'resolve', 'ldr', 'final'];
 // slots one effect at a time: each replaces an engine stage (the scene render, the tone-mapping output), two replacements of one stage cannot both run
 export const EXCLUSIVE = { scene: 'replace the scene render', tone: 'replace the tone-mapping output' };
 export const ADD_KEYS = ['name', 'slot', 'order'];
+// Common semantic aliases developers/AIs reach for when adding a post effect: normalize with a one-line hint instead of failing opaquely.
+const POST_KEY_ALIASES = { stage: 'slot', pass: 'slot', phase: 'slot', where: 'slot', fn: 'node', shader: 'node', apply: 'node', effect: 'node' };
+/** Normalize semantic aliases on post.add() effect objects or option bags, emitting a one-line hint per alias. */
+export function normalizePostKeys(obj, where, allowed) {
+  if (!obj || typeof obj !== 'object') return obj;
+  let out = null;
+  for (const k of Object.keys(obj)) {
+    const canon = POST_KEY_ALIASES[k];
+    if (!canon || !allowed.includes(canon)) continue;
+    if (canon in obj) continue;
+    if (!out) out = { ...obj };
+    out[canon] = out[k];
+    delete out[k];
+    warnOnce(`[threedog] ${where}: key '${k}' is an alias for '${canon}'; use '${canon}' (valid slots: ${SLOTS.join(' | ')})`, `post-alias:${k}:${canon}`);
+  }
+  return out ?? obj;
+}
 // The keys and types of an effect object the game defines ({ name, node, ... }); checked in effectOf
 const EFFECT_SCHEMA = {
   name: 'string', node: 'function?', slot: 'string?', order: 'number?', params: 'object?', enabled: 'bool?', update: 'function?',
   needsBuffers: 'array|function?', backend: 'string?', levels: 'object?', facts: 'function?', about: 'object?',
 };
+const EFFECT_KEYS = Object.keys(EFFECT_SCHEMA);
 
 /**
  * Both ways a param value comes in (the effect's params at add, handle.set later) go through here: NaN or Infinity in a uniform turns the whole frame
@@ -48,12 +67,18 @@ export function effectOf(post, x, { name, slot, order }) {
     throw codedError('post-effect', 'engine.gfx.post.add(x): a three.js EffectComposer Pass is not drawn on WebGPURenderer; write it as a node: (input, ctx) => node, ' +
       'or use the matching node from three/addons/tsl/display (bloom, ao, fxaa, ...) or @threedog/post-effects (recipe 24)');
   }
-  if (x && typeof x === 'object' && typeof x.name === 'string' && typeof x.node === 'function') {
-    try { readParams('engine.gfx.post.add(effect)', EFFECT_SCHEMA, x); } catch (e) { throw codedError('post-effect', e.message); }   // same code as every other wrong effect shape
-    return name != null || slot != null || order != null ? pick(x) : x;
+  if (x && typeof x === 'object') {
+    const norm = normalizePostKeys(x, 'engine.gfx.post.add(effect)', EFFECT_KEYS);
+    if (typeof norm.node === 'function') {
+      const withName = typeof norm.name === 'string' && norm.name.trim()
+        ? norm
+        : { ...norm, name: name != null ? name : `custom#${++post._autoN}` };
+      try { readParams('engine.gfx.post.add(effect)', EFFECT_SCHEMA, withName); } catch (e) { throw codedError('post-effect', e.message); }   // same code as every other wrong effect shape
+      return name != null || slot != null || order != null ? pick(withName) : withName;
+    }
   }
-  throw codedError('post-effect', 'engine.gfx.post.add(x): x is a node function (input, ctx) => node, ' +
-    "or an effect { name: 'myEffect', node: (input, ctx) => node } (see PostEffect)");
+  throw codedError('post-effect', 'engine.gfx.post.add(x): x is a node function (input, ctx) => vec4, ' +
+    "or an effect { name: 'myEffect', slot: 'hdr' | 'ldr' | 'final', node: (input, ctx) => vec4 } (see PostEffect)");
 }
 
 /**

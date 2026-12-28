@@ -2,7 +2,7 @@
 // Modules that ask "who is interacting / standing in a trigger zone / being guided by a marker" read engine.control.position() instead of a character,
 // so a game hands the person to a boat or another squad member with player.possess(body), and ops default ctx.actor to the local player's id.
 
-import { DEFAULT_PLAYER_ID } from './players.js';
+import { DEFAULT_PLAYER_ID } from '../scene/viewDefaults.js';
 
 export const actorMethods = {
   /** @internal Local actors controlled on this machine: every player's id (seats included), the default player id when none was added @returns {string[]} */

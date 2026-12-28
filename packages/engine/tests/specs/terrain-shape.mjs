@@ -110,7 +110,14 @@ export const specs = [
           if (fellAt == null && P.position.y < 4) fellAt = P.position.x;
           if (i % 60 === 0) await wait();
         }
-        out.voids = voids; out.fellAt = fellAt; out.voidY = A.terrain.voidY; out.py = P.position.y;
+        out.voids = voids.slice(); out.fellAt = fellAt; out.voidY = A.terrain.voidY; out.py = P.position.y;
+        A.players.local.remove();
+        const next = A.players.add({ drive: () => null, body: { spawn: { x: 0, z: 0 } } }).character;
+        let falls = 0;
+        A.events.on('terrain:void', e => { if (e.who === next) falls++; });
+        next.position.set(120, out.voidY - 2, 0);   // already falling; placeAt would keep the previous height over a void
+        for (let i = 0; i < 3; i++) A.dev.step(1 / 60, { render: false });
+        out.falls = falls;
         try { const o = new THREE.Object3D().translateX(120); o.position.y = 7; A.ground.snap(o); out.snap = o.position.y; } catch (e) { out.snap = e.message; }
         A.dispose();
         return out;
@@ -128,6 +135,7 @@ export const specs = [
       check('the side wall stops a rigid body thrown at it from the void', r.wall.minX > r.wall.rimX - 0.5, JSON.stringify(r.wall));
       check('the player stands on the island, walks off the rim and falls', Math.abs(r.standY - 5) < 0.05 && r.fellAt != null && r.fellAt > r.wall.rimX - 1, `${r.standY}, fell at x ${r.fellAt}`);
       check('terrain:void fires once each for the player and the ball, no respawn', r.voids.filter(v => v === 'player').length === 1 && r.voids.includes('ball') && r.py < r.voidY, JSON.stringify([r.voids, r.voidY, r.py]));
+      check('a replacement below voidY gets exactly one new fall event', r.falls === 1, String(r.falls));
       check('snapToGround over the void warns and leaves the object where it is (never -Infinity)', r.snap === 7, String(r.snap));
     },
   },

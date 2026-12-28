@@ -12,8 +12,8 @@
 // Usage: node examples/engine-sky-check.mjs
 import '../src/register.js';
 const THREE = await import('three');
-const { createEngine } = await import('../src/engine.js');
-const { sky } = await import('../../engine/index.js');
+const { createEngine, runFrames } = await import('../src/core.js');
+const { sky } = await import('@threedog/kits/open-world');
 const { exposureToEv100 } = await import('../../engine/render/units.js');
 
 const W = 320, H = 180;
@@ -21,7 +21,7 @@ const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 const fails = [];
 
 async function run(name, { rt = false, swap = false } = {}) {
-  const e = createEngine({ headless: true, width: W, height: H, autoExposure: false, urlState: false,
+  const e = createEngine({ headless: true, width: W, height: H, lights: true, autoExposure: false, urlState: false,
     quality: { preset: 'high', rt, log: false, exposure: { ev100: exposureToEv100(1) } } });
   await e.start();
   if (rt && e.quality.caps.path !== 'rays') { console.log(`${name}: skip (${e.quality.caps.why})`); await e.dispose(); return; }
@@ -35,12 +35,12 @@ async function run(name, { rt = false, swap = false } = {}) {
     e.scene.background = null;
     e.scene.add(ground);
   }
-  e.use(sky({ time: 0.5 }));
+  e.use(sky({ mode: 'physical', time: 0.5 }));
   const cam = e.camera;
   cam.position.set(0, 1.7, 0); cam.lookAt(0, 6, -10); cam.updateMatrixWorld();
-  for (let i = 0; i < 12; i++) await e.dev.step(1 / 60);
+  await runFrames(e, 12);
   e.quality.linearView(true);
-  await e.dev.step(1 / 60); await e.dev.step(1 / 60);
+  await runFrames(e, 1); await runFrames(e, 1);
   const L = await e.quality.readLinear();
   e.quality.linearView(false);
   const S = e.gfx.sky, sun = S.sun.dir, sunAz = Math.atan2(sun.x, sun.z), v = new THREE.Vector3(), m = [0, 0, 0];
@@ -65,6 +65,6 @@ async function run(name, { rt = false, swap = false } = {}) {
 
 await run('own');
 await run('swap', { swap: true });
-await run('rays', { swap: true, rt: true });
+if (!process.argv.includes('--raster-only')) await run('rays', { swap: true, rt: true });
 console.log(fails.length ? `FAIL\n${fails.join('\n')}` : 'engine-sky-check: ok');
 process.exit(fails.length ? 1 : 0);

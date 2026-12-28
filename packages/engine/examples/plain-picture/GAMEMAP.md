@@ -5,6 +5,18 @@
 
 Content: none (no content/ folder)
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: calendar(), sky(), weather()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -40,7 +52,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 | File | Lines | Description |
 |---|---|---|
-| main.js | 48 | @ts-check Plain-picture demo (page /plain-picture.html): a night street in a flat-illustration look… |
+| main.js | 50 | @ts-check Plain-picture demo (page /plain-picture.html): a night street in a flat-illustration look… |
 | picture/index.js | 22 | @ts-check The game's picture code: wiring only. Each part is one file here and writes plain three.j… |
 | picture/lights.js | 55 | @ts-check Plain-picture lights: sun and ambient from the signals, and the street lamps. Lamp pools … |
 | picture/materials.js | 25 | @ts-check Plain-picture materials by name. Flat-illustration technique: MeshLambertMaterial with a … |
@@ -73,7 +85,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

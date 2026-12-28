@@ -74,15 +74,17 @@ void cleanupCommands() {
 
 static void resolveMsaaDepth(ITexture* srcMsaa, ITexture* dstSingle) {
     auto dd = dstSingle->getDesc();
-    auto* psoPtr = fullscreenPipeline(g_depthRes, "depthResolve",
+    auto pipeline = fullscreenPipeline(g_depthRes, "depthResolve",
         BindingLayoutDesc().setVisibility(ShaderType::Pixel).setRegisterSpace(0).addItem(BindingLayoutItem::Texture_SRV(0)),
         R"(
 Texture2DMS<float> src : register(t0);
 float main(float4 pos : SV_Position) : SV_Depth {
     return src.Load(int2(pos.xy), 0);
 })", dd.format, true);
-    auto& entry = g_depthResCache[{srcMsaa, dstSingle}];
-    if (!entry.fb) {
+    const auto key = std::make_pair(srcMsaa, dstSingle);
+    auto cached = g_depthResCache.find(key);
+    if (cached == g_depthResCache.end()) {
+        DepthResolveCacheEntry entry;
         FramebufferDesc fd;
         fd.setDepthAttachment(FramebufferAttachment().setTexture(dstSingle));
         entry.fb = g_nv->createFramebuffer(fd);
@@ -90,15 +92,16 @@ float main(float4 pos : SV_Position) : SV_Depth {
         entry.bs = g_nv->createBindingSet(BindingSetDesc()
             .addItem(BindingSetItem::Texture_SRV(0, srcMsaa, Format::UNKNOWN, TextureSubresourceSet(0, 1, 0, 1), TextureDimension::Texture2DMS)), g_depthRes.layout);
         if (!entry.bs) fail("createBindingSet(depthResolve) failed");
+        cached = g_depthResCache.emplace(key, std::move(entry)).first;
     }
-    FramebufferHandle fb = entry.fb;
-    BindingSetHandle bs = entry.bs;
+    FramebufferHandle fb = cached->second.fb;
+    BindingSetHandle bs = cached->second.bs;
     float w = (float)dd.width, h = (float)dd.height;
     rgUseTex(0, srcMsaa, TextureSubresourceSet(0, 1, 0, 1), ResourceStates::ShaderResource);
     rgUseFramebuffer(fb);
-    rgFn([psoPtr, fb, bs, w, h] {
+    rgFn([pipeline, fb, bs, w, h] {
         GraphicsState gs;
-        gs.pipeline = psoPtr; gs.framebuffer = fb; gs.bindings = { bs };
+        gs.pipeline = pipeline.Get(); gs.framebuffer = fb; gs.bindings = { bs };
         Viewport vp(0.f, w, 0.f, h, 0.f, 1.f);
         gs.viewport.addViewportAndScissorRect(vp);
         g_cl->setGraphicsState(gs);
@@ -265,6 +268,11 @@ static void executeStream(const uint32_t* words, size_t len) {
 
             uint32_t drawIdx = rgGfx(rd);
 
+            struct ActiveDrawFbGuard {
+                explicit ActiveDrawFbGuard(IFramebuffer* fb) { rgSetActiveDrawFb(fb); }
+                ~ActiveDrawFbGuard() { rgSetActiveDrawFb(nullptr); }
+            } drawFbGuard(rd.fb);
+
             uint32_t* resolved = stackResolved;
             if (bindCount > 64) { heapResolved.resize(bindCount); resolved = heapResolved.data(); }
             for (uint32_t k = 0; k < bindCount; k++) resolved[k] = resolveBinding(bindIds[k]);
@@ -379,23 +387,25 @@ Napi::Value BeginPass(const Napi::CallbackInfo& i) {
         int sx = (int)num(s.Get(0u)), sy = (int)num(s.Get(1u)), sw = (int)num(s.Get(2u)), sh = (int)num(s.Get(3u));
         sc = Rect(sx, sx + sw, sy, sy + sh);
     }
-    ITexture* resolveDepth = at(o, "resolveDepth").IsNumber() ? get<ITexture>((uint32_t)num(at(o, "resolveDepth"))) : nullptr;
+    uint32_t resolveDepthId = at(o, "resolveDepth").IsNumber() ? (uint32_t)num(at(o, "resolveDepth")) : 0;
+    ITexture* resolveDepth = resolveDepthId ? get<ITexture>(resolveDepthId) : nullptr;
 
-    rgBegin(&name, "render");   // 节点在 EndPass 结束
+    rgBegin(&name, "render");
     try {
-        rgPassFramebuffer(fb);      // 附件要处在 RenderTarget / DepthWrite：整个 pass 一批
-        for (uint32_t id : key.ids) rgAttachment(id);
-        if (depth) rgAttachment(key.depth);
-        for (uint32_t id : resolveIds) rgAttachment(id);
+        rgPassFramebuffer(fb);
+        for (uint32_t id : key.ids) { rgAttachment(id); touchIndirectParent(id); }
+        if (depth) { rgAttachment(key.depth); touchIndirectParent(key.depth); }
+        for (uint32_t id : resolveIds) { rgAttachment(id); touchIndirectParent(id); }
+        if (resolveDepthId) { rgAttachment(resolveDepthId); touchIndirectParent(resolveDepthId); }
         for (const auto& cc : colorClears) {
-            if (cc.extraUse) rgUseTex(0, cc.tex, cc.sub, ResourceStates::RenderTarget);   // 一次清多层：每层都要是 RT
+            if (cc.extraUse) rgUseTex(0, cc.tex, cc.sub, ResourceStates::RenderTarget);
             rgClearColor(cc.tex, cc.sub, cc.c);
         }
         if (hasClearD || hasClearS) {
             if (!(subD == fd.depthAttachment.subresources)) rgUseTex(0, depth, subD, ResourceStates::DepthWrite);
             rgClearDepth(depth, subD, hasClearD, clearD, hasClearS, clearS);
         }
-        g_passes.push_back({fb, std::move(key), std::move(rts), depth, resolveDepth, vp, sc, std::move(copies3d), std::move(resolves), rgDepth()});
+        g_passes.push_back({fb, std::move(key), std::move(rts), depth, resolveDepth, resolveDepthId, std::move(resolveIds), vp, sc, std::move(copies3d), std::move(resolves), rgDepth()});
     } catch (...) {
         rgAbandon();
         throw;
@@ -416,8 +426,8 @@ static void abandonPass() {
 Napi::Value ExecuteStream(const Napi::CallbackInfo& i) {
     RgCpu t(0);
     const uint32_t* ptr = nullptr; size_t len = 0;
-    extractStream(i[0], i[1], ptr, len);
     try {
+        extractStream(i[0], i[1], ptr, len);
         executeStream(ptr, len);
     } catch (...) {
         abandonPass();
@@ -465,6 +475,10 @@ Napi::Value EndPass(const Napi::CallbackInfo& i) {
             if (done.depth && done.resolveDepth) {
                 resolveMsaaDepth(done.depth, done.resolveDepth);
             }
+            for (uint32_t id : done.key.ids) touchIndirectParent(id);
+            if (done.depth) touchIndirectParent(done.key.depth);
+            for (uint32_t id : done.resolveColorIds) touchIndirectParent(id);
+            if (done.resolveDepthId) touchIndirectParent(done.resolveDepthId);
             rgEnd();
         } catch (...) {
             rgAbandon();

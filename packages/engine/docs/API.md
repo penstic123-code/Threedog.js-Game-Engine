@@ -3,7 +3,7 @@
 > A new feature starts at `AI.md` or `threedog how`; this page is for looking up a name.
 > The api pages are generated too, do not edit them by hand; `?` in a signature means optional, what follows `→` is the return value; the full types are in `types/*.d.ts`.
 > One line per core object / module; for the one you need, **read only that page** `api/<name>.md`.
-> Paths are relative to the package (`node_modules/threedog/`). Entry: `import { createEngine, openWorld, … } from 'threedog'` (the engine package's own examples use relative paths); a module the game needs is installed with `engine.use` before `await engine.start()`; `engine.xxx?.method()` is only for a feature the game works without, and a required module left out that way fails in silence.
+> Paths are relative to the package (`node_modules/threedog/`). Entry: `import { createEngine, … } from 'threedog'` (optional L3 kits: '@threedog/kits/rpg', '@threedog/kits/open-world', '@threedog/kits/photo', '@threedog/kits/presets'); a module the game needs is installed with `engine.use` before `await engine.start()`; `engine.xxx?.method()` is only for a feature the game works without, and a required module left out that way fails in silence.
 > By task: ordinary picture is plain three.js (`THREE.md`); game rules are `onFixed`, `ops`, `world`; modules are `use` and `ctx.track`; drawing of your own is at the end of the module list; to troubleshoot, `describe` gives state and `explain` why.
 
 ## Core everyday API (all methods, properties, createEngine options and how to write a module are in [api/engine.md](api/engine.md))
@@ -25,9 +25,9 @@
 - [`engine.input`](api/input.md) Input: read by "action": define bind addTouchButton simulate addSeat keysOf isUnbound label down value pressed released pressedRaw push …
 - [`engine.time`](api/time.md) the one time source: channels: channel channels scale now dt after left every freeze skip
 - [`engine.vars`](api/vars.md) story state: get set change
-- [`engine.saves`](api/saves.md) engine.saves handles saving: define writeAttachment eraseAttachment attachments storageKey flush collect check apply save load list erase export …
+- [`engine.saves`](api/saves.md) engine.saves handles saving: define writeAttachment eraseAttachment attachments storageKey flush collect check apply save autoSlot load list erase …
 - [`engine.assets`](api/assets.md) Assets: manifest paramsOf setParams preload font model lod modelNow onModel geometry gridFromImage texture useTexture release …
-- [`engine.audio`](api/audio.md) buses: addBus addNode setVolume reverb duck addFilter condition measure value playSfx playNoise playTone load play
+- [`engine.audio`](api/audio.md) buses: addBus addNode addDsp setVolume reverb duck addFilter condition measure value playSfx playNoise playTone load …
 - [`engine.i18n`](api/i18n.md) string tables: set setLocale has t
 - [`engine.rays`](api/rays.md) engine.rays is the ray registry…: addStatic addProvider cast pick
 - [`engine.jobs`](api/jobs.md) engine.jobs queues build work in a binary heap: add run
@@ -67,10 +67,10 @@
 - [`engine.content`](api/content.md) content() Content loading: load condition test run placeOf where template fields spawn
 - [`engine.flow`](api/flow.md) flow() Game flow and scene transitions: define go transition
 - [`engine.hud`](api/hud.md) hud() Objective markers, counters, progress bars: add
-- [`engine.gfx.sky`](api/sky.md) sky() Sky dome and the sun / daylight / sky-color signals, from the calendar's time; it writes no light or fog: override clouds layer replace addEnvironment
+- [`engine.gfx.sky`](api/sky.md) sky() Sky dome, sun and daylight signals. sky: set override clouds layer replace addEnvironment radianceColor
 - [`engine.gfx.fog`](api/fog.md) fog() Fog: set
 - [`engine.gfx.water`](api/water.md) water() Water surface: ripple setShader normalMap
-- [`engine.gfx.particles`](api/particles.md) particles() Particles: define emit attach count clear
+- [`engine.gfx.particles`](api/particles.md) particles() Particles: define emit attach addTrail count clear
 - [`engine.gfx.decals`](api/decals.md) decals() Surface decals: define add clear
 - [`engine.gfx.lightPool`](api/lightPool.md) lightPool() Light pool: add
 - [`engine.gfx.hlod`](api/hlod.md) hlod() hlod: add
@@ -83,4 +83,4 @@
 - [`engine.gfx.vegetation`](api/vegetationDraw.md) vegetation() vegetation: setSway setColor setShadowRing kind
 
 ## Other
-- [Utility functions](api/tools.md): pageParams PICTURE_SLOTS presets world net fakeNetwork webSocket grids followRig firstPersonRig fixedRig topDownRig shotRig swarm gen screenToGround sampleGrid ease checkOptions contentParts readParams threePatches createTerrain terrainMaterial …
+- [Utility functions](api/tools.md): pageParams PICTURE_SLOTS world net fakeNetwork webSocket grids followRig firstPersonRig fixedRig topDownRig shotRig swarm gen screenToGround sampleGrid ease checkOptions readParams threePatches terrainMaterial mergeColored applyEffects bakeVertexAO …

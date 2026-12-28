@@ -156,7 +156,7 @@ function contentApi(st) {
      * entry is a props-style entry ({ template, id, x, z, floor, rot, scale, state fields }); origin = { level, node }
      * @internal
      */
-    placeNode(entry, zone, origin) { placeTemplate(st.e, api, st, entry, 0, zone, null, origin); },
+    placeNode(entry, zone, origin, addUndo) { placeTemplate(st.e, api, st, entry, 0, zone, null, origin, addUndo); },
     /**
      * The fields one content entry may have, in the core/base/params.js format ({ key: { type, optional?, default?, min?, max?, values?, desc? } }):
      * what an editor panel lists and what content-check validates against (one table, rules.js PLACEMENT_FIELDS + the template / kind `fields`).
@@ -168,7 +168,7 @@ function contentApi(st) {
      * @param {string} name
      * @returns {Record<string, { type: string, optional?: boolean, default?: any, min?: number, max?: number, values?: any[], desc?: string }>}
      */
-    fields(name) { return fieldsOf(st.e, api, st, name); },
+    fields(name) { return fieldsOf(st.e, st, name); },
     /** @internal dev: where a template is defined ('content/templates.js:12'), null if unknown */
     templateSource(name) { return st.templateSrc.get(name) ?? null; },
     /** Place name -> position { x, z } plus y when the place has a height (level markers, places given with y) and rot when it is turned; null if not found */
@@ -197,8 +197,15 @@ function contentApi(st) {
 }
 
 /** content may name ops that main.js defines after load: check once everything is set up, and inside the transaction of every load after that */
-function checkOps(e, st) {
-  for (const name of st.ops) if (!e.ops.defs.has(name)) throw codedError('unknown-name', `content: ${missingText('op', name, [...e.ops.defs.keys()])} (used in { op } / { can })`);
+function checkOps(e, st, packs = []) {
+  const templates = new Map(st.templates), names = new Set(st.ops);
+  // Only the final definition owns its interaction. A replaced template may retire its old op.
+  for (const pack of packs) for (const [name, def] of Object.entries(pack.templates ?? {})) templates.set(name, def);
+  for (const def of templates.values()) {
+    const op = def?.interact?.op;
+    if (typeof op === 'string' && op.trim()) names.add(op);
+  }
+  for (const name of names) if (!e.ops.defs.has(name)) throw codedError('unknown-name', `content: ${missingText('op', name, [...e.ops.defs.keys()])} (used in { op } / { can })`);
 }
 
 /** A section the loader itself reads before the others run (rules and renames change how they load). Declared so its name and sentence have one home */
@@ -207,10 +214,12 @@ const readEarly = desc => ({ desc, commit() {} });
 export function content() {
   const st = contentState(), api = contentApi(st);
   return {
-    name: 'content', skipKind: 'none', type: 'rules', label: 'Content',
+    name: 'content', requires: ['@gameplay', '@state'], skipKind: 'none', type: 'rules', label: 'Content',
     content: {
-      templates: { desc: 'reusable objects (name -> model, collide, interact, container, sound, animate, state defaults, physics body); shared read-only definitions', commit(d) { needWorld(st.e); defineTemplates(st.e, api, st, d); } },
-      props: { desc: 'props (list: model, position, facing, collision; or { template, x, z } = an instance of a template; or { id, grid, item, cell } = a grid item), streamed in on demand', live: true, commit(d, c) { if (d.length) addProps(st.e, api, d, st, c.zone, c.ids); } },
+      templates: { desc: 'reusable objects (name -> model, collide, interact, container, sound, animate, state defaults, physics body); shared read-only definitions',
+        commit(d, c, addUndo) { needWorld(st.e); defineTemplates(st.e, api, st, d, addUndo); } },
+      props: { desc: 'props (list: model, position, facing, collision; or { template, x, z } = an instance of a template; or { id, grid, item, cell } = a grid item), streamed in on demand', live: true,
+        commit(d, c, addUndo) { if (d.length) addProps(st.e, api, d, st, c.zone, c.ids, addUndo); } },
       actions: readEarly('own key actions of the game (action name -> default key, label)'),
       places: readEarly('place names (name -> { x, z, y?, rot? }; rot turns everything placed there about Y; coordinates may be computed at runtime in main.js)'),
       audio: readEarly('sounds by asset name, ambience and music rules as data, footsteps (sounds, ambience, music: { tracks, rules }, footsteps)'),
@@ -223,12 +232,12 @@ export function content() {
       st.track = ctx.track;   // templates.js subscribes on content.load: those listeners belong to the module too
       ctx.track(holdProtos(e, api));   // the model prototypes its props and templates clone (namedModel.js): unloading content gives them back
       ctx.things.explainWith(contentExplain);
-      ctx.saves.define('content', { ...marksPart(api, st), atomic: true });
+      ctx.saves?.define('content', { ...marksPart(api, st), atomic: true });
       for (const holder of ['colliders', 'rigid']) ctx.feeds(holder, () => refit(e));   // rigid holds the tilted solids: a new one gets them too
       ctx.track(e.events.on('engine:ready', () => { checkOps(e, st); checkRefs(st); }));
       ctx.track(e.events.on('module:fresh', ({ modules }) => api._replay(modules)));
       ctx.track({ remove: () => { for (const m of api.markers.values()) m.remove(); api.markers.clear(); } });   // the marks stay in st.marks and the save part; only what is on screen goes
-      st.checkOps = () => { if (e.ready) checkOps(e, st); };
+      st.checkOps = packs => { if (e.ready) checkOps(e, st, packs); };
       return api;
     },
     worldLoad(e) { templatesWorldLoad(e, st); },

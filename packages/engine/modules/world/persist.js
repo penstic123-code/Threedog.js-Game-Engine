@@ -132,7 +132,7 @@ export function worldChanges(w) {
 
 /** @param {import('./World.js').World} w @internal */
 export function saveWorld(w) {
-  const records = {}, changed = {};
+  const records = Object.create(null), changed = Object.create(null);
   for (const rec of w.records.values()) {
     if (w._unsaved.has(rec.id)) continue;
     const base = w._base.get(rec.id);
@@ -144,10 +144,11 @@ export function saveWorld(w) {
   return { seq: w._seq, ...w._s.toJSON(), records, changed, removed: [...w._removed] };
 }
 
-// Shape check of a world save before anything is replaced. Why here and not in add(): putPos only checks in dev, and a save bypasses add() entirely,
+// A save bypasses add() and putPos entirely. Check its shape before anything is replaced,
 // so a hand-edited or damaged record ({ x: 1e12, y: null, z: 'abc' }) went straight into the records and threw later in a listener / a mover,
 // with the game half-loaded. Refusing throws: saves.apply rolls the whole load back and reports this message (save-bad-record).
 const SHAPE_STRINGS = {
+  key: 'must match the enclosing record id', del: 'must list removable field names (id, kind and position are required)',
   obj: 'must be a plain object', kind: 'must have kind (a string)', pos: `must be { x, y, z } with finite numbers within ±${SAVE_MAX}`,
   arr: 'must be an array of record ids', motion: 'must be a plain object (the character motion state) or null', nav: 'must be a plain object (the NPC path state)', path: 'must be null or a list of { x, z } with finite numbers', link: 'must be null or a link leg with an id and both ends', num: 'must be a finite number within ±{max}', count: 'must be a finite number >= 0', base: 'must be a finite number',
 };
@@ -182,6 +183,7 @@ function checkWorldSave(d, kindOf, assets) {
   if (d.removed !== undefined && !(Array.isArray(d.removed) && d.removed.every(id => typeof id === 'string'))) bad('removed', SHAPE_STRINGS.arr, d.removed);
   for (const [id, r] of Object.entries(d.records ?? {})) {
     if (!isPlainObject(r)) bad(`records.${id}`, SHAPE_STRINGS.obj, r);
+    if (Object.hasOwn(r, 'id') && r.id !== id) bad(`records.${id}.id`, SHAPE_STRINGS.key, r.id);
     if (typeof r.kind !== 'string') bad(`records.${id}`, SHAPE_STRINGS.kind, r.kind);
     pos(`records.${id}.position`, r.position);   // world.add gives every record one, and the cell index reads it
     motion(`records.${id}.motion`, r.motion);
@@ -193,7 +195,8 @@ function checkWorldSave(d, kindOf, assets) {
   for (const [id, c] of Object.entries(d.changed ?? {})) {
     if (!isPlainObject(c) || (c.set !== undefined && !isPlainObject(c.set)) || (c.del !== undefined && !Array.isArray(c.del))) bad(`changed.${id}`, SHAPE_STRINGS.obj, c);
     if (c.set && 'position' in c.set) pos(`changed.${id}.set.position`, c.set.position);
-    if (c.del?.includes('position')) pos(`changed.${id}.del`, undefined);
+    if (c.set && Object.hasOwn(c.set, 'id') && c.set.id !== id) bad(`changed.${id}.set.id`, SHAPE_STRINGS.key, c.set.id);
+    if (c.del?.some(k => typeof k !== 'string' || k === 'id' || k === 'kind' || k === 'position')) bad(`changed.${id}.del`, SHAPE_STRINGS.del, c.del);
     if (c.set) { motion(`changed.${id}.set.motion`, c.set.motion); model(`changed.${id}.set.model`, c.set.model); }
     if (c.set && 'kind' in c.set && typeof c.set.kind !== 'string') bad(`changed.${id}.set`, SHAPE_STRINGS.kind, c.set.kind);
     // shortcut: an NPC whose content loads after the save is not known here, so its changed nav goes unchecked; move the check to where a pending change is applied if a fuzz run reaches it
@@ -212,7 +215,7 @@ export function loadWorld(w, d) {
   checkWorldSave(d, id => w._base.get(id)?.kind, w.engine.assets);   // before anything is cleared: a refused save leaves the world as it was (the rollback then has nothing to undo here)
   // a replacement rebuilds every model (its afterLoad hooks and the physics parts rebuild what they attach for the new state); outside one, an atomic op's
   // rollback puts plain data back and runs no afterLoad, so a model whose record comes back the same stays (views.keepSame)
-  const built = w.engine.saves.replacing ? null : new Map(w.records);
+  const built = w.engine.saves?.replacing ? null : new Map(w.records);
   if (!built) w._v.clear();
   w._parts.loading = true;   // the records below are attached together at the end (parts.reload), after every part let go of the old ones
   try { replaceRecords(w, d, built); } finally { w._parts.loading = false; }
@@ -225,14 +228,19 @@ function replaceRecords(w, d, built) {
   for (const id of [...w._origin.keys()]) if (!w._base.has(id)) w._origin.delete(id);   // runtime records come from the save now (no op to name)
   w._seq = d?.seq ?? 0;
   w._removed = new Set(d?.removed);
-  w._pending = new Map(Object.entries(d?.changed || {}));
+  w._pending = new Map(Object.entries(d.changed ?? {}));
+  // Older edits may repeat their key. Strip the redundant copy before content renames, including edits awaiting a later level.
+  for (const [key, patch] of w._pending) if (patch.set && Object.hasOwn(patch.set, 'id')) {
+    const { id, ...set } = patch.set;
+    w._pending.set(key, { ...patch, set });
+  }
   w._s.fromJSON(d);
   renamePending(w);   // content/renames.js, before initial records take their diffs
   // a saved runtime record under a content id (an older save) replaces the content record: inserted once, or the cell index would keep the content record
   // too (Cells.put moves an entry by id, not by object) and the presentation would build a model for a record the world no longer holds
   const saved = d?.records || {};
   for (const [id, base] of w._base) if (!w._removed.has(id) && !Object.hasOwn(saved, id)) w._insert(w._fromBase(id, base));
-  for (const [id, r] of Object.entries(saved)) w._insert({ id, ...r });
+  for (const [id, r] of Object.entries(saved)) w._insert({ ...r, id });
   if (built) w._v.keepSame(built);
   w._v.stand.prune();   // far versions of records the load did not bring back
   w._touchAll();

@@ -15,10 +15,10 @@
  * @example engine.use(world(), grids())
  * @example engine.use(world(), grids({ ok: 0x66dd88, bad: 0xdd5544, tiles: { soil: { watered: 0x5b3d2a, tilled: 0x8a6243 } } }))
  * @param {GridsOptions} [opts]
- * @returns {import('../../../core').ModuleDef<Grids>}
+ * @returns {import('../../../core.js').ModuleDef<Grids>}
  * @experimental
  */
-export function grids(opts?: GridsOptions): import("../../../core").ModuleDef<Grids>;
+export function grids(opts?: GridsOptions): import("../../../core.js").ModuleDef<Grids>;
 /**
  * engine.grids: every placement grid, the item rules, previews and the occupancy index
  * @example
@@ -113,12 +113,12 @@ export class Grids {
     /**
      * Show where an item would go: the target cell under the pointer ('pointer', default), in front of the player ('front') or from your
      * function, turned by the input action rotate (default name 'rotate'; the game binds it, e.g. presets.bindings.gridRotate; the engine binds no key itself), light when can() passes, dark otherwise (neutral tool colors; grids({ ok, bad }) override them).
-     * draw: false = no visual; (engine) => ({ update(view), hide(), dispose() }) = your own; pv.material is the default box's three.js material. place() runs grid.place with what is shown
+     * draw: false = no visual; (engine) => ({ update(view), hide(), dispose() }) = your own; pv.material is the default box's three.js material. With draw: false it reads null and cannot be set. place() runs grid.place with what is shown
      * @example engine.input.bind({ place: ['Mouse0'], ...presets.bindings.gridRotate });   // the game's own bindings
      *   const pv = engine.grids.preview({ grid: 'field', item: 'tower' });
      *   engine.onFrame(() => { if (engine.input.pressed('place')) { const r = pv.place(); if (!r.ok) toast(engine, engine.i18n.t('grid.' + r.code)); } });
      * @param {{ grid: string, item: string, from?: 'pointer' | 'front' | ((e: any) => any), rotate?: string | false, rotation?: number, draw?: false | ((e: any) => any) }} opts
-     * @returns {{ cell: [number, number] | null, rotation: number, ok: boolean, code: string | null, rotate(n?: number): void, place(fields?: object): { ok: boolean, value?: any, code?: string }, remove(): void }}
+     * @returns {{ material: import('three').Material | null, cell: [number, number] | null, rotation: number, ok: boolean, code: string | null, rotate(n?: number): void, place(fields?: object): { ok: boolean, value?: any, code?: string }, remove(): void }}
      */
     preview(opts: {
         grid: string;
@@ -128,6 +128,7 @@ export class Grids {
         rotation?: number;
         draw?: false | ((e: any) => any);
     }): {
+        material: import("three").Material | null;
         cell: [number, number] | null;
         rotation: number;
         ok: boolean;

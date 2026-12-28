@@ -40,8 +40,9 @@ export function sampleGrid(data, opts = {}) {
   // Catmull-Rom weights through p0..p3 at t in [0, 1] (passes through p1 at 0 and p2 at 1)
   const cr = (a, b, c, d, t) => b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
   return (x, z) => {
-    const gx = (x - ox) / cx, gz = (z - oz) / cz;
+    let gx = (x - ox) / cx, gz = (z - oz) / cz;
     if (hasOut && (gx < 0 || gz < 0 || gx > W - 1 || gz > H - 1)) return outside;
+    gx = Math.max(0, Math.min(W - 1, gx)); gz = Math.max(0, Math.min(H - 1, gz));
     if (interp === 'nearest') return at(Math.round(gx), Math.round(gz));
     const fx = Math.floor(gx), fz = Math.floor(gz), tx = gx - fx, tz = gz - fz;
     const a = at(fx, fz), b = at(fx + 1, fz), c = at(fx, fz + 1), d = at(fx + 1, fz + 1);
@@ -95,6 +96,7 @@ export async function decodePng(input) {
   const idat = [];
   while (p + 8 <= b.length) {
     const len = dv.getUint32(p), type = String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7]), d = p + 8;
+    if (d + len + 4 > b.length || (type === 'IHDR' && len !== 13)) throw codedError('grid-data', 'decodePng: invalid chunk length');
     if (type === 'IHDR') { width = dv.getUint32(d); height = dv.getUint32(d + 4); bitDepth = b[d + 8]; colorType = b[d + 9]; interlace = b[d + 12]; }
     else if (type === 'IDAT') idat.push(b.subarray(d, d + len));
     else if (type === 'IEND') break;
@@ -107,9 +109,12 @@ export async function decodePng(input) {
   if (!channels) throw codedError('grid-data', `decodePng: color type ${colorType} is not supported`);
   const all = new Uint8Array(idat.reduce((s, c) => s + c.length, 0));
   let o = 0; for (const c of idat) { all.set(c, o); o += c.length; }
-  const raw = await inflate(all), bpp = channels * bitDepth / 8, stride = width * bpp, out = new Uint8Array(stride * height);
+  const raw = await inflate(all), bpp = channels * bitDepth / 8, stride = width * bpp;
+  if (!width || !height || raw.length !== (stride + 1) * height) throw codedError('grid-data', 'decodePng: scanline length does not match dimensions');
+  const out = new Uint8Array(stride * height);
   for (let y = 0; y < height; y++) {
     const f = raw[y * (stride + 1)], s = y * (stride + 1) + 1, r = y * stride;
+    if (f > 4) throw codedError('grid-data', `decodePng: invalid filter ${f} on row ${y}`);
     for (let x = 0; x < stride; x++) {
       const a = x >= bpp ? out[r + x - bpp] : 0, up = y ? out[r - stride + x] : 0, c = x >= bpp && y ? out[r - stride + x - bpp] : 0, v = raw[s + x];
       let add = 0;

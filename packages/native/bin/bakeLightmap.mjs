@@ -7,30 +7,29 @@
 // Needs DX12 ray tracing hardware (the path tracer uses inline ray queries); without it the run stops with code lightmap-bake-needs-rt.
 // Ctrl+C stops after the current pass: finished pages stay on disk, run again with --resume. Why a separate process from the game: the bake owns the GPU for minutes.
 import '../src/register.js';
-import { existsSync, statSync } from 'node:fs';
+import { gameEntry } from './gameEntry.mjs';
 import { dirname, resolve, join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2), flag = f => args.includes(f), val = f => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : null; };
 const positional = args.filter((a, i) => !a.startsWith('--') && !['--scene', '--quality', '--page', '--spp', '--keys', '--out', '--tile', '--chunk'].includes(args[i - 1]));
 if (!positional.length) { console.error('usage: bakeLightmap <game dir | main.js> [--scene name] [--quality preview|low|high] [--page 1024|2048] [--spp n] [--keys auto|N] [--resume] [--tile texels] [--chunk metres] [--out dir] [--check]'); process.exit(2); }
-let entry = resolve(positional[0]);
-if (existsSync(entry) && statSync(entry).isDirectory()) entry = join(entry, 'main.js');
-if (!existsSync(entry)) { console.error(`Entry file not found: ${entry}`); process.exit(2); }
+let entry;
+try { entry = gameEntry(positional[0]); }
+catch (err) { console.error(err.message); process.exit(2); }
+
 const keysArg = val('--keys') ?? 'auto';
 if (keysArg !== 'auto' && !(Number.isInteger(+keysArg) && +keysArg >= 1)) { console.error(`lightmap bake: --keys is auto or a whole number >= 1; got ${keysArg}`); process.exit(2); }
 
 const { createEngine } = await import('../src/engine.js');
-const { setDefaultEngineFactory } = await import('../../engine/core/engine/Engine.js');
+const { importEntry } = await import('../src/launch.js');
 const { runFrames } = await import('../src/scripted.js');
 const { createLightmapBaker, settingsDiffer } = await import('../src/lightmapBake.js');
 const { checkScene } = await import('../../engine/render/lightmapSign.js');
 const { readManifest, DEFAULT_SCENE } = await import('../../engine/render/lightmapFormat.js');
 
 let engine = null;
-setDefaultEngineFactory(opts => (engine = createEngine({ devRoot: dirname(entry), ...opts, argv: args, headless: true, lightmap: false })));
-await import(pathToFileURL(entry).href);
+await importEntry(entry, opts => (engine = createEngine({ devRoot: dirname(entry), ...opts, argv: args, headless: true, lightmap: false })));
 if (!engine) { console.error('lightmap bake: the game did not create an engine'); process.exit(1); }
 await runFrames(engine, 30);   // the scene is built and settled before the first ray is cast
 const scene = val('--scene') ?? DEFAULT_SCENE, dir = resolve(val('--out') ?? join(dirname(entry), 'public/light', scene));

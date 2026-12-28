@@ -9,6 +9,7 @@ import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { StandIns } from './standIns.js';
 import { buildJob } from '../../core/stream/buildJob.js';
+import { claimSceneTree, releaseSceneTree } from '../../core/scene/ownedTree.js';
 
 const STRINGS = {
   noBuild: 'world.define(\'{kind}\', { present: { build } }) needs build: rec => three.js object',
@@ -141,11 +142,11 @@ export class Views {
   wake() {
     if (!this.waiters.length) return;
     const e = this.w.engine;
-    if (e.dev.halted && !e.jobs.stepping) this.pump();
+    if (!e.jobs.live && !e.time.stepping) this.pump();
     if (this.ready) for (const r of this.waiters.splice(0)) r();
   }
   /**
-   * Halted and outside a step (tests, engine.dev.step, a load awaited on a paused engine): no frame will run engine.jobs, so a waiter drives it, as the jobs
+   * Outside a step without automatic frames (halted, hidden or replacing state): no frame will run engine.jobs, so a waiter drives it, as the jobs
    * phase of one dev.step would. In a microtask: never inside a running job step (a nested run would take the running job again)
    */
   pump() {
@@ -154,7 +155,7 @@ export class Views {
     queueMicrotask(() => {
       this.pumping = false;
       const e = this.w.engine;
-      if (!this.waiters.length || !e.dev.halted || e.jobs.stepping || e.phase === 'disposed') return;
+      if (!this.waiters.length || e.jobs.live || e.time.stepping || e.phase === 'disposed') return;
       if (this.presenters.size && (this.dirty || this.moved())) this.refresh();
       e.jobs.run({ deterministic: true });
       if (this.ready) for (const r of this.waiters.splice(0)) r();
@@ -230,7 +231,7 @@ export class Views {
    * blocked; retried when you leave and come back
    */
   build(rec, p, now = false) {
-    const v = { obj: null, pending: true, p }, e = this.w.engine, id = rec.id;
+    const v = { obj: null, token: null, pending: true, p }, e = this.w.engine, id = rec.id;
     this.map.set(id, v);
     const mine = () => this.map.get(id) === v;   // unview / a new presenter replaced the entry: the build is no longer wanted
     buildJob(e, {
@@ -239,18 +240,23 @@ export class Views {
       wanted: mine,
       done: obj => {
         if (!mine()) return;   // stopped being wanted: buildJob already freed the object
-        const now = this.w.records.get(id);
+        const nowRec = this.w.records.get(id);
         if (!obj?.isObject3D) throw codedError('world-present', say(STRINGS.nullBuild, rec.kind, id, String(obj)));
-        v.obj = obj; v.pending = false; this.byObj.set(obj, id);
-        if (p.positionFrom === 'view') { this.moving.add(id); v.at = { ...now.position }; }   // at: the record as pull last left it
-        obj.position.copy(now.position);
+        obj.position.copy(nowRec.position);
         // only the position: rot / scale are the build's to read (its own units, a turned child, a baked size); engine presenters place them in their build
-        if (!obj.parent) e.add(obj, { owner: 'world', id });   // the registry knows it as the record (engine.thing / hit.thing)
+        const token = claimSceneTree(e, obj, {
+          owner: 'world',
+          id: e.has('@gameplay') ? id : undefined,
+          onAttachError: tok => this.drop(nowRec, p, obj, tok, false),
+        });
+        if (!mine()) { this.drop(nowRec, p, obj, token, e.phase === 'disposed'); return; }
+        v.obj = obj; v.token = token; v.pending = false; this.byObj.set(obj, id);
+        if (p.positionFrom === 'view') { this.moving.add(id); v.at = { ...nowRec.position }; }   // at: the record as pull last left it
         this.wake();
       },
       fail: err => { if (mine()) v.pending = false; reportError(e, err, say(STRINGS.failed, rec.kind), { soft: true }); this.wake(); },
-      // late (after engine.dispose, which released the scene): only the kind's own dispose
-      dispose: (obj, late) => { if (!obj?.isObject3D) return; if (!late) this.drop(this.w.records.get(id) ?? rec, p, obj); else if (p.dispose) p.dispose(rec, obj); },
+      // late (after engine.dispose, which released the scene): only the kind's own dispose; handover guard protects objects already claimed by a newer view
+      dispose: (obj, late) => { if (!obj?.isObject3D) return; this.drop(this.w.records.get(id) ?? rec, p, obj, null, late); },
       arrived: () => this.wake(),
       prepare: false,   // a model is gameplay: it exists by steps, not by GPU compile speed (buildJob.js header)
       now,
@@ -261,15 +267,26 @@ export class Views {
   unview(id, rec = this.w.records.get(id)) {
     const v = this.map.get(id); if (!v) return;
     this.map.delete(id); this.moving.delete(id);
-    if (v.obj) { this.byObj.delete(v.obj); this.stand.fullGone(id, v.obj); this.drop(rec, v.p, v.obj); }
+    if (v.obj) {
+      const obj = v.obj, token = v.token;
+      v.obj = null; v.token = null;
+      if (this.byObj.get(obj) === id) this.byObj.delete(obj);
+      this.stand.fullGone(id, obj);
+      this.drop(rec, v.p, obj, token, false);
+    }
   }
   /**
    * Tear down a model. A dispose error is reported on its own (naming the kind's dispose) and not thrown outward — otherwise loading a save would report it as
-   * "world load failed"
+   * "world load failed", while scene attachment and `_things` registrations owned by this view are still retired in `finally`.
    */
-  drop(rec, p, obj) {
-    if (!p.dispose) { this.w.engine.remove(obj); return; }
-    try { p.dispose(rec, obj); } catch (err) { reportError(this.w.engine, err, say(STRINGS.disposeFailed, rec.kind), { soft: true }); }
+  drop(rec, p, obj, token = null, late = false) {
+    releaseSceneTree(this.w.engine, obj, {
+      token,
+      late,
+      isHandedOver: o => this.byObj.has(o),
+      runDispose: p.dispose ? () => p.dispose(rec, obj) : null,
+      onError: err => reportError(this.w.engine, err, say(STRINGS.disposeFailed, rec?.kind ?? 'unknown'), { soft: true }),
+    });
   }
   clear() { for (const id of [...this.map.keys()]) this.unview(id); this.stand.clear(); this.dirty = true; }
   /**

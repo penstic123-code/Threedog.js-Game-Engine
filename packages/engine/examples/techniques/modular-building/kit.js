@@ -296,13 +296,18 @@ export function createModularKit(opts) {
     return root;
   }
 
+  const streetCount = { type: 'int', default: 10, min: 1, max: 40 };
+
   /**
    * A street: count buildings in a row along +x, front faces on z = 0, each snapped to whole cells with gap cells between them.
    * Variation is seeded and chosen from a few options per trait (floors, width, roof, window variant, trim profile, door spot, shop
    * fronts, sign), so no two neighbours repeat yet geometry stays shared.
    */
   function street(p) {
-    const { seed = 1, count = 10, gap = 1, signs = 'BAKERY,BOOKS,CAFE,TOOLS,TEA,HOTEL' } = p;
+    const { seed = 1, count = streetCount.default, gap = 1, signs = 'BAKERY,BOOKS,CAFE,TOOLS,TEA,HOTEL' } = p;
+    if (!Number.isInteger(count) || count < streetCount.min || count > streetCount.max) {
+      throw new RangeError(`street count must be an integer from ${streetCount.min} to ${streetCount.max}, got ${count}`);
+    }
     const rand = rng(seed), pick = a => a[Math.floor(rand() * a.length)], root = new THREE.Group(), names = signs.split(',').filter(Boolean);
     const trims = Object.keys(profiles);
     root.name = 'street';
@@ -354,7 +359,7 @@ export function createModularKit(opts) {
       front: { type: 'string', default: 'SDS/WWW' }, back: { type: 'string', default: 'W.W' }, left: { type: 'string', default: '.W' }, right: { type: 'string', default: '..' },
       sign: { type: 'string', default: 'SHOP' }, chimney: { type: 'bool', default: true },
     }),
-    [`${prefix}-street`]: entry(p => street(p), { seed: { type: 'int', default: 1, min: 0, max: 99999 }, count: { type: 'int', default: 10, min: 1, max: 40 },
+    [`${prefix}-street`]: entry(p => street(p), { seed: { type: 'int', default: 1, min: 0, max: 99999 }, count: streetCount,
       gap: { type: 'int', default: 1, min: 0, max: 4 }, signs: { type: 'string', default: 'BAKERY,BOOKS,CAFE,TOOLS,TEA,HOTEL' } }),
   };
 

@@ -43,10 +43,11 @@ export function buildPack({ records, kinds, S, old = null }) {
   for (const [kind, list] of by) {
     const decl = kinds[kind] ?? { ship: 'auto' }, targets = list.filter(r => r.target);
     const ship = decl.ship === 'auto' ? autoShip({ global: !!decl.global, count: targets.length, bytes: targets.reduce((s, r) => s + r.bytes, 0), ms: targets.reduce((s, r) => s + r.ms, 0) }) : decl.ship;
-    const prints = hashValue([fingerprint(list), ship]), before = old?.kinds?.[kind];
+    const simplify = ship === 'pack' && decl.proxy;
+    const prints = hashValue([fingerprint(list), ship, ...(simplify ? [PROXY_KEEP, PROXY_ERROR] : [])]), before = old?.kinds?.[kind];
     if (before?.prints === prints) { index.kinds[kind] = before; keep.push(kind); continue; }
     let rows = list.map(r => ({ ...r, data: ship === 'pack' && r.target ? r.data : null }));
-    if (ship === 'pack' && decl.proxy) {
+    if (simplify) {
       if (!S) throw new Error(`gen pack: '${kind}' is a stand-in shipped as 'pack' and needs the meshoptimizer simplifier`);
       rows = rows.map(r => {
         if (!r.data) return r;

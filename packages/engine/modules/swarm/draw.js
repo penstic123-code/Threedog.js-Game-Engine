@@ -9,8 +9,8 @@ export function makeMesh(e, s, geometry, material, color) {
   mesh.name = `swarm:${s.name}`;
   mesh.count = 0;
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  // with no turn or scale fields a frame writes only the three translation numbers; the other 13 stay as this identity
-  for (let o = 0; o < cap * 16; o += 16) m[o] = m[o + 5] = m[o + 10] = m[o + 15] = 1;
+  // Three starts every slot at identity. A first load can leave holes below highWater, so only showSlot gives a row volume.
+  for (let o = 0; o < cap * 16; o += 16) m[o] = m[o + 5] = m[o + 10] = 0;
   if (color) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage);
   // three computes the bounds once at the first cull and they go stale as objects fly off, wrongly hiding the swarm; so they are made here and updated in the matrix loop
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();

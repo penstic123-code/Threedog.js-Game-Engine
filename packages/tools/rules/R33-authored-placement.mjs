@@ -102,7 +102,7 @@ function contextOf(n, sf, depth = 1) {
 /** The initializer of the nearest declaration of identifier id (block scope, then outward), or undefined when the name is not a const / let bound here
  *  (a parameter, a loop variable or an unknown name shadows outer ones too: only the nearest binding counts, so `const m = world.view(…)` in one function
  *  does not make an unrelated `m` of another function a world model) */
-function bindingOf(id) {
+export function bindingOf(id) {
   for (let n = id.parent; n; n = n.parent) {
     if (isFn(n)) { if (n.parameters.some(p => p.name.getText() === id.text)) return undefined; continue; }
     const decls = ts.isBlock(n) || ts.isSourceFile(n) || ts.isCaseClause(n) ? n.statements.filter(ts.isVariableStatement).flatMap(st => st.declarationList.declarations) : [];

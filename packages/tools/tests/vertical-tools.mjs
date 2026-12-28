@@ -13,6 +13,11 @@ export async function run({ check }) {
   let stepped = 0;
   const page = { ready: true, frozen: true, time: { tick: 0 }, _tools: { step: async () => { stepped++; }, frameHooks() {} }, dev: { halt() {}, step() { stepped++; }, error: null, runState: { owners: ['ui-title'], blockedBy: ['ui-title'], state: 'title-frozen' }, state: { applied: true, apply: async () => ({ refused: [] }) } }, describe: () => ({ runState: { state: 'title-frozen' } }), ops: { defs: new Map() } };
   const driver = { evaluate: async (src, arg) => { const was = globalThis.window; globalThis.window = { engine: page }; try { return await (0, eval)(`(${src})`)(arg); } finally { globalThis.window = was; } } };
+  const waits = [];
+  const { layers } = await runScenario(driver, { steps: [{ until: { 'runState.state': 'title-frozen' }, within: 1 }] },
+    { check: (label, ok) => waits.push({label, ok}), file: 'already there' });
+  check('a satisfied until alone records a passed assertion', waits.length === 1 && waits[0].ok && waits[0].label.includes('until'), JSON.stringify(waits));
+  check('until compares describe directly', layers.length === 1 && layers[0].layer === 'direct', JSON.stringify(layers));
   const failed = [];
   await runScenario(driver, { steps: [{ step: 5 }] }, { check: (label, ok, detail) => { if (!ok) failed.push(`${label}: ${detail}`); }, file: 'frozen' }).catch(err => failed.push(String(err.message)));
   check('the scenario reached its step (setup)', stepped >= 2, JSON.stringify(failed));

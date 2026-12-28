@@ -28,7 +28,11 @@ export const specs = [
         // far: no model, still grows (in calendar seconds), catching up in one pass
         P.placeAt({ x: home.x + 400, z: home.z }); engine.dev.step(3, { render: false });
         const farNoView = W.view('tg-1') === null;
+        engine.content.load({ templates: { tskip: { model: 'rock', stages: [{ name: 'start', duration: 29.99 }, { name: 'end' }] } } });
+        engine.ops.allow(() => engine.content.spawn('tskip', { x: home.x, z: home.z }, { id: 'tg-skip' }));
         engine.ops.run('time.skip', { seconds: 30 });
+        const boundary = W.get('tg-skip').stage;
+        const atSkip = W.get('tg-1').stage;
         engine.dev.step(3, { render: false });
         const farStage = W.get('tg-1').stage;
         P.placeAt({ x: home.x, z: home.z }); engine.dev.step(3);
@@ -41,12 +45,14 @@ export const specs = [
         await engine.saves.load('tstage');
         const loaded = W.get('tg-1');
         off.remove();
-        return { id: rec.id, kind: rec.kind, auto: engine.ops.allow(() => engine.content.spawn('tgrow', { x: home.x + 5, z: home.z })).id, blocked, warm, scale, farNoView, farStage, backModel,
+        return { id: rec.id, kind: rec.kind, auto: engine.ops.allow(() => engine.content.spawn('tgrow', { x: home.x + 5, z: home.z })).id, blocked, warm, scale, farNoView, boundary, atSkip, farStage, backModel,
           saved: json.parts.world.records['tg-1']?.stage, loadedStage: loaded?.stage, loadedAt: Number.isFinite(loaded?.stageAt), stages,
           field: engine.content.fields('tgrow').stage };
       });
       check('canGrow false holds the first stage; true lets it grow', r.blocked === 0 && r.warm === 1, JSON.stringify(r));
       check('a stage scale multiplies the copy scale', Math.abs(r.scale - 0.5) < 1e-6, JSON.stringify(r));
+      check('skip includes the last segment before returning', r.boundary === 1, JSON.stringify(r));
+      check('skip settles growth before the next ordinary frame', r.atSkip === 2, JSON.stringify(r));
       check('far: no model, still reaches the last stage by game time', r.farNoView && r.farStage === 2, JSON.stringify(r));
       check('back near: the copy is rebuilt with the stage model', r.backModel === '"pine"', JSON.stringify(r));
       check('[guard] save holds the stage and load restores it (stageAt too)', r.saved === 2 && r.loadedStage === 2 && r.loadedAt, JSON.stringify(r));

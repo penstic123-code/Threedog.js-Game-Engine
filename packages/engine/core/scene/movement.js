@@ -30,7 +30,7 @@ export function createMovement(opts = {}) {
 // The limit is movement.slopeRatio (createEngine({ movement: { maxSlope } })): no module has a second copy.
 
 /** The steepest ground a walker climbs (rise over run) @param {any} e engine */
-export const climbLimit = e => e.control.movement.slopeRatio;
+export const climbLimit = e => e._movement.slopeRatio;
 
 /** Pathfinding keeps this share of the limit as a margin, so a planned route does not graze the steepest ground a walker can still climb */
 export const PATH_SLOPE_MARGIN = 0.8;

@@ -18,7 +18,7 @@ await import('../src/register.js');
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 
-const engine = createEngine({ title: 'quality-cascade-bias', name: 'quality-cascade-bias', width: 256, height: 144, headless: true, lights: false, warp: process.argv.includes('--warp'), quality: { preset: 'high', rt: false, log: false } });
+const engine = createEngine({ tools: true, title: 'quality-cascade-bias', name: 'quality-cascade-bias', width: 256, height: 144, headless: true, lights: false, warp: process.argv.includes('--warp'), quality: { preset: 'high', rt: false, log: false } });
 await engine.start();
 engine.camera.position.set(0, 4, 12); engine.camera.lookAt(0, 1, 0);
 const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(30, 60, 0); sun.castShadow = true;

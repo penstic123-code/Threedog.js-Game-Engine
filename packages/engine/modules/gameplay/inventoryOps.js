@@ -5,7 +5,11 @@
 //   engine.ui.set('inventory', { drop: true })            default window with a Drop button per row
 //   engine.ui.set('inventory', (engine) => ({ show: d => …, update: d => …, hide: () => …, dispose: () => … }))   your own
 import { esc, iconHTML as icon, injectUICSS } from '../../ui/browserUI.js';
+import { isThenable, syncOnly } from '../../core/base/validate.js';
+import { reportError } from '../../core/base/errors.js';
 import { isRunFailure } from '../../core/ops/opsFail.js';
+import { copyData } from './Container.js';
+import { canUndoTrade, placeIn, publishChanges } from './boxOps.js';
 import { placeY } from '../../core/scene/ground.js';
 
 /** Texts of the inventory window, the got / full toasts and the ops (zh-CN and en) @internal */
@@ -105,11 +109,23 @@ export function defineInventoryOps(e, ctx, inv) {
       const c = at(a, ctx);
       return c ? c._canTrade(a.take, a.give, tn, gn) : 'noContainer';
     },
-    run(e, a, ctx) { const { took, gave, giveId, giveN } = at(a, ctx).trade(a.take, a.give, { takeN: a.takeN, giveN: a.giveN }); return { took, gave, giveId, giveN }; },
-    undo(e, a, v, ctx) {   // give B back, take A back (with its data); the value of the run is v
-      const c = at(a, ctx);
-      c.change(v.gave, -v.giveN);
-      for (const t of v.took) c.change(t.id, t.count, { ...(t.data && { data: t.data }), silent: true });
+    run(e, a, ctx) {
+      const result = at(a, ctx).trade(a.take, a.give, { takeN: a.takeN, giveN: a.giveN });
+      if (isRunFailure(result)) return result;
+      const { took, gave, giveId, giveN } = result;
+      return { took, gave, giveId, giveN };
+    },
+    canUndo(e, a, v, ctx) { return canUndoTrade(box(a.container ?? ctx.actor), v); },
+    undo(e, a, v, ctx) {
+      const c = at(a, ctx), changes = [];
+      // A receipt can come from serialized history. Copy before the first write.
+      const data = v.took.map(t => copyData('trade', t.id, t.data));
+      c._take(c._find(v.gave), v.giveN, changes);
+      v.took.forEach((t, i) => {
+        if (t.key) inv._reserveKey(t.key);
+        placeIn(c, t.id, t.count, data[i], t.key, true, changes);
+      });
+      publishChanges(changes);
     },
     reasons: { noContainer: 'No container with that id (container arg; default the actor)', notEnough: 'The container does not hold the item to give up', full: 'The new item does not fit even after the old one is removed' },
   });
@@ -129,6 +145,10 @@ export function defineInventoryOps(e, ctx, inv) {
       const c = own(ctx), en = c._of(item)[0], def = inv.item(en.id), info = { actor: ctx.actor, item: en.id, key: en.key, data: en.data };
       if (def.consume) c.change(en.key, -1);
       const r = def.use(e, info);
+      if (isThenable(r)) {
+        Promise.resolve(r).catch(err => reportError(e, err, 'inventory.use', { soft: true }));
+        syncOnly(r, 'inventory.use', true);
+      }
       if (isRunFailure(r)) return r;
       e.events.emit('item:use', info);
       return en.key;

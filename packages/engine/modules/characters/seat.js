@@ -25,7 +25,7 @@ export function vehicleById(e, ref) {
 export function seatFromRecord(c, v, seat) {
   if (seat == null) return c.enter(v);   // a save from before the seat was saved
   const other = seat === 0 ? v.driver : v.passengers?.find(r => r.seat === seat);
-  if (other && other !== c) { const id = other.recordId; other.recordId = null; other.exit({ force: true }); other.recordId = id; }
+  if (other && other !== c) other._leaveSeat();
   v.passengers ??= [];
   c._sit(v, seat);
 }

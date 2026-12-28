@@ -1,5 +1,5 @@
 // The sky as the light environment (modules/sky/light.js, atmosphere.js; design docs/plans/native/2026-12-08-light-environment-design.md step S2):
-// the default is the physical atmosphere, an override changes only what it names, and the sky-view table is never built whole inside a frame.
+// The physical mode uses the atmosphere, an override changes only what it names, and the sky-view table is sliced during continuous motion.
 // The numbers are checked against atmosphere.js itself (the one implementation), read here in Node, so a second formula can never hide in the module.
 import { createAtmosphere } from '../../modules/sky/atmosphere.js';
 
@@ -9,7 +9,7 @@ const closeAll = (a, b, rel) => a.length === b.length && a.every((v, i) => close
 
 export const specs = [
   {
-    name: '[guard] light environment: the default sky reads the atmosphere (sun illuminance and sky irradiance in describe().sky match atmosphere.js at 3 sun elevations), the sun light carries them',
+    name: '[guard] light environment: the physical sky reads the atmosphere (sun illuminance and sky irradiance in describe().sky match atmosphere.js at 3 sun elevations), the sun light carries them',
     url: PAGE,
     async run({ check, ev }) {
       const atm = createAtmosphere();
@@ -17,7 +17,7 @@ export const specs = [
       for (const time of ['12:00', '15:30', '17:20']) {
         rows.push(await ev(async t => {
           const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'light-env-default');
-          E.use(T.sky({ time: t })); await E.start();
+          E.use(T.sky({ mode: 'physical', time: t })); await E.start();
           for (let i = 0; i < 3; i++) E.dev.step(1 / 30);
           const d = E.describe().sky, s = E.gfx.sky.sun, light = E.gfx.lights.sun;
           const out = { time: t, elevation: s.elevation, d, lightIntensity: light.intensity, lightColor: light.color.toArray(), ambient: { defaultMap: !!E._defaultEnv, hemis: E.scene.children.filter(o => o.isHemisphereLight).length } };
@@ -29,7 +29,7 @@ export const specs = [
         const sun = atm.sunAt(r.elevation), sky = atm.skyIrradiance(atm.buildSkyView(r.elevation));
         check(`${r.time}: sun illuminance in describe() is atmosphere.sunAt (${sun.illuminance.toFixed(2)} scene units), source model`, close(r.d.sun.illuminance.value, sun.illuminance) && r.d.sun.illuminance.source === 'model', JSON.stringify(r.d.sun));
         check(`${r.time}: sun colour in describe() is sunAt's, source model`, closeAll(r.d.sun.color.value, sun.color) && r.d.sun.color.source === 'model', JSON.stringify(r.d.sun.color));
-        check(`${r.time}: sky irradiance in describe() is atmosphere.skyIrradiance of the table at that sun (${sky.map(v => v.toFixed(2)).join(', ')})`, closeAll(r.d.skyIrradiance.value, sky) && r.d.skyIrradiance.source === 'model', JSON.stringify(r.d.skyIrradiance));
+        check(`${r.time}: sky irradiance in describe() is atmosphere.skyIrradiance of the table at that sun (${sky.map(v => v.toFixed(2)).join(', ')})`, closeAll(r.d.skyIrradiance.value, sky) && r.d.skyIrradiance.source === 'physical', JSON.stringify(r.d.skyIrradiance));
         check(`${r.time}: the engine sun light is colour x illuminance (intensity ${sun.illuminance.toFixed(2)}), no second ambient (no default ambient map, no hemisphere light)`, close(r.lightIntensity, sun.illuminance) && !r.ambient.defaultMap && r.ambient.hemis === 0, JSON.stringify([r.lightIntensity, r.ambient]));
       }
       const el = rows.map(r => r.elevation);
@@ -138,7 +138,7 @@ export const specs = [
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'light-env-slices');
         // dayLength 40: 40 s = one whole day at 1/30 s frames, the sun crosses every elevation
-        E.use(T.calendar({ time: '06:00', dayLength: 40 }), T.sky()); await E.start();
+        E.use(T.calendar({ time: '06:00', dayLength: 40 }), T.sky({ mode: 'physical' })); await E.start();
         const L = E.gfx.sky.light, v0 = L.version, frames = 40 * 30;
         // dev.step drains engine.jobs whole (deterministic); the real loop spends a budgetShare of the frame (engine.jobs.frameMs) a frame, which is what this guard is about
         const run = E.jobs.run.bind(E.jobs); E.jobs.run = () => run({});
@@ -170,7 +170,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'light-env-budget');
-        E.use(T.calendar({ time: '09:00', dayLength: 4000 }), T.sky()); await E.start();
+        E.use(T.calendar({ time: '09:00', dayLength: 4000 }), T.sky({ mode: 'physical' })); await E.start();
         const S = E.gfx.sky, L = S.light;
         E.dev.step(1 / 30); E.dev.step(1 / 30);
         // both due in one frame: a table started (sun moved past the step) and the map asked for again
@@ -200,7 +200,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'light-env-skip');
-        E.use(T.calendar({ time: '06:00', dayLength: 4000 }), T.sky()); await E.start();
+        E.use(T.calendar({ time: '06:00', dayLength: 4000 }), T.sky({ mode: 'physical' })); await E.start();
         const L = E.gfx.sky.light;
         E.dev.step(1 / 30); E.dev.step(1 / 30);
         let whole = 0; const settle = L.settle.bind(L); L.settle = (...a) => { whole++; return settle(...a); };

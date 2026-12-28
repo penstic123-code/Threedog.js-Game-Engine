@@ -2,10 +2,13 @@
 // Verifies 3.x Engine on nativeHost: lifecycle, describe(), Seam 2 single-owner guards (shadows, post), and WebWorkerShim.
 import '../src/register.js';
 import assert from 'node:assert/strict';
+import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
+isolateTestSession();
+const devRoot = tempProject('threedog-host-');
 const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 
-const engine = createEngine({ title: 'host-check', name: 'host-check', width: 128, height: 128, headless: true, lights: false, warp: true, quality: 'low' });
+const engine = createEngine({ devRoot, saveDir: devRoot, autoExposure: true, tools: true, streaming: true, data: true, title: 'host-check', name: 'host-check', width: 128, height: 128, headless: true, lights: false, warp: true, quality: 'low' });
 const centerRgb = () => {
   const px = engine.renderer.readPixels();
   const i = ((engine.height >> 1) * engine.width + (engine.width >> 1)) * 4;
@@ -21,6 +24,12 @@ try {
 
   const d = engine.describe();
   assert.equal(d.renderer.backend, 'native-d3d12');
+  assert.equal(d.renderer.requested, d.renderer.backend);
+  assert.equal(d.renderer.compute, 'compute-shaders');
+  assert.doesNotMatch(d.render.text, /game-supplied renderer/);
+  const { env } = engine.dev.catalog('picture');
+  assert.equal(env.backend, d.renderer.backend);
+  assert.equal(env.renderer, 'NativeRenderer');
   assert.ok(typeof d.renderer.gpu === 'string' && d.renderer.gpu.length > 0, `expected non-empty gpu name, got ${JSON.stringify(d.renderer.gpu)}`);
   assert.equal(d.quality.levels.shadows, 'low');   // quality: 'low' is the preset the engine's graphics points start from
   assert.equal(d.data.entities, 0);
@@ -58,7 +67,33 @@ try {
   assert.equal(engine.host.canAdaptResolution(), false);
   engine.view.adaptive.on = true;
   const scale0 = engine.renderer.getPixelRatio();
-  for (let i = 0; i < 400; i++) engine._adapt(1 / 60, 100, false, true);   // 100 ms frames for 6.7 s: overload, past the grace time
+  const { adapt } = await import('../../engine/core/scene/adaptive.js');
+  const a = engine.view.adaptive, resolutionStep = engine.host.resolutionStep;
+  let level = 0, frame = 0;
+  const changes = [];
+  engine.host.resolutionStep = () => ({
+    lowered: () => level > 0,
+    down() { if (level === 2) return false; level++; changes.push(frame); return true; },
+    up() { level--; changes.push(frame); },
+  });
+  a.steps = ['resolution'];
+  const feed = (cpu, gpu, n = 180) => {
+    for (let i=0;i<n;i++,frame++) adapt(engine, 1/60, Math.max(cpu,gpu ?? 0), false, gpu);
+  };
+  feed(40, 3); feed(40, null);
+  assert.equal(level,0,'CPU overload and absent timestamps preserve resolution');
+  feed(3,40);
+  assert.equal(level,2);
+  for (let k=0;k<8;k++) { feed(3,4,30); feed(3,40,30); }
+  assert.equal(level,2);
+  feed(3,4,960);
+  assert.equal(level,0);
+  assert.equal(changes.length,4);
+  assert.ok(changes.slice(1).every((x,i)=>x-changes[i]>=59));
+  console.log('adaptive CPU, GPU, recovery and boundary crossings',changes);
+  a.steps = null;
+  engine.host.resolutionStep = resolutionStep;
+  for (let i = 0; i < 400; i++) engine._adapt(1 / 60, 100, false, 100);   // 100 ms frames for 6.7 s: overload, past the grace time
   assert.equal(engine.renderer.getPixelRatio(), scale0, 'the renderer pixel ratio is never moved on a host that sizes its own picture');
   assert.equal(engine.describe().render.scale.hostSizesPicture, true);
   assert.equal(engine.describe().render.scale.adaptive, true, 'the controller runs: it lowers the other steps');
@@ -84,14 +119,25 @@ try {
 
   // 4. Seam 2b: engine.gfx.post conflicts + role-held AO + valid ldr splicing + renderOnce()
   assert.throws(() => { engine.gfx.post.antialias = true; }, e => hasFix(e, 'native-post-conflict'));
-  // the method string reads like the browser's: 'taa' while the upscaler runs, 'off' without; writing the value it already has is fine, any other throws
+  // the method string reads like the browser's: 'taa' while the upscaler runs, 'fxaa' without; writing another valid method records preference instead of throwing
   const aaNow = engine.gfx.post.antialias;
-  assert.ok(aaNow === 'taa' || aaNow === 'off', `antialias reads a method, got ${aaNow}`);
-  assert.equal(aaNow, engine.quality?.upscaleMode ? 'taa' : 'off');
+  assert.ok(aaNow === 'taa' || aaNow === 'fxaa', `antialias reads a method, got ${aaNow}`);
+  assert.equal(aaNow, engine.quality?.upscaleMode ? 'taa' : 'fxaa');
   engine.gfx.post.antialias = aaNow;
-  assert.throws(() => { engine.gfx.post.antialias = aaNow === 'off' ? 'fxaa' : 'off'; }, e => hasFix(e, 'native-post-conflict'));
+  const altAA = 'off';
+  engine.gfx.post.antialias = altAA;
+  assert.equal(engine.gfx.post._aaPreferred, altAA, 'post.antialias records preferred method instead of throwing');
+  if (aaNow === 'taa') assert.ok(engine.gfx.post._aaHeld, 'temporal upscaler holds the preference');
+  else {
+    assert.equal(engine.gfx.post.antialias, 'off');
+    assert.equal(engine.gfx.post._aaHeld, null);
+  }
+  engine.gfx.post.antialias = aaNow;
   assert.throws(() => engine.gfx.post.add({ name: 'badScene', slot: 'scene', node: c => c }), e => hasFix(e, 'native-post-conflict'));
-  assert.throws(() => engine.gfx.post.add({ name: 'badBuf', slot: 'hdr', needsBuffers: ['normal'], node: c => c }), e => hasFix(e, 'native-post-conflict'));
+  // postBuffers defaults to on-demand true, so needsBuffers effects are accepted seamlessly
+  const bufFx = engine.gfx.post.add({ name: 'okBuf', slot: 'hdr', needsBuffers: ['normal'], node: c => c });
+  assert.ok(bufFx && bufFx.name === 'okBuf', 'needsBuffers post effect mounts cleanly with default on-demand postBuffers');
+  bufFx.remove();
 
   // role-driven effects have no chain node here: Quality reads their params (aoSource / exposureSource). AO is held only where the ray GI already carries it (this is tier low, the raster path)
   const aoFx = engine.gfx.post.add({ name: 'gameAO', slot: 'hdr', about: { acts: 'ao' }, node: c => c });

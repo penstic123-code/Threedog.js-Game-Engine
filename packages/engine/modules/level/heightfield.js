@@ -13,7 +13,7 @@ import * as THREE from 'three/webgpu';
 import { MOVEMENT_DEFAULTS } from '../../core/scene/movement.js';
 import { layerUnder } from '../../core/scene/floor.js';
 import { warnOnce } from '../../core/base/validate.js';
-import { coded } from '../../core/base/errorHints.js';
+import { coded, codedError } from '../../core/base/errorHints.js';
 
 // Step-height default comes from the shared movement params (core/scene/movement.js); level passes engine.control.movement.stepHeight, don't hardcode it elsewhere
 const STEP_UP = MOVEMENT_DEFAULTS.stepHeight, LAYER_GAP = MOVEMENT_DEFAULTS.height;   // step height, min gap between layers (character height)
@@ -29,12 +29,15 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3
  *           otherwise a 2 m platform edge would smear into a 0.5 m wide slope the character could climb in tiny steps
  */
 export function buildHeightfield(meshes, { cellSize = 0.5, outside = 0, maxCells = 4e6, typeOf = () => 'default', sharpEdge = 0.6, layerGap = LAYER_GAP, stepUp = STEP_UP } = {}) {
+  if (!(cellSize > 0 && Number.isFinite(cellSize) && Number.isSafeInteger(maxCells) && maxCells >= 4))
+    throw codedError('level-size', 'A heightfield needs a finite positive cellSize and space for at least a 2 by 2 grid');
   const bounds = new THREE.Box3();
   for (const m of meshes) bounds.expandByObject(m);
   if (bounds.isEmpty()) return emptyField(outside);
 
   let cell = cellSize, nx, nz;
   const w = bounds.max.x - bounds.min.x, d = bounds.max.z - bounds.min.z;
+  if (!Number.isFinite(w) || !Number.isFinite(d)) throw codedError('level-size', 'Heightfield mesh bounds must be finite');
   for (;;) {
     nx = Math.max(2, Math.ceil(w / cell) + 1); nz = Math.max(2, Math.ceil(d / cell) + 1);
     if (nx * nz <= maxCells) break;

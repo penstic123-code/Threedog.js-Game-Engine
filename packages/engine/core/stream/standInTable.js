@@ -8,6 +8,7 @@
 //   claim    one drawer says "I draw the members of this table"; the world layer then stops drawing its own single stand-ins for model-form members (no two drawers)
 // A cell far from every source is not loaded by Stream.add / world, so the table is not part of stream.ready: the loading screen and teleports do not wait for it.
 import * as THREE from 'three/webgpu';
+import { occupiedCells } from './cells.js';
 import { codedError } from '../base/errorHints.js';
 
 /**
@@ -56,8 +57,8 @@ export class StandInTable {
     this._notify();
     return {
       member: m,
-      move: matrix => { m.matrix.copy(matrix); this._remove(m); this._insert(m); this._notify(); },
-      changed: () => { if (m.cell) m.cell.version = ++this.stamp; this._notify(); },   // resident() would answer differently in a way a drawer's merge must follow (a member went absent, came back)
+      move: matrix => { if (!this.members.has(m)) return; m.matrix.copy(matrix); this._remove(m); this._insert(m); this._notify(); },
+      changed: () => { if (!this.members.has(m)) return; if (m.cell) m.cell.version = ++this.stamp; this._notify(); },   // resident() would answer differently in a way a drawer's merge must follow (a member went absent, came back)
       remove: () => { if (!this.members.delete(m)) return; this._remove(m); this._notify(); },
     };
   }
@@ -69,10 +70,9 @@ export class StandInTable {
    */
   groundChanged(box) {
     const cs = this.stream.cellSize;
-    for (let cx = Math.floor(box.x0 / cs); cx <= Math.floor(box.x1 / cs); cx++) for (let cz = Math.floor(box.z0 / cs); cz <= Math.floor(box.z1 / cs); cz++) {
-      const c = this.cells.get(cx + ',' + cz);
-      if (c && [...c.members].some(m => m.place)) c.version = ++this.stamp;
-    }
+    occupiedCells(this.cells, Math.floor(box.x0 / cs), Math.floor(box.x1 / cs), Math.floor(box.z0 / cs), Math.floor(box.z1 / cs), c => {
+      for (const m of c.members) if (m.place) { c.version = ++this.stamp; break; }
+    });
     this._notify();
   }
   /** The switch distance of a member */
@@ -96,13 +96,17 @@ export class StandInTable {
    * as an entry's unload). `src` are the stream's full sources
    */
   mark(src, R) {
-    const cs = this.stream.cellSize, half = cs * Math.SQRT1_2, out = R * this.stream.unloadFactor;
+    const cs = this.stream.cellSize, half = cs * Math.SQRT1_2;
     let changed = false;
     for (const c of this.cells.values()) {
-      let d = Infinity;
+      let state = 'out';
       const cx = (c.cx + 0.5) * cs, cz = (c.cz + 0.5) * cs;
-      for (const s of src) d = Math.min(d, Math.hypot(cx - s.x, cz - s.z) - half);   // to the nearest point of the cell's circumscribed disc
-      const state = d <= R ? 'view' : d > out ? 'out' : c.state;
+      for (const s of src) {
+        const d = Math.hypot(cx - s.x, cz - s.z) - half;
+        const reach = s.reach(R);
+        if (d <= reach) { state = 'view'; break; }
+        if (d <= reach * this.stream.unloadFactor) state = c.state;
+      }
       if (state !== c.state) { c.state = state; changed = true; }
     }
     if (changed) for (const fn of [...this.fns]) fn();

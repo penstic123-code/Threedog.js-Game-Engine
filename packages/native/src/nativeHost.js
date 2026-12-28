@@ -1,4 +1,6 @@
+import { nativeDaylight } from './picturePolicy.js';
 // Native EngineHost implementation: wraps Node worker_threads, fs, SDL, node-web-audio-api, FsSaveStore, and NativeUI behind 3.x EngineHost.
+import { createRequire } from 'node:module';
 import { Worker as NodeWorker } from 'node:worker_threads';
 import { resolveObjectURL } from 'node:buffer';
 import { readFile, writeFile, mkdir, unlink, readdir } from 'node:fs/promises';
@@ -10,12 +12,13 @@ import { NativeGpuTimer } from './gpuTimer.js';
 import { FsSaveStore, gameDir, enc, HOST_FILE } from './saveStoreFs.js';
 import { native } from './addon.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
+import { createNoopGi } from '../../engine/render/noopGi.js';
 import { createNativeUIHost, makeFileStorage } from './uiBridge.js';
 import { decodeImage as decodePngOrSharp } from '../../tools/lib/image.mjs';
 
 // The sound library is a native .node: when it cannot load (missing VC runtime, a quarantined file) the engine still runs, without sound, and says so once
 let awa = null, awaError = null;
-try { awa = await import('node-web-audio-api'); } catch (err) { awaError = err; }
+const loadAudio = createRequire(import.meta.url);
 /** a device whose clock stood still this long while 'running' is gone (unplugged, default device changed): reopen the default one */
 const STALL_MS = 1500;
 
@@ -28,7 +31,7 @@ register(workerData.hooksUrl, { data: { gameRoot: workerData.gameRoot } });
 globalThis.self = globalThis;
 globalThis.postMessage = (m, t) => parentPort.postMessage(m, t ?? []);
 const msgListeners = new Set();
-const msgWraps = new Map();
+const msgRemovers = new Map();
 let handler = null;
 const early = [];
 const deliver = d => {
@@ -46,22 +49,21 @@ Object.defineProperty(globalThis, 'onmessage', {
 });
 globalThis.addEventListener = (type, fn, opts) => {
   const o = typeof opts === 'boolean' ? {} : (opts || {});
-  if (type !== 'message' || typeof fn !== 'function' || o.signal?.aborted || msgWraps.has(fn)) return;
+  if (type !== 'message' || typeof fn !== 'function' || o.signal?.aborted || msgRemovers.has(fn)) return;
   const remove = () => {
     msgListeners.delete(wrap);
-    msgWraps.delete(fn);
+    msgRemovers.delete(fn);
     o.signal?.removeEventListener('abort', remove);
   };
   const wrap = o.once ? ev => { remove(); fn(ev); } : fn;
-  msgWraps.set(fn, wrap);
+  msgRemovers.set(fn, remove);
   msgListeners.add(wrap);
   o.signal?.addEventListener('abort', remove, { once: true });
   while (early.length && (typeof handler === 'function' || msgListeners.size)) deliver(early.shift());
 };
 globalThis.removeEventListener = (type, fn) => {
   if (type !== 'message') return;
-  const wrap = msgWraps.get(fn);
-  if (wrap) { msgListeners.delete(wrap); msgWraps.delete(fn); }
+  msgRemovers.get(fn)?.();
 };
 parentPort.on('message', d => (typeof handler === 'function' || msgListeners.size ? deliver(d) : early.push(d)));
 // a worker made from a Blob (three's KTX2Loader builds its transcoder worker so): Node's loader cannot import blob: URLs, so the blob's text is imported as a data: URL
@@ -81,7 +83,7 @@ export class WebWorkerShim {
   constructor(url) {
     const href = url instanceof URL ? url.href : String(url);
     this._listeners = { message: new Set(), error: new Set(), messageerror: new Set() };
-    this._wraps = { message: new Map(), error: new Map(), messageerror: new Map() };
+    this._removers = { message: new Map(), error: new Map(), messageerror: new Map() };
     this._w = new NodeWorker(new URL('data:text/javascript,' + encodeURIComponent(WORKER_ENTRY)), {
       workerData: { url: href, blob: href.startsWith('blob:') ? resolveObjectURL(href) : null, hooksUrl: HOOKS_URL, gameRoot: WebWorkerShim.gameRoot },
     });
@@ -102,30 +104,25 @@ export class WebWorkerShim {
     });
   }
   addEventListener(type, fn, opts) {
-    const set = this._listeners[type], wraps = this._wraps[type];
+    const set = this._listeners[type], removers = this._removers[type];
     const o = typeof opts === 'boolean' ? {} : (opts || {});
-    if (!set || !wraps || typeof fn !== 'function' || o.signal?.aborted || wraps.has(fn)) return;
+    if (!set || !removers || typeof fn !== 'function' || o.signal?.aborted || removers.has(fn)) return;
     const remove = () => {
       set.delete(wrap);
-      wraps.delete(fn);
+      removers.delete(fn);
       o.signal?.removeEventListener('abort', remove);
     };
     const wrap = o.once ? ev => { remove(); fn(ev); } : fn;
-    wraps.set(fn, wrap);
+    removers.set(fn, remove);
     set.add(wrap);
     o.signal?.addEventListener('abort', remove, { once: true });
   }
   removeEventListener(type, fn) {
-    const set = this._listeners[type], wraps = this._wraps[type];
-    if (!set || !wraps) return;
-    const wrap = wraps.get(fn);
-    if (wrap) { set.delete(wrap); wraps.delete(fn); }
-    else set.delete(fn);
+    this._removers[type]?.get?.(fn)?.();
   }
   postMessage(m, transfer = []) { this._w.postMessage(m, transfer); }
   terminate() {
-    for (const set of Object.values(this._listeners)) set.clear();
-    for (const wraps of Object.values(this._wraps)) wraps.clear();
+    for (const removers of Object.values(this._removers)) for (const remove of removers.values()) remove();
     this.onmessage = this.onerror = this.onmessageerror = null;
     return this._w.terminate();
   }
@@ -231,6 +228,14 @@ export function createNativeHost(opts) {
     cores: () => availableParallelism?.() || cpus().length || 2,
     memoryGB: () => Math.min(8, Math.max(1, Math.round(totalmem() / 2 ** 30))),   // capped at 8 like a browser's report: the budget is a share of a game's memory, not of the whole machine
     renderer: () => opts.renderer,
+    createGi: engine => {
+      if (opts.services?.createGi) return opts.services.createGi(engine);
+      // Native default retires legacy raster brick GI; unpacked dev/tests may still opt in lazily.
+      const upgrade = process.env.THREEDOG_PACKED === '1'
+        ? null
+        : () => loadAudio(['..', '..', 'engine', 'render', 'gi.js'].join('/')).createGi(engine);
+      return createNoopGi(engine, upgrade);
+    },
     // the picture's size is the upscaler's render preset (Quality), not the renderer's pixel ratio: core's adaptive controller runs here with the host's own resolution step, and the settings row is left out
     canAdaptResolution: () => false,
     resolutionStep: () => opts.resolutionStep?.() ?? null,
@@ -264,6 +269,18 @@ export function createNativeHost(opts) {
     gpu: () => undefined,
     // nothing left to wait for after the warm-up frame: DXC and pipeline creation run inside the backend's calls (NativeBackend createProgram / createRenderPipeline), not in a GPU process after them
     gpuIdle: () => null,
+    ownsToneMapping: true,
+    // Daylight for managed games and explicit requests. Neither a borrowed scene nor
+    // an unlit/partial profile acquires a second light rig by accident.
+    // The meter belongs to the host, not to the copyable renderProfile options.
+    daylight: { ...nativeDaylight(), meter: { keepBright: 0.65, maxLift: 1.5 } },
+    createAssets: opts.createAssets,
+    prepareSceneSwap: opts.prepareSceneSwap,
+    prepareCameraSwap: opts.prepareCameraSwap,
+    acceptScene: opts.acceptScene,
+    acceptCamera: opts.acceptCamera,
+    services: opts.services,
+    shutdown: opts.onShutdown,
     boot: opts.onBoot,
     prepare: opts.onPrepare,
     // events of the window: SDL events, resize, the UI bridge's own poll; once per frame cycle, also while halted (opts.poll is engine.js's)
@@ -345,6 +362,9 @@ export function createNativeHost(opts) {
     // a window: the real device, and when there is none the game runs on a 'none' sink too (time, music rules and onended still go) with one fault told.
     // shortcut: native decodes a long music track whole (a 4 min ogg: ~300 ms wall, but the library decodes off the JS thread: ~1 ms stall), and the decoded PCM stays resident (~21 MB per minute); a worker decode was measured and is worse (main thread must rebuild the AudioBuffer, 17-21 ms stall). Upgrade to a host.audioStream through node-web-audio-api's MediaElement binding when upstream issue #91 ships
     audioContext() {
+      if (!awa && !awaError && !opts.audioContext) {
+        try { awa = loadAudio('node-web-audio-api'); } catch (err) { awaError = err; }
+      }
       const quiet = () => awa ? new awa.AudioContext({ sinkId: { type: 'none' } }) : null;
       const unavailable = err => opts.onAudioUnavailable?.(codedError('native-audio-unavailable', `no usable sound device (${String(err?.message ?? err).split(String.fromCharCode(10))[0]})`));
       try {
@@ -355,8 +375,14 @@ export function createNativeHost(opts) {
       if (audioCtx) watchDevice(audioCtx, unavailable, quiet);
       return audioCtx;
     },
-    // An open AudioContext keeps the Node process alive: engine.dispose calls this after Audio.dispose, so a dispose that threw halfway still lets the process end
-    closeAudio() { clearInterval(watchTimer); watchTimer = null; audioCtx?.close().catch(() => {}); audioCtx = null; },
+    // An open AudioContext keeps the Node process alive: engine.dispose awaits this after Audio.dispose so shutdown never finishes before audio closes (F-048).
+    closeAudio() {
+      clearInterval(watchTimer);
+      watchTimer = null;
+      const ctx = audioCtx;
+      audioCtx = null;
+      return ctx ? Promise.resolve().then(() => ctx.close()).catch(() => {}) : Promise.resolve();
+    },
     saveStore: () => new FsSaveStore(opts.gameName, { dir: opts.saveDir, ...opts.storeOpts }),   // HOST_FILE beside the saves is never a slot (slotStem)
     storage: () => storageMap,
     // generated outputs cached on this machine (core/gen/localCache.js): plain files beside the saves; a file is not a shared browser quota, so quota() is null and only the cache's byte cap applies

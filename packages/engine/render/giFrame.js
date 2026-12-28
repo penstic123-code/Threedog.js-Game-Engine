@@ -37,24 +37,25 @@ export const giFrameMethods = {
     }
     this._sync();
     if (!this._ensurePool()) return;
-    /** @type {GIPoolLight} */ (this.light).dark = this.autoLive ? 1 : 0;   // 没有 brick 的被遮点往暗走只在自动铺在跑时（GIPoolLight.dark）
+    const on = !(this._row && !this._row.on.value());
+    /** @type {GIPoolLight} */ (this.light).dark = on && this.autoLive ? 1 : 0;   // covered empty-cell darkening runs only when auto-lay is live and gi.enabled is on
     this._statics?.sync();   // static casters that entered or left since the last frame: their bounds go to the cover's pending redraw (giLayout.js _watchStatics)
     const p = /** @type {GIPool} */ (this.pool);
     // Switched off: no window, no bake. The one rebuild after the switch (bounce back to zero in the display index) and the index write still run; on again, the
     // window is where the camera is by then and moveTo draws it as after a teleport.
-    if (this._row && !this._row.on.value()) {
+    if (!on) {
       if (this.dirty) this._rebuild();
       if (this.indexDirty) this._writeIndex();
-      this._resolveReady(p);
+      this._resolveReady(p, true);
       return;
     }
     // auto placement just turned on (or ray tracing turned off): the buried counts were not drawn, so redraw the whole window once; nothing is drawn while it is off
     if (this._counting !== this.autoLive) { this._counting = this.autoLive; if (this._counting) p.cover.recount(); }
-    const cam = this.e.camera.position, origin = this._windowOrigin(p);
+    const cam = this._cameraPosition(), origin = this._windowOrigin(p, cam);
     if (!origin.equals(p.window.origin)) { p.window.origin.copy(origin); this.dirty = true; }
     if (this.dirty) {
-      const budget = this.e.jobs?.stepping ? Infinity : (!this.e.ready || (this.autoLive && this._autoReady) ? 16 : Math.max(2, this.tierInfo.budgetMs));
-      this._rebuild(budget);
+      const budget = this.e.time.stepping ? Infinity : (!this.e.ready || (this.autoLive && this._autoReady) ? 16 : Math.max(2, this.tierInfo.budgetMs));
+      this._rebuild(budget, cam);
     }
     // the last brick is gone and no batch is running: release the bake target, the next batch builds it again (brick storage follows the pool, giPool.js says why)
     if (p.empty && !this.job && this._targets.length) this._freeBake();
@@ -66,10 +67,10 @@ export const giFrameMethods = {
     p.cover.advance(account, !this.e.ready);
     this._uploads();
     if (this.indexDirty) this._writeIndex();
-    const seen = this._resolveReady(p);
-    if (this._compiling) return;   // the startup compile is still building the capture's programs (_compileCapture)
+    const seen = this._resolveReady(p, undefined, cam);
+    if (p.cover.failed || this._compiling) return;   // the startup compile is still building the capture's programs (_compileCapture)
     if (this.job) { advanceBatch(this, account); return; }
-    const sig = lightSignature(this.e.scene, this._sig);
+    const sig = lightSignature(this.e.scene, this._sig, this.e.gfx.areas);
     this._relight(sig);
     const next = pickBatch(this, seen, cam);
     if (next) startBatch(this, next.bricks, structuredClone(sig), next.refine, account);   // a batch keeps its signature: its bricks compare against it later, so it is a copy, not the buffer
@@ -85,9 +86,14 @@ export const giFrameMethods = {
   },
   /** The volumes' ready promises, and the loading wait on the auto bricks (gi:auto): analysis landed and the rasterisation made with it (not dirty), the bricks in the first frame's view have their first pass.
    *  @param {GIPool} p @returns {(b: Brick) => boolean} the first-frame visibility test (_seenTest) */
-  _resolveReady(p) {
+  _resolveReady(p, unavailable = !!p.cover.failed, position = undefined) {
+    if (unavailable) {
+      for (const v of this.list) if (!v.isReady) v._ready();
+      this._autoReady?.();
+      return this._seenTest(position);
+    }
     for (const v of this.list) if (!v.isReady && [...v.bricks].every(b => b.slot < 0 || b.onGpu || b.failed)) v._ready();
-    const seen = this._seenTest();
+    const seen = this._seenTest(position);
     // the cover work queued up to ready must have landed (held invalidations included: the bricks they lay are part of the first view); taken once at ready, so streaming after it cannot postpone the wait
     const cover = this.e.ready ? (this._coverMark ??= p.cover.seq) : p.cover.seq;
     if (this._autoReady && (!this.autoLive || p.cover.at && !p.cover.pendingUpTo(cover) && !this.dirty && [...this.bricks.values()].every(b => b.owner || b.slot < 0 || b.onGpu || b.failed || !seen(b)))) {
@@ -101,9 +107,9 @@ export const giFrameMethods = {
    * they are baked after play starts on the per-frame budget, and cells not baked yet before the view turns to them use the fallback for cells without a brick (occluded L0 x sky-visibility ratio: darker, no light leaks), faded in once baked.
    * the frustum does not cull bricks hidden behind a wall: a room within LOAD_R behind a wall is still waited for, better to wait too long than to miss one. @returns {(b: Brick) => boolean}
    */
-  _seenTest() {
+  _seenTest(position = this._cameraPosition()) {
     const cam = this.e.camera, f = cameraFrustum(cam, this._frustum);
-    return b => { const box = brickBox(b); return box.distanceToPoint(cam.position) <= LOAD_R && f.intersectsBox(box); };
+    return b => { const box = brickBox(b); return box.distanceToPoint(position) <= LOAD_R && f.intersectsBox(box); };
   },
   /** @internal Wake the baked bricks a light change reaches since their last bounce pass (lightWakes): the pass count starts again and one more refine is allowed under the new light.
    *  A brick already waiting keeps its place in the queue (served is not touched) @param {Map<number | string, any>} sig */

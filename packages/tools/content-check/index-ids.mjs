@@ -4,17 +4,25 @@
 // which is what made `content set` slow on a game with thousands of placements in many files. Content check writes it (it has loaded everything
 // anyway); write-back updates the one file's entry after each write and rebuilds the whole index when a file changed behind it or an id is not where it says.
 // Also the one place that sees all files of a kind at once, so duplicate ids across files (content/props/forest.js and town.js) are reported here.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseAst } from 'vite';
 import { abs, CONTENT_IDS_REL } from '../paths.mjs';
 import { keyName } from '../lib/ast-value.mjs';
-import { exportedLiteral } from '../vite/vite-threedog-content-src.js';
+import { writeAtomic } from '../lib/atomic.mjs';
+import { exportedLiteral, lineIndex } from '../vite/vite-threedog-content-src.js';
+import { contentFiles } from './load.mjs';
 
 const { pickupId, templateId } = await import(pathToFileURL(abs(CONTENT_IDS_REL)).href);
 /** Above this many entries in one file content check suggests splitting the kind into a folder (a hint, not an error) */
 const SPLIT_HINT = 2000;
+const VERSION = 2;   // older indexes guessed the owner of a key from its spelling anywhere in the file
+const sections = contentFiles();
+const rootNames = (dir, io) => {
+  const path = join(dir, 'content');
+  return io.existsSync(path) ? io.readdirSync(path).filter(f => Object.hasOwn(sections, f.replace(/\.js$/, ''))).sort() : [];
+};
 export const indexPath = dir => join(dir, '.threedog', 'content-index.json');
 const relOf = (dir, path) => relative(dir, path).replace(/\\/g, '/');
 /** A file as the index remembers it. Size too: two edits inside one tick of a coarse file clock leave the same time */
@@ -33,13 +41,6 @@ export function entryId(kind, p, i) {
 }
 /** Entries whose id is their position (no written id) shift when an entry above them is added or removed: only pickups and template props keep state */
 export const positional = (kind, p) => p && typeof p === 'object' && p.id == null && (kind === 'pickups' || (kind === 'props' && !!p.template));
-
-/** Line of every character offset (1-based) */
-function lineIndex(code) {
-  const starts = [0];
-  for (let i = 0; i < code.length; i++) if (code.charCodeAt(i) === 10) starts.push(i + 1);
-  return off => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= off) lo = m; else hi = m - 1; } return lo + 1; };
-}
 
 /**
  * Index entries of one file: { ids: [[id, { file, kind, line, placed, generated? }]], indexIds }. value is what the file exports (evaluated),
@@ -81,20 +82,19 @@ export function fileEntries(kind, file, value, from, text) {
 
 /**
  * The whole index from loaded content (loadGame's data and parts): { index, errors, warnings }
- * @param {string} dir game folder  @param {Record<string, any>} data  @param {Record<string, { path: string, from: number, count: number }[]>} parts
+ * @param {string} dir game folder  @param {Record<string, any>} data  @param {Record<string, { path: string, from: number, count: number, keys?: string[] }[]>} parts
  */
 export function buildIndex(dir, data, parts) {
-  const index = { version: 1, files: {}, ids: {} }, errors = [], warnings = [];
+  const index = { version: VERSION, root: rootNames(dir, fs), files: {}, ids: Object.create(null) }, errors = [], warnings = [];
   for (const [kind, list] of Object.entries(parts)) {
     if (kind === 'startItems' || kind === 'rules') continue;
     const joined = data[kind];
-    for (const { path, from, count } of list) {
-      const file = relOf(dir, path), text = readFileSync(path, 'utf8');
-      const value = Array.isArray(joined) ? joined.slice(from, from + count) : list.length > 1 ? null : joined;
-      // a part of an object folder: its own keys only (the joined object has every file's keys)
-      const own = value ?? Object.fromEntries(Object.keys(joined || {}).filter(k => fileHasKey(text, k)).map(k => [k, joined[k]]));
+    for (const { path, from, count, keys } of list) {
+      const file = relOf(dir, path), text = fs.readFileSync(path, 'utf8');
+      // loadGame knows which top-level keys each part exported, including shorthand and computed keys.
+      const own = Array.isArray(joined) ? joined.slice(from, from + count) : keys ? Object.fromEntries(keys.map(k => [k, joined[k]])) : joined;
       const { ids, indexIds, positional } = fileEntries(kind, file, own, from, text);
-      index.files[file] = { kind, ...fileStamp(statSync(path)), from, count, indexIds, positional };
+      index.files[file] = { kind, ...fileStamp(fs.statSync(path)), from, count, indexIds, positional };
       for (const [id, e] of ids) (index.ids[id] ??= []).push(e);
       if (count > SPLIT_HINT) warnings.push(`${file}: ${count} entries in one file. Consider splitting it into a folder, content/${kind}/<part>.js (by area or by theme, your choice); `
         + 'write-back and the dev server then reread only the part that changed');
@@ -108,14 +108,17 @@ export function buildIndex(dir, data, parts) {
   }
   return { index, errors, warnings };
 }
-// Object kinds split over files: which file defines key k (the merged object lost that). A plain text test is enough: loadGame already
-// refused a key defined in two files, so the key appears as a property in exactly one part.
-const fileHasKey = (text, k) => new RegExp(`(^|[\\s{,])(${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|'${k}'|"${k}")\\s*:`).test(text);
+/** Never publish a partial index. A missing one is rebuilt before the next edit. */
+export function cacheIndex(dir, index, io = fs) {
+  if (!index) return io.rmSync(indexPath(dir), { force: true });
+  io.mkdirSync(join(dir, '.threedog'), { recursive: true });
+  writeAtomic(indexPath(dir), JSON.stringify(index), io);
+}
 
 /** Build and write .threedog/content-index.json (content check calls this): { errors, warnings } */
-export function writeIndex(dir, data, parts) {
+export function writeIndex(dir, data, parts, complete = true) {
   const { index, errors, warnings } = buildIndex(dir, data, parts);
-  try { mkdirSync(join(dir, '.threedog'), { recursive: true }); writeFileSync(indexPath(dir), JSON.stringify(index)); }
+  try { cacheIndex(dir, complete && !errors.length ? index : null); }
   catch (e) { warnings.push(`could not write ${relOf(dir, indexPath(dir))}: ${e.message} (write-back will rebuild it)`); }
   return { errors, warnings };
 }
@@ -127,6 +130,7 @@ export function writeIndex(dir, data, parts) {
  * shortcut: looks at content/ only. A content file that imports its entries from outside content/ can change with no sign here; upgrade by stamping its imports if such a game writes wrongly.
  */
 function upToDate(dir, index, io) {
+  if (index.version !== VERSION || JSON.stringify(index.root) !== JSON.stringify(rootNames(dir, io))) return false;
   const files = Object.keys(index.files);
   for (const f of files) { const { mtime, size } = fileStamp(io.statSync(join(dir, f))); if (mtime !== index.files[f].mtime || size !== index.files[f].size) return false; }
   for (const folder of new Set(files.map(dirname))) if (folder !== 'content' && io.readdirSync(join(dir, folder)).some(n => n.endsWith('.js') && n !== 'index.js' && !index.files[`${folder}/${n}`])) return false;
@@ -134,10 +138,12 @@ function upToDate(dir, index, io) {
 }
 
 /** The index, or null when there is none yet, it cannot be read, or a file changed behind it: null means rebuild, nothing may be read from a stale one @param {string} dir @param {any} [io] */
-export function readIndex(dir, io = { readFileSync, existsSync, statSync, readdirSync }) {
+export function readIndex(dir, io = fs) {
   try {
     if (!io.existsSync(indexPath(dir))) return null;
     const index = JSON.parse(io.readFileSync(indexPath(dir), 'utf8'));
-    return upToDate(dir, index, io) ? index : null;
+    if (!upToDate(dir, index, io)) return null;
+    index.ids = Object.assign(Object.create(null), index.ids);
+    return index;
   } catch { return null; }
 }

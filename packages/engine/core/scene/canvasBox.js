@@ -53,12 +53,15 @@ export function placeUI(e) {
 export const resizeMethods = {
   _resize() {
     const { w, h } = canvasBox(this);
+    const previous = this._followed;
     this._followed = { w, h };   // the box this resize answered: step() compares with it (_followBox)
     placeUI(this);
     if (fitPixelSize(this, w, h)) return;
     const now = this.renderer.getSize(_size);
-    if (now.x === w && now.y === h) return;   // ResizeObserver and the window event can both fire for one change
-    this.renderer.setSize(w, h, !!this._autoSize);
+    // A host may already have resized the buffer before notifying us. Only skip
+    // the camera update when both the buffer and the observed box are unchanged.
+    if (now.x !== w || now.y !== h) this.renderer.setSize(w, h, !!this._autoSize);
+    else if (previous?.w === w && previous.h === h) return;
     this._oAspect.drive(w / h);
   },
   /** step() calls this first: a frozen or stepped page has no rAF frame or ResizeObserver callback to follow a viewport change, so the box is compared here (the same path as the events).

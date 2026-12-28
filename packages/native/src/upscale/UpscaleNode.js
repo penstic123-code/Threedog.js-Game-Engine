@@ -1,6 +1,6 @@
 // Temporal upscaling TSL node (AMD FidelityFX FSR 3 + NVIDIA Streamline DLSS) for three.js PostProcessing / RenderPipeline.
 // Mirrors three's TRAANode: delegates internal resolution to PassNode.setResolutionScale(), MRT velocity to VelocityNode,
-// and Halton camera jitter to camera.setViewOffset() via OnBeforeRenderPipeline / OnAfterRenderPipeline.
+// and Halton camera jitter to a temporary camera crop via OnBeforeRenderPipeline / OnAfterRenderPipeline.
 import Node from 'three/src/nodes/core/Node.js';
 import { NodeUpdateType } from 'three/src/nodes/core/constants.js';
 import { HalfFloatType, FloatType, RGBAFormat } from 'three/src/constants.js';
@@ -10,25 +10,42 @@ import { Vector3 } from 'three/src/math/Vector3.js';
 import { Matrix4 } from 'three/src/math/Matrix4.js';
 import { RenderTarget } from 'three/src/core/RenderTarget.js';
 import { passTexture, mrt, output, velocity, OnBeforeRenderPipeline, OnAfterRenderPipeline } from 'three/tsl';
-import { slFrameConstants, isCameraCut } from '../slCamera.js';
-import { rrGuideMRT, RR_GUIDES } from './rrGuides.js';
-import { computeHaltonOffsets } from 'three/addons/tsl/utils/TAAUtils.js';
+import { slFrameConstants, isCameraCut, verticalFov } from '../slCamera.js';
+import { getRtFeature } from '../gi/registry.js';
+import { ensureNativeRt } from '../gi/rtLoader.js';
+import { haltonSequence } from 'three/addons/math/Halton.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 
-export const QUALITY_RATIOS = {
+export const QUALITY_RATIOS = Object.freeze({
+  native: 1,
   quality: 1.5,
   balanced: 1.7,
   performance: 2.0,
-};
+});
+
+function qualityRatio(name) {
+  if (typeof name !== 'string' || !Object.hasOwn(QUALITY_RATIOS, name)) {
+    throw codedError('native-upscale-quality', `expected native, quality, balanced or performance, got '${String(name)}'`);
+  }
+  return QUALITY_RATIOS[name];
+}
+
+// Pipeline replacement may retire the previous owner or roll back the new one.
+const lodOwners = new WeakMap();
 
 /** The scene pass outputs the upscaler needs (colour + velocity, or the Ray Reconstruction guides), plus the caller's own `extra` outputs.
  *  The caller sets them on its scene pass (Quality, bin/shot.mjs, bin/uplag.mjs): upscale() does not set an MRT itself. */
 export function upscaleMRT(mode, extra = {}) {
-  return mode === 'dlss-rr' ? rrGuideMRT(extra) : mrt({ output, velocity, ...extra });
+  if (mode === 'dlss-rr') {
+    ensureNativeRt('dlss-rr');
+    return getRtFeature('rrGuides').rrGuideMRT(extra);
+  }
+  return mrt({ output, velocity, ...extra });
 }
 
-const _haltonOffsets = computeHaltonOffsets(32);
+const _haltonOffsets = haltonSequence(2, 3, 32);
 const _size = new Vector2();
+const _viewToWorld = new Matrix4();
 
 const DEFAULT_FRAME_MS = 1000 / 60;
 
@@ -47,9 +64,8 @@ export class UpscaleNode extends Node {
     if (mode !== 'fsr3' && mode !== 'dlss' && mode !== 'dlss-rr') {
       throw codedError('native-upscale-mode', `expected 'fsr3', 'dlss' or 'dlss-rr', got '${mode}'`);
     }
-    for (const q of [quality, ...prebuild]) {
-      if (!QUALITY_RATIOS[q]) throw codedError('native-upscale-quality', `expected 'quality' | 'balanced' | 'performance', got '${q}'`);
-    }
+    this.ratio = qualityRatio(quality);
+    this._prebuild = prebuild.map(qualityRatio);
     this.isUpscaleNode = true;
     this.updateBeforeType = NodeUpdateType.FRAME;
     this.passNode = passNode;
@@ -57,8 +73,6 @@ export class UpscaleNode extends Node {
     this.colorNode = color;
     this.mode = mode;
     this.quality = quality;
-    this.ratio = QUALITY_RATIOS[quality];
-    this._prebuild = prebuild;
     if (exposure?.isTextureNode) this.exposureNode = exposure;
     else if (typeof exposure === 'number' && exposure > 0) {
       // a constant still reaches the upscaler as a texture: neither SDK takes the exposure as a plain number
@@ -74,6 +88,9 @@ export class UpscaleNode extends Node {
     this._reset = true;
 
     this._originalProjectionMatrix = new Matrix4();
+    this._sampleCamera = null;
+    this._sampleView = { enabled: true, fullWidth: 1, fullHeight: 1, offsetX: 0, offsetY: 0, width: 1, height: 1 };
+    this._originalView = null;
     this._velocityNode = null;
     this._camPose = { has: false, pos: new Vector3(), fwd: new Vector3() };
     this._tmpPos = new Vector3();
@@ -91,10 +108,10 @@ export class UpscaleNode extends Node {
 
   /** Switch quality preset at runtime (render resolution only: no shader change). The pass resizes on its next update; the upscaler restarts its history. */
   setQuality(quality) {
-    if (!QUALITY_RATIOS[quality]) throw codedError('native-upscale-quality', `expected 'quality' | 'balanced' | 'performance', got '${quality}'`);
+    const ratio = qualityRatio(quality);
     if (quality === this.quality) return;
     this.quality = quality;
-    this.ratio = QUALITY_RATIOS[quality];
+    this.ratio = ratio;
     this.passNode.setResolutionScale(1 / this.ratio);
     this._applyLodBias();
     this._reset = true;
@@ -104,15 +121,38 @@ export class UpscaleNode extends Node {
    *  lower resolution, and no upscaler can bring back detail the samples never held. NVIDIA / AMD guides: log2(render / display) - 1, so the jittered samples of several
    *  frames fill the display's texel density. Follows the ratio: the backend re-picks every sampler when it changes. */
   _applyLodBias() {
-    const backend = this._renderer?.backend;
-    if (backend?.textureLodBias !== undefined) backend.textureLodBias = -Math.log2(this.ratio) - 1;
+    const backend = this._backend;
+    if (lodOwners.get(backend)?.nodes.at(-1) === this) backend.textureLodBias = -Math.log2(this.ratio) - 1;
+  }
+
+  _releaseBackend() {
+    const backend = this._backend;
+    if (!backend) return;
+    this._backend = null;
+    const owners = lodOwners.get(backend);
+    if (owners) {
+      owners.nodes.splice(owners.nodes.indexOf(this), 1);
+      if (owners.nodes.length) owners.nodes.at(-1)._applyLodBias();
+      else {
+        lodOwners.delete(backend);
+        backend.textureLodBias = owners.initial;
+      }
+    }
+    if (this._warmed) {
+      this._warmed = false;
+      backend.upscaleOwners?.delete(this.id);
+      backend.native?.releaseUpscaleOwner(this.id);
+    }
   }
 
   /** Drop the temporal history on the next dispatch (Quality calls it when the lighting jumped: a light switched, the sun moved at once), so the old light does not linger. */
   resetHistory() { this._reset = true; }
 
   setViewOffset(width, height) {
+    if (this._sampleCamera) this.clearViewOffset();
     const camera = this.passNode.camera;
+    this._sampleCamera = camera;
+    this._originalView = camera.view;
     camera.updateProjectionMatrix();
     this._originalProjectionMatrix.copy(camera.projectionMatrix);
     if (this._velocityNode) this._velocityNode.setProjectionMatrix(this._originalProjectionMatrix);
@@ -124,27 +164,43 @@ export class UpscaleNode extends Node {
     this._jitterX = -ox;
     this._jitterY = -oy;
 
-    camera.setViewOffset(renderW, renderH, ox, oy, renderW, renderH);
+    // setViewOffset would overwrite the lens aspect with the rounded render size.
+    // A subpixel step is relative to the project's visible crop, not the full sensor.
+    const v = this._sampleView;
+    const crop = camera.view?.enabled ? camera.view : null;
+    v.fullWidth = crop?.fullWidth ?? renderW;
+    v.fullHeight = crop?.fullHeight ?? renderH;
+    v.width = crop?.width ?? renderW;
+    v.height = crop?.height ?? renderH;
+    v.offsetX = (crop?.offsetX ?? 0) + ox * v.width / renderW;
+    v.offsetY = (crop?.offsetY ?? 0) + oy * v.height / renderH;
+    camera.view = v;
+    camera.updateProjectionMatrix();
   }
 
   clearViewOffset() {
-    this.passNode.camera.clearViewOffset();
+    const camera = this._sampleCamera;
+    if (!camera) return;
+    this._sampleCamera = null;
+    camera.view = this._originalView;
+    this._originalView = null;
+    camera.updateProjectionMatrix();
     if (this._velocityNode) this._velocityNode.setProjectionMatrix(null);
     this._jitterIndex = (this._jitterIndex + 1) % _haltonOffsets.length;
   }
 
   setup(builder) {
-    const renderer = this._renderer = builder.renderer;
-    this.passNode.setResolutionScale(1 / this.ratio);
-    this._applyLodBias();
+    const { renderer } = builder;
     if (!this.passNode.getMRT()) throw codedError('native-upscale-mrt', 'upscale() needs the scene pass MRT set by the caller (upscaleMRT(mode, extra), see UpscaleNode.js)');
     if (this.mode === 'dlss-rr') {
-      for (const name of RR_GUIDES) {
+      ensureNativeRt('dlss-rr');
+      for (const name of getRtFeature('rrGuides').RR_GUIDES) {
         if (!this.passNode.getMRT().has(name)) throw codedError('native-upscale-mrt', `dlss-rr needs MRT output '${name}' on the scene pass (see upscale/rrGuides.js)`);
         this.passNode.getTextureNode(name).build(builder);
       }
     }
 
+    this.passNode.setResolutionScale(1 / this.ratio);
     this._velocityNode = builder.context.velocity !== undefined ? builder.context.velocity : velocity;
 
     // Build pass outputs so PassNode.updateBefore() runs before UpscaleNode.updateBefore()
@@ -166,6 +222,17 @@ export class UpscaleNode extends Node {
       });
     }
 
+    const { backend } = renderer;
+    if (backend !== this._backend) {
+      this._releaseBackend();
+      this._backend = backend;
+      if (backend?.textureLodBias !== undefined) {
+        const owners = lodOwners.get(backend) ?? { initial: backend.textureLodBias, nodes: [] };
+        owners.nodes.push(this);
+        lodOwners.set(backend, owners);
+        this._applyLodBias();
+      }
+    }
     return this._textureNode;
   }
 
@@ -174,17 +241,13 @@ export class UpscaleNode extends Node {
     if (!renderer?.backend?.isNativeBackend) {
       throw codedError('native-upscale-backend', 'UpscaleNode requires NativeBackend');
     }
-    const info = renderer.info?.upscale || renderer.backend.upscaleInfo;
-    if (this.mode === 'dlss' && !info?.dlss) {
-      throw codedError('native-dlss-unsupported', `adapter "${renderer.backend.adapter}" (${info?.reason || 'not supported'})`);
-    }
-    if (this.mode === 'dlss-rr' && !info?.dlssRR) {
-      throw codedError('native-dlss-rr-unsupported', `adapter "${renderer.backend.adapter}" (${info?.reason || 'not supported'})`);
-    }
-    if (this.mode === 'fsr3' && !info?.fsr3) {
-      throw codedError('native-fsr3-unsupported', `adapter "${renderer.backend.adapter}" (${info?.reason || 'not supported'})`);
-    }
     const backend = renderer.backend;
+    const feature = this.mode === 'dlss-rr' ? 'dlssRR' : this.mode;
+    let info = renderer.info?.upscale ?? backend.upscaleInfo;
+    if (info?.[feature] === 'unknown') info = backend.probeUpscale({ [feature]: true });
+    if (info?.[feature] !== true) {
+      throw codedError(`native-${this.mode}-unsupported`, `adapter "${backend.adapter}" (${info?.reason || 'not supported'})`);
+    }
     const size = renderer.getDrawingBufferSize(_size);
     const displayW = size.width;
     const displayH = size.height;
@@ -214,14 +277,18 @@ export class UpscaleNode extends Node {
     const exposureId = backend.get(expTex).id;
 
     const camera = this.passNode.camera;
-    const fovY = camera.fov * Math.PI / 180;
+    // A newly compiled pipeline may register its before callback after this frame began.
+    if (!this._sampleCamera) {
+      this._originalProjectionMatrix.copy(camera.projectionMatrix);
+      this._jitterX = this._jitterY = 0;
+    }
 
     if (this.mode === 'fsr3') {
       // 帧间隔取 three 节点帧的 deltaTime（beginFrame/动画循环每帧推进，唯一来源）；第一帧（reset，没有上一帧）用 60fps 默认，
       // 钳到 [1,100] ms 防暂停/断点后一帧超大 dt 把时域累积冲掉。DLSS 的 Streamline 常量里没有帧时间，无需处理。
       camera.getWorldPosition(this._tmpPos);
       camera.getWorldDirection(this._tmpFwd);
-      const reset = this._reset || isCameraCut(this._camPose, this._tmpPos, this._tmpFwd);
+      const reset = isCameraCut(this._camPose, this._tmpPos, this._tmpFwd) || this._reset;
       const frameTimeMs = reset ? DEFAULT_FRAME_MS : Math.min(100, Math.max(1, frame.deltaTime * 1000));
       backend.native.upscaleFsr3({
         color: colorId, depth: depthId, velocity: velId, output: outId, exposure: exposureId,
@@ -229,13 +296,13 @@ export class UpscaleNode extends Node {
         displayWidth: displayW, displayHeight: displayH,
         owner: this.id,   // one FSR3 context (history) per owner, like DLSS
         jitterX: this._jitterX, jitterY: this._jitterY,
-        near: camera.near, far: camera.far, fovY,
+        near: camera.near, far: camera.far, fovY: verticalFov(this._originalProjectionMatrix),
         depthInverted: renderer.reversedDepthBuffer === true,   // FSR 按此建上下文（FFX_UPSCALE_ENABLE_DEPTH_INVERTED）：深度方向跟渲染器
         frameTimeMs,
         reset,
       });
     } else {
-      // the SL frame index is renderer.info.frame, shared with frame generation's token (framegen.js) and the frame constants' cache (slCamera.js)
+      // Camera history is local to this renderer. Streamline owns the shared device's frame sequence.
       const sl = slFrameConstants(renderer, camera, this._originalProjectionMatrix, this.jitter, this._reset);
 
       backend.native.upscaleDlss({
@@ -243,17 +310,17 @@ export class UpscaleNode extends Node {
         ...(this.mode === 'dlss' ? { exposure: exposureId } : {}),
         renderWidth: renderW, renderHeight: renderH,
         displayWidth: displayW, displayHeight: displayH,
-        frameIndex: renderer.info.frame,
+        frameIndex: renderer.info.frame,   // compatibility with addons that require an explicit index
         owner: this.id,   // DLSS keeps its history per (owner, render size): two pipelines of the same size must not share one
         // first frame: build the features of the presets the caller will switch between now (DLSS keeps one per render size, ~0.1-0.5 s each to build),
         // so a later setQuality does not build one mid-game. Not on a resize: that already builds the new size's feature, warming the rest there would multiply the resize hitch
-        ...(!this._warmed ? { warm: this._prebuild.map(q => renderSizeOf(QUALITY_RATIOS[q], displayW, displayH)) } : {}),
+        ...(!this._warmed ? { warm: this._prebuild.map(ratio => renderSizeOf(ratio, displayW, displayH)) } : {}),
         ...(this.mode === 'dlss-rr' ? {
           albedo: backend.get(this.passNode.getTexture('albedo')).id,
           specularAlbedo: backend.get(this.passNode.getTexture('specularAlbedo')).id,
           normalRoughness: backend.get(this.passNode.getTexture('normalRoughness')).id,
           worldToCameraView: Array.from(camera.matrixWorldInverse.elements),
-          cameraViewToWorld: Array.from(camera.matrixWorld.elements),
+          cameraViewToWorld: Array.from(_viewToWorld.copy(camera.matrixWorldInverse).invert().elements),
         } : {}),
         ...sl,
       });
@@ -265,10 +332,10 @@ export class UpscaleNode extends Node {
   }
 
   dispose() {
+    this.clearViewOffset();
     super.dispose();
     // the native upscalers keep per-owner state (DLSS viewports and features, the FSR3 context): free what this node made
-    if (this._warmed) { this._renderer?.backend.native?.releaseUpscaleOwner(this.id); this._renderer?.backend.upscaleOwners?.delete(this.id); }
-    this._renderer && (this._renderer.backend.textureLodBias = 0);
+    this._releaseBackend();
     this._outputTarget.dispose();
     this._exposureConst?.dispose();
   }

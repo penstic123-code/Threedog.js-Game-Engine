@@ -1,0 +1,45 @@
+{
+  "name": "@threedog/characters-ext",
+  "version": "4.0.0",
+  "description": "WebGPU-native VRM loader (MToonNodeMaterial) with Animator bridge and pure TSL 3D world-space text/floating text pool/spatial UI panel for threedog",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/penstic123-code/Threedog.js-Game-Engine.git",
+    "directory": "packages/characters-ext"
+  },
+  "homepage": "https://github.com/penstic123-code/Threedog.js-Game-Engine#readme",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./vrm": {
+      "types": "./vrm.d.ts",
+      "default": "./vrm.js"
+    },
+    "./text3d": {
+      "types": "./text3d.d.ts",
+      "default": "./text3d.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts"
+  ],
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.7.0"
+  },
+  "peerDependencies": {
+    "threedog": "^4.0.0",
+    "three": "^0.188.0"
+  }
+}

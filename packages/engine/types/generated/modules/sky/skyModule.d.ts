@@ -5,6 +5,6 @@
  * @returns {ModuleDef<Sky>}
  */
 export function sky(opts?: SkyOptions): ModuleDef<Sky>;
-import type { SkyOptions } from '../../../world';
+import type { SkyOptions } from '../../../world.js';
 import { Sky } from './Sky.js';
-import type { ModuleDef } from '../../../core';
+import type { ModuleDef } from '../../../core.js';

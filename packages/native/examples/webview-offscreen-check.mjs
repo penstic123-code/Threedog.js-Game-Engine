@@ -32,6 +32,9 @@ function createTestUiDir() {
 `);
   writeFileSync(join(dir, 'mod.js'), `
 const btn = document.getElementById('btn');
+btn.addEventListener('wheel', ev => {
+  window.chrome.webview.postMessage({ wheel: [ev.deltaX, ev.deltaY] });
+});
 btn.addEventListener('click', () => {
   window.chrome.webview.postMessage({ clicked: true });
 });
@@ -62,7 +65,7 @@ function pixelAt(px, w, x, y) {
 
 async function runHeadlessCheck() {
   const tmpDir = createTestUiDir();
-  const renderer = await new NativeRenderer({ width: 320, height: 240, warp: true, windowed: false }).init();
+  const renderer = await new NativeRenderer({ width: 320, height: 240, warp: true, windowed: false, toneMapping: THREE.NoToneMapping }).init();
   try {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0044cc);
@@ -90,6 +93,18 @@ async function runHeadlessCheck() {
 
     assert.equal(native.webviewHitTest(80, 70), true, 'hit test inside red button must be true');
     assert.equal(native.webviewHitTest(250, 180), false, 'hit test on transparent background must be false');
+
+    assert.equal(native.webviewSendMouse('wheel', 0, 80, 70, 1), true, 'wheel before a move hits the button');
+    native.webviewSendMouse('mousemove', 0, 80, 70);
+    assert.equal(native.webviewSendMouse('wheel', 0, 250, 180, 1), false, 'wheel outside ignores the last move');
+    assert.equal(native.webviewSendMouse('wheel', 0, 0, 0, 1), false, 'the origin is an explicit position');
+    assert.equal(native.webviewSendMouse('wheel', 0, 80, 70, 0, 1), true, 'horizontal wheel reaches the button');
+    const wheels = [];
+    for (let i = 0; i < 100 && wheels.length < 2; i++) {
+      await new Promise(r => setTimeout(r, 10));
+      for (const msg of native.webviewPollMessages().map(s => JSON.parse(s))) if (msg.wheel) wheels.push(msg.wheel);
+    }
+    assert.ok(wheels.some(([x]) => x !== 0) && wheels.some(([, y]) => y !== 0), 'both wheel axes reach the DOM');
 
     assert.equal(native.webviewSendMouse('mousedown', 0, 80, 70), true, 'mousedown on button must be consumed');
     assert.equal(native.webviewSendMouse('mouseup', 0, 80, 70), true, 'mouseup on button must be consumed');
@@ -139,6 +154,21 @@ async function runHeadlessCheck() {
     await new Promise(r => setTimeout(r, 100));
     assert.ok(native.webviewSyncCapture(5000));
     assert.equal(native.webviewCaptureStats().captures, stats.captures, 'static UI stays idle');
+    native.webviewPostMessage(JSON.stringify({ hide: false, animate: true }));
+    for (let i = 0; i < 100 && !native.webviewHitTest(80, 70); i++) {
+      await new Promise(r => setTimeout(r, 10));
+      native.webviewPollMessages();
+    }
+    assert.ok(native.webviewHitTest(80, 70), 'button visible during animation');
+    assert.ok(native.webviewSyncCapture(1000, true), 'a capture need only reach its requested revision');
+    const ticket = native.readTextureAsync(renderer.backend._frame.color, 320, 240, { compositeUI: true });
+    native.destroyWebView();
+    let captured;
+    const deadline = performance.now() + 5000;
+    while (!(captured = native.readTexturePoll(ticket, true)) && performance.now() < deadline) {
+      await new Promise(r => setTimeout(r, 2));
+    }
+    assert.ok(captured && pixelAt(captured, 320, 80, 70)[0] > 200, 'recorded UI survives destruction before replay');
     console.log('UI toggle p95 ms', samples.sort((a, b) => a - b)[94], stats);
     console.log(`[webview-offscreen-check] headless ok (init=${initMs.toFixed(1)}ms, readClean=${readMs.toFixed(1)}ms, click=${clickMs.toFixed(1)}ms, forced=${forceMs.toFixed(1)}ms, hide=${hideMs.toFixed(1)}ms)`);
   } finally {
@@ -155,7 +185,7 @@ async function runWindowedCheck() {
 
   const tmpDir = createTestUiDir();
   const W = 1280, H = 720;
-  const renderer = await new NativeRenderer({ width: W, height: H, windowed: true }).init();
+  const renderer = await new NativeRenderer({ width: W, height: H, windowed: true, frameGen: true }).init();
   let fg = null;
   try {
     const earlyUI = process.argv.includes('--early-ui');
@@ -199,7 +229,8 @@ async function runWindowedCheck() {
     scenePass.setMRT(mrt({ output, velocity }));
     pipeline.outputNode = scenePass;
 
-    const fgQuery = native.queryFrameGen();
+    const fgQuery = native.queryFrameGen(true);
+    assert.equal(typeof fgQuery.supported, 'boolean', 'frame generation probe must resolve');
     if (fgQuery.supported) {
       fg = new NativeFrameGen({ renderer, width: curW, height: curH });
       fg.enable({ frames: 2, scenePass });

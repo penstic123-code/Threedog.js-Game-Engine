@@ -14,7 +14,7 @@ const { native } = await import('../src/addon.js');
 let failed = false;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
 
-const engine = createEngine({ title: 'stats-merge', name: 'stats-merge', width: 96, height: 96, headless: true, lights: false, warp: true, quality: 'low', saveDir: mkdtempSync(join(tmpdir(), 'stats-merge-')) });
+const engine = createEngine({ tools: true, title: 'stats-merge', name: 'stats-merge', width: 96, height: 96, headless: true, lights: false, warp: true, quality: 'low', saveDir: mkdtempSync(join(tmpdir(), 'stats-merge-')) });
 await engine.start();
 const box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardNodeMaterial({ color: 0xcc5533 }));
 engine.scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2), box);

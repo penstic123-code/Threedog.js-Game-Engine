@@ -17,7 +17,8 @@ import { warnOnce, DEV } from '../base/validate.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { notePatch, patchOn } from '../scene/threePatches.js';
 import { holdFar, releaseFar } from '../../render/occlusion.js';
-import { measureBox } from './namedModel.js';
+import { NEVER } from './assetEntry.js';
+import { measureBox, clonePlacement, placementOf, protoLease } from './namedModel.js';
 import { bakedIndex, BASE } from './assetLoad.js';
 
 const HYSTERESIS = 0.1;      // share of a level's distance: coming back needs 10% more, so a camera resting on the line does not flicker
@@ -34,6 +35,14 @@ const MANY_COPIES = 32;      // from here the draw calls batching would have sav
 // owner's default threshold is in lengths of the object (FIRST_LENGTHS here) or set per kind. Measured from the render camera, never the player.
 const REF_FOV = 50;          // degrees: the engine camera's default lens (createEngine's fov unset leaves three's 50), where viewDistance equals metres
 const TAN_REF = Math.tan(REF_FOV * Math.PI / 360);
+const crop = c => c.view?.enabled ? c.view.height / c.view.fullHeight : 1;
+
+/** @internal Same projected size for texture residency and model detail. Inside a perspective
+ * sphere stop at its radius. Orthographic coverage depends only on the lens, never range. */
+export function projectedDiameter(camera, sphere, height, scale = lensScale(camera)) {
+  const d = Math.max(viewDistance(camera, sphere.center, scale), sphere.radius * (scale ?? 0));
+  return d > 0 ? height * sphere.radius / (d * TAN_REF) : 0;
+}
 
 // How far away something with no stand-in is first built: the distance at which an object of diagonal `size` covers POP_SHARE of the screen height on the
 // reference lens (a sphere of radius size / 2 covers size / 2 / (d × TAN_REF) of the half-height, so the height share is size / (2 × d × TAN_REF), solved for d).
@@ -55,7 +64,7 @@ export function loadDistance(size, share) { return size * LOAD_LENGTHS * share; 
  */
 export function lensScale(camera) {
   const c = /** @type {any} */ (camera);
-  return c.isOrthographicCamera ? null : Math.tan(c.fov * Math.PI / 360) / (c.zoom * TAN_REF);
+  return c.isOrthographicCamera ? null : Math.tan(c.fov * Math.PI / 360) / (c.zoom * TAN_REF) * crop(c);
 }
 
 /**
@@ -66,10 +75,19 @@ export function lensScale(camera) {
  */
 export function viewDistance(camera, point, scale = lensScale(camera)) {
   const c = /** @type {any} */ (camera);
-  if (c.isOrthographicCamera) return (c.top - c.bottom) / (2 * c.zoom) / TAN_REF;
+  if (c.isOrthographicCamera) return (c.top - c.bottom) / (2 * c.zoom) / TAN_REF * crop(c);
   return _eye.setFromMatrixPosition(camera.matrixWorld).distanceTo(point) * scale;
 }
 const _eye = new THREE.Vector3(), _at = new THREE.Vector3();
+
+// THREE.LOD.update reads only world distance / zoom. Express the projected distance along
+// one axis, including parallel projection with the eye at the model centre.
+const levelEye = { matrixWorld: new THREE.Matrix4(), zoom: 1 };
+/** @internal Synchronous argument for THREE.LOD.update. Never passed to the renderer. */
+function levelCamera(point, distance) {
+  levelEye.matrixWorld.makeTranslation(point.x, point.y, point.z + distance);
+  return /** @type {THREE.Camera} */ (levelEye);
+}
 
 /**
  * @internal The render cameras of this frame as views { cam, s: lensScale, at: world position }, filled into `out` (pooled: pass the same array every
@@ -112,7 +130,7 @@ const LOD_VIEWS = new WeakMap();
 function renderViews(engine) {
   let v = LOD_VIEWS.get(engine);
   if (!v) LOD_VIEWS.set(engine, v = []);
-  return viewSet(engine.cameras.renderCameras(), v);
+  return viewSet(engine.cameras?.renderCameras() ?? [engine.camera], v);
 }
 
 /**
@@ -123,34 +141,56 @@ function renderViews(engine) {
  * the walk; it runs every far frame so that something the game hangs on the model while far goes with it, and costs no more than the walk three now does anyway.
  * clone: the copy would inherit far masks with no record of what they were, and draw nothing when near, so the masks go home first; the next update moves them again.
  */
-function driveLevels(lod, engine) {
+const restorers = new WeakMap(), pairs = new WeakMap();
+
+/** @internal A reload/release must return original layers before removing full meshes. */
+export function releaseLod(lod) { restorers.get(lod)?.(); }
+
+// Three recomputes its active index only while multiple levels still exist.
+// Return to level zero before removing far levels, including during a raw reload.
+export function resetLevels(lod) {
+  releaseLod(lod);
+  THREE.LOD.prototype.update.call(lod, levelCamera(_at.setFromMatrixPosition(lod.matrixWorld), 0));
+}
+
+/** @internal Shared by file-backed Native and manifest LODs. Model-local thresholds scale with the live placement. */
+export function driveLevels(lod, engine, scaled = false, cloneOwned = null) {
   if (!patchOn('lod-view-camera')) return;
   // the objects of the full model this LOD holds on the batch layer (holdFar counts holders: a world stand-in may hold the same ones)
-  const pick = lod.update, away = new Set();
+  const owner = engine && new WeakRef(engine), away = new Set();
   const moveAway = o => { if (!away.has(o)) { away.add(o); holdFar(o, lod); } };
   const bringBack = () => { for (const o of away) releaseFar(o, lod); away.clear(); };
-  // three measures metres / zoom; a stand-in camera whose zoom folds the lens in makes three's own switching (levels, hysteresis) go by viewDistance.
-  // Orthographic has no factor: the stand-in's zoom is then this model's distance over its viewDistance, which three divides back out
-  const view = { matrixWorld: null, zoom: 1 };
+  restorers.set(lod, bringBack);
   lod.update = function (camera) {
-    if (camera !== engine.camera) return;
+    const e = owner?.deref();
+    if (e && camera !== e.camera && !scaled) return;
     // the nearest render camera (split screen) picks the level; the call itself comes once from the output camera, the others' calls stay ignored
     _at.setFromMatrixPosition(this.matrixWorld);
-    const { view: v, vd } = nearestView(renderViews(engine), _at);
-    if (!v) return;
-    view.matrixWorld = v.cam.matrixWorld;
-    if (v.s) view.zoom = 1 / v.s;
-    else view.zoom = Math.max(1e-6, _eye.setFromMatrixPosition(v.cam.matrixWorld).distanceTo(_at)) / vd;
-    pick.call(this, view);
-    if (this.getCurrentLevel() === 0) { bringBack(); return; }
+    const distance = e ? nearestView(renderViews(e), _at).vd : viewDistance(camera, _at);
+    if (!Number.isFinite(distance)) return;
+    const scale = scaled ? this.matrixWorld.getMaxScaleOnAxis() || 1 : 1;
+    THREE.LOD.prototype.update.call(this, levelCamera(_at, distance / scale));
+    if (this.getCurrentLevel() === 0 || (ownedLevels.has(this) && fullOwners.get(this.levels[0]?.object) !== this)) {
+      bringBack();
+      return;
+    }
     const full = this.levels[0].object;
     full.visible = true;
     full.traverse(moveAway);
+    const active = this.levels[this.getCurrentLevel()].object;
+    const match = pairs.get(active);
+    if (match) for (let i = 0; i < match.low.length; i++) syncPart(match.low[i], match.full[i]);
   };
   lod.clone = function (recursive) {
     bringBack();
-    const copy = THREE.LOD.prototype.clone.call(this, recursive), fullMeshes = meshesOf(copy.levels[0].object);
-    driveLevels(copy, engine);
+    const managed = cloneOwned?.(this);
+    if (managed) return managed;
+    const engine = owner?.deref(), assets = engine?.assets;
+    const copy = assets && !assets._disposed && ownedLevels.has(this)
+      ? cloneLevels(assets, this) : THREE.LOD.prototype.clone.call(this, recursive);
+    driveLevels(copy, engine, scaled, cloneOwned);
+    if (!copy.levels.length || (ownedLevels.has(copy) && fullOwners.get(copy.levels[0].object) !== copy)) return copy;
+    const fullMeshes = meshesOf(copy.levels[0].object);
     for (const { object } of copy.levels.slice(1)) passRays(object, fullMeshes);
     return copy;
   };
@@ -159,12 +199,62 @@ function driveLevels(lod, engine) {
 /** @internal The meshes of a tree in traversal order: LOD levels pair by this order (native assets share it) */
 export const meshesOf = root => { const out = []; root.traverse(m => { if (m.isMesh) out.push(m); }); return out; };
 
-/** A level is never hit itself. While it is on screen it hands a ray that cannot see the full mesh over to that mesh; a ray that can see it (near, or engine.rays) hits it directly, so never twice */
-function passRays(level, fullMeshes) {
-  meshesOf(level).forEach((m, j) => {
+function syncPart(low, full) {
+  low.material = full.material;
+  low.castShadow = full.castShadow; low.receiveShadow = full.receiveShadow;
+  low.visible = full.visible; low.renderOrder = full.renderOrder; low.frustumCulled = full.frustumCulled;
+}
+
+/** @internal A level is never hit itself. While it is on screen it hands a ray that cannot see the full mesh over to that mesh; a ray that can see it (near, or engine.rays) hits it directly, so never twice */
+export function passRays(level, fullMeshes, low = meshesOf(level)) {
+  if (low.length !== fullMeshes.length) return;
+  const restore = [];
+  pairs.set(level, { low, full: fullMeshes, restore });
+  low.forEach((m, j) => {
     const f = fullMeshes[j];
-    m.raycast = (ray, out) => { if (level.visible && !f.layers.test(ray.layers)) f.raycast(ray, out); };
+    syncPart(m, f);
+    const original = m.raycast;
+    const forward = (ray, out) => { if (level.visible && !f.layers.test(ray.layers)) f.raycast(ray, out); };
+    m.raycast = forward;
+    restore.push(() => { if (m.raycast === forward) m.raycast = original; delete m.userData.lodLevel; });
   });
+}
+
+function unpair(level) {
+  const pair = pairs.get(level);
+  if (!pair) return;
+  for (const restore of pair.restore) restore();
+  pairs.delete(level);
+}
+
+// After a dev swap, both the full and simplified copies have their final meshes.
+// Never mutate the level table while the scene traversal is still visiting it.
+export function refreshLevels(assets, lod) {
+  const owned = ownedLevels.get(lod);
+  if (!owned || owned.levels[0]?.parent !== lod) return;
+  const full = owned.levels[0], meshes = meshesOf(full);
+  lod.animations = full.animations;
+  const obsolete = [];
+  for (const { object, distance } of lod.levels.slice(1)) {
+    const pair = pairs.get(object);
+    if (!pair || object.parent !== lod) continue;
+    const low = meshesOf(object);
+    if (low.length !== meshes.length) { obsolete.push({ object, distance }); continue; }
+    if (meshes.some((m, i) => m !== pair.full[i] || low[i] !== pair.low[i])) {
+      unpair(object);
+      for (const m of low) m.userData.lodLevel = owned.levels.indexOf(object);
+      passRays(object, meshes, low);
+    } else low.forEach((m, i) => syncPart(m, meshes[i]));
+  }
+  if (!obsolete.length) return;
+  // Three skips the current-level calculation once only one level remains.
+  resetLevels(lod);
+  for (const { object, distance } of obsolete) {
+    unpair(object);
+    lod.removeLevel(distance);
+    owned.levels = owned.levels.filter(level => level !== object);
+    assets.dropCopy(object);
+  }
 }
 
 /** The level of a model that is fine at `at` metres of viewDistance and its coarsest-first order: the default table assemble() builds (size × FIRST_LENGTHS × STEP^i), the one table */
@@ -180,7 +270,7 @@ export const levelAt = (size, i) => size * FIRST_LENGTHS * STEP ** i;
  */
 export async function farParts(a, name, at, scale = 1) {
   const full = await a._bare(name, {}, 'far'), e = a.entries.get(name), copies = [full];
-  const release = () => { for (const c of copies) a.dropCopy(c); };
+  const release = () => { while (copies.length) a.dropCopy(copies.pop()); };
   try {
     const urls = await lodUrls(a, name, e);
     const size = measureBox(full).getSize(new THREE.Vector3()).length() * scale, fullMeshes = meshesOf(full);
@@ -189,7 +279,8 @@ export async function farParts(a, name, at, scale = 1) {
     let root = full;
     if (level) {
       const low = await a._bare(urls[level - 1], {}, 'lod'); copies.push(low);
-      if (meshesOf(low).length === fullMeshes.length) root = low; else level = 0;   // a level of another version of the model: the full one, as assemble leaves it out
+      if (meshesOf(low).length === fullMeshes.length) root = low;
+      else { level = 0; a.dropCopy(copies.pop()); }   // a level of another version of the model: the full one, as assemble leaves it out
     }
     const parts = [];
     const walk = (o, m, j) => {
@@ -206,7 +297,7 @@ export async function farParts(a, name, at, scale = 1) {
  * (index.json `lods`). A model that fell back shows another file, so its levels would not match: none
  */
 async function lodUrls(a, name, e) {
-  if (e?.load && e.load.owner !== e) return [];
+  if (e?.fellBack || (e?.load && e.load.owner !== e)) return [];
   if (e?.opts.lods) return e.opts.lods;
   return a.builder(name) ? ((await bakedIndex(a))[name]?.lods ?? []).map(f => BASE + 'models/baked/' + f) : [];
 }
@@ -234,48 +325,242 @@ function readDistances(d) {
   return d;
 }
 
+// The full copy owns the lease. A wrapper is only a lookup path, never a second owner.
+const ownedLevels = new WeakMap(), fullOwners = new WeakMap();
+// THREE.LOD.copy clones each level as an ordinary Object3D. Managed levels need
+// independent skeletons and a lease on the exact build the source still uses.
+export function copyLevelTable(source, copy, makeLevel) {
+  THREE.Object3D.prototype.copy.call(copy, source, false);
+  copy.autoUpdate = source.autoUpdate;
+  copy.transition = source.transition;
+  for (const { object, distance, hysteresis } of source.levels) {
+    copy.addLevel(makeLevel(object), distance, hysteresis);
+  }
+}
+
+function cloneLevels(assets, source) {
+  const copy = new THREE.LOD();
+  try {
+    const placement = placementOf(source.userData.lease);
+    let template = source;
+    if (placement) {
+      // Three deep-copies userData as JSON. Runtime content handles belong
+      // to the original record and may point back into its load or scene.
+      const data = { ...source.userData };
+      for (const key of ['lease', 'proto', 'holder', 'measure', 'colliders', 'unstatic', 'remeasure', 'refit']) delete data[key];
+      template = Object.create(source, { userData: { value: data } });
+    }
+    copyLevelTable(template, copy, object => {
+      const root = clonePlacement(object, false), rec = assets._instances.get(object);
+      if (rec) {
+        assets._trackCopy(root, rec.e, 'LOD clone', rec.load);
+        if (rec.materialLease) {
+          const meshes = meshesOf(root), slots = [];
+          meshesOf(object).forEach((mesh, i) => {
+            if (rec.materialSlots.has(mesh)) slots.push([meshes[i], rec.materialSlots.get(mesh)]);
+          });
+          const full = rec.materialLoad && { e: assets.entries.get(rec.materialLease.name), load: rec.materialLoad };
+          borrowPaint(assets, root, slots, full, placementOf(rec.materialLease)?.proto);
+        }
+      }
+      return root;
+    });
+    const full = copy.levels[0]?.object;
+    if (placement && full && source.levels[0].object === placement.copy) {
+      copy.userData.lease = protoLease(assets.engine, placement.proto, 'LOD clone', full);
+    }
+    rememberLevels(assets, copy, fullOwners.get(source.levels[0]?.object) === source);
+    return copy;
+  } catch (err) { assets.dropCopy(copy); throw err; }
+}
+
+function rememberLevels(assets, lod, hasFull = true) {
+  const levels = lod.levels.map(level => level.object);
+  if (hasFull && levels.length) fullOwners.set(levels[0], lod);
+  ownedLevels.set(lod, { levels, assets: new WeakRef(assets), boot: !!assets._instances.get(levels[0])?.boot });
+  lod.addEventListener('childremoved', detached);
+  lod.removeLevel = removeLevel;
+  lod.addLevel = addLevel;
+}
+
+// Three inserts before reparenting. Remove an existing row first, so the
+// childremoved listener cannot mistake a new, nearer row for the old one.
+function addLevel(object, distance, hysteresis) {
+  if (object.parent === this) this.remove(object);
+  THREE.LOD.prototype.addLevel.call(this, object, distance, hysteresis);
+  const owned = ownedLevels.get(this), full = this.levels[0]?.object;
+  if (fullOwners.get(full) !== this) return this;
+  const assets = owned.assets.deref();
+  if (!assets || assets._disposed) return this;
+  const meshes = meshesOf(full);
+  for (const { object: level } of this.levels.slice(1)) {
+    const index = owned.levels.indexOf(level);
+    if (index < 1 || pairs.has(level)) continue;
+    const low = meshesOf(level);
+    if (low.length !== meshes.length) continue;
+    passRays(level, meshes, low);
+    for (const mesh of low) mesh.userData.lodLevel = index;
+    const rec = assets._instances.get(level);
+    if (rec?.materialLease) detachPaint(rec).remove();
+  }
+  return this;
+}
+
+// Three splices before detaching and stops updating the active index at one
+// level. Reset while the complete table is still present.
+function removeLevel(distance) {
+  if (!this.levels.some(level => level.distance === distance)) return false;
+  resetLevels(this);
+  const removed = THREE.LOD.prototype.removeLevel.call(this, distance);
+  if (this.levels.length === 1) this.levels[0].object.visible = true;
+  return removed;
+}
+
+function detached({ child }) {
+  const owned = ownedLevels.get(this);
+  if (!owned) return;
+  const i = this.levels.findIndex(level => level.object === child);
+  if (i >= 0) {
+    // Object3D.add elsewhere bypasses removeLevel altogether.
+    resetLevels(this);
+    this.levels.splice(i, 1);
+  } else if (!owned.levels.includes(child)) return;
+  const first = this.levels[0]?.object;
+  if (first) first.visible = true;
+  const assets = owned.assets.deref();
+  if (child === owned.levels[0] && assets && !assets._disposed) unpairLevels(assets, this, owned.levels, true);
+}
+
+export function modelRoot(root) { return ownedLevels.has(root) ? root.levels[0]?.object ?? root : root; }
+export function bootCopy(assets, root) {
+  return ownedLevels.get(root)?.boot ?? assets._instances.get(root)?.boot;
+}
+
+// THREE.LOD.removeLevel detaches its copy. A new parent takes responsibility
+// for that copy. Levels still on the wrapper are handled by the normal traversal.
+export function forgetLod(assets, object) {
+  // A full level may leave before its wrapper. Break the pairing once,
+  // while its load is still available to every surviving low level.
+  const owner = fullOwners.get(object);
+  if (owner) {
+    fullOwners.delete(object);
+    if (object.parent === owner) owner.remove(object);
+    releaseLod(owner);
+    unpairLevels(assets, owner, ownedLevels.get(owner).levels, true);
+  }
+  if (!object.isLOD) return;
+  const lod = object;
+  releaseLod(lod);
+  const owned = ownedLevels.get(lod);
+  if (!owned) return;
+  const { levels } = owned, root = levels[0];
+  ownedLevels.delete(lod);
+  lod.removeEventListener('childremoved', detached);
+  if (lod.removeLevel === removeLevel) delete lod.removeLevel;
+  if (lod.addLevel === addLevel) delete lod.addLevel;
+  const live = fullOwners.delete(root);
+  if (live) unpairLevels(assets, lod, levels, false);
+  const placement = placementOf(lod.userData.lease);
+  // A detached level may now contain this wrapper. The enclosing tree
+  // owns that level even when it has no parent itself.
+  let enclosing = lod;
+  while (enclosing.parent) enclosing = enclosing.parent;
+  if (live && placement?.copy === root && (root.parent || root === enclosing) && root.parent !== lod) {
+    root.userData.lease = lod.userData.lease;
+    delete lod.userData.lease;
+  }
+  for (const level of levels) {
+    if (level !== enclosing && !level.parent && (assets._instances.has(level) || (live && placement?.copy === level))) assets.dropCopy(level);
+  }
+}
+
+/** @internal Return the previous borrow so hot swaps can delay releasing it until migration finishes. */
+export function detachPaint(rec) {
+  const lease = rec.materialLease;
+  delete rec.materialLease;
+  delete rec.materialLoad;
+  delete rec.materialSlots;
+  return lease;
+}
+
+// Generated prototypes are swept by drawn parts, including off-scene
+// copies. File-backed ones instead need the exact load and its slots.
+function borrowPaint(assets, level, slots, full, proto) {
+  const rec = assets._instances.get(level), by = 'adopted LOD material';
+  rec.materialSlots = new WeakMap(slots);
+  rec.materialLease = full ? assets._lease(full.e, undefined, full.load, by)
+    : protoLease(assets.engine, proto, by, level);
+  if (full) rec.materialLoad = full.load;
+}
+
+function unpairLevels(assets, lod, levels, fullLeaving) {
+  // A reparented low level is now independent. It still draws the full build's
+  // materials, but must not forward raycasts to a model about to be released.
+  const placement = placementOf(lod.userData.lease), proto = placement?.proto;
+  const full = assets._instances.get(levels[0]) ?? proto?.from;
+  for (const level of levels.slice(1)) {
+    const pair = pairs.get(level), rec = assets._instances.get(level);
+    if (!pair) continue;
+    if ((fullLeaving || (level.parent && level.parent !== lod)) && rec && (full || proto)) {
+      borrowPaint(assets, level, pair.low.map((mesh, i) => [mesh, i]), full, proto);
+    }
+    unpair(level);
+  }
+}
+
 /**
  * Wrap one copy of a model. scale: what the copy will be scaled by, so default distances follow its size on screen. proto: the model's prototype (namedModel.js protoOf), whose measured size is read.
  * @param {any} a the Assets instance  @param {string} name  @param {THREE.Object3D} full  @returns {Promise<THREE.LOD>}
  */
 export async function wrapLod(a, name, full, opts = {}) {
   // `full` is the caller's already (a lease, a clone's bones): a LOD that cannot be made gives it back, so a rejected call leaves nothing counted
-  try { return await assemble(a, name, full, opts); } catch (err) { a.dropCopy(full); throw err; }
+  const owned = [full];
+  let delivered = false;
+  try {
+    const lod = await assemble(a, name, owned, opts);
+    if (!a._disposed) { delivered = true; return lod; }
+  } catch (err) {
+    if (!a._disposed) throw err;
+  } finally {
+    if (!delivered) for (const copy of owned) if (copy) a.dropCopy(copy);
+  }
+  return NEVER;
 }
-async function assemble(a, name, full, { distances, hysteresis = HYSTERESIS, scale = 1, proto = null } = {}) {
-  const asked = readDistances(distances), e = a.entries.get(name), lod = new THREE.LOD();
+async function assemble(a, name, owned, { distances, hysteresis = HYSTERESIS, scale = 1, proto = null } = {}) {
+  const full = owned[0], asked = readDistances(distances), e = a.entries.get(name), lod = new THREE.LOD();
   lod.name = full.name;
   Object.assign(lod.userData, { batch: false, ...(full.userData.modelName && { modelName: full.userData.modelName }) });
   lod.animations = full.animations;
   driveLevels(lod, a.engine);
   lod.addLevel(full, 0, hysteresis);
   const urls = await lodUrls(a, name, e);
+  if (a._disposed) return null;
   if (DEV && !urls.length) warnOnce(coded('asset-lod', `assets.lod('${name}'): no levels for this model, so it draws in full at every distance. Run \`threedog assets optimize --lod\`; its report says when a model is skipped and why`));
-  // shortcut: counts copies ever made, not live ones (a prop's clone is no counted copy of the model); enough for a one-time hint, count live ones if it misfires
-  if (e) e.lodCopies = (e.lodCopies ?? 0) + 1;
-  if (DEV && e?.lodCopies === MANY_COPIES) warnOnce(coded('asset-lod', `assets.lod('${name}'): ${MANY_COPIES} copies, and a LOD object is never batched, so each one is its own draw calls. Check engine.gfx.batching is not the better fit: drop lod for this model and compare describe().perf`));
   const fullMeshes = meshesOf(full);
   // the size is the prototype's own measurement (protoOf, the one the load distance and collision read); a model asked for by name alone has none and is measured the same way
   const size = (proto?.size ?? measureBox(full).getSize(new THREE.Vector3())).length() * scale;
   // allSettled: one level failing to load must not strand the others that did (each holds a lease)
   const got = await Promise.allSettled(urls.map(u => a._bare(u, {}, 'lod'))), failed = got.find(r => r.status === 'rejected');
-  if (failed) { for (const r of got) if (r.status === 'fulfilled') a.dropCopy(r.value); throw failed.reason; }
-  const copies = got.map(r => r.value);   // bare: a level is part of the LOD, which is what gets the onModel setup
-  copies.forEach((copy, i) => {
+  for (const result of got) if (result.status === 'fulfilled') owned.push(result.value);
+  if (a._disposed) return null;
+  if (failed) throw failed.reason;
+  for (let i = 0; i < got.length; i++) {
+    const copy = owned[i + 1];
     const low = meshesOf(copy), at = asked ? asked[i] : levelAt(size, i);
     // a level built from another version of the model, or more levels than the game gave distances: leave it out rather than draw the wrong material on it
     if (low.length !== fullMeshes.length || at === undefined) {
       if (DEV && at !== undefined) warnOnce(coded('asset-lod', `assets.lod('${name}'): ${urls[i]} has ${low.length} meshes and the model ${fullMeshes.length}, so that level is left out. Run \`threedog assets optimize --lod --force\``));
-      a.forget(copy);
-      return;
+      owned[i + 1] = null;
+      a.dropCopy(copy);
+      continue;
     }
-    low.forEach((m, j) => {
-      const f = fullMeshes[j];
-      m.material = f.material; m.castShadow = f.castShadow; m.receiveShadow = f.receiveShadow;
-      m.userData.lodLevel = i + 1;
-    });
-    passRays(copy, fullMeshes);
+    for (const m of low) m.userData.lodLevel = i + 1;
+    passRays(copy, fullMeshes, low);
     lod.addLevel(copy, at, hysteresis);
-  });
+  }
+  // shortcut: counts copies ever made, not live ones (a prop's clone is no counted copy of the model); enough for a one-time hint, count live ones if it misfires
+  if (e) e.lodCopies = (e.lodCopies ?? 0) + 1;
+  if (DEV && e?.lodCopies === MANY_COPIES) warnOnce(coded('asset-lod', `assets.lod('${name}'): ${MANY_COPIES} copies, and a LOD object is never batched, so each one is its own draw calls. Check engine.gfx.batching is not the better fit: drop lod for this model and compare describe().perf`));
+  rememberLevels(a, lod);
   return lod;
 }

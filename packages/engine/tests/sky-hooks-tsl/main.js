@@ -5,7 +5,8 @@
 // Why means, not pixels: the two backends compile different shader text (see tests/sky-tsl/main.js).
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, sky } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { sky } from '@threedog/kits/open-world';
 import { renderOnce } from '../../render/backend.js';
 
 const W = 200, H = 150;
@@ -81,6 +82,10 @@ window.skyHooksTsl = async () => {
   out.hooks.layer = { moved: change(base, await shot(gpu)) };
   gpu.gfx.sky.layer('aurora', null);
   out.same.layerBack = change(base, await shot(gpu));
+  const radiance = gpu.gfx.sky.override({ name: 'clock', radiance: c => c.radiance.add(c.time.mul(0)).add(c.night.mul(0)) });
+  await shot(gpu);   // execute the lazy shader body as well as the eager hook check
+  radiance.remove();
+  out.same.radianceBack = change(base, await shot(gpu));
 
   // ---- hooks without a tsl function throw by name
   out.errors.cloudsGlslOnGpu = tryIt(() => gpu.gfx.sky.clouds({ tsl: 'vec4(1.0)' }));

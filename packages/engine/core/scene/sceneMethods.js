@@ -54,15 +54,20 @@ export const sceneMethods = {
     for (const o of objs) if (!o?.isObject3D) throw codedError('engine-misuse', `engine.add(): every argument but the last options bag ({ id, save }) is a three.js Object3D; got ${what(o)}`);
     if (opts !== null) readParams('engine.add()', keysSchema(ADD_KEYS), opts);   // a typo key (idd) says so
     if (opts?.id != null && objs.length > 1) throw codedError('thing-id', `engine.add(a, b, …, { id: '${opts.id}' }): an id names one object; add the others in their own call`);
-    const T = this._things, stack = DEV && !opts?.owner && T.wantStack() ? captureStack() : null;
-    if (DEV && opts?.owner !== 'world') for (const o of objs) {
+    const T = this._things;
+    if (!T && (opts?.id != null || opts?.save)) throw codedError('thing-id', 'Persistent scene identity requires the gameplay service');
+    const stack = DEV && !opts?.owner && T?.wantStack() ? captureStack() : null;
+    if (DEV && T && opts?.owner !== 'world') for (const o of objs) {
       const rid = this._things.idOf(o);
       if (rid) throw codedError('thing-owned', `engine.add(): this object is the model of world record '${rid}' (world builds, places and tears it down). Change the record instead: ops.run('thing.set', { id: '${rid}', position }) or world.set / world.move`);
     }
     // register first: scene.add below would otherwise adopt each root as a plain game object (thingOps adoptPlainAdds) before opts are seen
-    for (const o of objs) T.add(o, opts, stack);
-    this.scene.add(...objs);
-    for (const o of objs) if (STILL.has(T.byObj.get(o)?.owner)) freezeContent(o);
+    if (T) for (const o of objs) T.add(o, opts, stack);
+    // Registration may consume a saved removal. Only unhide may return that exact object to its parent.
+    const attach = T?.gone.size ? objs.filter(o => T.gone.get(T.byObj.get(o)?.id)?.obj !== o) : objs;
+    if (attach.length) this.scene.add(...attach);
+    // Static placement is a rendering decision and also applies without gameplay services.
+    for (const o of objs) if (o.parent === this.scene && STILL.has(T?.byObj.get(o)?.owner ?? opts?.owner)) freezeContent(o);
     return objs[0];
   },
   /**
@@ -76,7 +81,7 @@ export const sceneMethods = {
    */
   thing(idOrObj) { return thing(this, idOrObj); },
   /** @internal Dev: a module found two systems managing one object; listed in describe().scene.conflicts and warned once (code thing-owned) */
-  thingConflict(text) { this._things.conflict(text); },
+  thingConflict(text) { this._things?.conflict(text); },
   /**
    * Delete an object for good: detach it, unregister its rays and dispose the geometries and materials nothing else in the scene uses (textures are kept).
    * One still used by another object stays, and goes with its last user. Geometry and materials shared by assets model clones are only decremented in use count (see Assets.js).
@@ -88,8 +93,8 @@ export const sceneMethods = {
     for (const o of objs) {
       const counted = isUnder(o, this.scene) && !!this._users;   // the count was made while this object was still in the scene
       o.removeFromParent();
-      this._things.forget(o);
-      this.rays.forget(o);
+      this._things?.forget(o);
+      this.rays?.forget(o);
       this.assets.forget(o);
       this._poses.forget(o);
       this.audio?.forget(o);

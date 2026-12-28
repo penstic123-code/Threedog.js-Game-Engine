@@ -63,7 +63,7 @@ class FollowRig extends RigBase {
     Object.assign(this, { shoulder, pointerLock, swallowLockClick, ground, mouseLook, hideTargetNear, hideLayer });
     // a start outside the range stays as given (the first wheel notch or drag pulls it in), and says so
     inRange(this, 'followRig', 'followRig()', 'distance', distance, DISTANCE, true); inRange(this, 'followRig', 'followRig()', 'pitch', pitch, PITCH, true);
-    this._hidden = [];
+    this._hidden = new Map();
     /** Arm length used last frame (after walls and ground), meters */
     this.arm = distance;
     /** Lock-on framing set by frame(): { target, strength } or null */
@@ -80,7 +80,7 @@ class FollowRig extends RigBase {
     this._unhide();
     this.target = obj;
     if (!obj) return;
-    this._at.copy(obj.position); this._hold.copy(obj.position); this._held = true;
+    this._point(this._at); this._hold.copy(this._at); this._held = true;
     this._holdLoaded();
   }
   /** @internal held values from a load override the body's own, once the body is known */
@@ -115,14 +115,19 @@ class FollowRig extends RigBase {
   }
   enter() { clickToLock(this); this.pixelSnap?.enter(); this._shadowLayers(); this._watchPlaced(); }
   exit() { super.exit(); releaseLock(this); this._unhide(); }
-  _snap() { if (this.target) for (const a of AXES) if (this.follow[a]) this._at[a] = this.target.position[a]; }   // lands the focus on the body at once (a held axis stays held)
+  _snap() {
+    if (!this.target) return;
+    const p = this._point();
+    for (const a of AXES) if (this.follow[a]) this._at[a] = p[a];
+  }
 
   update(dt, ctx) {
     this._resolve(ctx);
     const input = ctx.input, cam = this.camera, fr = this.framing;
-    if (fr && this.target) {
-      const t = fr.target.position ?? fr.target, p = this.target.position;
-      this.yaw += wrapAngle(Math.atan2(p.x - t.x, p.z - t.z) - this.yaw) * Math.min(1, dt * fr.strength);
+    const want = this.target && this._point();
+    if (fr && want) {
+      const t = this._point(this._framePoint ??= new THREE.Vector3(), fr.target);
+      this.yaw += wrapAngle(Math.atan2(want.x - t.x, want.z - t.z) - this.yaw) * Math.min(1, dt * fr.strength);
     }
     if (input.enabled && this.mouseLook !== false) {
       const { k, y } = lookGain(this.engine);
@@ -136,8 +141,8 @@ class FollowRig extends RigBase {
         fitOrtho(cam, this.size);
       } else if (input.look.zoom) this.distance = Math.min(this.maxDistance, Math.max(this.minDistance, this.distance * (1 + input.look.zoom * this.zoomStep)));
     }
-    if (!this.target) return;
-    const want = this.target.position, e = this.engine;
+    if (!want) return;
+    const e = this.engine;
     const k = 1 - Math.exp(-this.smoothing * dt), fl = this.follow;
     for (const a of AXES) this._at[a] = fl[a] ? this._at[a] + (want[a] - this._at[a]) * k : this._hold[a];
     // shoulder: shift the aim point (and so the camera) sideways along right()
@@ -187,7 +192,7 @@ class FollowRig extends RigBase {
    * height for both, and the arm stays d
    */
   _underFloors(fx, fy, fz, ux, uy, uz, d, surf) {
-    const h = this.engine.ground.height, step = this.engine.control.movement.stepHeight, c0 = this.ceilingClearance;
+    const h = this.engine.ground.height, step = this.engine.movement.stepHeight, c0 = this.ceilingClearance;
     const low = h(fx, fz, fy + c0 - step), c = low > surf(fx, fz) ? Math.max(0.05, (low - fy) * 0.5) : c0;
     return this._reach(d, t => { const x = fx + ux * t, z = fz + uz * t; return h(x, z, fy + uy * t + c - step) > surf(x, z); });
   }
@@ -209,7 +214,7 @@ class FollowRig extends RigBase {
     return d;
   }
   // called every frame during a close-up: traverse only on the frame it starts
-  _hide() { if (this.target && !this._hidden.length) this._hideTarget(); }
+  _hide() { if (this.target) this._hideTarget(); }
 }
 
 // close-up hiding: HIDE_RIG
@@ -222,18 +227,22 @@ Object.assign(FollowRig.prototype, HIDE_RIG);
 FollowRig.prototype.save = function () {
   const hold = {}, src = this._loaded ?? (this._held ? this._hold : null);
   if (src) for (const a of AXES) if (!this.follow[a] && Number.isFinite(src[a])) hold[a] = src[a];
-  return { yaw: this.yaw, pitch: this.pitch, distance: this.distance, ...(Object.keys(hold).length && { hold }) };
+  return { yaw: this.yaw, pitch: this.pitch, distance: this.distance, ...(this.camera.isOrthographicCamera && { size: this.size }), ...(Object.keys(hold).length && { hold }) };
 };
 FollowRig.prototype.load = function (d) {
   for (const k of ['yaw', 'pitch', 'distance']) if (Number.isFinite(d?.[k])) this[k] = d[k];
+  if (this.camera.isOrthographicCamera && Number.isFinite(d?.size) && d.size > 0) {
+    this.size = d.size;
+    fitOrtho(this.camera, this.size);
+  }
   if (d?.hold) { this._loaded = d.hold; if (this.target) this._holdLoaded(); }
 };
 /** The display centre: the body (the camera's own position when there is none) */
-FollowRig.prototype.focus = function (out) { return out.copy(this.target ? this.target.position : this.camera.position); };
+FollowRig.prototype.focus = function (out) { return this.target ? this._point(out) : out.copy(this.camera.position); };
 
 /** The listener: at the body's head, turned like the camera. Zooming out to 45 m does not move the ears away from the player's own footsteps; left and right still match the screen */
 FollowRig.prototype.listener = function (out) {
-  if (this.target) out.position.copy(this.target.position).y += this.height; else out.position.copy(this.camera.position);
+  if (this.target) this._point(out.position).y += this.height; else out.position.copy(this.camera.position);
   out.quaternion.copy(this.camera.quaternion);
 };
 

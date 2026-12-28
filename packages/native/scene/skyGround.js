@@ -4,6 +4,12 @@
 // A hemisphere light's (color, groundColor, intensity) as (sky, ground, intensity / PI) is the same light: its irradiance is this field's cosine integral.
 import * as THREE from 'three/webgpu';
 
+// Reference pages have no Node globals. An explicit camera wins on both hosts.
+export function sceneCamera(cameras, name, envKey, fallback) {
+  const key = name || globalThis.process?.env?.[envKey];
+  return Object.hasOwn(cameras, key) ? cameras[key] : cameras[fallback];
+}
+
 const W = 64, H = 32;   // the cube three makes from it for the background has H px faces; the horizon is one row boundary
 
 export function skyGround(sky, ground, scale) {

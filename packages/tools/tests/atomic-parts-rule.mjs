@@ -19,4 +19,5 @@ export function run({ check }) {
   check('saves.register is not a save part any more', !scanText("ctx.saves.register('a', { save, load });").length);
   const left = rule.run().filter(r => r.level === 'error');
   check('every engine part has its answer', left.length === 0, left.map(r => `${r.file}:${r.line} ${r.msg}`).join('; '));
+  check('a shorthand notAtomic needs a literal explanation', /no reason/.test(why("ctx.saves.define('a', { save, load, notAtomic });")));
 }

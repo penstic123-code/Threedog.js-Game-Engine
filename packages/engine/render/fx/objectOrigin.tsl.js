@@ -39,7 +39,7 @@ const COLUMNS = [0, 1, 2, 3].map(i => /** @type {any} */ (new InstanceColumn(i))
  * A storage matrix is read whole: storage reads cost no vertex input.
  * @param {any} builder @returns {{ column: (i: number) => import('three/webgpu').Node<'vec4'> } | null}
  */
-function instanceMatrixOf(builder) {
+export function instanceMatrixOf(builder) {
   const o = builder.object;
   if (o?.isBatchedMesh) throw codedError('tsl-misuse', 'threedog/tsl objectOrigin(): BatchedMesh is not supported in TSL yet');
   if (!o?.isInstancedMesh) return null;

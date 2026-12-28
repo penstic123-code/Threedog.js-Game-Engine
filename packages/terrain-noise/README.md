@@ -6,10 +6,10 @@ Optional terrain generator for [threedog](https://www.npmjs.com/package/threedog
 npm install @threedog/terrain-noise
 ```
 
-This describes 3.x: `npm install @threedog/terrain-noise` (games made in the [repository](https://github.com/penstic123-code/Threedog.js-Game-Engine) already have it).
+This describes 4.0: `npm install @threedog/terrain-noise` (games made in the [repository](https://github.com/penstic123-code/Threedog.js-Game-Engine) already have it).
 
 ```js
-import { openWorld } from 'threedog';
+import { openWorld } from '@threedog/kits/open-world';
 import { terrainPreset } from '@threedog/terrain-noise';
 
 engine.use(openWorld({ seed: 7, camera: 'follow', terrain: terrainPreset({ shape: 'island' }) }));

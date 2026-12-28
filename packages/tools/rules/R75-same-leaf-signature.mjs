@@ -12,7 +12,6 @@ const GROUPS = /^(engine members|engine sub-objects|module APIs)$/;
 
 /** 'name,name' (sorted) -> why the same name and signature on both is right */
 export const EXCEPTIONS = {
-  'saves.load,session.load': 'two loads on purpose: saves.load puts a save onto the running playthrough (quick load), session.load starts from the new-game state with the save on top (continue, retry); the difference is the point and is documented on both',
   'loading.wait,ui.wait': 'each waits for its own owner to go quiet (assets and tasks; open windows and their transitions); a promise that resolves when nothing is pending',
   'settings.get,vars.get': 'get is the reserved verb of a value store (R69): look a value up by name; settings holds the choices of the player, vars the story state, each its own table',
   'terrain.rebuild,vegetation.rebuild': 'each redraws its own data after an edit (terrain chunks; plants); the same verb for the same act on two different modules',

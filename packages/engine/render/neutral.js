@@ -16,7 +16,17 @@ const NEUTRAL = 0x8c8c8c;
  * @returns {THREE.MeshLambertMaterial}
  */
 export function neutralMaterial(what, params = {}) {
-  const m = new THREE.MeshLambertMaterial({ color: params.vertexColors ? 0xffffff : NEUTRAL, ...params });
+  return neutralSurface(what, new THREE.MeshLambertMaterial({ color: params.vertexColors ? 0xffffff : NEUTRAL, ...params }));
+}
+
+/** Dielectric response for surfaces which must reflect their actual surroundings.
+ * @param {string} what @param {THREE.MeshPhysicalMaterialParameters} params @internal */
+export function dielectricMaterial(what, params) {
+  return neutralSurface(what, new THREE.MeshPhysicalMaterial(params));
+}
+
+/** @template {THREE.Material} M @param {string} what @param {M} m @returns {M} */
+function neutralSurface(what, m) {
   m.userData.purpose = what;
   markEngineMade(m);
   return m;

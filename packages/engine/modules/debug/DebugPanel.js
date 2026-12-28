@@ -106,7 +106,7 @@ export function debug(opts = {}) {
   readParams('debugPanel', DEBUG_PANEL_PARAMS, opts);
   let d = null; const prof = { n: 0, t: 0 };
   return {
-    name: 'debugPanel', mount: 'dev.panel', skipKind: 'none', type: 'ui', params: DEBUG_PANEL_PARAMS, options: opts, label: 'Debug panel', optional: ['calendar', 'weather', 'terrain', 'settings'],
+    name: 'debugPanel', requires: ['@tools'], mount: 'dev.panel', skipKind: 'none', type: 'ui', params: DEBUG_PANEL_PARAMS, options: opts, label: 'Debug panel', optional: ['calendar', 'weather', 'terrain', 'settings'],
     install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.debugPanel': '调试面板' }, en: { 'module.debugPanel': 'debug panel' } });
       // Node/native has no DOM, so install a light stub when document is absent instead of constructing lil-gui.
       d = typeof document === 'undefined'

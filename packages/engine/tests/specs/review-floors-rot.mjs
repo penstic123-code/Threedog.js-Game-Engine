@@ -26,6 +26,19 @@ export const specs = [
         E.content.load({ templates: { rvCrate: { model: 'rvBox', body: { shape: 'box', mass: 1 } } }, props: [{ id: 'rv-a', template: 'rvCrate', x: 4, z: 4, scale: [1, 3, 1] }] });
         for (let i = 0; i < 60 && !E.world.view('rv-a'); i++) await steps(1);
         out.y = E.world.get('rv-a').position.y;
+        E.content.load({ templates: { rvSeed: { model: 'rvBox', body: { shape: 'box', mass: 1 },
+          stages: [{ name: 'small', duration: 600, scale: 0.5 }, { name: 'full' }] } },
+          props: [{ id: 'rv-seed', template: 'rvSeed', x: 8, z: 4, scale: [1, 3, 1] }] });
+        for (let i = 0; i < 60 && !E.world.view('rv-seed'); i++) await steps(1);
+        out.seedY = E.world.get('rv-seed').position.y;
+        out.clamp = E.world.view('rv-seed')?.userData.body?.place({ x: 8, y: 0, z: 4 }).y;
+        E.content.load({ templates: { rvStill: { model: 'rvBox' } }, props: [{ id: 'rv-still', template: 'rvStill', x: 1, z: 1 }] });
+        E.world.refresh(); await E.world.whenReady;
+        await steps(2);
+        const prior = E.world.view('rv-still');
+        E.content.load({ templates: { rvStill: { model: 'rvBox', collide: 'box' } } });
+        E.world.refresh(); await E.world.whenReady; await steps(3);
+        out.rebuilt = !!prior && !!E.world.view('rv-still')?.userData.colliders.length;
         // a place turned by a reload: the turn reaches a record nobody turned, though its rot is an array the baseline only has a copy of
         const places = turn => ({ rvSpot: { x: 8, z: 8, rot: turn } });
         const prop = { id: 'rv-b', model: 'rvBox', place: 'rvSpot', rot: [0.3, 0, 0], collide: false };
@@ -36,6 +49,8 @@ export const specs = [
         E.dispose();
         return out;
       });
+      check('unchanged model gains the replacement collision shape', r.rebuilt, JSON.stringify(r));
+      check('stage and placement scale both affect resting and forced ground contact', r.seedY === 1.5 && r.clamp === 1.5, JSON.stringify(r));
       check('a body with a per-axis scale stands on the ground at half its scaled height', Math.abs(r.y - 3) < 1e-6, r.y);
       check('a place turned on reload carries an untouched [x, y, z] rot', JSON.stringify(r.rot) === '[0.3,1,0]', JSON.stringify(r.rot));
     },

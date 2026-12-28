@@ -1,6 +1,7 @@
 // Lifetime test page: builds and disposes engines (WebGL and WebGPURenderer) so specs can check shared resources, repeated create / dispose and coexistence with other Object3D.add wrappers.
 import * as THREE from 'three';
-import { createEngine, terrain, vegetation, water, sky, particles, weather, mergeColored } from '../../index.js';
+import { createEngine, particles, mergeColored } from '../../index.js';
+import { terrain, vegetation, water, sky, weather } from '@threedog/kits/open-world';
 import { threePatches } from '../../core/scene/threePatches.js';
 
 /** An engine with a few engine parts on; extra overrides createEngine options (renderer: 'webgpu', headless ...) */

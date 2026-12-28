@@ -1,45 +1,50 @@
 # Start a game: new game, third-person start, 2D start, common tasks
 
-> **Covers:** a new game folder: page, modules, content data, tests; the shortest third-person start, and its first-person variant (§13); the 2D blank start (`--2d`) and the two 2D tile map examples (`--example side2d`, `--example oblique2d`, §14); walking, camera, collision, save, pause, menu; common tasks as whole files that a test runs.
-> **Use when:** starting any game. Or: a character walks around a place you built, seen from behind or through its eyes. Or: you want a complete working example to copy.
+> **Covers:** project setup, third person (§6), first person (§13), 2D and tested examples (§14).
+> **Use when:** starting a game or adding walking, camera, collision, saves or menus.
 > **Shortest:** `threedog init games/my-game` (`npx threedog init` outside the repo). Or: about twenty lines (§7); first person changes three of them (§13); a 2D blank start: `threedog init games/my-game --2d`, or a 2D tile map example: `--example side2d` or `--example oblique2d` (§14). Or: the section for your task, printed by `threedog how`.
 > **Sections:** 1 One-command setup (preferred) · 2 Creating the files by hand (to · 3 Verify · 4 Feel presets (opt-in) · 5 Canvas size: full window, a page · 6 Third-person start: walking, camera, save, pause, · 7 About twenty lines · 8 What each line gives · 9 Where it stops · 10 Talk, press E, a counter · 11 Not worth it for a small · 12 A model made in code, placed · 13 First-person start: walk and collide with · 14 Common tasks, complete · Pickup: something to take that goes · Custom picture piece: your own three.js · Saved game value: a number that · Input action: your own key · Rain effect: weather with its particles · Custom NPC behaviour: your own rule · Custom path source: paths that do · Two areas built in code: the · Climb a ladder: your own movement, · In an existing game: pickup · In an existing game: saved value · In an existing game: press a · In an existing game: after a · In an existing game: steer the
 
 Goal: a game with its own page, modules, content data and tests.
+
+For routine changes, predict the changed behavior and one thing that must stay unchanged. Check rules directly, then only the relevant transition from known state. Reuse an existing dev session for short inputs and visual checks. Leave unassisted discovery, control feel, art and audio, pacing, difficulty, fun and normal completion to the user. Give the starting point and what to assess. Keep measured results and pending human checks separate. Do not automate an entire playthrough without an explicit request.
 
 In a folder of your own, installed from npm: run `npx threedog init`, then `npm install`. In the engine repository: `threedog init games/my-game` creates `games/my-game/`. The rest of this page uses the repository form; read `games/my-game/` as your folder and `init` as `init`.
 
 ## 1. One-command setup (preferred)
 ```
 threedog init games/my-game                     # blank start: an empty scene and a camera; no gameplay, no genre assumed
+threedog init games/my-game --blank             # zero-L3 core start: threedog/core + renderProfile 'unlit-flat', no picture/ or @threedog/kits
 ```
-A new game runs on WebGPU, shaders in TSL (recipe 22). Without WebGPU the same game runs on three's WebGL2 backend, slower; `engine.describe().renderer` says which and why.
-The name is lowercase letters, digits and dashes; an existing directory is refused. It:
+For a project that wants zero L3 presets, use `threedog init --blank`: it scaffolds `main.js` directly on `threedog/core` with `renderProfile: 'unlit-flat'`, omits starter `picture/` and `@threedog/kits`, and writes a concise `AGENTS.md` so you add only the L2 primitives and custom `game/` modules you need. The starter's unlit profile is a separate visual choice: change it when you want lighting; custom gameplay does not require unlit rendering.
+A new game runs on WebGPU, shaders in TSL (recipe 22). Without WebGPU the game uses three's WebGL2 backend, with different capability and performance limits; `engine.describe().renderer` says which and why.
+Standalone Web projects keep existing files such as `AGENTS.md`. The CLI merges package settings. After an upgrade, check the installed commands with `npx threedog how --browse`.
+
+Inside this repository's `games/` workspace, use a new folder with a lowercase name (letters, digits and dashes). The workspace setup:
 1. Copies `packages/tools/templates/game/` to `games/my-game/` (`__NAME__` in the files is replaced by the name).
-2. Creates the `node_modules/my-game` workspace link; builds nothing, leaves `package-lock.json` alone, runs `npm install` only when a template dependency is missing (and says so).
+2. Tries to link the game under `node_modules/`. Missing dependencies can trigger `npm install` and change the lockfile.
 3. Runs `map` (generates GAMEMAP.md) and `check`. Any failing step stops and says why. The smoke test (`threedog test -w games/my-game`) builds, so it is left to you.
 
 The default game has no genre: `world()` + `settings({ freezeWorld: true })`, a start screen with Continue / Start, autosave, Esc = pause + settings menu (delete a line to drop one), a plain `THREE.PerspectiveCamera` placed by hand and a neutral studio-daylight picture in `picture/index.js` (recipe 21). No ground, sky, player, camera rig or empty `content/` shells (add `content()` + `content/index.js` and `assets.js` when placing saved content, §2; a character walking around a place you built: §7 below).
 `picture/index.js` is plain three.js, yours to restyle or split by job as the game grows (recipe 21).
 Generated ground, a sky and a walking player are added in `main.js` (the `openWorld` preset in §2; terrain: recipe 17). `spawn` and `places` take any `{ x, z }` or `{ x, y, z }`; `findSpawn` is only for generated terrain. The canvas is the one you gave `createEngine({ canvas })` (also `engine.renderer.domElement`).
 
-- The comments in `main.js` list further gameplay modules you can add; usage is in `../api/<module>.md`.
-- To change the starting point of new games, edit the real files in `packages/tools/templates/game/`.
-- `DESIGN.md` is a form to fill in with the game's design, `STATUS.md` holds progress, and `CLAUDE.md` holds the working rules, a table cut from AI.md and the reading order.
+- Read the game's `AGENTS.md` and check what `main.js` installs. For one task use `npx threedog how "<English task>"`. The default template's short table and the Web index share the same API tags.
+- Record design decisions in `DESIGN.md` and progress in `STATUS.md` when relevant.
 - There is no `tests/`: a smoke test runs until you add `tests/specs/`.
 
 ## 2. Creating the files by hand (to learn what each file is, or when the template doesn't fit)
 | File | Content |
 |---|---|
-| `games/my-game/package.json` | Copy the template's and set `name` to `my-game` (the plain game name; `@threedog/` is the engine's packages). Dependencies `threedog`, `@threedog/tools`, plus `@threedog/terrain-noise` only when the game uses its terrain generator and `@threedog/post-effects` only when the game imports it |
+| `games/my-game/package.json` | Copy the template's and set `name` to `my-game` (the plain game name; `@threedog/` is the engine's packages). Dependencies `threedog`, `@threedog/tools`, plus the `@threedog/kits` package when importing its presets, `@threedog/terrain-noise` only when the game uses its terrain generator and `@threedog/post-effects` only when the game imports it |
 | `games/my-game/vite.config.js` | One line: `export default gameConfig(import.meta.dirname)` (imported from `@threedog/tools/vite`); *.html files in the directory are bundled automatically, no `input` needed. Without `@threedog/tools`, a plain vite config needs `worker: { format: 'es' }` (the engine's Workers are ES modules) or `vite build` fails; `threedog dev / build` on a folder with no vite config uses the preset |
 | `games/my-game/index.html` | The page: one `<canvas id="view">` with a CSS size + `/main.js` (for more pages put `xxx.html` in the same directory); see §5 for embedding |
-| `games/my-game/main.js` | Install modules, compute places, `content.load`, wire the game's systems (template `CLAUDE.md`, "Content vs code") |
+| `games/my-game/main.js` | Install modules, compute places, `content.load`, wire the game's systems (template `AGENTS.md`, "Which way to write it") |
 | `games/my-game/content/index.js` | Combines the content files into one object |
 | `games/my-game/content/*.js` | Only these names are read: items pickups containers npcs dialogues quests actions places triggers level vegetation props templates audio views grids renames rules, plus the game's own kinds (rules.js) |
 | `games/my-game/DESIGN.md` | The design as a form (copy the template's), copied into GAMEMAP.md |
 | `games/my-game/STATUS.md` | Progress and what comes next (copy the template's) |
-| `games/my-game/CLAUDE.md` | Working rules and reading order (copy the template's) |
+| `games/my-game/AGENTS.md` | Working rules and reading order |
 | `games/my-game/public/` | This game's art assets (URL `/models/...`); keep Blender source files in `games/my-game/art/models/`, `npm run assets -- optimize -w my-game` compresses them into `public/optimized/` |
 
 Then run `npm install` once at the repository root.
@@ -54,7 +59,9 @@ In a game's own repository, `threedog check`, `types` and `map` read only the ga
 // my-game: ... (this first comment line appears in the file table of GAMEMAP.md)
 // The opening stays as in §7: createEngine({ canvas, lights: false, ui, saveKey, bindings }), engine.use(createPicture()),
 // Object.assign(window, { engine, picture }) (tests and screenshots rely on it), await engine.start().
-import { presets, openWorld, interactions, dialogue, inventory, pickups, quests, content } from 'threedog';
+import { interactions, dialogue, inventory, pickups, quests, content } from '@threedog/kits/rpg';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { terrainPreset } from '@threedog/terrain-noise';  // optional terrain generator (nor a world shape)
 import data from './content/index.js';
 
@@ -105,7 +112,10 @@ export default { items, startItems, places };
 The engine applies no gameplay feel by itself: `weather()` alone has only a calm `clear`, `sky()` no seasons, and calls that need a feel refuse to guess (`interactions()` without `pick`, `openWorld()` without `camera`).
 `presets` holds named option objects a game picks on purpose, bundling options you could write yourself, so spread and override:
 ```js fragment
-import { presets, weather, calendar, sky, followRig, interactions } from 'threedog';
+import { followRig } from 'threedog';
+import { interactions } from '@threedog/kits/rpg';
+import { weather, calendar, sky } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 engine.use(calendar(presets.calendar.fourSeasons), sky(), weather({ ...presets.weather.temperate, autoPool: ['clear', 'rain'] }));
 engine.cameras.add(followRig(presets.camera.overShoulder));
 engine.use(interactions({ ...presets.interactions.facing }));  // nearest / facing / aim, each with E
@@ -131,7 +141,7 @@ it asks `engine.host`. A host is an object with these members, typed as `EngineH
 | Member | What the engine asks |
 |---|---|
 | `params()`, `setParams(q)`, `href()`, `language()`, `cores()`, `memoryGB()` | the URL query (`?threedog-headless`, `?threedog-preset`), replacing that query (a page that turns the words of its address into what the URL state reads, before `start()`), the page address, the player's language, the core count, the device memory in GB (at most 8; sizes the model cache) |
-| `renderer(canvas, { alpha, trackTimestamp })`, `gpu()` | the renderer the engine owns (a `renderer` you pass yourself is used as it is) and the WebGPU entry point |
+| `renderer(canvas, { alpha })`, `gpu()` | the renderer the engine owns (a `renderer` you pass yourself is used as it is) and the WebGPU entry point |
 | `boot(engine)`, `prepare(engine)`, `render(engine, dt, target)` | renderer startup, post-world pipeline preparation, and drawing one main-camera frame |
 | `frames.request(fn)` / `frames.cancel(id)` | the frame clock (`requestAnimationFrame`) |
 | `poll()`, `present()`, `drawReady()` | the loop's three other actions: deliver the host's events (once per frame, start), show the frame just drawn (after the `afterRender` hooks), and a Promise while the host cannot draw yet (that frame is not drawn; fixed steps still run). The browser answers nothing, nothing, `null` |
@@ -147,12 +157,13 @@ it asks `engine.host`. A host is an object with these members, typed as `EngineH
 | `ui.create(engine, opts)`, `ui.dress(engine, opts)` | the screen UI root, then its theme, core parts and loading screen |
 A host lacking something answers "nothing" itself (`audioContext: () => null`, `storage: () => null`), so services carry no branch for it. the `store` option of saves and the `devices` option of input are the same idea one level down. A fake machine for a test without a browser: `tests/fixtures/fakeHost.mjs` builds an `Engine` in plain Node.
 A page's own code reads its query the same way, never `location` (check rule R80 covers examples and the game templates): `engine.host.params()` once the engine exists, `pageParams()` (from `threedog`) for a `createEngine` option that depends on it; the browser answers the address, a native run answers `--query`.
-**Running a browser example on native** (same scene, camera and query as the browser page; one process at a time, the card's driver helpers need a minute to exit):
+### Running on native D3D12 desktop
+Launch or screenshot the same `main.js` on Windows D3D12 native unchanged (workspace games or external folders; one GPU process at a time):
 ```
-node packages/native/bin/shot.mjs packages/engine/examples/procedural-town out.png --query "view=street" --size 1600x900 --quality high [--no-rt-quality] [--frames 40]
-node packages/native/bin/run.mjs packages/engine/examples/showcase-inn/main.js --query "cam=lobby_sunpatch" [--quality high] [--width 1600 --height 900]   # a window, or --headless --shot out.png --frames 40
+threedog dev [game|folder] --native
+threedog shot [game|folder] --native [--size 960x540] [--frames 12] [--preset high] [--no-rt] [--warp] [--play] [--out file.png]
 ```
-`--quality` is the preset (`threedog shot --preset`), `--no-rt-quality` draws on the raster path instead of rays. The browser twin: `npx threedog shot "/procedural-town.html?view=street" --size 1600x900 --preset high --no-picture --out b.png`. A file that needs the page's DOM (a labels overlay) is browser-only and starts with `// Browser side:`.
+Low-level engine repository scripts: `node packages/native/bin/run.mjs <entry>` / `node packages/native/bin/shot.mjs <dir> <out>`. A DOM-only file starts with `// Browser side:`.
 Outside `host`: only DOM view files marked `// Browser side:` and `Threads.lane({ create })` Worker literals remain (a native host installs a global `Worker` shim).
 
 ## 6. Third-person start: walking, camera, save, pause, menu
@@ -160,7 +171,10 @@ The blank template's `main.js` plus a few lines, on any ground (terrain and a sk
 
 ## 7. About twenty lines
 ```js
-import { createEngine, presets, world, content, settings, characters, colliders, followRig, hud } from 'threedog';
+import { createEngine, world, colliders, followRig } from 'threedog';
+import { content, characters, hud } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';
 import data from './content/index.js';
 
@@ -265,7 +279,10 @@ export default [{ id: 'marker-1', model: 'marker', x: 0, z: -2 }, { id: 'marker-
 ## 13. First-person start: walk and collide with walls you built
 The same start with the camera at the eyes; §7 changes in the player preset, the camera rig, and the walls (code-built level, grid, maze).
 ```js
-import { createEngine, presets, world, content, settings, characters, colliders, firstPersonRig, hud } from 'threedog';
+import { createEngine, world, colliders, firstPersonRig } from 'threedog';
+import { content, characters, hud } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 engine.use(world(), content(), colliders(), characters(), hud(), settings({ freezeWorld: true }));
 const cam = engine.cameras.add(firstPersonRig({ height: 1.6 }));  // pointer lock is on by default
 engine.players.add({ body: { ...presets.player.aim, spawn: [0, 0, 0] } });  // aim: the body turns with the view
@@ -297,7 +314,9 @@ The sections "In an existing game" hold only the lines to add to a game that run
 
 ## Pickup: something to take that goes in a bag
 ```js
-import { createEngine, presets, world, colliders, characters, inventory, pickups, interactions } from 'threedog';
+import { createEngine, world, colliders } from 'threedog';
+import { characters, inventory, pickups, interactions } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 
 const engine = createEngine({ canvas: document.getElementById('view'), bindings: { ...presets.bindings.walk, ...presets.bindings.interact } });  // interact is E
 engine.use(world(), colliders(), characters(), inventory(), pickups(), interactions({ ...presets.interactions.nearest }));
@@ -386,7 +405,8 @@ leave();  // cleanup: the reader and the action go; in a module, ctx.input takes
 
 ## Rain effect: weather with its particles
 ```js
-import { createEngine, calendar, sky, weather } from 'threedog';
+import { createEngine } from 'threedog';
+import { calendar, sky, weather } from '@threedog/kits/open-world';
 
 const engine = createEngine({ canvas: document.getElementById('view') });
 // the table is the game's: without one only a calm 'clear' exists (presets.weather.temperate has seven types)
@@ -407,7 +427,8 @@ expect(engine.describe().weather.name, 'it stopped').toBe('clear');
 
 ## Custom NPC behaviour: your own rule for what it does
 ```js
-import { createEngine, world, colliders, characters } from 'threedog';
+import { createEngine, world, colliders } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
 
 const engine = createEngine({ canvas: document.getElementById('view') });
 engine.use(world(), colliders(), characters());
@@ -429,7 +450,8 @@ assert(!engine.characters.npcs.get('guard'), 'the NPC is gone');
 
 ## Custom path source: paths that do not come from the ground
 ```js
-import { createEngine, world, colliders, characters } from 'threedog';
+import { createEngine, world, colliders } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
 
 const engine = createEngine({ canvas: document.getElementById('view') });
 engine.use(world(), colliders(), characters());
@@ -450,7 +472,8 @@ assert(JSON.stringify(await ask()) !== JSON.stringify(path), 'the source no long
 
 ## Two areas built in code: the engine remembers which one
 ```js
-import { createEngine, world, colliders, characters, level, THREE } from 'threedog';
+import { createEngine, world, colliders, level, THREE } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
 
 const engine = createEngine({ canvas: document.getElementById('view') });
 const floor = size => new THREE.Mesh(new THREE.BoxGeometry(size, 1, size).translate(0, -0.5, 0), new THREE.MeshStandardMaterial());
@@ -476,7 +499,8 @@ await engine.saves.erase('check');  // cleanup: the test slot
 
 ## Climb a ladder: your own movement, kept when loading mid-climb
 ```js
-import { createEngine, world, colliders, characters } from 'threedog';
+import { createEngine, world, colliders } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
 const engine = createEngine({ canvas: document.getElementById('view'), audio: { sounds: { rung: { src: 'footstep' } } } });
 engine.use(world(), colliders(), characters(), { name: 'ladder', afterLoad: () => grip() });  // after a load: the hold of the save, or none
 engine.ground.set({ height: (x, z) => z > 1 ? 3 : 0, slope: () => 0, type: () => 'wood' });  // the upper floor starts at z = 1
@@ -514,7 +538,9 @@ await engine.saves.erase('check');  // cleanup: the test slot; the climb ended i
 ## In an existing game: pickup
 ```js
 // main.js imports: add the ones it lacks. engine.use goes before engine.start(); a module it already has is ignored with a warning, so drop those
-import { presets, world, colliders, characters, inventory, pickups, interactions } from 'threedog';
+import { world, colliders } from 'threedog';
+import { characters, inventory, pickups, interactions } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 engine.use(world(), colliders(), characters(), inventory({ capacity: 1, defaultStack: 1 }), pickups(), interactions({ ...presets.interactions.nearest }));
 engine.players.add({ body: { ...presets.player.thirdPerson, spawn: [0, 0, 0] } });  // only if there is no hero yet
 // where the level is set up
@@ -554,7 +580,9 @@ await engine.saves.erase('slot1');  // cleanup: the test slot
 ## In an existing game: press a key on a thing
 ```js
 // main.js imports and engine.use, as in the pickup above. The key is the 'interact' action in your bindings
-import { presets, world, colliders, characters, interactions } from 'threedog';
+import { world, colliders } from 'threedog';
+import { characters, interactions } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 engine.use(world(), colliders(), characters(), interactions({ ...presets.interactions.nearest }));
 engine.players.add({ body: { ...presets.player.thirdPerson, spawn: [0, 0, 0] } });  // only if there is no hero yet
 // where the level is set up: a record at a position, its kind says what the key does
@@ -587,7 +615,9 @@ timer.remove();  // cleanup: removing it twice is fine
 ## In an existing game: steer the hero for a moment
 ```js
 // main.js imports and engine.use, as in the pickup above; a hero must exist
-import { presets, world, colliders, characters } from 'threedog';
+import { world, colliders } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 engine.use(world(), colliders(), characters());
 engine.players.add({ body: { ...presets.player.thirdPerson, spawn: [0, 0, 0] } });  // only if there is no hero yet
 // from your own rule: a hold outranks the keys until it ends, so never write the hero's position each frame

@@ -22,7 +22,7 @@ export async function run({ check }) {
 
   // the facts come from the definitions: a section's home is its owner's factory, and every section has one
   check('every section has a home', Object.keys(metadata.sections).every(s => sectionHomes[s]));
-  check('the home names the owner and what it needs', sectionHomes.pickups === 'pickups() after world()' && sectionHomes.quests === 'quests()', JSON.stringify(sectionHomes));
+  check('the home names the owner and what it needs', sectionHomes.pickups === 'pickups() after world(), @gameplay' && sectionHomes.quests === 'quests()', JSON.stringify(sectionHomes));
   check('contracts carry their api', metadata.contracts.inventory.api.includes('of'), JSON.stringify(metadata.contracts.inventory).slice(0, 120));
   check('params carry the page sentence', !!metadata.modules.rigid.params && Object.values(metadata.modules.rigid.params).every(p => p.desc));
   check('a field table carries the panel words', metadata.fields.props.rot.label === 'Facing' && metadata.fields.props.static.rare === true);
@@ -78,4 +78,51 @@ export async function run({ check }) {
   check('engine.use refuses an unknown kind', refused.includes('skipKind'), refused);
   const w = catalogCommand({ data: { id: 'weather', kind: 'module', time: { hooks: ['skip'], step: 'fixed', skip: true, kind: metadata.modules.weather.time.kind }, optional: [], ops: [], saves: [], queries: { describe: null, extra: [], api: [] } }, ids: [], ops: [] }, 'weather', {}, ROOT);
   check('catalog prints the kind', w.text.includes('skip kind step'), w.text.slice(0, 200));
+
+  // A3 (F-018): save-part attribution stays inside each module's own directory and never bleeds into companion picture modules
+  check('F-018: photo owns no save parts (never attributes core cameras save)',
+    !metadata.modules.photo.saves.includes('cameras') && metadata.modules.photo.saves.length === 0,
+    JSON.stringify(metadata.modules.photo.saves));
+  check('F-018: weather owns only the weather save part (never core time)',
+    JSON.stringify(metadata.modules.weather.saves) === '["weather"]',
+    JSON.stringify(metadata.modules.weather.saves));
+  check('F-018: companion picture modules (terrainDraw, weatherDraw, vegetationDraw) own no save parts',
+    metadata.modules.terrainDraw.saves.length === 0 && metadata.modules.weatherDraw.saves.length === 0 && metadata.modules.vegetationDraw.saves.length === 0,
+    JSON.stringify({ terrainDraw: metadata.modules.terrainDraw.saves, weatherDraw: metadata.modules.weatherDraw.saves, vegetationDraw: metadata.modules.vegetationDraw.saves }));
+  check('inventory and all 13 genuine save-owning modules (including 2-hop terrain) keep their exact save parts',
+    JSON.stringify(metadata.modules.inventory.saves) === '["inventory","containers"]'
+    && ['calendar', 'content', 'grids', 'level', 'music', 'quests', 'rigid', 'swarm', 'terrain', 'vegetation', 'weather', 'world'].every(id => JSON.stringify(metadata.modules[id].saves) === JSON.stringify([id])),
+    JSON.stringify(Object.fromEntries(Object.entries(metadata.modules).filter(([, m]) => m.saves.length).map(([k, m]) => [k, m.saves]))));
+  const sourceSaves = new Set(walk(join(ENGINE, 'modules'), { exts: /\.js$/, unscoped: true }).flatMap(f =>
+    read(f).split(/\r?\n/).filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).flatMap(l => [...l.matchAll(/\.saves\??\.(?:define|register)\(['"]([\w-]+)['"]/g)].map(m => m[1]))));
+  const metaSaves = new Set(Object.values(metadata.modules).flatMap(m => m.saves));
+  check('metadata module saves match all module source saves.define/register calls (0 false positives, 0 false negatives)',
+    JSON.stringify([...metaSaves].sort()) === JSON.stringify([...sourceSaves].sort()),
+    JSON.stringify({ falsePos: [...metaSaves].filter(s => !sourceSaves.has(s)), falseNeg: [...sourceSaves].filter(s => !metaSaves.has(s)) }));
+
+  // A3 single source of truth: module layers, hint layers, and customAlternative live in metadata alone
+  const VALID_LAYERS = new Set(['L1', 'L2', 'L3']);
+  const VALID_HINT_LAYERS = new Set(['core-invariant', 'optional-preset']);
+  const mods = Object.values(metadata.modules);
+  check('every module carries a valid layer (L1 | L2 | L3) and L3 modules carry customAlternative',
+    Array.isArray(metadata.layers?.L1) && Array.isArray(metadata.layers?.L3) && typeof metadata.layers?.customAlternative === 'string' && metadata.layers.customAlternative.length > 0
+    && mods.length === 39 && mods.every(m => VALID_LAYERS.has(m.layer)) && mods.filter(m => m.layer === 'L3').every(m => typeof m.customAlternative === 'string' && m.customAlternative.length > 0),
+    JSON.stringify({ hasLayers: !!metadata.layers, badMods: Object.entries(metadata.modules).filter(([, m]) => !VALID_LAYERS.has(m.layer)).map(([k]) => k).slice(0, 5) }));
+  const hintEntries = Object.entries(metadata.hints);
+  const optHints = hintEntries.filter(([, h]) => h.layer === 'optional-preset').map(([k]) => k).sort();
+  check('every hint carries a valid layer (core-invariant | optional-preset) matching the optional presets and add-ons',
+    hintEntries.length > 0 && hintEntries.every(([, h]) => VALID_HINT_LAYERS.has(h.layer))
+    && JSON.stringify(optHints) === JSON.stringify(['dialogue', 'floraTree', 'follow', 'hud', 'impostor', 'inventory', 'meshloop', 'plants', 'post', 'quests', 'reach', 'settings', 'shaderNoise', 'synthSfx', 'tween']),
+    JSON.stringify({ optHints, missingLayer: hintEntries.filter(([, h]) => !VALID_HINT_LAYERS.has(h.layer)).map(([k]) => k).slice(0, 5) }));
+  const tablesSrc = read(join(TOOLS, 'apidoc/tables.mjs'));
+  const remindSrc = read(join(TOOLS, 'lib/remind.mjs'));
+  const howAnswerSrc = read(join(TOOLS, 'how-answer.mjs'));
+  check('apidoc/tables.mjs derives L1_NAMES and L3_NAMES from threedog/metadata with no hardcoded lists',
+    tablesSrc.includes("from 'threedog/metadata'") && tablesSrc.includes('metadata.layers.L1') && tablesSrc.includes('metadata.layers.L3')
+    && !/'inventory'/.test(tablesSrc) && !/'quests'/.test(tablesSrc) && !/'dialogue'/.test(tablesSrc));
+  check('lib/remind.mjs derives OPTIONAL_PRESETS from threedog/metadata with no hardcoded list',
+    remindSrc.includes("from 'threedog/metadata'") && remindSrc.includes('metadata.hints')
+    && !/'inventory'/.test(remindSrc) && !/'quests'/.test(remindSrc) && !/'dialogue'/.test(remindSrc));
+  check('how-answer.mjs reads module layers and customAlternative from threedog/metadata',
+    howAnswerSrc.includes('metadata.layers') && !/from '\.\/apidoc\/tables\.mjs'/.test(howAnswerSrc) && !/const CUSTOM_ALT\s*=/.test(howAnswerSrc));
 }

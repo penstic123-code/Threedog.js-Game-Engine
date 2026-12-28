@@ -2,10 +2,10 @@
 // lightmap baker and by the test fixtures (tests/fixtures/lightmap), so there is one writer. Node only (zlib's zstd); nothing in the browser build imports it.
 import { mkdirSync, writeFileSync, renameSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { zstdCompressSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
 import { createDefaultContainer, write, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, KHR_SUPERCOMPRESSION_ZSTD, KHR_DF_TRANSFER_LINEAR } from 'ktx-parse';
 import { encodeRgb9e5 } from '../render/rgb9e5.js';
-import { FORMAT, VERSION, CONTENT_INDIRECT, UV1_MAGIC, readManifest } from '../render/lightmapFormat.js';
+import { FORMAT, VERSION, CONTENT_INDIRECT, UV1_MAGIC, readManifest, validateUv1 } from '../render/lightmapFormat.js';
 
 /** Box-average a size x size RGB float image (3 floats per texel) to size/2: the mip 1 every layer carries @param {Float32Array} rgb @param {number} size */
 function halve(rgb, size) {
@@ -23,6 +23,8 @@ const pack = (/** @type {Float32Array} */ rgb) => { const w = new Uint32Array(rg
  * @param {Float32Array} rgb @param {number} size a power of two, at least 4
  */
 export function ktx2Layer(rgb, size) {
+  const { zstdCompressSync } = zlib;
+  if (typeof zstdCompressSync !== 'function') throw new Error('Writing lightmap layers requires Node with zstdCompressSync (Node 22.15+ on the 22.x line).');
   const k = createDefaultContainer();
   k.vkFormat = VK_FORMAT_E5B9G9R9_UFLOAT_PACK32; k.typeSize = 4; k.pixelWidth = k.pixelHeight = size;
   k.supercompressionScheme = KHR_SUPERCOMPRESSION_ZSTD; k.levelCount = 2;
@@ -33,6 +35,7 @@ export function ktx2Layer(rgb, size) {
 
 /** A uv1/<hash>.bin: see parseUv1 @param {{ vertices: number, from: Uint32Array, index: Uint32Array, uv1: Float32Array }} u */
 export function uv1File(u) {
+  validateUv1(u);
   const head = new Uint32Array([UV1_MAGIC, VERSION, u.vertices, u.from.length, u.index.length]);
   return Buffer.concat([head, u.from, u.index, u.uv1].map(a => Buffer.from(a.buffer, a.byteOffset, a.byteLength)));
 }
@@ -41,7 +44,12 @@ export function uv1File(u) {
 export function writeAtomic(file, bytes) { const tmp = `${file}.tmp`; writeFileSync(tmp, bytes); renameSync(tmp, file); }
 
 /** One page layer file: <dir>/<page file>.<layer>.ktx2 @param {string} dir @param {string} pageFile @param {string} layer @param {Float32Array} rgb @param {number} size */
-export function writePageLayer(dir, pageFile, layer, rgb, size) { mkdirSync(dir, { recursive: true }); writeAtomic(join(dir, `${pageFile}.${layer}.ktx2`), ktx2Layer(rgb, size)); }
+export function writePageLayer(dir, pageFile, layer, rgb, size) {
+  mkdirSync(dir, { recursive: true });
+  const bytes = ktx2Layer(rgb, size);
+  writeAtomic(join(dir, `${pageFile}.${layer}.ktx2`), bytes);
+  return bytes;
+}
 
 /** The manifest, checked with the reader's own check before it is written @param {string} dir @param {any} manifest the table (readManifest's shape) */
 export function writeManifest(dir, manifest) {

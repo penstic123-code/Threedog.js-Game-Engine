@@ -49,6 +49,18 @@ export const specs = [
         const a = new Character(engine, { model: 'gcAsync' }); engine.add(a.root); await a.whenReady;
         out.calls = calls; out.swapped = a.ready && !!a.root.children.length;
         const b = new Character(engine, { model: 'gcBad' }); engine.add(b.root); await b.whenReady; await new Promise(res => setTimeout(res, 50));
+        const poseCount = engine._poses.map.size, capsules = engine.characters._capsules.size;
+        let released = 0, rejected = 0;
+        engine.assets.manifest({ name: 'rejected-body', models: { gcLate: async () => {
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry());
+          mesh.geometry.addEventListener('dispose', () => released++);
+          return mesh;
+        } } });
+        for (const opts of [{ model: ['gcLate', 1] }, { model: ['gcBad', 1] }, { model: 'unregisteredBody' }, { mover: 'unknown' }]) {
+          try { new Character(engine, opts); } catch (err) { if (err.code === 'character-option') rejected++; }
+        }
+        await new Promise(resolve => setTimeout(resolve, 0));
+        out.rollback = [rejected, released, engine._poses.map.size - poseCount, engine.characters._capsules.size - capsules];
         removeEventListener('unhandledrejection', onRej); out.rej = rej;
         // 1: the player's own dispose() is the same teardown as removePlayer
         const p = engine.players.local.character; p.dispose();
@@ -58,6 +70,7 @@ export const specs = [
       check('4: clip time follows the character\'s time channel (0.1 of normal)', r.full > 0.4 && r.slowed < 0.1, JSON.stringify([r.full, r.slowed]));
       check('11: a clip-less model has an Animator but no frame hook, and onPose fires', r.noClips.anim && !r.noClips.hook && r.poses > 0, JSON.stringify([r.noClips, r.poses]));
       check('5: the async generator ran once and its model arrived; the rejection was handled', r.calls === 1 && r.swapped && r.rej === 0, JSON.stringify([r.calls, r.swapped, r.rej]));
+      check('failed constructors release poses, capsules and late builder results', r.rollback.join() === '4,1,0,0', JSON.stringify(r.rollback));
       check('1: player.dispose() leaves no player and no world record', r.player.current && r.player.record === false, JSON.stringify(r.player));
     },
   },

@@ -1,52 +1,68 @@
 #!/usr/bin/env node
-// Quality tier demo: the bedroom scene through createEngine({ quality }), prints what 'auto' picked and why, then runs frames so the
-// auto controller can move along its ladder (log lines '[quality] ...'). A high --target-fps forces steps down for the demo.
-// --walk: steps a fixed best tier down through every tier on a scene (default bedroom; `quality.mjs manylights --walk`), draws frames on each, checks the picture,
-// prints GPU ms per tier, the ReSTIR / clustered state and the shader compiles after prepare (must be 0); fails on a frame stall after any step (see qualityWalk.mjs).
-// Usage: node bin/quality.mjs [scene] [--walk [--lights N] [--exposure X] [--out dir] [--profile]] [--warp] [--quality auto|low|medium|high|ultra] [--target-fps N] [--frames N] [--shot out.png]
+// node bin/quality.mjs [scene] [--warp] [--quality auto|low|medium|high|ultra] [--frames N]
+// Demo: [--target-fps N] [--shot out.png]. A frame budget, not a guaranteed frame rate.
+// Walk: --walk [--lights N] [--exposure X] [--out dir] [--profile]. See qualityWalk.mjs.
 import '../src/register.js';
 import { performance } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { PRESETS } from '../../engine/render/pictureOptions.js';
 
-const argv = process.argv.slice(2);
-if (argv.includes('--walk')) {
+const string = { type: 'string' }, flag = { type: 'boolean' };
+const { values: v, positionals } = parseArgs({ allowPositionals: true, options: {
+  walk: flag, warp: flag, quality: string, frames: string, 'target-fps': string, shot: string,
+  lights: string, exposure: string, out: string, profile: flag,
+} });
+for (const key of v.walk ? ['target-fps', 'shot'] : ['lights', 'exposure', 'out', 'profile']) {
+  if (v[key] !== undefined) throw Error(`--${key} ${v.walk ? 'cannot be used with' : 'requires'} --walk`);
+}
+// Preserve the interactive demo's ceiling light and the walk's daylight baseline.
+const name = positionals[0] ?? (v.walk ? 'bedroom' : 'bedroom-lit');
+if (positionals.length > 1 || !/^[\w-]+$/.test(name)) throw Error('expected one scene name');
+const warp = !!v.warp, quality = v.quality ?? 'auto';
+if (quality !== 'auto' && !Object.hasOwn(PRESETS, quality)) throw Error('unknown quality preset: ' + quality);
+const frames = Number(v.frames ?? (v.walk ? 40 : 400));
+if (!Number.isSafeInteger(frames) || frames < 1) throw Error('--frames must be a positive integer');
+if (v.walk) {
+  const lights = Number(v.lights ?? 0), exposure = Number(v.exposure ?? 1);
+  if (!Number.isSafeInteger(lights) || lights < 0) throw Error('--lights must be a nonnegative integer');
+  if (!Number.isFinite(exposure) || exposure <= 0) throw Error('--exposure must be positive');
   const { walk } = await import('./qualityWalk.mjs');
-  await walk(argv);
+  await walk({ name, warp, quality, frames, lights, exposure, profile: v.profile, out: v.out ?? 'out' });
   process.exit(0);
 }
-const val = (f, d) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : d; };
-const warp = argv.includes('--warp');
-const frames = Number(val('--frames', 400));
+const targetFps = v['target-fps'] === undefined ? undefined : Number(v['target-fps']);
+if (targetFps !== undefined && !(Number.isFinite(targetFps) && targetFps >= 1)) throw Error('--target-fps must be at least 1');
+const { build, SIZE } = await import(new URL(`../scene/${name}.js`, import.meta.url));
 const { createEngine } = await import('../src/engine.js');
-// Show the furniture shadows in the interactive demo. Keep --walk on its
-// original daylight benchmark so existing tier comparisons stay reproducible.
-const { build } = await import(pathToFileURL(resolve(import.meta.dirname, '../scene/bedroom-lit.js')));
-
-const engine = createEngine({ headless: true, lights: false, warp, width: 1280, height: 720, quality: { preset: val('--quality', 'auto') }, adaptiveResolution: true });
-await engine.start();
-const bedroom = build();
-await bedroom.beforeRender(engine.renderer);
-engine.scene = bedroom.scene;
-engine.camera = bedroom.camera;
-bedroom.configureShadows(engine);
-
-// Shader compiles counted per frame: a tier switch must add none (no material recompiles).
-let compiles = 0;
-const createProgram = engine.renderer.backend.createProgram.bind(engine.renderer.backend);
-engine.renderer.backend.createProgram = p => { compiles++; return createProgram(p); };
-const t = { last: performance.now(), gaps: [], compiles: [] };
 const { runFrames } = await import('../src/scripted.js');
-await runFrames(engine, frames, { shot: val('--shot', null), update: () => {
-  const now = performance.now();
-  t.gaps.push(now - t.last);
-  t.compiles.push(compiles);
-  t.last = now;
-} });
-
-const q = engine.describe('quality').quality;
-console.log(`start: ${q.why}`);
-console.log(`end: levels=${JSON.stringify(q.levels)} upscale=${q.levers.upscalePreset}`);
-const g = t.gaps.slice(2).sort((a, b) => a - b);
-console.log(`frame wall ms: median ${g[g.length >> 1].toFixed(1)}, p99 ${g[Math.floor(g.length * 0.99)].toFixed(1)}, max ${g.at(-1).toFixed(1)}`);
-await engine.dispose();
+const engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: quality }, adaptiveResolution: true,
+  ...(targetFps !== undefined && { targetFps }) });
+try {
+  await engine.start();
+  const built = build();
+  await built.beforeRender?.(engine.renderer);
+  engine.scene = built.scene;
+  engine.camera = built.camera;
+  built.configureShadows?.(engine);
+  let last = 0;
+  const gaps = [];
+  // runFrames bypasses the real-time loop. Its meter closes before the optional final readback.
+  const meter = { take(i) {
+    const now = performance.now();
+    if (i) {
+      const ms = now - last;
+      gaps.push(ms);
+      engine._adapt(ms / 1000, Math.max(ms, engine._gpu?.ms ?? 0));
+    }
+    last = now;
+  } };
+  await runFrames(engine, frames, { shot: v.shot, meter, sample: i => built.step?.(i, frames, engine.renderer) });
+  const q = engine.describe('quality').quality;
+  console.log(`scene ${name}, target ${engine.view.adaptive.target} fps; start: ${q.why}`);
+  console.log(`end: levels=${JSON.stringify(q.levels)} upscale=${q.levers.upscalePreset}`);
+  const g = gaps.slice(2).sort((a, b) => a - b);
+  if (!g.length) console.log('frame wall ms: n/a (warm-up only)');
+  else console.log(`frame wall ms: median ${g[g.length >> 1].toFixed(1)}, p99 ${g[Math.floor(g.length * 0.99)].toFixed(1)}, max ${g.at(-1).toFixed(1)}`);
+} finally {
+  await engine.dispose();
+}

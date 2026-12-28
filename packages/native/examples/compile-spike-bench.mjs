@@ -3,12 +3,13 @@
 //   node examples/compile-spike-bench.mjs [--quality low|medium|high] [--n 8] [--mode direct|prepare|both] [--cold] [--json] [--assert-prepared]
 //   --assert-prepared：prepare 之后的帧里编译次数与节点图构建次数必须为 0（npm test 用，不看毫秒）
 //   direct：scene.add 后下一帧才编译（同步 DXC + PSO，落在那一帧）；prepare：先 `await engine.gfx.prepare(obj)`（core 的 Prepare，网页同一个入口）再 add。
-//   --cold：先把 build/shader-cache 挪开（DXC 输出的磁盘缓存），跑完还原；没有 --cold 时材质源码若已缓存，只剩 PSO 创建。
+//   --cold: use a fresh private DXIL directory. PSO cache policy is unchanged.
 //   内容（太阳、地面、盒子）先于 start() 建好，所以 firstFramesMs 是开局第一批帧（画质管线各 pass 与场景材质的首次编译）。
 //   帧时间 = 一次 engine.dev.step 的墙钟（含提交与等 GPU），每个数字是该步后 FRAMES 帧里的最大值；基线 = 同场景不动。
 import '../src/register.js';
-import { existsSync, renameSync, rmSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { optionReader } from '../src/cliOpt.js';
 
 const args = process.argv.slice(2), opt = optionReader(args);
@@ -16,18 +17,19 @@ const tier = opt('--quality') ?? 'medium', N = Number(opt('--n') ?? 8), mode = o
 const cold = args.includes('--cold'), asJson = args.includes('--json');
 const FRAMES = 40;
 
-// DXC 缓存放在 .node 旁（addon/shader.cpp g_dir/shader-cache）：冷测时挪开，退出时把这次生成的丢掉再还原
-const cacheDir = resolve(import.meta.dirname, '../build/shader-cache'), aside = cacheDir + '.bench-aside';
-if (cold && existsSync(cacheDir)) renameSync(cacheDir, aside);
-const restore = () => { if (cold && existsSync(aside)) { rmSync(cacheDir, { recursive: true, force: true }); renameSync(aside, cacheDir); } };
-process.on('exit', restore);
+// Never move or clean a shared cache, even if a previous process crashed.
+const scratch = cold && mkdtempSync(join(tmpdir(), '3dog-dxil-'));
+if (scratch) {
+  process.env.THREEDOG_NATIVE_SHADER_DIR = scratch;
+  process.once('exit', () => rmSync(scratch, { recursive: true, force: true }));
+}
 
 const THREE = await import('three/webgpu');
 const { color, positionWorld, sin, float } = await import('three/tsl');
 const { createEngine } = await import('../src/engine.js');
 const { STEP } = await import('../../engine/core/time/time.js');
 
-const engine = createEngine({ title: 'spike', name: 'spike', width: 960, height: 540, headless: true, lights: false, quality: { preset: tier, log: false } });
+const engine = createEngine({ tools: true, title: 'spike', name: 'spike', width: 960, height: 540, headless: true, lights: false, quality: { preset: tier, log: false } });
 const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(4, 8, 3); sun.castShadow = true;
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x668866 }));
 ground.receiveShadow = true;
@@ -84,6 +86,9 @@ if (mode === 'direct' || mode === 'both') rows.direct = await newMaterials('dire
 if (mode === 'prepare' || mode === 'both') rows.prepare = await newMaterials('prepare');
 
 await engine.dispose();
+if (scratch && !readdirSync(scratch).some(name => name.endsWith('.dxil'))) {
+  throw new Error('No isolated DXIL output. Check the temp directory and rebuild the native addon.');
+}
 if (asJson) console.log(JSON.stringify(rows));
 else console.log(rows);
 // 判据不看毫秒（机器和负载不同）：prepare 之后的帧里不许再编任何着色器或管线 = prepare 编的和真正画的是同一批（同目标、MRT、上下文）

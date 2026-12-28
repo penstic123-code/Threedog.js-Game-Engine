@@ -11,6 +11,7 @@ import { catalogSnap, catalogClaim } from '../inspect/catalogClaims.js';
 import { readParams } from '../base/params.js';
 import { slotMethods, isUseOpts, checkProvides, slotTaken, giversOf, CORE_SLOTS } from './moduleSlots.js';
 import { checkType, asModule, mountPoint, mountedValue, hasMounted, unmount } from './moduleTypes.js';
+import { builtInSounds } from '../assets/assetManifest.js';
 
 /** Stage -> sort position */
 const STAGES = { control: 100, ground: 200, environment: 300, gameplay: 400, effects: 450, late: 500, audio: 510 };
@@ -94,6 +95,13 @@ function checkStages(list) {
   }
 }
 
+export function acceptInit(e, m, inst, task, ...failure) {
+  if (e._isLive(m.name, inst)) return true;
+  e.loading._drop?.(task);
+  if (failure.length) reportError(e, failure[0], fmt(STALE_INIT, { name: m.name }), { soft: true });
+  return false;
+}
+
 export const moduleMethods = {
   ...slotMethods,   // provides / replaces (moduleSlots.js)
   /**
@@ -116,7 +124,7 @@ export const moduleMethods = {
   },
   /** @internal carry out a change _planChange accepted: the modules in gone leave, then the plan installs (all or nothing) */
   _applyChange(plan, gone, swapping = plan.length > 0) {
-    const done = [], order = [...this._modules.keys()], base = this.session._base;
+    const done = [], order = [...this._modules.keys()], base = this.session?._checkpointBaseline();
     // replaces: the holder goes first (its tracked handles, its slot, its drawing parts, its dispose), so the newcomer's install sees a free slot. It cannot wait for the
     // newcomer to prove itself: both would claim the slot, the save key, the ops and engine.<name>, so a failure is undone instead (_putBack).
     // Newest first like dispose; removed ends in install order, so each module comes back after what it requires
@@ -125,7 +133,7 @@ export const moduleMethods = {
       for (const m of plan) {
         const [host, key] = mountPoint(this, m), prev = mountedValue(host, key), had = hasMounted(host, key), snap = catalogSnap(this);
         done.push({ m, had, prev });   // before install(): what it tracked before throwing is removed too
-        this._modInst.set(m.name, { ac: new AbortController() });   // this install's identity: install and init ctx check it, so a stale async init cannot act on a later install
+        this._modInst.set(m.name, { ac: new AbortController(), pendingParts: this.ready && m.init ? [] : null });   // this install's identity: install and init ctx check it, so a stale async init cannot act on a later install
         const ctx = this._modCtx(m);
         this._picture?.installing(m);
         for (const slot of m.provides ?? []) ctx.track(this._slot(slot, m.name).take({ owner: m.name }));   // shared-taken when another module holds it
@@ -149,6 +157,7 @@ export const moduleMethods = {
       }
       this._sortHooks();
       if (removed.length) this._putBack(removed, order, base);
+      else base?.();
       throw err;
     }
     this._sortHooks();
@@ -185,19 +194,39 @@ export const moduleMethods = {
    * @internal a failed swap leaves the game as it was: the replaced modules install fresh (their old handles already went), their save parts take back their data as a part registered
    * late does (Saves.define), and 'module:fresh' tells whoever fed them, because a fresh install has no definitions, as after a swap that worked: content sections load again (modules/content).
    * What game code defined by hand it defines again on that event. Colliders of the level and of props need no event: they check the holder themselves.
-   * @param {any[]} removed  in install order @param {string[]} order  the module names to go back to @param {string | null} base  the new-game state to go back to
+   * @param {any[]} removed  in install order @param {string[]} order  the module names to go back to @param {Function | undefined} base  the new-game state to go back to
    */
   _putBack(removed, order, base) {
-    this.session._base = base;   // a newcomer's save part may have written over a part of the same key (session._late)
+    base?.();   // a newcomer's save part may have written over a part of the same key (session._late)
     try { this.use(...removed); } catch (e2) { return reportError(this, e2, 'putting back the module a failed replaces removed', { soft: true }); }
     for (const n of order) { const m = this._modules.get(n); if (!m) continue; this._modules.delete(n); this._modules.set(n, m); }   // hooks of one stage run in install order: same places
     this._sortHooks();
     this._tellRestored(removed);
   },
+  // @option dependencies refer to the selected construction services. No synthetic modules.
+  _installedService(dep) {
+    return typeof dep === 'string' && dep.startsWith('@') && Object.hasOwn(this._services ?? {}, dep.slice(1)) && !!this._services[dep.slice(1)];
+  },
   /** @internal validate a batch without touching the engine (so a failure leaves nothing half-installed);
    *  returns the modules to install */
   _planUse(list, gone = new Set()) {
     const names = new Set([...this._modules.keys()].filter(n => !gone.has(n))), plan = [];
+    // Plan writes against the actual host. Replacing a name frees its old mount, not every key on that host.
+    const mounts = new Map();
+    const reserve = (host, key, name) => {
+      let keys = mounts.get(host);
+      if (!keys) mounts.set(host, keys = new Map());
+      if (name && (keys.has(key) ? keys.get(key) : mountedValue(host, key) != null))
+        throw codedError('module-name', fmt(STRINGS.clash, { name }));
+      keys.set(key, name);
+    };
+    for (const name of gone) {
+      const old = this._modules.get(name);
+      if (!old) continue;
+      const [host, key] = mountPoint(this, old);
+      reserve(host, key, null);
+      for (const slot of old.provides ?? []) if (slot !== name && !CORE_SLOTS.has(slot)) reserve(this, slot, null);
+    }
     // who holds each exclusive slot after this change: read from the graph, so a clash is refused here, before a replaced module is disposed
     const holders = new Map();
     for (const n of names) for (const s of this._modules.get(n).provides ?? []) holders.set(s, n);
@@ -220,7 +249,12 @@ export const moduleMethods = {
       if (m.stage != null && !(m.stage in STAGES))
         throw codedError('module-stage', fmt(STRINGS.stage, { name: m.name, stage: m.stage, list: Object.keys(STAGES).join(', ') }));
       checkType(m);
-      for (const dep of m.requires || []) if (!caps.has(dep)) {
+      for (const dep of m.requires || []) if (!caps.has(dep) && !this._installedService(dep)) {
+        if (typeof dep === 'string' && dep.startsWith('@')) {
+          const option = dep.slice(1);
+          const value = option === 'state' ? '{ files: false, restart: false }' : 'true';
+          throw codedError('module-requires', `module ${m.name} requires '${dep}'. Enable the service at startup with { ${option}: ${value} } before engine.use().`);
+        }
         const hint = closest(dep, [...caps]);
         throw codedError('module-requires', fmt(STRINGS.needs, { name: m.name, dep, typo: hint ? fmt(STRINGS.typo, { hint, list: [...caps].join(', ') }) : '' }));
       }
@@ -233,11 +267,17 @@ export const moduleMethods = {
           throw codedError('module-provides', fmt(STRINGS.slotClash, { name: m.name, slot }));
       }
       if (DEV && m.params && m.options) readParams(m.name, m.params, m.options);   // a definition built by hand still gets its options checked
-      if (!gone.has(m.name) && (([h, k]) => mountedValue(h, k) != null)(mountPoint(this, m))) throw codedError('module-name', fmt(STRINGS.clash, { name: m.name }));
+      const [host, key] = mountPoint(this, m);
+      reserve(host, key, m.name);
+      for (const slot of m.provides ?? []) if (slot !== m.name && !CORE_SLOTS.has(slot)) reserve(this, slot, m.name);
       names.add(m.name); caps.add(m.name); for (const s of m.provides ?? []) caps.add(s);
       plan.push(m);
     }
-    if (plan.length) { const all = [...[...this._modules.values()].filter(m => !gone.has(m.name)), ...plan]; checkStages(all); sortModules(all); }
+    if (plan.length) {
+      const all = [...[...this._modules.values()].filter(m => !gone.has(m.name)), ...plan];
+      checkStages(all);
+      sortModules(all);   // detect hook cycles before mutation; installation follows the validated dependency order above
+    }
     return plan;
   },
   /** @internal after start(): every module whose init has not run and whose providers are up gets it now, in install order */
@@ -262,18 +302,17 @@ export const moduleMethods = {
       .then(() => (live() ? asModule(this, m, () => m.init(this, ctx)) : undefined))
       .then(
         () => {
-          if (!live()) { L._drop?.(task); return; }
+          if (!acceptInit(this, m, inst, task)) return;
+          const undo = this.session?._checkpointBaseline();
+          try { for (const publish of inst.pendingParts ?? []) publish(); }
+          catch (error) { undo?.(); throw error; }
+          inst.pendingParts = null;
           L._done(task);
           catalogClaim(this, m.name, snap);
           this._setModState(m, 'running');
-          const saveKeys = [...(this._modTracked.get(m.name) ?? [])]
-            .filter(h => h.kind === 'save')
-            .map(h => h.id);
-          this.session._lateInit(saveKeys);
-        },
-        e => {
+        }).catch(e => {
           // unloaded meanwhile: its handles already went with it, and the state / handles under this name belong to the newcomer now
-          if (!live()) { L._drop?.(task); return reportError(this, e, fmt(STALE_INIT, { name: m.name }), { soft: true }); }
+          if (!acceptInit(this, m, inst, task, e)) return;
           L._fail(task, e);
           this._setModState(m, 'failed');
           this._dropTracked(m.name);
@@ -291,7 +330,7 @@ export const moduleMethods = {
    */
   _resetStep(step, ...args) {
     if (this.events.muted > 0) return;   // an atomic op's rollback puts plain data back and announces nothing (opsAtomic.js): it is no reset either
-    for (const name of this.dev.moduleOrder) {
+    for (const name of this._moduleOrder ?? []) {
       const m = this._modules.get(name), st = this._modState.get(name);
       if (typeof m?.[step] !== 'function' || st === 'failed' || st === 'disabled' || st === 'disposed') continue;   // disabled: a picture / ui module switched off after a throw lost its listeners too (errors.js disableModule)
       this.events._call(`${name}.${step}`, () => m[step](this, ...args), []);
@@ -310,8 +349,8 @@ export const moduleMethods = {
   _modCtx(m, inst = this._modInst.get(m.name)) {
     const name = m.name;
     const stale = () => { if (this._isLive(name, inst)) return false; if (DEV && this.phase !== 'disposed') warnOnce(coded('module-handle', fmt(STALE, { name }))); return true; };
-    const spent = { owner: name, active: false, remove() {}, change: () => false, move: () => false };   // what a verb of a gone install answers: every handle shape, doing nothing
-    const ifLive = fn => (...a) => (stale() ? spent : fn(...a));
+    const spent = () => ({ owner: name, active: false, remove() {}, change: () => false, move: () => false });   // fresh no-op handle per stale call so callers cannot mutate a shared object
+    const ifLive = fn => (...a) => (stale() ? spent() : fn(...a));
     const track = h => {
       if (typeof h?.remove !== 'function') throw codedError('module-handle', fmt(BAD_HANDLE, { name, got: String(h) }));
       // a registration from an install that is gone (replaced / unloaded while its async init awaited, or a dispose): filing it under the name would hand it
@@ -322,8 +361,8 @@ export const moduleMethods = {
       set.add(h);
       const end = h.remove;
       h.remove = () => { this._modTracked.get(name)?.delete(h); end.call(h); };   // a handle the module removes itself leaves the set, so a module that replaces listeners or definitions often does not pile up dead ones
-      this.session.release(h);   // the handle is the module's now, not the playthrough's: a module installed in play made it, a quick load must not take it
-      if (h._timer && this._modState.get(name) !== 'running') this.session._keepTimer(h._timer);
+      this._runtime.release(h);   // the handle is the module's now, not the playthrough's: a module installed in play made it, a quick load must not take it
+      if (h._timer && this._modState.get(name) !== 'running') this.session?._keepTimer(h._timer);
       if (this._curModule === m) this._picture?.learn(m);   // the module's own code called this: its file is the part's (core/inspect/pictureWriters.js)
       return h;
     };
@@ -375,7 +414,8 @@ export const moduleMethods = {
     // input: declare actions / bind the keys the game handed the module, owned by the module (removed with it); never a key of its own
     const input = {
       define: ifLive((n, o) => track(this.input.define(n, { ...o, owner: name }))),
-      bind: ifLive((n, keys) => track(this.input.bind(n, keys, { owner: name }))),
+      bind: ifLive((n, keys, opts) => track(this.input.bind(n, keys, { owner: name, ...opts }))),
+      addTouchButton: ifLive((action, labelKey) => track(this.input.addTouchButton(action, labelKey))),
     };
     // control: engine.control.take with the module as default owner, tracked, so a module that goes (unload, rollback, replaces) hands back every
     // character it was steering. Unlike mod an owner may be given: one module can hold several characters on its own names (one per cutscene run).
@@ -408,8 +448,11 @@ export const moduleMethods = {
     const owned = (kind, add) => ifLive((id, ...rest) => own(kind, id, add(id, ...rest)));
     // a part keeps its data only when the module ran: a rolled-back or failed install has only half-built state to offer (Saves.define)
     const defineSave = ifLive((key, part) => {
-      const h = this.saves.define(key, part);
-      return own('save', key, { remove: () => h.remove({ keep: this._wasRunning(name, inst) }) });   // runs after the install closed: not _isLive
+      let h, live = true;
+      const publish = () => { if (live) h = this.saves.define(key, part); };
+      if (inst.pendingParts) inst.pendingParts.push(publish);
+      else publish();
+      return own('save', key, { remove: () => { live = false; h?.remove({ keep: this._wasRunning(name, inst) }); } });
     });
     // declared, not just called: _planUse finds a ground conflict from provides before anything installs, which a call inside install() could not give
     const provideGround = ifLive(g => {
@@ -428,11 +471,24 @@ export const moduleMethods = {
       // rule: a replaceable rule of this module, set by anyone with engine.mod(name, { owner, id?, set }). Not tracked: the point outlives a module that shares it, its entries go with their owners
       // a closed install defines no rule: Stacks.rule would define a point for good under a name a later module may need. It still answers like a rule, with its default
       rule: (n, def, names) => (stale() ? { name: n, value: () => def, decide: (_id, facts) => (typeof def === 'function' ? def(facts, this) : def) } : this.mod.rule(n, def, names)),
-      ops: { define: owned('op', (n, def) => this.ops.define(n, def)) },
-      saves: { define: defineSave },
-      ui: { define: owned('ui', (n, factory, def) => this.ui.define(n, factory, def)) },
-      stream: { addReadyCheck: owned('ready', (n, fn) => this.stream.addReadyCheck(n, fn)) },
-      budget: { metric: owned('metric', (n, read, o) => this.dev.budget.metric(n, read, o)) },
+      ops: this.ops && { define: owned('op', (n, def) => this.ops.define(n, def)) },
+      saves: this.saves && { define: defineSave },
+      cameras: {
+        add: ifLive((rig, o) => track(this.cameras.add(rig, o))),   // session-scope: track() releases the handle from session scope so the module owns it
+        addOwn: ifLive((rig, o) => track(this.cameras.addOwn(rig, o))),
+      },
+      assets: {
+        builtInSounds: ifLive((sounds, opts) => track(builtInSounds(this.assets, sounds, opts))),
+      },
+      events: {
+        on: ifLive((ev, fn) => track(this.events.on(ev, fn))),
+      },
+      ui: this.ui && {
+        define: owned('ui', (n, factory, def) => this.ui.define(n, factory, def)),
+        addTitleItem: ifLive((id, def) => track(this.ui.addTitleItem(id, def))),
+      },
+      stream: this.stream && { addReadyCheck: owned('ready', (n, fn) => this.stream.addReadyCheck(n, fn)) },
+      budget: this.dev && { metric: owned('metric', (n, read, o) => this.dev.budget.metric(n, read, o)) },
       things: { addSource: ifLive(src => own('source', name, this._things.addSource(src))), explainWith: ifLive(fn => own('explainer', name, this.explainWith(fn))),
         // the records source replaced its records wholesale (a load): core runs the worldLoad reset step, then tells the game (session.js step 2)
         recordsLoaded: info => { if (stale()) return; this._resetStep('worldLoad', info); this.events.emit('world:load', info); } },
@@ -468,9 +524,10 @@ export const moduleMethods = {
    * @param {string} name
    * @example if (!engine.has('inventory')) engine.use(inventory());
    */
-  has(name) { return this._modules.has(name) || this._provided(name); },
+  has(name) { return this._installedService(name) || this._modules.has(name) || this._provided(name); },
   /** @internal Can this module or capability be called now? True once it is running: init finished, nothing it requires is down, not disabled after an error. Game code asks engine.explain({ module }) */
   usable(name) {
+    if (this._installedService(name)) return true;
     return giversOf([...this._modules.values()], name).some(m => this._modState.get(m.name) === 'running' && !this._modBlocked.has(m.name));
   },
   /** Re-sort the module hooks in the main loop (disabled picture / ui modules are not put back). */
@@ -496,6 +553,7 @@ export const moduleMethods = {
       seen.set(m, true);   // a requires cycle does not block itself
       const by = [];
       for (const dep of m.requires ?? []) {
+        if (this._installedService(dep)) continue;
         const givers = giversOf(mods, dep);
         if (givers.some(up)) continue;
         const p = givers[0], state = !p ? 'missing' : blocks.has(p.name) ? 'blocked' : this._modState.get(p.name);

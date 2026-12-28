@@ -13,12 +13,14 @@ export function pageMark() {
   const e = window.engine, h = e.ops.recent(), parts = {};
   try { for (const [k, v] of Object.entries(e.saves.collect().parts)) parts[k] = JSON.stringify(v); } catch { /* a failing save() is reported elsewhere */ }
   // count too: a refusal identical to the previous one (same op, reason, actor) is merged into that entry (count++), with no new seq, so seq alone would miss it
-  window.__verifyMark = { seq: h.length ? h.at(-1).seq : 0, count: h.length ? h.at(-1).count : 0, tick: e.time.tick, parts };
+  // Same-tick events may precede the mark. Do not retain payloads evicted from the ring.
+  const last = e.events.recent().at(-1);
+  window.__verifyMark = { seq: h.length ? h.at(-1).seq : 0, count: h.length ? h.at(-1).count : 0, event: last && new WeakRef(last), parts };
 }
 
 /** Page side: what exists (the catalog) and what the run did (op history after the mark, changed save parts, events fired) */
 export function pageCoverage() {
-  const e = window.engine, cat = e.dev.catalog(), m = window.__verifyMark ?? { seq: 0, tick: 0, parts: {} };
+  const e = window.engine, cat = e.dev.catalog(), m = window.__verifyMark ?? { seq: 0, parts: {} };
   // engine.dev.catalog() is a list of { id, ops: [names], saves: [keys] }, with 'core' and 'game' entries besides the modules
   const mods = cat.filter(c => c.id !== 'core' && c.id !== 'game').map(c => ({ id: c.id, ops: c.ops ?? [], saves: c.saves ?? [] }));
   // the catalog can miss ops defined late (by a test or a console call), so the live definitions are added
@@ -27,7 +29,8 @@ export function pageCoverage() {
   const ran = e.ops.recent().filter(h => h.seq > m.seq || (h.seq === m.seq && h.count > m.count)).map(h => ({ name: h.name, ok: h.ok, code: h.code, count: h.count, depth: h.depth, source: h.source }));
   const changedParts = [];
   try { for (const [k, v] of Object.entries(e.saves.collect().parts)) if (JSON.stringify(v) !== m.parts[k]) changedParts.push(k); } catch { /* see pageMark */ }
-  const events = [...new Set(e.events.recent().filter(x => x.tick >= m.tick).map(x => x.name))];
+  const recent = e.events.recent();
+  const events = [...new Set(recent.slice(recent.lastIndexOf(m.event?.deref()) + 1).map(x => x.name))];
   return { ops, modules: mods, ran, changedParts, events };
 }
 

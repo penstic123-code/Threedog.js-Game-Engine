@@ -1,12 +1,12 @@
 // Gameplay modules: timeline, level, triggers, world changes, particles, settings, music, characters/NPCs, interactions, dialogue, inventory,
 // quests, photo mode, ambience, debug.
-import type { Object3D, Vector3, Vector2, Quaternion, Texture, ColorLike, Vec3Like, Ease, Handle, Range, XZ, Loose, PositionLike, Material } from './common';
-import type { Engine, SaveTurn, OwnerHandle, SkipOptions } from './core';
-import type { LinkCrossing, NavPathPoint } from './nav';
-import type { Input } from './generated/core/input/Input';
-import type { Seat } from './generated/core/input/inputSeat';
-import type { Animator, AnimatorOptions, Rideable, CameraHandle } from './physics';
-import type { WorldRecord } from './generated/modules/world/World';
+import type { Object3D, Vector3, Vector2, Quaternion, Texture, ColorLike, Vec3Like, Ease, Handle, Range, XZ, Loose, PositionLike, Material } from './common.js';
+import type { Engine, SaveTurn, OwnerHandle, SkipOptions } from './core.js';
+import type { LinkCrossing, NavPathPoint } from './nav.js';
+import type { Input } from './generated/core/input/Input.js';
+import type { Seat } from './generated/core/input/inputSeat.js';
+import type { Animator, AnimatorOptions, Rideable, CameraHandle } from './physics.js';
+import type { WorldRecord } from './generated/modules/world/World.js';
 
 // ======================================================================
 // Timeline timeline()
@@ -70,7 +70,7 @@ export interface TimelinePlayOptions {
 }
 
 // Timeline (engine.timeline) is generated from the JSDoc in modules/timeline/Timeline.js (npm run map); only the type is re-exported here
-import type { Timeline } from './generated/modules/timeline/Timeline';
+import type { Timeline } from './generated/modules/timeline/Timeline.js';
 export type { Timeline };
 /** timeline() takes no options: the basic cancel key skips (the UI focus stack hands it to the topmost cutscene); bind the action 'skip'
  *  (context 'cutscene') for another key, e.g. createEngine({ bindings: { ...presets.bindings.cutsceneSkip } }) */
@@ -87,7 +87,7 @@ export interface LevelOptions {
   scene?: Object3D | null;
   /** Decide yourself which meshes are walkable */
   walkable?: ((mesh: Object3D) => boolean) | null;
-  /** 'named' only col_ meshes block the player | 'auto' every tall mesh that is not walkable blocks | false */
+  /** 'named' col_ or userData.collider walls | 'auto' also blocks tall non-walkable meshes | false disables movement walls only */
   colliders?: 'named' | 'auto' | false;
   /** Heightfield cell size (meters), default 0.5 */
   cellSize?: number;
@@ -292,6 +292,59 @@ export interface ParticleEffect {
   readonly uniforms: Record<string, { value: any }>;
   [key: string]: any;
 }
+/** Options for a ribbon trail created with engine.gfx.particles.addTrail() @experimental */
+export interface TrailOptions {
+  /** Maximum sample points kept in the ring buffer (default 32; halved to 16 on 'gfx.particles' low when omitted) */
+  maxPoints?: number;
+  /** Seconds each trail sample lives, default 0.4 */
+  lifetime?: number;
+  /** Minimum world-space distance (meters) before sampling a new point, default 0.05 */
+  minDistance?: number;
+  /** Ribbon width in meters for billboard mode: a number, [head, tail], or stops over life (default 0.25) */
+  width?: Range | number[][];
+  /** Color from head to tail: one color, [start, end], or stops over life (default [0xffffff, 0xffffff]) */
+  color?: ColorLike | ColorLike[] | ColorLike[][];
+  /** Opacity from head to tail, 0–1: one number, [start, end], or stops over life (default [0.85, 0]) */
+  opacity?: Range | number[][];
+  /** 'normal' | 'additive' blending (default 'normal') */
+  blending?: Loose<'normal' | 'additive'>;
+  /** Affected by scene fog, default true */
+  fog?: boolean;
+  /** Local-space sample offset [x, y, z] in meters for billboard mode */
+  offset?: number[];
+  /** Local-space blade root [x, y, z] in meters (provide together with offsetB for two-point blade slash mode) */
+  offsetA?: number[];
+  /** Local-space blade tip [x, y, z] in meters (provide together with offsetA for two-point blade slash mode) */
+  offsetB?: number[];
+  /** Optional texture (asset name, URL or THREE.Texture) mapped with u along length and v across width */
+  texture?: string | Texture | null;
+  /** Optional custom Material; stays the game's to dispose */
+  material?: Material | null;
+}
+/** Live ribbon trail handle returned by engine.gfx.particles.addTrail() @experimental */
+export interface TrailHandle extends Handle {
+  /** The trail mesh managed in engine.scene */
+  readonly mesh: Object3D;
+  /** Current number of live sample points */
+  readonly count: number;
+  /** false pauses sampling new points while existing points keep fading */
+  active: boolean;
+  /** Custom material drawn on the ribbon; set null to restore the engine's material */
+  material: Material | null;
+  /** Update runtime trail parameters in place */
+  set(patch: {
+    active?: boolean;
+    lifetime?: number;
+    minDistance?: number;
+    width?: Range | number[][];
+    color?: ColorLike | ColorLike[] | ColorLike[][];
+    opacity?: Range | number[][];
+  }): TrailHandle;
+  /** Immediately clear sampled points and hide the ribbon */
+  clear(): void;
+  /** Stop, detach from the scene, and dispose engine-owned resources */
+  remove(): void;
+}
 /** particles() options */
 export interface ParticlesOptions {
   /** Effect params by name: under what define() gives, and defined on the first emit / attach when define() never ran */
@@ -301,7 +354,7 @@ export interface ParticlesOptions {
 }
 
 // Particles (engine.gfx.particles) is generated from the JSDoc in modules/particles/Particles.js (npm run map); only the type is re-exported here
-import type { Particles } from './generated/modules/particles/Particles';
+import type { Particles } from './generated/modules/particles/Particles.js';
 
 // Swarm swarm()
 
@@ -330,7 +383,7 @@ export interface SwarmOptions {
 export type SwarmData = { x: Float32Array; y: Float32Array; z: Float32Array; id: Float64Array } & Record<string, Float32Array | Float64Array>;
 /** Runs for each live row every fixed step; returning false removes the object, anything else keeps it */
 export type SwarmRowFn = (d: SwarmData, i: number, dt: number) => unknown;
-import type { Swarm } from './generated/modules/swarm/Swarm';
+import type { Swarm } from './generated/modules/swarm/Swarm.js';
 export type { Swarm };
 /** engine.swarm: call it to make a swarm */
 export interface SwarmMaker {
@@ -343,8 +396,8 @@ export type { Particles };
 // Settings menu settings()
 // ======================================================================
 
-/** Contents of a graphics quality preset. pixelRatio is a share from 0 to 1 of the ratio the engine picked for this device, so one preset fits every screen */
-export interface QualityPreset { pixelRatio?: number; shadows?: boolean; antialias?: boolean; bloom?: boolean; ao?: boolean; viewDistance?: number; density?: number; [key: string]: any }
+/** Contents of a graphics quality preset. `renderScale`, `viewDistance` and `density` are shares from 0 to 1 of the device/game baseline, and effect keys hold level names ('low' | 'medium' | 'high' | 'ultra') */
+export interface QualityPreset { renderScale?: number; shadows?: 'low' | 'medium' | 'high' | 'ultra' | boolean; lightShadows?: 'low' | 'high' | boolean; viewDistance?: number; density?: number; assetMemory?: number; audioVoices?: number; [key: string]: any }
 /**
  * The tools a settings tab's render(tools, e, s) receives: escaping, translation and the control helpers (each returns HTML)
  * @example render: (tools, e, s) => tools.row(tools.t('my.subtitles'), tools.toggle('subtitles', s.get('subtitles')))
@@ -376,6 +429,22 @@ export interface SettingsSection {
   /** Sort order, smaller first, default 100 */
   order?: number;
 }
+/** Graphics tab row keys accepted by `settings({ sections: [{ id: 'graphics', omit }] })` (matches `GRAPHICS_ROWS`, `'gfx.<name>'` levels, and `'post.<name>.enabled'` switches) */
+export type SettingsGraphicsOmitRow =
+  | 'quality'
+  | 'fullscreen'
+  | 'autoFullscreen'
+  | 'renderScale'
+  | 'viewDistance'
+  | 'density'
+  | 'shadows'
+  | 'lightShadows'
+  | 'antialias'
+  | 'rayTracing'
+  | 'upscaler'
+  | `gfx.${string}`
+  | `post.${string}.enabled`;
+
 export interface SettingsOptions {
   /** Action that opens the menu, default the basic 'cancel' (Esc / pad B on an empty UI focus stack); another name is declared and the game binds it */
   action?: string;
@@ -386,12 +455,13 @@ export interface SettingsOptions {
   /**
    * Tabs: true (default) graphics, audio, controls, language, saves; false none; or a list by name, which may include the optional
    * 'game' (resume, load a save, back to title) and 'camera' (mouse sensitivity, invert Y, field of view; saved as camera.sensitivity / camera.invertY
-   * / camera.fov). The entry { id: 'graphics', omit } leaves graphics rows out (quality, pixelRatio, shadows, antialias, bloom, ao, adaptive, viewDistance,
-   * density): an omitted row stays the game's value, and no preset or stored value moves it
+   * / camera.fov). The entry `{ id: 'graphics', omit }` leaves graphics rows out (`quality`, `fullscreen`, `autoFullscreen`, `renderScale`,
+   * `viewDistance`, `density`, `shadows`, `lightShadows`, `antialias`, `rayTracing`, `upscaler`, or a precision level `'gfx.<name>'`): an omitted row
+   * stays the game's value, and no preset or stored value moves it
    * @example settings({ sections: ['game', 'graphics', 'audio', 'controls', 'camera'] })
-   * @example settings({ sections: [{ id: 'graphics', omit: ['pixelRatio', 'antialias', 'adaptive'] }, 'audio', 'controls', 'language', 'saves'] })   // a fixed pixel look
+   * @example settings({ sections: [{ id: 'graphics', omit: ['renderScale', 'antialias', 'rayTracing', 'upscaler'] }, 'audio', 'controls', 'language', 'saves'] })   // a fixed pixel look
    */
-  sections?: boolean | (string | { id: 'graphics'; omit: string[] })[];
+  sections?: boolean | (string | { id: 'graphics'; omit: SettingsGraphicsOmitRow[] })[];
   /**
    * Pause gameplay while the menu is open (with flow installed it switches to flow's 'paused' and returns to the previous state on close; without flow
    * it uses engine.time.freeze); the picture keeps running, default false
@@ -440,7 +510,7 @@ export type MusicGenerate = (g: { ctx: AudioContext; output: AudioNode; start: n
 /** A layer of a track: silent below at[0], full at at[1] and above (intensity 0-1) */
 export interface MusicStem { url: string; at?: number[]; volume?: number }
 /** Auto-selection condition: an object of condition keys ({ state: 'combat', time: 'night', zone: 'cave' }) or (e, music) => boolean */
-export type MusicCondition = import('./core').AudioCondition;
+export type MusicCondition = import('./core.js').AudioCondition;
 /** Auto-selection rule: when the condition holds play track (null = silence), higher priority wins; no `when` = always (a fallback) */
 export interface MusicRule { track: string | null; when?: MusicCondition; priority?: number }
 export interface MusicChangeEvent { from: string | null; to: string | null }
@@ -462,7 +532,7 @@ export interface MusicOptions {
 }
 
 // Music (engine.audio.music) is generated from the JSDoc in modules/music/Music.js (npm run map); only the type is re-exported here
-import type { Music } from './generated/modules/music/Music';
+import type { Music } from './generated/modules/music/Music.js';
 export type { Music };
 
 // ======================================================================
@@ -558,7 +628,8 @@ export interface CharacterOptions {
   clips?: { idle?: string; walk?: string; run?: string; swim?: string; jump?: string; fall?: string; drive?: string } | null;
   /** Skeletal animation state machine config (states, blend trees, one-shot actions), see AnimatorOptions */
   animation?: AnimatorOptions | null;
-  /** Movement method: 'simple' built into the engine (default) | 'rapier' Rapier character controller (needs the rigid module) | 'manual' the game writes the position, move() only updates grounded / support / safeGround / fall */
+  /** 'auto' (default) uses the Rapier controller inside an active physics region and the grid mover elsewhere.
+   * With 'manual' the game writes position and move() only updates ground support and falling. A factory supplies a custom mover. */
   mover?: 'auto' | 'manual' | ((character: any, engine: any) => { name: string; move(x: number, z: number, run: boolean, dt: number, y: number): void; dispose?(): void; leave?(): void });
   /**
    * Which way it turns each move: 'move' (default, toward its velocity) | 'camera' (along engine.cameras.forward()) | 'target' (toward faceTarget) | 'manual'
@@ -665,7 +736,7 @@ export declare class Character {
   ready: boolean;
   /**
    * Settles (never rejects) when a model named by asset is swapped in or has failed; already settled otherwise
-   * @example const npc = new Character(engine, { model: 'villager' }); engine.add(npc.root);   // import { Character } from 'threedog' await npc.whenReady;
+   * @example const npc = new Character(engine, { model: 'villager' }); engine.add(npc.root);   // import { Character } from '@threedog/kits/rpg' await npc.whenReady;
    * npc.playAction('Wave');
    */
   readonly whenReady: Promise<void>;
@@ -1068,8 +1139,9 @@ export interface InteractionsOptions {
   /** Default reach in meters, default 2.5 */
   radius?: number;
   /**
-   * Required, no default: how the interaction in front of the actor is chosen. presets.interactions.* fill it. @example interactions({ pick: 'aim',
-   * keys: ['KeyE'], radius: 2 }) // first person
+   * Required: how to choose an interaction. Bind the action separately in the game.
+   * @example engine.input.bind({ interact: ['KeyE'] });
+   * engine.use(interactions({ pick: 'aim', radius: 2 }));
    */
   pick: InteractionPick;
 }
@@ -1343,7 +1415,7 @@ export interface Container {
    */
   trade(
     take: string, give: string, opts?: { takeN?: number; giveN?: number; data?: Record<string, any>; silent?: boolean }
-  ): { ok: boolean; code?: string; facts?: any; nextActions?: any[]; took?: { id: string; count: number; data?: any }[]; gave?: string; giveId?: string; giveN?: number };
+  ): { ok: boolean; code?: string; facts?: any; nextActions?: any[]; took?: { id: string; count: number; data?: any; key?: string }[]; gave?: string; giveId?: string; giveN?: number };
   /** Replace an entry's data (null = none) for n pieces (default all); returns the key now holding them */
   setData(key: string, data: Record<string, any> | null, n?: number): string;
   /** Listen for changes of this container, returns a handle */
@@ -1427,9 +1499,9 @@ export interface QuestDef {
   desc?: string;
   /** Steps (completed in order); a step may be parallel goals { all: [...] } */
   steps: (QuestStep | QuestParallelStep)[];
-  /** Called on completion (give rewards). Returning a failure ({ ok: false, code }, e.g. what e.content.run or e.inventory.add answer) means it was not paid: see onUnpaid */
+  /** Called on completion (give rewards). Returning a failure ({ ok: false, code }, e.g. what e.content.run or e.inventory.of().change answer) means it was not paid: see onUnpaid */
   reward?: (e: Engine) => any;
-  /** The game's decision for a reward not given, with the failure as answer. Without it the items that did not fit stay owed (list().owed, saved) and go into the bag when there is room */
+  /** The game's decision for a reward not given, with the failure as answer. Without it, items left over from a failed give action are saved on the quest's list entry as owed and collected when there is room */
   onUnpaid?: (e: Engine, answer: { ok: false; code: string; facts: any }) => void;
   /** Checked while active; true fails the quest (quest:fail; start(id) can begin it again). @example fail: e => e.vars.get('caravanLost') */
   fail?: (e: Engine) => boolean;
@@ -1457,7 +1529,7 @@ export interface Quests {
   /** Check completion conditions once immediately */
   check(): void;
   /** Quest list (for custom UI) */
-  list(): { id: string; title: string; desc?: string; done: boolean; failed: boolean;
+  list(): { id: string; title: string; desc?: string; done: boolean; failed: boolean; owed?: Record<string, number>;
     steps: { text: string; target?: HudTarget; done: boolean; current: boolean; parts?: { text: string; target?: HudTarget; optional: boolean; done: boolean }[] }[] }[];
 }
 /**
@@ -1482,6 +1554,8 @@ export interface QuestLogView {
   close(): void;
 }
 export interface QuestsOptions {
+  /** Register the journal window and input action (default true). With log: false, win stays closed and notifications remain independent. */
+  log?: boolean;
   /** Action name that opens the quest log, default 'quests' */
   action?: string;
   /** Check interval (real seconds, checked in the fixed step; not checked while frozen / paused), default 0.5 @experimental */
@@ -1521,7 +1595,7 @@ export interface PhotoTakeOptions {
   format?: string;
 }
 export interface PhotoOptions extends PhotoTakeOptions {
-  /** How many photos the album keeps at most, default 50 @experimental */
+  /** Maximum number of photos kept, a nonnegative integer (default 50). Zero skips the album and leaves stored photos untouched. @experimental */
   maxAlbum?: number;
 }
 /** engine.photo */
@@ -1544,17 +1618,17 @@ export interface Photo {
 // ======================================================================
 
 // Ambience (engine.audio.ambience) is generated from the JSDoc in modules/ambience/Ambience.js (npm run map); only the type is re-exported here
-import type { Ambience } from './generated/modules/ambience/Ambience';
+import type { Ambience } from './generated/modules/ambience/Ambience.js';
 export type { Ambience };
 /** ambience() options */
 export interface AmbienceOptions {
   /** Rules added after the ones in createEngine({ audio: { ambience } }) */
-  rules?: import('./core').AmbienceRule[];
+  rules?: import('./core.js').AmbienceRule[];
   /** Seconds between rule checks, default 0.25 */
   interval?: number;
 }
 // DebugPanel (engine.dev) is generated from the JSDoc in modules/debug/DebugPanel.js (npm run map); only the type is re-exported here
-import type { DebugPanel } from './generated/modules/debug/DebugPanel';
+import type { DebugPanel } from './generated/modules/debug/DebugPanel.js';
 export type { DebugPanel };
 
 // ======================================================================
@@ -1694,6 +1768,8 @@ export interface Stacks {
 }
 /** engine.time: the one time source: channels, timers (after / every), freeze, skip. Speeds change only through engine.mod('time.<channel>', ...) */
 export interface Time {
+  /** True inside an explicit scripted step, independently of the optional job queue. */
+  readonly stepping: boolean;
   /** Define a channel; parent (default 'world') multiplies its speed @experimental */
   channel(name: string, opts?: { parent?: string | null; stack?: string }): Time;
   /** @experimental */ channels(): string[];
@@ -1785,7 +1861,7 @@ export interface ContentLoadOptions {
   turn?: SaveTurn;
 }
 /** A content pack: the object of content/index.js, or a folder / npm package exporting the same tables. Data only: it names assets, never paths or code */
-export type ContentPack = Record<string, any> & { name?: string; audio?: import('./core').ContentAudio };
+export type ContentPack = Record<string, any> & { name?: string; audio?: import('./core.js').ContentAudio };
 /**
  * Prop (each item of content/props.js): model name (an asset name from engine.assets.manifest / an asset pack, never a path; write an array to pass
  * parameters), position, heading (radians), collision

@@ -30,7 +30,7 @@ export const vec3Read = get => out => { const v = get(); return out ? (out[0] = 
 
 /**
  * Exempt properties from outside-write detection while owner animates them (a timeline tweening a light): neither a warning nor a yield.
- * @param {any} owner a name or any unique key @param {Iterable<any> | false} [what] owned ids ('sun.intensity') or the three.js objects being animated; false ends it
+ * @param {any} owner a name or any unique key @param {Iterable<any> | false} [what] ownership rows, ids ('sun.intensity') or the three.js objects being animated; false ends it
  */
 export function allowOwned(owner, what) {
   if (what === false || what == null) {
@@ -41,7 +41,7 @@ export function allowOwned(owner, what) {
   }
   exempt.set(owner, new Set(what));
 }
-const covers = (s, entry) => s.has(entry.id) || entry.objects.some(o => s.has(o));
+const covers = (s, entry) => s.has(entry) || s.has(entry.id) || entry.objects.some(o => s.has(o));
 function isExempt(entry) {
   for (const s of exempt.values()) if (covers(s, entry)) return true;
   return false;
@@ -117,16 +117,26 @@ class Owned {
   }
   /** check, write when the engine owns it, mark. Needs spec.write */
   drive(v) { this.check(); if (this.on) this._write(v); this.mark(); }
-  /** Take over (on) or hand back (false). Hand-back forgets the snapshot so the engine's next write is not mistaken for an outside one */
+  /** Take over (on) or hand back (false). A hand-back starts a new observation interval. */
   manual(on = true, by = 'game') {
     if (on) this._set('manual', by);
-    else if (this._once) { this._write?.(this._once.value); this._set('engine', 'engine'); this.mark(); }   // nothing writes it per frame: write it back now
-    else { this._hasSnap = false; this._snap = null; this._set('engine', 'engine'); }
+    else {
+      if (this._once) this._write?.(this._once.value);
+      // A change watcher may immediately drive() the shared value. It must not
+      // yield to the previous owner's last write, and its fresh mark must survive.
+      this._hasSnap = false;
+      this._snap = null;
+      this._set('engine', 'engine');
+      if (this._once) this.mark();
+    }
   }
   _set(mode, by) {
-    const was = this.mode;
+    const was = this.mode, writer = this.by, at = this.at;
     this.mode = mode; this.by = by; this.at = this._e.time?.tick ?? null;
-    if (was !== mode) this._onChange?.(this);
+    // The callback observes the proposed writer. A refusal keeps the previous
+    // writer and scope so the same owner can retry the hand-back.
+    try { if (was !== mode) this._onChange?.(this); }
+    catch (error) { this.mode = was; this.by = writer; this.at = at; throw error; }
     this._scope(was);
   }
   /**
@@ -134,7 +144,7 @@ class Owned {
    * 'game' never (a display setting the game's own menu changes). Handed back by the game before, the entry leaves the scope with it
    */
   _scope(was) {
-    const S = this._e.session;
+    const S = this._e._runtime;
     if (this.mode === 'engine') { if (this._held) { S.release(this._held); this._held = null; } return; }
     if (was !== 'engine' || this.scope === 'game') return;
     const h = { remove: () => this.manual(false) };

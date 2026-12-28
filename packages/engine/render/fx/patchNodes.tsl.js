@@ -24,7 +24,8 @@ import * as LIBRARY from './library.tsl.js';
 import { lit, raysOwnIndirect } from '../lit.js';
 import { engineNodes, valueNode } from './uniforms.tsl.js';
 import { engineUniformName } from '../engineUniforms.js';
-import { SLOTS, LIGHT_HOOKS as HOOKS } from '../slots.js';
+import { surfaceSample } from '../lighting.js';
+import { SLOTS, LIGHT_HOOKS as HOOKS, supportsDiffuseResponse } from '../slots.js';
 import { notePatch, patchOn } from '../../core/scene/threePatches.js';
 import { placeOf, isPool, ST_ATTRIBUTE } from '../lightmapPlace.js';
 const WRAPPED = Symbol.for('threedog.patchWrapper');   // the same key as render/patches.js WRAPPED (a registry symbol, so this WebGL-free file need not import it)
@@ -154,7 +155,7 @@ function gaps(m, p) {
     else if (slot === 'roughness' && m.roughness === undefined) out.push(`slot 'roughness' needs a standard / physical material`);
     const h = p.tsl[slot];
     if (slot === 'lighting' ? !(typeof h === 'function' || (h && typeof h === 'object' && HOOKS.some(k => typeof h[k] === 'function')))
-      : typeof h !== 'function') out.push(`slot '${slot}' code must be (ctx) => node` + (slot === 'lighting' ? ' or { start?, light?, direct?, after? }' : ''));
+      : typeof h !== 'function') out.push(`slot '${slot}' code must be (ctx) => node` + (slot === 'lighting' ? ' or { start?, light?, direct?, diffuseResponse?, indirectResponse?, surfaceResponse?, after? }' : ''));
   }
   return out.length ? `patch '${p.name}': ${out.join('; ')}` : '';
 }
@@ -203,6 +204,14 @@ function wrapSetup(m, st, src) {
     // light a patch adds is scaled only by the patches after it. Here direct() runs inside the loop; added straight into reflectedLight it
     // would be scaled by every after() (the clouds patch darkened the lighting patch's wrap light on WebGPU only). Each patch's sums join
     // reflectedLight at its own place in the list, right before its after().
+    // Probe irradiance is a world input. Reapplying a view response on each bounce
+    // would store the grade in the probe and multiply it again on the receiving surface.
+    const viewResponse = !builder.context.threedogProbeCapture;
+    const responses = viewResponse ? hooks.filter(([, h]) => h.diffuseResponse) : [];
+    const surfaces = viewResponse ? hooks.filter(([, h]) => h.surfaceResponse) : [];
+    // Each surface can select its own light. A custom surface always sees the
+    // original first directional, even beside an explicitly targeted fill.
+    const suns = new Map(surfaces.map(([, h]) => [h.surfaceResponse.shadeLightId ?? null, null]));
     const { start, direct } = lm, states = hooks.map(() => ({}));
     let sums = [];
     const light = (rl, i, b) => ctx({ builder: b, state: states[i], reflectedLight: rl, ...Object.fromEntries(LIGHT_KEYS.map(k => [k, rl[k]])) });
@@ -210,7 +219,38 @@ function wrapSetup(m, st, src) {
       const rl = b.context.reflectedLight;
       sums = hooks.map(([, h], i) => h.direct ? Object.fromEntries(LIGHT_KEYS.map(k => [k, vec3(0).toVar(`tdLight${i}_${k}`)])) : null);
       hooks.forEach(([p, h], i) => h.start && run(p, 'lighting', h.start, light(rl, i, b), 'any'));
+      for (const id of suns.keys()) suns.set(id, null);
       start.call(this, b);
+      // Shape the model's indirect diffuse once, before any patch adds rim or shadow tint.
+      for (const [p, h] of hooks) if (viewResponse && h.indirectResponse) {
+        const value = run(p, 'lighting', () => h.indirectResponse(rl.indirectDiffuse), { builder: b }, 'node');
+        if (value.getNodeType(b) !== 'vec3') throw codedError('shader-patch', 'indirectResponse must return a vec3 node');
+        rl.indirectDiffuse.assign(value);
+      }
+      for (const [p, h] of surfaces) {
+        const sun = suns.get(h.surfaceResponse.shadeLightId ?? null);
+        const fill = h.surfaceResponse.shadeLightId !== undefined && !h.surfaceResponse.shadowOnly;
+        if (fill && !sun) continue;
+        let visibility = sun?.visibility ?? TSL.float(1);
+        if (h.surfaceResponse.shadowOnly && sun) {
+          const emitting = sun.radiance.dot(vec3(1)).greaterThan(0);
+          visibility = emitting.select(visibility, TSL.float(1));
+        }
+        const normal = TSL.normalView, direction = sun?.direction ?? vec3(0);
+        const value = run(p, 'lighting', () => h.surfaceResponse({
+          direct: rl.directDiffuse, indirect: rl.indirectDiffuse, albedo: diffuseColor.rgb,
+          normal, direction, cosine: normal.dot(direction).clamp(), visibility,
+          sunRadiance: sun?.radiance ?? vec3(0),
+        }), { builder: b }, 'node');
+        if (value.getNodeType(b) !== 'vec3') throw codedError('shader-patch', 'surfaceResponse must return a vec3 node');
+        if (fill) {
+          rl.directDiffuse.addAssign(value.mul(sun.radiance));
+          continue;
+        }
+        // One replacement for the sum. Keep specular, emissive and later additions independent.
+        rl.directDiffuse.assign(value);
+        rl.indirectDiffuse.assign(vec3(0));
+      }
       hooks.forEach(([p, h], i) => {
         if (sums[i]) for (const k of LIGHT_KEYS) rl[k].addAssign(sums[i][k]);
         if (!h.after) return;
@@ -235,7 +275,27 @@ function wrapSetup(m, st, src) {
         if (!v.isNode) throw codedError('shader-patch', `${prefix(p, 'lighting')}: light() returns the light's new color as a node, or nothing; got ${typeof v}`);
         color = v;
       });
-      const r = direct.call(this, color === data.lightColor ? data : { ...data, lightColor: color }, b);
+      if (L.directional && (suns.get(null) === null || suns.has(L.light.id))) {
+        const sample = { direction: vec3(0).toVar().assign(L.direction), visibility: TSL.float(1).toVar().assign(L.shadow ?? TSL.float(1)),
+          radiance: ln.baseColorNode ?? ln.colorNode };
+        if (suns.get(null) === null) suns.set(null, sample);
+        if (suns.has(L.light.id)) suns.set(L.light.id, sample);
+      }
+      let input = color === data.lightColor ? data : { ...data, lightColor: color };
+      // Capture only this light's diffuse term. The original model still computes its BRDF,
+      // texture, metalness and specular response, including the engine's shadowed light color.
+      const contribution = responses.length ? vec3(0).toVar() : null;
+      if (contribution) input = { ...input, reflectedLight: { ...data.reflectedLight, directDiffuse: contribution } };
+      const r = direct.call(this, input, b);
+      if (contribution) {
+        const cosine = TSL.normalView.dot(L.direction).clamp();
+        let value = cosine;
+        for (const [p, h] of responses) {
+          value = run(p, 'lighting', () => h.diffuseResponse(value), { builder: b }, 'node');
+          if (value.getNodeType(b) !== 'float') throw codedError('shader-patch', 'diffuseResponse must return a float node');
+        }
+        data.reflectedLight.directDiffuse.addAssign(contribution.mul(value.div(cosine.max(1e-6))));
+      }
       hooks.forEach(([p, h], i) => h.direct && run(p, 'lighting', c => h.direct(L, c), light(sums[i], i, b), 'any'));
       return r;
     };
@@ -292,7 +352,19 @@ function compute(m, st) {
     if (typeof h === 'function') {
       const v = run(p, 'lighting', h, { ...extra, state: {}, ...Object.fromEntries(LIGHT_KEYS.map(k => [k, vec3(0)])) }, 'light', false);
       for (const k in v || {}) parts.push(k + v[k].getCacheKey(true));
-    } else if (h) parts.push(Object.values(h).map(String).join());   // hook objects: their text (put values that change the code into cacheKey)
+    } else if (h) {
+      parts.push(Object.values(h).map(String).join());
+      if (h.diffuseResponse || h.indirectResponse || h.surfaceResponse) {
+        if (!supportsDiffuseResponse(m))
+          throw codedError('shader-patch', 'diffuseResponse requires Lambert, Phong, Standard or Physical shading; use a summed lighting patch for other models');
+        for (const [key, sample] of [['diffuseResponse', TSL.float(0.5)], ['indirectResponse', vec3(0.5)], ['surfaceResponse', surfaceSample()]]) {
+          if (!h[key]) continue;
+          const probe = run(p, 'lighting', () => h[key](sample), {}, 'node', false);
+          if (h[key].shadeLightId !== undefined) parts.push((h[key].shadowOnly ? 'mask:' : 'shade:') + h[key].shadeLightId);
+          parts.push(key + probe.getCacheKey(true));
+        }
+      }
+    }   // hook objects: their text (put values that change the code into cacheKey)
     if (codeOf(p, 'color')) parts.push('c');
     keys.push(parts.join(':'));
   }
@@ -404,7 +476,7 @@ if (!(/** @type {any} */ (setupMaterialLightings))._threedogEnv) {   // already 
 // A material with a lightMap (the game's own, e.g. from Blender, or one the engine hangs): the map is the whole diffuse indirect light. A light map holds the bounce the
 // stand-ins only guess at, so everything else three summed into irradiance (hemisphere, ambient, LightProbe, LightProbeGrid, the environment's diffuse, the GI volume /
 // pool share) is dropped and irradiance becomes the map alone; the environment's specular keeps its directional shape scaled by map / environment diffuse
-// (reflection-probe normalisation, as for the volumes below, the map in the numerator), capped at 1. Ambient occlusion (GTAO through getAO, the material's aoMap) is set
+// (reflection-probe normalisation, as for the volumes below, the map in the numerator), capped at 1. Ambient occlusion (GTAO through the AO context, the material's aoMap) is set
 // back to 1: the bake already holds the occlusion at texel scale and above, and the specular, scaled by the map, carries it too; multiplying again darkens corners twice
 // (probes at 0.55-0.66 of the path tracer in corners were exactly that). Where the rays give all indirect light (raysOwnIndirect: the native ray path) the map is not used
 // at all: the lighting model replaces irradiance with the traced light there, so this branch stands aside and the screen-space AO stays as on that path.
@@ -453,15 +525,18 @@ const setupLights = LightsNode.prototype.setupLights;
 if (!(/** @type {any} */ (setupLights))._threedogGi) {
   const lum = (/** @type {any} */ v) => TSL.dot(v, TSL.vec3(0.2126, 0.7152, 0.0722));
   LightsNode.prototype.setupLights = Object.assign(function (/** @type {any} */ builder, /** @type {any} */ lightNodes) {
-    setupLights.call(this, builder, lightNodes);
     const c = builder.context;
     const mapped = !!builder.material?.lightMap, pool = mapped && isPool(builder.material.lightMap);
-    // a pool is the only place its light is read (setupLightMap leaves it out), so it is applied even where there is no environment (no iblIrradiance); everything else needs one
-    if (!patchOn('indirect-owner') || (!c.iblIrradiance && !pool)) return;
+    const baked = mapped && !pool && patchOn('indirect-owner') && !raysOwnIndirect(builder.renderer);
+    // r188 reflects ambient lights too. A bake already contains this fill. Keep real
+    // environment reflections and authored lamps, never a second ambient source.
+    setupLights.call(this, builder, baked ? lightNodes.filter(n => !n.light?.isAmbientLight && !n.light?.isHemisphereLight) : lightNodes);
+    const hasLocalEnv = !!builder.material?.envMap;
+    if (!patchOn('indirect-owner') || (!mapped && c.giKeep === undefined)) return;
     if (mapped && raysOwnIndirect(builder.renderer)) return;
     // the rule of a material without a lightMap: inside a GI volume, scale what the sky adds by 1 - the volume's confidence; elsewhere leave it
-    const volume = c.giKeep === undefined || !c.iblIrradiance ? null : (() => {
-      const probe = c.lightProbeIrradiance, standIn = c.irradiance.sub(probe), skyDiff = standIn.add(c.iblIrradiance);
+    const volume = c.giKeep === undefined ? null : (() => {
+      const probe = c.lightProbeIrradiance, skyDiff = c.irradiance.sub(probe).toConst();
       const covKeep = c.giCovKeep ?? TSL.float(0), openKeep = TSL.max(0, c.giKeep.sub(covKeep)).toConst('giOpenKeep');
       const uncapped = skyDiff.mul(covKeep);
       // When an indoor cell already has active covered / eave probes (giCovHasCap > 0), cap the covered sky fallback to the cell's own
@@ -469,33 +544,42 @@ if (!(/** @type {any} */ (setupLights))._threedogGi) {
       const covFb = (c.giCovCap && c.giCovHasCap
         ? TSL.mix(uncapped, c.giCovCap.mul(TSL.min(1, lum(uncapped).div(TSL.max(lum(c.giCovCap), 1e-6)))), c.giCovHasCap)
         : uncapped).toConst('giCovFb');
-      const iblShare = lum(c.iblIrradiance).div(TSL.max(lum(skyDiff), 1e-6)).toConst();
+      const coverF = c.giCoverF ?? TSL.float(0);
+      const roomRad = (c.giSpecRad ? c.giSpecRad : probe.div(Math.PI)).add(covFb.div(Math.PI)).toConst('giRoomSpecRad');
       // Probe captures are 1–1.5 m apart and cannot resolve furniture contact occlusion (legs, vases, shelves),
       // so retain full GTAO for contact grounding (only skip when rays own indirect or a baked lightmap carries it).
-      return { irradiance: standIn.mul(openKeep).add(covFb.mul(iblShare.oneMinus())).add(probe),
-        ibl: c.iblIrradiance.mul(openKeep).add(covFb.mul(iblShare)),
-        open: TSL.min(1, openKeep.add(lum(probe.add(covFb)).div(TSL.max(lum(c.iblIrradiance), 1e-6)))).toConst('giSpecOpen') };
+      return { irradiance: skyDiff.mul(openKeep).add(covFb).add(probe),
+        open: TSL.min(1, openKeep.add(lum(probe.add(covFb)).div(TSL.max(lum(skyDiff), 1e-6)))).toConst('giSpecOpen'),
+        coverF,
+        roomRad };
     })();
     // three samples the environment a second time for a clearcoat layer (EnvironmentNode: lightingModel.clearcoatRadiance, its only writer): the same roofless sky
     // in a mirror direction, so it takes the same scale as radiance. Direct clearcoat highlights (clearcoatSpecularDirect) are the lights' own and stay
     const clearcoat = c.lightingModel?.clearcoatRadiance;
-    const specular = (/** @type {any} */ s) => { c.radiance.mulAssign(s); clearcoat?.mulAssign(s); };
+    const specular = (/** @type {any} */ scale = null, /** @type {any} */ ready = null) => {
+      if (hasLocalEnv) return;
+      const apply = (/** @type {any} */ rad) => {
+        if (scale && ready === null) { rad.mulAssign(scale); return; }
+        const fallback = volume ? TSL.mix(rad.mul(volume.open), volume.roomRad, volume.coverF) : rad;
+        rad.assign(ready !== null ? TSL.select(ready, rad.mul(scale), fallback) : fallback);
+      };
+      apply(c.radiance);
+      if (clearcoat) apply(clearcoat);
+    };
     if (mapped) {
       const st = /** @type {any} */ (pool ? lightmapST() : null), ready = pool ? st.y.greaterThanEqual(0) : null;
       const map = (pool ? poolIrradiance(builder, st) : TSL.materialLightMap).toVar('lightMapLight');
-      if (c.radiance && c.iblIrradiance) {
-        const scale = TSL.min(1, lum(map).div(TSL.max(lum(c.iblIrradiance), 1e-6)));
-        specular((pool ? TSL.select(ready, scale, volume ? volume.open : TSL.float(1)) : scale).toConst('giSpecScale'));
+      if (c.radiance) {
+        const scale = TSL.min(1, lum(map).div(TSL.max(lum(c.irradiance.sub(pool ? TSL.vec3(0) : map)), 1e-6)));
+        specular(scale.toConst('giSpecScale'), ready);
       }
       c.irradiance.assign(pool ? TSL.select(ready, map, volume ? volume.irradiance : c.irradiance) : map);
-      c.iblIrradiance?.assign(pool ? TSL.select(ready, TSL.vec3(0), volume ? volume.ibl : c.iblIrradiance) : TSL.vec3(0));
       if (c.ambientOcclusion) c.ambientOcclusion.assign(pool ? TSL.select(ready, TSL.float(1), c.ambientOcclusion) : TSL.float(1));
       return;
     }
     if (!volume) return;
     c.irradiance.assign(volume.irradiance);
-    if (c.radiance) specular(volume.open);
-    c.iblIrradiance.assign(volume.ibl);
+    if (c.radiance) specular();
   }, { _threedogGi: true });
   notePatch('indirect-owner', "LightsNode.prototype.setupLights: one owner of a pixel's diffuse indirect light. A material with a lightMap takes only the map (hemisphere, ambient, LightProbe, probe grid, environment diffuse and GI dropped, environment specular and three's clearcoat reflection of it scaled by map / environment diffuse, ambient occlusion off) except on the native ray path, and an engine page that has not arrived yet takes the rule of a material without one; inside a GI volume scene.environment's diffuse and the hemisphere / ambient lights are scaled by 1 - the volume's confidence, the environment's specular (the base layer's and the clearcoat's) by the share of open sky the volume sees",
     () => {}, { scope: 'engine renderer', lost: 'a lightMap is added on top of the stand-ins and the probes (lit twice) and darkened by AO again; a room with a volume is lit by the volume and by the whole roof-blind environment on top (too bright, flat), and glossy floors and clearcoats mirror the open sky' });

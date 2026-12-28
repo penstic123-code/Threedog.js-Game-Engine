@@ -1,6 +1,8 @@
 // engine._tools: the one door packages/tools has into the engine's internals, for what no game needs: draw a frame while halted, run the frame hooks, hand a halt back, read
 // the light watch. Why a door and not the private names: about twenty sites in tools called them directly, so renaming one in core broke a tool with no error until it ran. Now core can
 // rename freely behind these words, and rule R68 fails any other reach from packages/tools. Internal: on no public page, not in the types.
+import { fixedSteps, STEP } from '../time/time.js';
+
 /** @param {any} e @returns {any} */
 export const toolDoor = e => ({
   /** Draw one frame; hooks false leaves the frame hooks out @param {number} dt @param {boolean} [hooks] */
@@ -29,14 +31,16 @@ export const toolDoor = e => ({
    * @param {number} seconds @param {{ frameEvery?: number }} [opts]
    */
   step: async (seconds, { frameEvery = 2 } = {}) => {
-    const n = seconds > 0 ? Math.max(1, Math.round(seconds * 60)) : 0;   // engine.dev.step's own count (STEP = 1/60), so slicing adds no step and drops none
+    const n = fixedSteps(seconds);
     if (!(n > 0) || !Number.isFinite(seconds)) { e.dev.step(seconds, { render: false, describe: false }); return; }   // 0, or a bad value step() reports
+    // _step closes a frame on ++since >= frameEvery or the last step. Even a zero interval consumes one step.
+    const every = Math.max(1, Math.ceil(frameEvery)) || n;
     for (let done = 0; done < n && e.phase !== 'disposed';) {
-      const k = Math.min(frameEvery, n - done), t0 = performance.now();   // wall-clock: the frame's real time is what replies may use
-      const flight = e.dev.step(k / 60, { render: false, frameEvery, describe: false });
+      const k = Math.min(every, n - done), t0 = performance.now();   // wall-clock: the frame's real time is what replies may use
+      const flight = e.dev.step(k * STEP, { render: false, frameEvery, describe: false });
       if (flight) await flight;   // only an async data step makes it a Promise: no await (no microtask yield) otherwise
       done += k;
-      if (e.threads.open) await e.threads.idle(k * 1000 / 60 - (performance.now() - t0));   // wall-clock
+      if (e.threads?.open) await e.threads.idle(k * STEP * 1000 - (performance.now() - t0));   // wall-clock
     }
   },
   /** Whether a material is a debug view's stand-in, not one of the game's @param {any} m */

@@ -4,6 +4,28 @@
 const J = JSON.stringify;
 export const specs = [
   {
+    name: '[guard] swarm: restoring sparse rows into a fresh mesh hides the holes',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node instance matrices',
+    async run({ check }) {
+      const { Swarm } = await import('../../modules/swarm/Swarm.js');
+      const { writeMesh } = await import('../../modules/swarm/draw.js');
+      const { Scene, BoxGeometry, MeshBasicMaterial } = await import('three/webgpu');
+      const opts = { name: 'slots', capacity: 3 }, source = new Swarm({}, null, opts);
+      const a = source.spawn(), b = source.spawn({ x: 5 });
+      source.free(a);
+      const saved = source._save(), s = new Swarm({ scene: new Scene() }, { drop() {} }, { ...opts, geometry: new BoxGeometry(), material: new MeshBasicMaterial() });
+      const m = s.mesh.instanceMatrix.array;
+      s._load(saved); writeMesh(s, 1);
+      check('only the second slot has volume', s.count === 1 && s.mesh.count === 2 && s.row(b) === 1 && m[16] === 1 && m[28] === 5 && m.subarray(0, 12).every(x => x === 0));
+      const next = s.spawn({ x: 7 }); writeMesh(s, 1);
+      check('reuse restores the identity basis and the new position', s.row(next) === 0 && m[0] === 1 && m[5] === 1 && m[10] === 1 && m[12] === 7 && m[15] === 1);
+      s._load(saved); writeMesh(s, 1);
+      check('a subsequent restore also hides the reused row', s.row(next) === -1 && m[0] === 0);
+      s.dispose(); s.mesh.geometry.dispose(); s.mesh.material.dispose();
+    },
+  },
+  {
     name: '[guard] swarm: spawn / free / reuse, handle rule, capacity, near, walks, freeze and channels, save round trip, dispose, drawing on both renderers',
     url: '/tests/swarm/index.html',
     async run({ check, ev }) {

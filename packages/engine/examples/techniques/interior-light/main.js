@@ -5,7 +5,8 @@
 // (time and view are the engine's own URL scenario keys, see core/inspect/UrlState.js: page params use other names)
 // URL: ?night=1  ?cam=inside|doorway|outside  ?fill=probes|light|none  ?area=0 (no window area light)  ?leak=1 (keep outdoor ambient indoors)
 // Test page for tests/specs/techniques-light.mjs: window.interiorTest = { THREE, shotRig, ready, points, picture }. Shapes only here; the whole picture is picture/.
-import { createEngine, pageParams, sky, fixedRig, shotRig, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, shotRig, THREE } from 'threedog';
+import { sky } from '@threedog/kits/open-world';
 import { createPicture } from './picture/index.js';
 
 // ---- parameters: change these ----------------------------------------------------------------------------------------------------------

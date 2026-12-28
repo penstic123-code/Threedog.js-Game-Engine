@@ -23,10 +23,17 @@ function stageLogs(gl, vs, fs) {
  * @internal core/engine/Engine.js
  * @param {any} renderer
  * @param {(materialId: number) => string} [onFail] called when the device refused a pipeline of that material; returns what was done about it ('' = nothing)
+ * @param {AbortSignal} [signal]
  */
-export function nameShaderErrors(renderer, onFail) {
+export function nameShaderErrors(renderer, onFail, signal) {
+  const debug = renderer.debug, before = debug?.onShaderError;
   if (onFail) ON_FAIL.set(renderer, onFail);
   nameNodeErrors(renderer);
+  const installed = debug?.onShaderError;
+  signal?.addEventListener('abort', () => {
+    if (ON_FAIL.get(renderer) === onFail) ON_FAIL.delete(renderer);
+    if (installed !== before && debug.onShaderError === installed) debug.onShaderError = before;
+  }, { once: true });
 }
 
 // ---------- WebGPURenderer (docs/plans/done/2026-11-03-webgpu-phase2.md §4 "shader error location") ----------
@@ -118,24 +125,31 @@ export function watchGpuMemory(r, onMemory, signal) {
 /**
  * @internal core/engine/startup.js, once the renderer has its device: name a pipeline the driver's compiler refuses (once per device)
  * @param {any} r a WebGPURenderer
+ * @param {AbortSignal} [signal]
  */
-export function watchPipelineBuilds(r) {
+export function watchPipelineBuilds(r, signal) {
   const device = gpuDevice(r);
   if (!device || scoped.has(device)) return;
   scoped.add(device);
   const create = device.createRenderPipeline;
-  device.createRenderPipeline = function (desc) {
-    if (!patchOn('pipeline-internal-scope')) return create.call(this, desc);
+  const scopedCreate = function (desc) {
+    if (!r || !patchOn('pipeline-internal-scope')) return create.call(this, desc);
     const label = String(desc?.label ?? '');   // read now: three reuses one descriptor object and resets it after the call
     this.pushErrorScope('internal');
     try { return create.call(this, desc); }
     finally {
       this.popErrorScope().then(err => {
         const m = err && /^renderPipeline_.*_(\d+)$/.exec(label);
-        if (m) console.error(`${pipelineFailed(+m[1], r)} The device said: ${err.message}`);
+        if (m && r) console.error(`${pipelineFailed(+m[1], r)} The device said: ${err.message}`);
       }, () => { /* the device was lost: its own report covers it */ });
     }
   };
+  device.createRenderPipeline = scopedCreate;
+  signal?.addEventListener('abort', () => {
+    r = null;
+    scoped.delete(device);
+    if (device.createRenderPipeline === scopedCreate) device.createRenderPipeline = create;
+  }, { once: true });
 }
 
 /** The explanation for three's node build-error log ('THREE.TSL: TypeError: ...', NodeManager), or '' (another message) @param {string} message */

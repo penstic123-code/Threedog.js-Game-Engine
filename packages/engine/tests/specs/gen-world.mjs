@@ -92,11 +92,12 @@ export const specs = [
   },
   {
     name: 'gen world: the generator changes the door type: hot swap makes the world record new, the change play made survives',
-    url,
+    url, expectErrors: /an array position must be \[x, y, z\]/,
     async run({ check, ev }) {
       const r = await ev(async () => {
         const { make, yard } = threedogGenWorld, E = make({ kinds: null, saveKey: 'gen-world-swap', view: 100 });
         E.gen.add(yard('wood'));
+        const waiting = !E.gen.readyAt({ x: 0, z: 0 });
         await E.start();
         const W = E.world, T = () => E.gen._tables.get('yard');
         E.view.focus.set(32, 0, 32);
@@ -109,6 +110,13 @@ export const specs = [
         // the generator stops making the lamp: unchanged, it is let go; the changed gate stays (it is still made)
         await E.gen.add(yard('iron')).swap;
         out.lampGone = !W.get('yard:0,0:lamp') && !W._base.has('yard:0,0:lamp');
+        // A late failure after a jobs yield cannot change earlier records or their baselines.
+        const extra = Array.from({ length: 32 }, (_, i) => ['post' + i, 'post', i === 31 ? { position: [1, 2] } : {}]);
+        const failed = await E.gen.add(yard('glass', extra)).swap;
+        out.waiting = waiting;
+        out.rolledBack = failed.chunks.yard.failed > 0 && g.type === 'iron' && g.open && !W._base.has('yard:0,0:post0');
+        await E.gen.add(yard('iron')).swap;
+        out.reverted = g.type === 'iron' && g.open && !W.get('yard:0,0:post0');
         // and a change the player made to a record the generator then drops stays in the save, as saved changes waiting
         E.ops.allow(() => W.set('yard:0,0:chest', { gold: 99 }));
         await E.gen.add({ ...yard('iron'), run: new Function('return ctx => ({ entities: [{ anchor: "gate", kind: "yardGate", position: [1, 2, 3], type: "iron", open: false }] })')() }).swap;
@@ -118,6 +126,7 @@ export const specs = [
         E.dispose();
         return out;
       });
+      check('a visible kind waits for its first table and a failed batch can revert without partial records', r.waiting && r.rolledBack && r.reverted, JSON.stringify(r));
       check('before: wood; after the swap: iron, on the same record, and the baseline is the new one', r.before === 'wood' && r.type === 'iron' && r.same && r.base === 'iron', JSON.stringify(r));
       check('what play changed (open) survives the swap; an unchanged field of another entity stays', r.open === true && r.chest === 3, JSON.stringify(r));
       check('an entity the generator adds shows up on the swap; one it stops making goes', r.lamp && r.lampGone, JSON.stringify(r));

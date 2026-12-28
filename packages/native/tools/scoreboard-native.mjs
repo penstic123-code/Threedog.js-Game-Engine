@@ -178,15 +178,19 @@ try {
     const prof = profile === 'cpu' ? (await import('./bench-profile.mjs')).profileCpu()
       : profile === 'gpu' ? (await import('./bench-profile.mjs')).profileGpu(renderer.frame)
         : profile === 'js' ? await (await import('./bench-profile.mjs')).profileJs() : null;
+    const initial = renderer.screenPasses;
     const t0 = process.hrtime.bigint();   // 外壳把 performance.now 换成了确定性时钟，量真时间用 hrtime
     for (let f = 0; f < bench; f++) {
+      const before = renderer.screenPasses;
       if (profile === 'gpu') prof.frameStart();
       await globalThis.__scoreboardStepFrame(16.6666667);
       if (profile === 'gpu') prof.frameEnd();
+      if (fatalError) throw fatalError;
+      if (renderer.screenPasses === before) throw new Error(`no screen render in benchmark step ${f + 1}`);
     }
     renderer.readPixels();
     const totalMs = Number(process.hrtime.bigint() - t0) / 1e6;
-    console.log(`SB_BENCH ${(totalMs / bench).toFixed(2)} ms/frame over ${bench} frames`);
+    console.log(`SB_BENCH ${(totalMs / bench).toFixed(2)} ms/frame over ${bench} frames (${renderer.screenPasses - initial} screen passes)`);
     const fr = renderer.frame?.describe();   // 渲染图的 CPU 分段（录制 / 编译 / 回放）和屏障统计，最后一帧
     if (fr) console.log(`SB_GRAPH ${JSON.stringify({ cpuMs: fr.cpuMs, graph: fr.graph })}`);
     if (prof) console.log(await prof.report(bench, totalMs));

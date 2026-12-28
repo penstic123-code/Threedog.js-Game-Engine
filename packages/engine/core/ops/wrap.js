@@ -59,14 +59,12 @@ export class Wraps {
     const name = this._name(target);
     if (typeof method !== 'string') throw codedError('wrap-misuse', fmt(STRINGS.name, { method: String(method), list: methodsOf(target).join(', ') }));
     if (DEV && method.startsWith('_')) warnOnce(coded('wrap-misuse', fmt(STRINGS.priv, { name, method, list: methodsOf(target).join(', ') })));
-    let slots = this._map.get(target);
-    if (!slots) this._map.set(target, slots = new Map());
+    const slots = this._map.get(target) ?? new Map();
     let slot = slots.get(method);
     if (!slot) {
       if (typeof target[method] !== 'function') throw codedError('wrap-misuse', fmt(STRINGS.missing, { name, method, list: methodsOf(target).join(', ') }));
       // own: did the object itself hold the method (a plain api object) or did it come from the class (put it back by deleting ours)
       slot = { own: Object.prototype.hasOwnProperty.call(target, method), base: target[method], list: [] };
-      slots.set(method, slot);
       // one installed function for the whole chain: it reads slot.list each call, so add / remove never re-wraps and order stays the list order
       target[method] = function wrapped(...args) {
         // snapshot at call start: when a wrapper in the chain remove()s itself or another during the call, splice shifts indexes, and reading slot.list directly would skip or repeat a layer
@@ -74,6 +72,8 @@ export class Wraps {
         const call = (i, a) => i < 0 ? slot.base.apply(this, a) : list[i].fn.call(this, (...b) => call(i - 1, b), ...a);
         return call(list.length - 1, args);
       };
+      slots.set(method, slot);
+      this._map.set(target, slots);
     }
     const entry = { fn, owner };
     slot.list.push(entry);

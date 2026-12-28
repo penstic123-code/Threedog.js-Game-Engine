@@ -18,7 +18,7 @@ export const specs = [
           const root = new THREE.Group(); root.name = 'mgLamp';
           const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 3, 8), metal); post.name = 'post'; post.position.y = 1.5;
           const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), own); head.name = 'head'; head.position.y = 3.2;
-          const box = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.2, 0.4), [paint, metal, paint, metal, paint, metal]); box.name = 'base';
+          const box = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.2, 0.4), [paint, metal, paint, metal, paint, metal]); box.name = 'base'; box.castShadow = true; box.receiveShadow = true;
           root.add(post, head, box); root.userData.kind = 'lamp';
           return root;
         }
@@ -34,10 +34,14 @@ export const specs = [
         const url = URL.createObjectURL(new Blob([await toGLB(a)], { type: 'model/gltf-binary' })) + '#mg.glb';
         const e2 = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: 'mg-test-2' });
         const back = await e2.assets.model(url), byName = k => back.getObjectByName(k);
-        const postM = byName('post')?.material, headM = byName('head')?.material, baseMeshes = [];
-        back.traverse(o => { if (o.isMesh && o !== byName('post') && o !== byName('head')) baseMeshes.push(o.material.userData.purpose); });
+        const postM = byName('post')?.material, headM = byName('head')?.material, baseObjs = [];
+        back.traverse(o => { if (o.isMesh && o !== byName('post') && o !== byName('head')) baseObjs.push(o); });
         const rt = { post: postM?.userData.purpose, postType: postM?.type, postColor: postM?.color.getHexString(), headType: headM?.type, headMap: !!headM?.map?.image,
-          base: [...new Set(baseMeshes)].sort().join(','), baseParts: baseMeshes.length, names: !!(byName('post') && byName('head') && byName('base')), userData: back.userData.kind ?? back.children[0]?.userData.kind };
+          base: [...new Set(baseObjs.map(o => o.material.userData.purpose))].sort().join(','),
+          baseTypes: [...new Set(baseObjs.map(o => o.material.type))].sort().join(','),
+          baseUnrebuilt: baseObjs.filter(o => !!o.material.userData?.threedogMat).length,
+          baseShadows: baseObjs.every(o => o.castShadow && o.receiveShadow),
+          baseParts: baseObjs.length, names: !!(byName('post') && byName('head') && byName('base')), userData: back.userData.kind ?? back.children[0]?.userData.kind };
         // a ShaderMaterial comes back with its shaders and plain uniform values, but as new uniform objects (docs: use cache: false if code drives them)
         const time = { value: 2 }, sm = new THREE.ShaderMaterial({ uniforms: { time }, vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }', fragmentShader: 'uniform float time; void main() { gl_FragColor = vec4(time); }' });
         const surl = URL.createObjectURL(new Blob([await toGLB(new THREE.Mesh(new THREE.BoxGeometry(), sm))], { type: 'model/gltf-binary' })) + '#mgs.glb';
@@ -59,7 +63,7 @@ export const specs = [
       check('geometry generator: cached returns the same geometry, model() wraps it in a mesh, built once', r.geo && r.blockMesh && r.n.block <= 2, JSON.stringify(r));
       check('GLB round trip keeps names, userData, the own material type and its CanvasTexture', r.rt.names && r.rt.headType === 'MeshLambertMaterial' && r.rt.headMap && r.rt.userData === 'lamp', JSON.stringify(r.rt));
       check('ShaderMaterial: shaders and uniform values survive, uniform objects are new copies (as documented)', r.rt.shader.type === 'ShaderMaterial' && r.rt.shader.time === 2 && r.rt.shader.frag && !r.rt.shader.sameUniform, JSON.stringify(r.rt.shader));
-      check('a material comes back with its type, color and purpose as recorded; a material array becomes one mesh per material', r.rt.post === 'mgMetal' && r.rt.postType === 'MeshPhongMaterial' && r.rt.postColor === '00ff00' && r.rt.base === 'mgMetal,mgPaint', JSON.stringify(r.rt));
+      check('a material comes back with its type, color and purpose as recorded; a material array becomes one mesh per material', r.rt.post === 'mgMetal' && r.rt.postType === 'MeshPhongMaterial' && r.rt.postColor === '00ff00' && r.rt.base === 'mgMetal,mgPaint' && r.rt.baseTypes === 'MeshLambertMaterial,MeshPhongMaterial' && r.rt.baseUnrebuilt === 0 && r.rt.baseShadows === true, JSON.stringify(r.rt));
       check('cache: false builds but stores nothing in the dev cache (the PUT part is only checkable under a dev server: asked)', r.n.nocache === 1 && r.put === 0, JSON.stringify({ n: r.n, asked: r.asked, put: r.put }));
     },
   },

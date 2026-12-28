@@ -30,14 +30,14 @@ export const specs = [
         const n = make({}).e; n.renderer.toneMappingExposure = 1.05; n.renderer.toneMapping = THREE.ACESFilmicToneMapping; n.gfx.sky.update(n.focus);
         out.num = n.renderer.toneMappingExposure === 1.05 && n.renderer.toneMapping === THREE.ACESFilmicToneMapping;
         const d = make({}).e;
-        out.defTone = d.renderer.toneMapping === THREE.NeutralToneMapping;
+        out.defTone = d.renderer.toneMapping === THREE.AgXToneMapping;
         n.renderer.toneMappingExposure = 1.3; n.gfx.sky.update(n.focus); n.gfx.sky.update(n.focus); out.set = n.renderer.toneMappingExposure;
         n.renderer.toneMapping = THREE.NeutralToneMapping; n.gfx.sky.update(n.focus); n.gfx.sky.update(n.focus); out.tone = n.renderer.toneMapping === THREE.NeutralToneMapping;
         for (const e of [n, d]) e.dispose();
         return out;
       }));
       check('renderer tone values written by the game stay as given', r.num, JSON.stringify(r));
-      check('no curve written: the engine default (Neutral)', r.defTone, JSON.stringify(r));
+      check('no curve written: the engine default (AgX)', r.defTone, JSON.stringify(r));
       check('a direct renderer.toneMappingExposure write stays through sky frames', r.set === 1.3, String(r.set));
       check('a direct renderer.toneMapping write stays', r.tone, JSON.stringify(r));
     },

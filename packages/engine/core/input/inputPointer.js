@@ -22,7 +22,16 @@ export function bindPointer(input, canvas, signal) {
   const gesture = pointerGesture(input);   // the drag / click / wheel rules: the same copy native's SDL layer runs
   // A second button pressed or released while another is held fires no pointerdown / pointerup, only a pointermove with e.button set (chorded
   // buttons), and pointerup comes for the last button alone: e.buttons is the one true list. A shooter's aim + fire needs it, and a Mouse0 stuck down is the other half
-  const chord = e => { if (e.pointerType === 'mouse') BUTTON_BITS.forEach((bit, b) => { if (e.buttons & bit) input._keyDown('Mouse' + b, 'keyboard'); else input._keyUp('Mouse' + b); }); };
+  const chord = e => {
+    if (e.pointerType !== 'mouse') return;
+    const buttons = gesture.drag?.swallowed ? e.buttons & ~1 : e.buttons;
+    if (!input.pointer.down && buttons) input.pointer.button = e.button;
+    input.pointer.down = !!buttons;
+    BUTTON_BITS.forEach((bit, b) => {
+      if (buttons & bit) input._keyDown('Mouse' + b, 'keyboard');
+      else input._keyUp('Mouse' + b);
+    });
+  };
   // pointer x / y are pixels from the canvas content box's top-left, ndc is -1..1 across that box: a canvas in a page section or editor
   // panel picks the thing under the mouse, not the thing under the same window position. Read on every event (the canvas may have moved)
   const place = e => {
@@ -35,12 +44,14 @@ export function bindPointer(input, canvas, signal) {
   canvas.addEventListener('pointerdown', e => {
     place(e);   // a touch tap has no pointermove before it: without this, ndc would still point at the last drag
     // The press that only locks the mouse (camera pointerLock) is not an action: no Mouse0, no click, no pointer.down
-    const swallowed = e.pointerType === 'mouse' && !!input.swallowLockClick?.();
+    const swallowed = e.pointerType === 'mouse' && e.button === 0 && !!input.swallowLockClick?.();
     if (!swallowed) {
       input.pointer.down = true; input.pointer.button = e.button;
       if (e.pointerType === 'mouse') input._keyDown('Mouse' + e.button, 'keyboard');
     }
-    gesture.down(e.pointerId, e.clientX, e.clientY, swallowed); canvas.focus();
+    gesture.down(e.pointerId, e.clientX, e.clientY, swallowed);
+    if (e.pointerType === 'mouse' && e.button === 0) gesture.primary(true, swallowed);
+    canvas.focus();
     // Pointer capture needs an active-buttons pointer and no pointer lock anywhere in the document (W3C Pointer Events §10.1); window pointerup (below) ends uncaptured drags
     if (!document.pointerLockElement && e.buttons) {
       try { canvas.setPointerCapture(e.pointerId); } catch { /* silent-ok: OS focus transition or pending pointer lock refused capture; window pointerup ends drag */ }
@@ -48,16 +59,21 @@ export function bindPointer(input, canvas, signal) {
   }, { signal });
   canvas.addEventListener('pointermove', e => {
     place(e);
-    if (e.button >= 0 && gesture.drag && !gesture.drag.swallowed) chord(e);   // -1 on a plain move
     gesture.move(e.pointerId, e.clientX, e.clientY, document.pointerLockElement === canvas);
+    if (e.button >= 0 && e.pointerType === 'mouse' && gesture.drag?.id === e.pointerId) {
+      if (e.button === 0) {
+        const down = !!(e.buttons & 1);
+        gesture.primary(down, down && !!input.swallowLockClick?.());
+      }
+      chord(e);
+    }
   }, { signal });
   // When the mouse is locked (first person), use relative movement
   addEventListener('mousemove', e => { if (document.pointerLockElement === canvas) gesture.lockedMotion(e.movementX, e.movementY); }, { signal });
   const end = e => {
     if (gesture.drag && gesture.drag.id !== e.pointerId) return;   // another finger lifting is not this gesture's end
-    const swallowed = gesture.drag?.swallowed;
+    if (e.type === 'pointerup' && e.pointerType === 'mouse' && e.button === 0) gesture.primary(false);
     gesture.up(e.pointerId, e.type === 'pointerup');   // a cancelled pointer (the browser took the gesture) is no click
-    if (swallowed) return;
     input.pointer.down = false;
     chord(e);
   };

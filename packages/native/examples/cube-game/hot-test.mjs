@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 // Verifies system hot swap (<1s, data & entity count preserved),
-// schema-change fallback (save->reset->restore), TSL shader/material hot swap (no pipeline leak),
-// and PNG texture hot swap, then restores all modified files.
+// in-place schema changes through StateReplace, TSL shader/material hot swap (no pipeline leak),
+// and PNG texture hot swap. Only private fixture files are edited.
 import '../../src/register.js';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { tempProject, isolateTestSession } from '../fixtures/tempProject.mjs';
 import { writePng } from '../../src/png.js';
 
+isolateTestSession();
 const THREE = await import('three');
 const { createEngine } = await import('../../src/engine.js');
 
 const warp = process.argv.includes('--warp');
-const gameDir = import.meta.dirname;
+const gameDir = tempProject('cube-hot-');
+for (const dir of ['systems', 'materials', 'assets']) mkdirSync(resolve(gameDir, dir));
 const sysFile = resolve(gameDir, 'systems/movement.js');
 const matFile = resolve(gameDir, 'materials/cubeMaterial.js');
 const pngFile = resolve(gameDir, 'assets/cube.png');
@@ -52,13 +55,16 @@ function sampleCenterPixel(engine) {
   return [px[idx], px[idx + 1], px[idx + 2], px[idx + 3]];
 }
 
-if (!existsSync(pngFile)) makeSolidPng(pngFile, 217, 75, 61);
+makeSolidPng(pngFile, 217, 75, 61);
 
-const origSys = readFileSync(sysFile, 'utf8');
-const origMat = readFileSync(matFile, 'utf8');
-const origPng = readFileSync(pngFile);
+const origSys = readFileSync(resolve(import.meta.dirname, 'systems/movement.js'), 'utf8');
+const origMat = readFileSync(resolve(import.meta.dirname, 'materials/cubeMaterial.js'), 'utf8');
+writeFileSync(sysFile, origSys);
+writeFileSync(matFile, origMat);
 
 const engine = createEngine({
+  tools: true, data: true, state: true,
+  devRoot: gameDir, saveDir: resolve(gameDir, 'saves'),
   lights: false,
   title: 'cube-game hot-test',
   name: 'cube-game-hot-test',
@@ -67,9 +73,8 @@ const engine = createEngine({
   headless: true,
   warp,
 });
-await engine.start();
-
 try {
+  await engine.start();
   engine.scene.background = new THREE.Color(0x202020);
   engine.camera.position.set(0, 0.5, 3);
   engine.camera.lookAt(0, 0.5, 0);
@@ -124,7 +129,7 @@ try {
   writeFileSync(sysFile, origSys, 'utf8');
   await waitForHotSwap(engine, 'system');
 
-  // ---- 2. Schema-change fallback (save -> reset -> restore via StateReplace) ----
+  // ---- 2. In-place schema edit via StateReplace ----
   const xBeforeSchema = engine.data.columns.Position.x[player];
   writeFileSync(sysFile, origSys.replace("z: 'f32' }", "z: 'f32', w: 'f32' }"), 'utf8');
   const schemaEv = await waitForHotSwap(engine, 'schema');
@@ -170,8 +175,5 @@ try {
 
   console.log(`PASS hot-test (${engine.renderer.backend.adapter})`);
 } finally {
-  writeFileSync(sysFile, origSys, 'utf8');
-  writeFileSync(matFile, origMat, 'utf8');
-  writeFileSync(pngFile, origPng);
   await engine.dispose();
 }

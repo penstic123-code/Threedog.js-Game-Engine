@@ -2,11 +2,11 @@
 /**
  * Procedural generation graph -> engine.gen (add kinds, get outputs per cell, verify determinism). Reads the terrain module when installed (a kind input 'terrain').
  * @param {{ seed?: number }} [opts]
- * @returns {import('../../../core').ModuleDef<Gen>}
+ * @returns {import('../../../core.js').ModuleDef<Gen>}
  * @example engine.use(gen({ seed: 7 })); engine.gen.add(gens);
  * @experimental
  */
 export function gen(opts?: {
     seed?: number;
-}): import("../../../core").ModuleDef<Gen>;
+}): import("../../../core.js").ModuleDef<Gen>;
 import { Gen } from './Gen.js';

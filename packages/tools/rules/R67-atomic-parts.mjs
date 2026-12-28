@@ -3,7 +3,7 @@
 // `notAtomic: '<why>'` in the words a reader of the part needs. Why static: the bug shows only on a failed op that happens to touch the part, which a test of that part never tries.
 // Reads the object written at the call, so a part built elsewhere is an error too: spread it and answer next to the call.
 // Known limits: a game's own parts are not asked (atomic stays their opt-in, recipe 03). The answer's truth is a promise read in review.
-import { ts, parse, visit, lineOf, engineFiles } from './_lib.mjs';
+import { ts, parse, strValue, visit, lineOf, engineFiles } from './_lib.mjs';
 
 /** Module ctx.saves.define passes a part it did not write on, so the part is judged at its own call */
 const FORWARD = /(^|\/)core\/engine\/modules\.js$/;
@@ -18,7 +18,7 @@ function problem(o) {
   if (atomic && not) return 'says both atomic and notAtomic';
   if (atomic) return atomic.initializer?.kind === ts.SyntaxKind.TrueKeyword ? null : 'has an atomic that is not true: leave it out and say why in notAtomic';
   if (!not) return 'does not say whether an atomic op covers it';
-  return ts.isStringLiteralLike(not.initializer) && not.initializer.text.trim() ? null : 'has a notAtomic that gives no reason';
+  return strValue(not.initializer)?.trim() ? null : 'has a notAtomic that gives no reason';
 }
 
 /** The parts a parsed file registers with no answer, as { line, key, why } @param {any} source */

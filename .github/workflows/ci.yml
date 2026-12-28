@@ -17,11 +17,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Audit workflow and decision records
+        # The public export omits both. A partial private checkout must still fail preflight.
+        if: hashFiles('HANDOFF.md', 'docs/plans/**') != ''
+        run: node docs/plans/engine/preflight.mjs --ci
       - name: Static checks (rules, types, docs, content)
         run: npm run check
       - name: Install the browser the tests drive

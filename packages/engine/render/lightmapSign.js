@@ -9,16 +9,30 @@ import { meshKey, sameMatrix, PT_VERSION } from './lightmapFormat.js';
 import { engineUniformName } from './engineUniforms.js';
 
 /** FNV-1a over a string, 8 hex digits */
-export const fnv = (/** @type {string} */ s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(16).padStart(8, '0'); };
+const extendHash = (/** @type {string} */ s, h = 2166136261) => { for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h; };
+export const fnv = (/** @type {string} */ s) => hex(extendHash(s));
+const hex = h => h.toString(16).padStart(8, '0');
 
 /** The group a light's layer belongs to (userData.bakeGroup, else 'static') @param {any} l */
 export const lightGroup = l => l.userData?.bakeGroup ?? 'static';
 
 const bakeable = (/** @type {any} */ o) => o.isLight && !o.isAmbientLight && !o.isHemisphereLight && !o.isLightProbe && staticFlag(o) !== false;
+/** Visibility includes the whole path to the owning scene, even for cached lights. @param {any} light @param {any} scene */
+export function visibleInScene(light, scene) {
+  for (let o = light; o && o.visible; o = o.parent) if (o === scene) return true;
+  return false;
+}
+/** @param {any} light */
+function targetPosition(light) {
+  if (!(light.isSpotLight || light.isDirectionalLight) || !light.target) return [];
+  light.target.updateWorldMatrix(true, false);
+  return r4(light.target.matrixWorld.elements.slice(12, 15));
+}
+
 /** The lights a bake sees: visible, not ambient / hemisphere / probe (the probes' business) and not marked userData.static = false @param {any} scene */
 export function bakeLights(scene) {
   const out = [];
-  scene.traverse((/** @type {any} */ o) => { if (bakeable(o) && o.visible) out.push(o); });
+  scene.traverse((/** @type {any} */ o) => { if (bakeable(o) && visibleInScene(o, scene)) out.push(o); });
   return out;
 }
 /** The lights of a light group (every baked light but the directional ones), hidden ones included: what the runtime scales a group's layer by (strength now over the bake's,
@@ -41,9 +55,9 @@ const r4 = (/** @type {ArrayLike<number>} */ a) => Array.from(a, v => +v.toFixed
  */
 export function lightsSignature(scene, sunMoves = false) {
   const lights = [];
-  scene.traverse((/** @type {any} */ o) => { if (bakeable(o) && (o.visible || !o.isDirectionalLight)) lights.push(o); });
+  scene.traverse((/** @type {any} */ o) => { if (bakeable(o) && (!o.isDirectionalLight || visibleInScene(o, scene))) lights.push(o); });
   return fnv(JSON.stringify(lights.map(l => sunMoves && l.isDirectionalLight ? [lightGroup(l), l.type, l.color.getHex()]
-    : [lightGroup(l), l.type, r4(l.matrixWorld.elements), l.isDirectionalLight ? l.intensity ?? 1 : null, l.isDirectionalLight ? l.color?.getHex() ?? 0xffffff : null, l.distance ?? 0, l.decay ?? 0, l.angle ?? 0, l.penumbra ?? 0])));
+    : [lightGroup(l), l.type, r4(l.matrixWorld.elements), l.isDirectionalLight ? l.intensity ?? 1 : null, l.isDirectionalLight ? l.color?.getHex() ?? 0xffffff : null, l.distance ?? 0, l.decay ?? 0, l.angle ?? 0, l.penumbra ?? 0, ...targetPosition(l)])));
 }
 
 /** The static directional lights of a scene, hidden ones included (whether one shines is read when the level is): what lightLevels takes the sun from. The runtime keeps
@@ -62,7 +76,7 @@ export function sunLights(scene) {
  */
 export function lightLevels(e, suns = sunLights(e.scene)) {
   let sun = 0;
-  for (const o of suns) if (o.visible && o.parent) sun = Math.max(sun, o.intensity);   // a kept list may hold a light taken out since
+  for (const o of suns) if (visibleInScene(o, e.scene)) sun = Math.max(sun, o.intensity);   // a kept list may hold a light taken out since
   const sky = e.audio?.measures.get('skyIrradiance')?.(e);
   return { sun, sky: typeof sky === 'number' ? sky : null };
 }
@@ -103,7 +117,7 @@ export function textureSignature(t) {
  * every frame as a change). A uniform the game writes (turbidity.value = 4) is in.
  * @param {any} root
  */
-function nodeSignature(root) {
+function nodeSignature(root, imageOf) {
   const seen = new Set(), rows = [], stack = [root];
   while (stack.length) {
     const n = stack.pop();
@@ -111,7 +125,7 @@ function nodeSignature(root) {
     seen.add(n);
     const row = [n.type, n.nodeType ?? null];
     if (n.isConstNode) row.push(num(n.value));
-    else if (n.isTextureNode) row.push(textureSignature(n.value));
+    else if (n.isTextureNode) row.push(imageOf(n.value));
     else if (n.isUniformNode && !engineUniformName(n) && n.updateType === 'none') row.push(num(n.value));
     rows.push(row);
     for (const c of n.getChildren()) stack.push(c);
@@ -121,15 +135,27 @@ function nodeSignature(root) {
 
 /** What a ray that leaves the scene sees: the background (a colour, a map by its image, or a TSL node by what it computes), its strength, the environment strength and the
  *  hemisphere lights that stand in for a sky @param {any} scene */
-export function skySignature(scene) {
+export function skySignature(scene, imageOf = textureSignature) {
   const hemis = [];
   scene.traverse((/** @type {any} */ o) => { if (o.isHemisphereLight && o.visible) hemis.push([o.color.getHex(), o.groundColor.getHex(), o.intensity]); });
-  const bg = scene.backgroundNode ? nodeSignature(scene.backgroundNode) : scene.background?.isColor ? scene.background.getHex() : scene.background ? textureSignature(scene.background) : null;
-  return fnv(JSON.stringify([bg, scene.backgroundIntensity ?? 1, scene.environment ? textureSignature(scene.environment) : null, scene.environmentIntensity ?? 1, hemis]));
+  const bg = scene.backgroundNode ? nodeSignature(scene.backgroundNode, imageOf) : scene.background?.isColor ? scene.background.getHex() : scene.background ? imageOf(scene.background) : null;
+  return fnv(JSON.stringify([bg, scene.backgroundIntensity ?? 1, scene.environment ? imageOf(scene.environment) : null, scene.environmentIntensity ?? 1, hemis]));
 }
 
 /** Albedo, glow, roughness, metalness and colour map (by its image, textureSignature) of every material of a mesh @param {any} mesh */
-const materialRow = mesh => mats(mesh).map((/** @type {any} */ m) => [m.color?.getHex(), m.emissive?.getHex(), m.emissiveIntensity, m.roughness, m.metalness, textureSignature(m.map)]);
+const materialRow = mesh => {
+  const materials = mats(mesh);
+  const slots = materials.map(m => m ? [m.color?.getHex(), m.emissive?.getHex(), m.emissiveIntensity, m.roughness, m.metalness, textureSignature(m.map)] : null);
+  const g = mesh.geometry, range = g?.drawRange;
+  // Preserve existing signatures for ordinary opaque, ungrouped draws. The
+  // receiver mask can change without changing any vertex or material colour.
+  const grouped = Array.isArray(mesh.material);
+  const m = materials[0];
+  if (!grouped && (!range || (range.start === 0 && range.count === Infinity)) &&
+      m?.visible !== false && !m?.transparent && (m?.opacity ?? 1) === 1 && !m?.transmission && !m?.alphaTest) return slots;
+  const flags = materials.map(slot => slot && [slot.visible, slot.transparent, slot.opacity, slot.transmission ?? 0, slot.alphaTest ?? 0]);
+  return [slots, flags, range?.start, range?.count, grouped ? g?.groups?.map(x => [x.start, x.count, x.materialIndex]) : null];
+};
 
 /**
  * The materials signature of every page: its own meshes and those of the blocks around it (light bounces in from the next block over). A mesh of the manifest the scene
@@ -138,14 +164,43 @@ const materialRow = mesh => mats(mesh).map((/** @type {any} */ m) => [m.color?.g
  * @returns {string[]}
  */
 export function materialsByPage(manifest, byKey) {
-  const rows = manifest.meshes.map(m => ({ key: m.key, chunk: manifest.pages[m.page].chunk, row: byKey.has(m.key) ? materialRow(byKey.get(m.key)) : 'missing' })).sort((a, b) => a.key < b.key ? -1 : 1);
-  return manifest.pages.map(p => fnv(JSON.stringify(rows.filter(r => Math.abs(r.chunk[0] - p.chunk[0]) <= 1 && Math.abs(r.chunk[1] - p.chunk[1]) <= 1).map(r => [r.key, r.row]))));
+  // Group target pages by block. Visit rows in the original global key order so the serialized signatures stay identical.
+  const blocks = new Map(), grid = new Map();
+  const cells = manifest.pages.map(({ chunk: [x, z] }) => {
+    const key = x + ',' + z;
+    if (!blocks.has(key)) {
+      const block = { x, z, hash: extendHash('['), empty: true };
+      blocks.set(key, block);
+      const col = Math.floor(x), row = Math.floor(z);
+      if (!grid.has(col)) grid.set(col, new Map());
+      const column = grid.get(col);
+      if (!column.has(row)) column.set(row, []);
+      column.get(row).push(block);
+    }
+    return blocks.get(key);
+  });
+  for (const { key, page } of [...manifest.meshes].sort((a, b) => a.key < b.key ? -1 : 1)) {
+    const { x, z } = cells[page];
+    const row = JSON.stringify([key, byKey.has(key) ? materialRow(byKey.get(key)) : 'missing']);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const near = grid.get(Math.floor(x) + dx)?.get(Math.floor(z) + dz);
+      if (near) for (const block of near) {
+        if (Math.abs(x - block.x) <= 1 && Math.abs(z - block.z) <= 1) {
+          if (!block.empty) block.hash = extendHash(',', block.hash);
+          block.hash = extendHash(row, block.hash);
+          block.empty = false;
+        }
+      }
+    }
+  }
+  for (const block of blocks.values()) block.signature = hex(extendHash(']', block.hash));
+  return cells.map(block => block.signature);
 }
 
 /** key -> mesh for every mesh a bake could have named (plain meshes: instanced and skinned ones are never baked) @param {any} scene */
 export function sceneMeshes(scene) {
-  /** @type {Map<string, any>} */ const byKey = new Map();
-  scene.traverse((/** @type {any} */ x) => { if (x.isMesh && !x.isInstancedMesh && !x.isSkinnedMesh && x.geometry?.attributes?.position) byKey.set(meshKey(x, scene), x); });
+  /** @type {Map<string, any>} */ const byKey = new Map(), segments = new Map();
+  scene.traverse((/** @type {any} */ x) => { if (x.isMesh && !x.isInstancedMesh && !x.isSkinnedMesh && x.geometry?.attributes?.position) byKey.set(meshKey(x, scene, segments), x); });
   return byKey;
 }
 

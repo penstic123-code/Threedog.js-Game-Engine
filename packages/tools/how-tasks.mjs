@@ -135,7 +135,7 @@ export const NOT_FOR = {
 
 // ROUTES: a task in the author's words -> the section threedog how must open for it. Why beside the lines above and not in a test file: R22 makes every
 // AI.md row's first pointer have a route here (a new public feature adds its row and its route in one change), and R64 runs them: `top` routes (the
-// most used and most error-prone tasks, reached in one step from the game template's CLAUDE.md) must be the first answer, the others within the five.
+// most used and most error-prone tasks, reached in one step from the game template's AGENTS.md) must be the first answer, the others within the five.
 // A miss is fixed where how reads (a recipe heading, an AI.md row, how-words.mjs), never by rewording the task until it echoes the docs.
 /** @type {[task: string, section: string, opts?: { top?: boolean, renderer?: 'webgpu' | 'webgl' }][]} */
 export const ROUTES = [
@@ -255,4 +255,14 @@ export const ROUTES = [
   ['inventory', '10-items-quests.md §"Items and pickups"', { top: true }],
   ['describe explain shot', '28-dev-tools.md §18', { top: true }],
   ['picture looks wrong', '26-judge-picture.md §"How to judge"', { top: true }],
+  // E1-E6 art & audio ecosystem packages
+  ['tsl procedural textures and 3d lut', '22-shaders.md §2', { top: true }],
+  ['volumetric 3d clouds and beer cloud shadows', '18-sky-weather-water.md §"Volumetric 3D clouds"', { top: true }],
+  ['procedural trees bushes grass flowers and rocks', '17-terrain-plants.md §14', { top: true }],
+  ['3d wfc modular buildings dungeons and roads', '16-world.md §21', { top: true }],
+  ['csg boolean mesh fracture and verlet cloth', '25-particles-decals.md §"VFX"', { top: true }],
+  ['vrm avatar with mtoon node material', '08-animation.md §13', { top: true }],
+  ['3d world space text and spatial ui panel', '11-ui.md §8', { top: true }],
+  ['procedural zzfx sfx footsteps and adaptive music', '12-audio.md §11', { top: true }],
+  ['run on native D3D12 desktop', '01-start.md §"Running on native D3D12 desktop"', { top: true }],
 ];

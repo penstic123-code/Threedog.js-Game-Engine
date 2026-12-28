@@ -6,7 +6,8 @@
 // route refuses that by name at start(); the shadows do not need the dome.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, sky } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { sky } from '@threedog/kits/open-world';
 import { renderOnce } from '../../render/backend.js';
 import { materialPatches } from '../../render/patches.js';
 
@@ -115,7 +116,7 @@ window.cascadesWebGPU = async () => {
   const standIns = engine.gfx.shadows.csm.lights.slice();
   sun.castShadow = false;
   await shot();
-  out.off = { csm: engine.gfx.shadows.csm, node: sun.shadow.shadowNode === undefined, gone: standIns.every(l => !l.parent), far: sun.shadow.camera.far };
+  out.off = { csm: engine.gfx.shadows.csm, node: sun.shadow.shadowNode === null, gone: standIns.every(l => !l.parent), far: sun.shadow.camera.far };
   sun.castShadow = true;
   return out;
 };
@@ -140,7 +141,7 @@ window.ownLightWebGPU = async () => {
   engine.scene.add(own.target); engine.scene.remove(holder); own.target.updateMatrixWorld();
   h.remove();
   await shot();
-  out.off = { node: own.shadow.shadowNode === undefined, far: own.shadow.camera.far };
+  out.off = { node: own.shadow.shadowNode === null, far: own.shadow.camera.far };
   return out;
 };
 window.ready = true;

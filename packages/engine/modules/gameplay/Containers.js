@@ -2,8 +2,8 @@
 import { keepTable } from '../../core/base/sections.js';
 import { DEV, warnOnce } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
-import { Container } from './Container.js';
-import { checkCount } from './boxOps.js';
+import { Container, checkCapacity } from './Container.js';
+import { checkCount, placeIn, publishChanges } from './boxOps.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { isPlainObject } from '../../core/base/util.js';
 import { refuseSave } from '../../core/base/saveValues.js';
@@ -50,6 +50,7 @@ export class Containers {
       // place goods only on first creation; seeding is setup, so the ops guard lets it through
       if (opts?.items) { c._start = { ...opts.items }; this._seed(c); }
     } else {   // container created first by a load, game code sets the limits afterwards; if it already exists, goods are not placed again, but a later load of an older save needs them
+      if (opts?.capacity != null) checkCapacity(opts.capacity);
       if (opts?.items) c._start ??= { ...opts.items };
       if (opts?.capacity != null) c.capacity = opts.capacity;
       if (opts?.maxWeight != null) c.maxWeight = opts.maxWeight;
@@ -73,6 +74,7 @@ export class Containers {
     const a = this.find(from, 'from'), b = this.find(to, 'to');
     checkCount('inventory.transfer', 'count', n);
     if (a === b) return 0;
+    const changes = [];
     let moved = 0;
     for (const e of a._of(x)) {   // each entry keeps its data; its key only when the whole entry moves (as setData does)
       const k = Math.min(n - moved, e.count, b._room(e.id, e.data));
@@ -80,10 +82,11 @@ export class Containers {
       // part of a stack: the rest stays under the old key in the source, so the moved part needs a new one (two live entries with one key make
       // inventory.entry(key) and room(key) pick the wrong one)
       const keep = k === e.count ? e.key : null;
-      a._take(e, k);
-      b._put(e.id, k, e.data, keep, false);
+      a._take(e, k, changes);
+      placeIn(b, e.id, k, e.data, keep, false, changes);
       if ((moved += k) >= n) break;
     }
+    publishChanges(changes);
     return moved;
   }
 
@@ -128,8 +131,6 @@ export class Containers {
     }));
     for (const c of this.map.values()) if (c !== this.bag && !(c.id in (d || {}))) { if (c._start) this._seed(c); else { c._entries = []; c.seeded = false; } }
     for (const [id, list] of Object.entries(d || {})) { const c = this.get(id); c._load(list); c.seeded = true; }
-    // entry keys are numbered across all containers: never hand out a key a loaded container already holds
-    for (const c of this.map.values()) for (const e of c._entries) { const n = Number(e.key.split('#')[1]) || 0; if (n > this.inv._seq) this.inv._seq = n; }
     this._touchAll();
   }
 }

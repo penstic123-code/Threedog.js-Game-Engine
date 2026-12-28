@@ -9,7 +9,7 @@ import { codedError, coded } from '../core/base/errorHints.js';
 import { warnOnce } from '../core/base/validate.js';
 import { reportError } from '../core/base/errors.js';
 import { readParams, keysSchema } from '../core/base/params.js';
-import { syncChain, setParams, chainOwner, disposeChain, renderChain, drawDirect, chainSamples } from './fx/postWebGPU.tsl.js';
+import { syncChain, stageParamChange, chainOwner, disposeChain, renderChain, drawDirect, chainSamples } from './fx/postWebGPU.tsl.js';
 import { autoExposure } from './fx/autoExposure.tsl.js';
 import { ao } from './fx/ao.tsl.js';
 import { fxaaEffect } from './fx/fxaa.tsl.js';
@@ -18,8 +18,10 @@ import { LEVELS } from './graphics.js';
 import { defineOwned } from '../core/ops/owned.js';
 import { unscale, writeRatio, renderRatio } from '../core/scene/pixelRatio.js';
 import { watchOwnFrame } from './ownFrame.js';
+import { MSAA_SAMPLES, borrowRenderer } from './backend.js';
+import { preparePostViewSwap, restorePostEffects } from './postSwap.js';
 import { runsHere } from './postRuns.js';
-import { SLOTS, ORDER, EXCLUSIVE, ADD_KEYS, finiteParams, freeImpl, effectOf, levelsOf, paramsAt } from './postSpec.js';
+import { SLOTS, ORDER, EXCLUSIVE, ADD_KEYS, finiteParams, freeImpl, effectOf, levelsOf, paramsAt, normalizePostKeys } from './postSpec.js';
 /** @import { Engine } from '../types/core' */
 /** @typedef {'off' | 'fxaa' | 'msaa' | 'taa'} AntialiasMethod */
 
@@ -47,6 +49,8 @@ function checkMethod(m, where) {
  *   / camera their overrideMaterial, background, fog, layers) are put back afterwards, also when draw throws. For an effect that draws an extra pass of
  *   its own; its targets and materials stay the effect's. clean (WebGPU): start from three's reset state (no MRT), for a quad drawn inside a node frame.
  * @typedef {{ engine: Engine, scene: import('three/webgpu').Scene, camera: import('three/webgpu').Camera, width: number, height: number, params: Record<string, any>, upscaled: 'easu' | 'taau' | null,
+ *   uv: any, pixelSize: any, sample: (uv: any) => any, sampleOffset: (x: any, y: any) => any,
+ *   projectWorld: (point: any) => { uv: any, depth: any, onScreen: any },
  *   scenePass: any, buffer: (name: string) => any, tsl: any, fx: Record<string, Function>, display: Record<string, Function>, p: Record<string, any>, borrowRenderer: BorrowRenderer }} PostNodeContext
  *   width / height: the display resolution (the drawing buffer), in whichever part of the chain the effect runs: for uv offsets. A shader inside the scene
  *   render reads three's screenSize instead (the render resolution while the scene is drawn below the buffer). upscaled: 'easu' | 'taau' | null, who
@@ -56,7 +60,7 @@ function checkMethod(m, where) {
  *   indirectAO(strength) (GTAO that the scene render applies to indirect light only, render/aoCore.js; returns its handles), pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
  *   handed in so the main entry of an effect package never imports three/webgpu (its /tsl subpath may, a WebGL game never loads that) and so the nodes they make are disposed with the chain;
  *   fx: the threedog/tsl functions (wind, season ...), handed in for the same reason;
- *   p: live uniform nodes of the number, boolean (0 / 1), color and vector params, so set() of those never rebuilds the pipeline; a param read from
+ *   p: live uniform nodes of the number, boolean (0 / 1), color (THREE.Color instances; plain hex numbers like 0xffb86c are scalar float uniforms) and vector params, so set() of those never rebuilds the pipeline; a param read from
  *   ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain.
  * @typedef {{ name: string, node?: (input: any, ctx: PostNodeContext) => any, slot?: PostSlot | (string & {}), order?: number, enabled?: boolean,
  *   needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[]), backend?: 'webgpu', levels?: Partial<Record<'low' | 'medium' | 'high' | 'ultra', Record<string, any> | null>>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
@@ -85,8 +89,9 @@ function checkMethod(m, where) {
  *   set(params: Record<string, any>): void, remove(): void }} PostHandle
  *   What add() and get() return. enabled reads what runs now; writing it is the game's choice on the shared point post.<name>.enabled, so a settings
  *   restriction above it still holds it off. set: params by name, unknown names throw. remove: takes it out of the chain.
- *   A RenderPass or OutputPass handed to add() gives { name: null, ... }: the engine's own stages stand in for them, so only remove() does anything.
  */
+
+/** @typedef {PostEffect | NonNullable<PostEffect['node']>} PostInput */
 
 export class PostFX {
   /**
@@ -109,7 +114,6 @@ export class PostFX {
      * calls setSceneScale). Read-only outside: renderRatio / renderSize there are the readers' entries.
      */
     this.sceneScale = 1;
-    /** @internal effects whose node() read ctx.upscaled: rebuilt when who upscales changes (render/fx/postWebGPU.tsl.js syncChain) */ this._readsUpscaled = new Set();
     /** @internal what follows s: render-resolution textures of the built chain (setResolutionScale(s)), each removed when its stage is disposed */ this._followers = new Set();
     // The antialias method is one shared point: base = the game's and device's start, the game's write on the game layer, the player's choice on the settings
     // layer (settingsSet: a method is picked, not restricted). A method, not a precision level: no preset changes it (render/graphics.js)
@@ -117,16 +121,31 @@ export class PostFX {
     watchOwnFrame(engine);   // a game that renders the canvas itself (own EffectComposer) takes the frame; the loop yields (ownFrame.js)
     // post.take(): the game takes the built chain (pipeline.outputNode) and the engine stops rebuilding it; handing it
     // back rebuilds from the list. read is a constant: a direct write to object() is not a takeover (the next chain change replaces it)
+    /** @internal active post.take() hold tokens so ownership locks even before first build and supports nested/repeated take-release cycles */
+    this._takeTokens = new Set();
     /** @internal */ this._own = defineOwned(engine, { id: 'post.chain', part: 'post', key: 'chain', read: () => 0,
       // handed back: the kept WebGPU stages go too, the game may have edited those nodes while it owned them, so the declared chain is rebuilt whole
-      levels: { manual: 'engine.gfx.post.take()' }, onChange: o => { if (!o.on) return; if (this._pipe) { this._pipe.key = null; this._pipe.stages = []; } this._sync(); } });
+      levels: { manual: 'engine.gfx.post.take()' }, onChange: o => {
+        if (!o.on) {
+          this._driver?.onTake?.('post.take()');
+          return;
+        }
+        const pipe = this._pipe, stages = pipe?.stages, key = pipe?.key;
+        if (pipe) { pipe.key = null; pipe.stages = []; }
+        try { this._sync(); }
+        catch (error) {
+          // The external driver keeps the original graph on a rejected build.
+          if (pipe && this._driver?.sync) { pipe.key = key; pipe.stages = stages; }
+          throw error;
+        }
+      } });
     // the upscaler method row: 'off' stretches a smaller buffer in the browser, 'auto' upscales in the chain (a native host reads the point itself and sizes its own picture)
     engine.mod.get('render.upscaler').watch(() => { if (engine.host.canAdaptResolution()) this._sync(); });
-    // createEngine({ picture: false }): the game draws the picture, the chain starts empty (no auto exposure, no FXAA)
+    // resolveRenderProfile() already resolved picture: false + explicit autoExposure/ao overrides into engine._createParams.
     const bare = engine._createParams?.picture === false;
-    if (!bare && engine._createParams?.autoExposure !== false) this._add(autoExposure());   // the engine's own effect on every chain: auto exposure, unless createEngine({ autoExposure: false })
-    // and ambient occlusion, part of the default indirect light (render/fx/ao.tsl.js), unless createEngine({ ao: false })
-    if (!bare && engine._createParams?.ao !== false) this._add(ao());
+    const comp = engine._renderProfile?.compensation ?? 0;
+    if (engine._createParams?.autoExposure !== false) this._add(autoExposure({ ...engine._renderProfile?.meter, compensation: comp }));
+    if (engine._createParams?.ao !== false) this._add(ao());
     if (!bare) this._add(fxaaEffect());   // off until _syncAA (run by every _sync) says the 'fxaa' method is wanted
     // the upscale stage: held until the scene is drawn below the buffer (_held); whether it runs is the upscaler row's (render.upscaler 'off' or 'auto')
     /** @internal */ this._upscaleDef = bare ? null : upscaleEffect();
@@ -151,19 +170,24 @@ export class PostFX {
    * @internal
    */
   _taauEffect() {
-    return this._list.find(e => e.enabled && e._def.about?.acts === 'antialias' && this._readsVelocity(e));
+    return this._list.find(e => e._def.about?.acts === 'antialias' && e.enabled && this._readsVelocity(e));
   }
   /** @internal @param {any} e */
   _readsVelocity(e) {
     const nb = e._def.needsBuffers;
     return !!(typeof nb === 'function' ? nb(e.params) : nb)?.includes('velocity');
   }
-  /** @internal Called by _sync. FXAA is on exactly when the method is 'fxaa' and the chain runs for another effect */
+  /** @internal Called by _sync. An external host may already own a pipeline even with no user effects. */
   _syncAA() {
     // the point's base, not a game-layer write: the engine's own default, so a player's or game's switch on it still sits above
-    // and only for a chain that runs for another effect: the chain never runs just to carry antialiasing (a game with autoExposure: false and no effect draws straight to the canvas)
+    // A direct canvas path still needs another effect to carry the resolve.
     const fx = this.get('fxaa'), sh = this.get(UPSCALE);
-    if (!fx) return;   // picture: false never added them
+    if (!fx) return;   // no resolve stage on a bare canvas
+    if (this._driver?.temporalAA) {
+      const requested = this._aaPoint.value();
+      this.switchPoint('post.fxaa.enabled').setBase(requested === 'fxaa' || requested === 'taa');
+      return;
+    }
     const carried = this._list.some(x => x !== fx && x !== sh && x.enabled);
     this.switchPoint('post.fxaa.enabled').setBase(this.antialias === 'fxaa' && carried);
   }
@@ -190,15 +214,26 @@ export class PostFX {
    * @experimental
    */
   get antialias() {
+    if (this._driver?.temporalAA) {
+      if (this._driver.temporalAA() || this._taauEffect()) return 'taa';
+      if (this.get('fxaa')?.enabled) return 'fxaa';
+      return this._aaPreferred === 'msaa' && this._driver.sceneSamples ? 'msaa' : 'off';
+    }
     if (this._temporalEffect()) return 'taa';
     const m = this._aaPoint.value();
     return m === 'taa' ? 'fxaa' : m;
   }
   set antialias(m) {
-    checkMethod(m, 'engine.gfx.post.antialias');
+    this._assertEditable();
+    if (this._driver?.antialiasReason) this._driver.antialiasReason(m, this.antialias);
+    else checkMethod(m, 'engine.gfx.post.antialias');
     if (this._aaPoint._map()?.get('game')?.value === m) return;   // a game writing its settings each frame writes the same value: nothing to rebuild
     this._aaPoint.take({ owner: 'game', set: m });
   }
+  /** @internal The request and any hold follow the same point, even after an upscaler switch. */
+  get _aaPreferred() { return this._aaPoint.value(); }
+  /** @internal */
+  get _aaHeld() { return this._driver?.antialiasReason?.(this._aaPreferred, this.antialias) ?? null; }
   /**
    * Whether the post chain runs: an effect is on
    * @returns {boolean}
@@ -220,12 +255,53 @@ export class PostFX {
    * needsBuffers ('normal' | 'diffuse' | 'velocity' | 'metalRough'), backend ('webgpu': needs three's WebGPU backend itself), levels (its precision levels: the
    * point 'gfx.<name>' joins presets, the settings menu and auto quality) and facts (shown by describe().render.post) are explained on PostEffect.
    * @example engine.gfx.post.add({ name: 'dim', node: (color, { tsl: T }) => T.vec4(color.rgb.mul(0.9), color.a), slot: 'ldr' });
-   * @param {any} x @param {{ name?: string, slot?: PostSlot | (string & {}), order?: number }} [o]
+   * @overload
+   * @param {PostInput} x
+   * @param {{ name?: string, slot?: PostSlot | (string & {}), order?: number, node?: never }} [o]
    * @returns {PostHandle}
    */
-  add(x, o = {}) {
-    readParams('engine.gfx.post.add(x, opts)', keysSchema(ADD_KEYS), o);
-    const effect = effectOf(this, x, o), s = effect.slot ?? 'hdr';
+  /**
+   * Add several effects in one pipeline sync. Handles follow input order.
+   * @overload
+   * @param {PostInput} x
+   * @param {PostInput} second
+   * @param {...PostInput} more
+   * @returns {PostHandle[]}
+   */
+  add(x, ...rest) {
+    this._assertEditable();
+    // Variadic form: engine.gfx.post.add(bloom(), lut(), vignette()) adds all effects with a single pipeline sync.
+    // Single-effect form with options: engine.gfx.post.add(fn, { name, slot, order }) returns one PostHandle.
+    const isEffectArg = v => typeof v === 'function' || (v && typeof v === 'object' && ('node' in v || 'render' in v || 'about' in v || 'params' in v || 'needsBuffers' in v));
+    if (rest.length > 1 || (rest.length === 1 && isEffectArg(rest[0]))) {
+      const items = [x, ...rest];
+      // Defer observable adds until the outermost sync commits. Nested adds share the same journal.
+      const outer = !this._pendingAdds;
+      const pending = this._pendingAdds ??= [];
+      const start = pending.length;
+      const handles = [];
+      try {
+        for (const item of items) {
+          const effect = effectOf(this, item, {}), s = effect.slot ?? 'hdr';
+          if (!SLOTS.includes(s)) throw codedError('post-effect', `post effect '${effect.name}': unknown slot '${s}', use ${SLOTS.join(' | ')}`);
+          handles.push(this._add(effect));
+        }
+        // Validation by the host happens at sync. Keep it inside the transaction.
+        if (outer) this._sync();
+      } catch (err) {
+        for (const h of pending.splice(start).reverse()) h.remove();
+        if (outer) this._sync();
+        throw err;
+      } finally {
+        if (outer) this._pendingAdds = null;
+      }
+      if (outer) for (const h of pending) if (!h._removed) this._publishAdd(h);
+      return handles;
+    }
+    const o = rest[0] ?? {};
+    const opts = normalizePostKeys(o, 'engine.gfx.post.add(x, opts)', ADD_KEYS);
+    readParams('engine.gfx.post.add(x, opts)', keysSchema(ADD_KEYS), opts);
+    const effect = effectOf(this, x, opts), s = effect.slot ?? 'hdr';
     // the public slots; the engine's own 'resolve' (fxaa, upscale) is reached only by _add
     if (!SLOTS.includes(s)) throw codedError('post-effect', `post effect '${effect.name}': unknown slot '${s}', use ${SLOTS.join(' | ')}`);
     return this._add(effect);
@@ -251,6 +327,7 @@ export class PostFX {
       params: { ...effect.params }, _own: { ...effect.params }, _def: effect, _impl: /** @type {any} */ (null), _removed: false, _on: () => on,
       get enabled() { return on && !post._held(h); },
       set enabled(v) {
+        post._assertEditable();
         if (typeof v !== 'boolean') throw codedError('post-effect', `post effect '${h.name}': enabled is true or false, got ${JSON.stringify(v)}`);
         if (h._removed) return;   // a stale handle: a later effect of this name has its own switch
         if (!point) throw codedError('post-effect', `post effect '${h.name}' has no switch: whether it runs is the upscaler method's (engine.mod.get('render.upscaler'), 'auto' | 'off')`);
@@ -260,33 +337,35 @@ export class PostFX {
       },
       set(p) {
         if (h._removed) return;
+        post._assertEditable();
         const unknown = Object.keys(p ?? {}).filter(k => !(k in h.params));
         if (!p || typeof p !== 'object' || unknown.length) throw codedError('post-effect', `post effect '${h.name}': set(params) takes ${Object.keys(h.params).join(', ') || 'nothing, it has no params'}; unknown: ${unknown.join(', ') || JSON.stringify(p)}${unknown.includes('enabled') ? ' (on / off: handle.enabled = false)' : ''}`);
         finiteParams(h.name, p, 'set(params)');
-        Object.assign(h._own, p);
+        const own = { ...h._own, ...p };
         // the game's new word runs through the effect's level: a level holding a param lower keeps it lower until the level rises
-        const at = paramsAt(h._def, h._own, level?.now());
+        const at = paramsAt(h._def, own, level?.now());
         const changed = Object.fromEntries(Object.keys(p).filter(k => h.params[k] !== at[k]).map(k => [k, at[k]]));
-        if (!Object.keys(changed).length) return;
-        post._applyChanged(h, changed);
+        if (Object.keys(changed).length) post._applyChanged(h, changed);
+        h._own = own;
       },
-      /** New params on the built part; true when the chain needs a rebuild (the caller's sync builds it, after the order check) */
+      /** New params on the built part; returns staged transaction record so rollback never disposes previous impl or runs a second build */
       _apply(p) {
-        Object.assign(h.params, p);
-        h._swaps = undefined;   // the order rule's probe of a pass never built yet was made from the old params
-        return setParams(post, h, p);   // false when live uniforms sufficed, true when the node graph must rebuild
+        return stageParamChange(post, h, p);
       },
       remove() {
         if (h._removed) return;
+        post._assertEditable();
+        // Removing the last user of an attachment can fail when the host rebuilds.
+        // Keep the original resources and subscriptions until the new layout commits.
+        const index = post._list.indexOf(h);
+        if (index < 0) return;
+        post._change(() => { post._list.splice(index, 1); }, () => { post._list.splice(index, 0, h); });
         h._removed = true;
         follow?.remove(); follow = null; point?.release('game');
-        level?.remove();   // its precision point goes with it: a removed effect has no setting
-        post._change(() => {
-          freeImpl(h, true);
-          post._list = post._list.filter(e => e !== h);
-          post._seq.delete(h.name);   // removed for good: a later effect of that name starts at the end
-        }, () => {});   // a removal cannot break depth order: nothing to put back
-        post.engine.gfx.quality?._changedPoints(h.name, false);   // and its row goes
+        level?.remove();
+        post._seq.delete(h.name);
+        freeImpl(h, true);
+        if (h._published) post.engine.gfx.quality?._changedPoints(h.name, false);   // and its row goes
       },
     };
     // a settings restriction or a hold ending turns it on or off here; a rebuild that throws leaves it as it was
@@ -302,10 +381,17 @@ export class PostFX {
     // a create() that throws or an order that breaks depth leaves no half-added effect behind
     try { this._change(() => this._list.push(h), () => { freeImpl(h, true); this._list = this._list.filter(e => e !== h); }); }
     catch (err) { follow?.remove(); follow = null; level?.remove(); this._seq.delete(h.name); throw err; }
+    if (this._pendingAdds) this._pendingAdds.push(h);
+    else this._publishAdd(h);
+    return h;
+  }
+
+  /** @internal */
+  _publishAdd(h) {
+    h._published = true;
     this.engine._picture?.added('post effect', h, h.name);   // dev: a picture part removed with this still on is reported (core/inspect/pictureWriters.js)
     this.engine.events.emit('post:add', h.name);
-    this.engine.gfx.quality?._changedPoints(effect.name, true);   // its switch is a settings row (with its level when it has one): the menu follows it coming
-    return h;
+    if (!h._removed) this.engine.gfx.quality?._changedPoints(h.name, true);
   }
   /**
    * Why an effect the game has on does not run now, or null (an effect the game has off is simply off). Held, not switched off: the game's value stays, so a device change gives it back.
@@ -317,8 +403,13 @@ export class PostFX {
     if (h._failed) return h._failed;
     // held, not switched off: the player's choice stays on render.upscaler (core/scene/pixelRatio.js splits the ratio by it through _upscaleState), and the stage runs exactly while s < 1
     if (h.name === UPSCALE && h._def === this._upscaleDef && this.sceneScale >= 1) return 'the scene is drawn at the buffer size: nothing to upscale';
+    if (h.slot === 'resolve' && h.name === 'fxaa' && this._driver?.temporalAA && (this._driver.temporalAA() || this._taauEffect()))
+      return 'temporal antialiasing already resolves the picture';
     const w = runsHere(h._def, this.engine);
-    if (!w) return null;
+    if (!w) {
+      const role = h._def.about?.acts;
+      return this._driver?.held(role, role === 'antialias' && this._readsVelocity(h)) ?? null;
+    }
     warnOnce(`post effect '${h.name}' held off: ${w.why}`);
     return w.why;
   }
@@ -342,7 +433,7 @@ export class PostFX {
    * @returns {{ samples: number, replacedBy: string | null }} @internal
    */
   _antialiasNow() {
-    const samples = chainSamples(this);
+    const samples = this._driver?.sceneSamples?.() ?? chainSamples(this);
     return { samples, replacedBy: this.antialias !== 'off' && !samples ? (this._temporalEffect() ?? (this.get('fxaa')?.enabled ? this.get('fxaa') : undefined))?.name ?? null : null };
   }
   /**
@@ -367,7 +458,7 @@ export class PostFX {
     const lowered = Object.values(def.levels ?? {}).flatMap(p => Object.entries(p ?? {}));
     const live = () => lowered.every(([k]) => h._u?.[k] != null && !h._read?.has(k));
     const auto = lowered.length && lowered.every(([, v]) => typeof v === 'number')
-      ? q.autoStep(full, { name: `postfx.${name}`, at: [].concat(def.about?.acts ?? []).includes('ao') ? 'lighting' : 'post', can: live, apply: () => { for (const fn of fns) fn(); } })
+      ? q.addAutoStep(full, { name: `postfx.${name}`, at: [].concat(def.about?.acts ?? []).includes('ao') ? 'lighting' : 'post', can: live, apply: () => { for (const fn of fns) fn(); } })
       : null;
     const fns = [];
     return { point,
@@ -409,9 +500,28 @@ export class PostFX {
    * @experimental
    */
   take() {
-    this._own.manual(true);
+    this._assertEditable();
+    const token = Symbol('post.take');
+    this._takeTokens.add(token);
+    if (this._own.on) this._own.manual(true);
+    else this._driver?.onTake?.('post.take()');
     unscale(this.engine);   // the game's chain has no upscale stage: the buffer becomes the ratio, stretched by the browser
-    return { remove: () => this._own.manual(false) };   // handed back: the sync it runs splits the ratio again (_rescale)
+    let active = true;
+    return { remove: () => {
+      if (!active) return;
+      this._assertEditable();
+      this._takeTokens.delete(token);
+      if (this._takeTokens.size === 0) {
+        try {
+          this._own.manual(false);
+        } catch (err) {
+          this._takeTokens.add(token);
+          this._own.manual(true);
+          throw err;
+        }
+      }
+      active = false;
+    } };   // handed back: the sync it runs splits the ratio again (_rescale)
   }
   /**
    * @internal Who upscales a scene drawn below the buffer, the one predicate of "may the scene scale drop below 1" (core/scene/pixelRatio.js writeRatio reads it):
@@ -436,10 +546,17 @@ export class PostFX {
   setSceneScale(s) {
     const was = this.sceneScale;
     if (Math.abs(was - s) < 1e-6) return;
+    this._applySceneScale(s);
+    if ((was < 1) !== (s < 1)) {
+      try { this._sync(); }
+      catch (error) { this._applySceneScale(was); throw error; }
+    }
+  }
+  /** @internal */
+  _applySceneScale(s) {
     this.sceneScale = s;
     this._pipe?.scenePass?.setResolutionScale(s);
     for (const f of this._followers) f.setResolutionScale(s);
-    if ((was < 1) !== (s < 1)) this._sync();
   }
   /**
    * Effects in render order: [{ name, slot, order, enabled }]
@@ -447,6 +564,16 @@ export class PostFX {
    * @internal
    */
   list() { return this._sorted().map(({ name, slot, order, enabled }) => ({ name, slot, order, enabled })); }
+
+  /** @internal Host diagnostics, including requested effects blocked by the active pipeline. */
+  status() {
+    return {
+      owner: this._nativeOwner,
+      effects: this._sorted().map(h => ({
+        name: h.name, enabled: h.enabled, held: this._held(h), managed: h._def === this._upscaleDef,
+      })),
+    };
+  }
 
   /** @internal */
   _sorted() { return ORDER.flatMap(s => this._list.filter(e => e.slot === s).sort((a, b) => a.order - b.order || a.seq - b.seq)); }
@@ -458,31 +585,85 @@ export class PostFX {
     s.x = Math.max(1, Math.round(s.x)); s.y = Math.max(1, Math.round(s.y));
     return s;
   }
-  /** @internal Write the changed params of effect h through the one gate: an update() in place may change the pass's needsSwap, a rebuilt pass is probed; a refusal puts the old params back @param {any} h @param {Record<string, any>} changed */
+  /** @internal Write the changed params of effect h through the transactional gate without mutating or disposing live objects on failure @param {any} h @param {Record<string, any>} changed */
   _applyChanged(h, changed) {
-    const was = Object.fromEntries(Object.keys(changed).map(k => [k, h.params[k]]));
-    let rebuild = false;
-    this._change(() => { rebuild = h._apply(changed); }, () => { h._apply(was); }, () => rebuild);
+    const staged = h._apply(changed);
+    if (!staged.rebuild) return;
+    try {
+      if (!this._pendingAdds) this._sync();
+      staged.commit?.();
+    } catch (err) {
+      staged.rollback?.();
+      this._syncAA();
+      this._rescale();
+      throw err;
+    }
   }
   /**
-   * The one gate for every change to the effect list or to a pass's swap / depth behaviour (add, remove, on / off, a slot move, set): apply, then the
-   * depth-order rule over the candidate chain (always, also while the game owns the chain or nothing is built), then the rebuild. A refusal undoes
-   * before anything is built; apply is inside the same try, so a throw from apply itself (an effect's update() half-done) is undone too. rebuild() says
-   * whether this change needs the chain built again (a set() through update() in place does not).
+   * The one gate for every change to the effect list or to a pass's swap / depth behaviour (add, remove, on / off): apply, then rebuild.
+   * When _sync() throws, its staged retirements and host pipeline have already rolled back cleanly, so undo restores list/flag state without a second destructive rebuild.
    * @internal
    * @param {() => void} apply @param {() => void} undo @param {() => boolean} [rebuild]
    */
   _change(apply, undo, rebuild = () => true) {
-    try { apply(); if (rebuild()) this._sync(); } catch (err) { undo(); this._sync(); throw err; }
+    try { apply(); if (rebuild() && !this._pendingAdds) this._sync(); }
+    catch (err) {
+      undo();
+      if (!this._pendingAdds) {
+        if (this._driver?.sync) { this._syncAA(); this._rescale(); }
+        else this._sync();
+      }
+      throw err;
+    }
   }
   // Rebuild the chain from the list (the backend does it)
   /** @internal */
+  get _nativeOwner() { return this._driver?.owner ?? null; }
+  _attachDriver(driver) {
+    // A pipeline driver can return null until its scene is ready. Retire the
+    // local pass before the first sync so startup cannot compile its orphaned
+    // targets. Keep effect handles and cross-rebuild state for the new owner.
+    if (driver.sync && !this._driver?.sync) {
+      for (const e of this._list) freeImpl(e);
+      disposeChain(this);
+    }
+    this._driver = driver;
+    // The external renderer owns sampling even when the project owns grading.
+    if (driver.antialias) {
+      if (!this.get('fxaa')) this._add(fxaaEffect());
+      this._aaPoint.setBase(driver.antialias);
+    }
+    this._sync();
+  }
+  /** @internal Host releases its own pipeline. */
+  _detachPipeline() { this._pipe = null; }
+  /** @internal */
+  _assertEditable() {
+    if (this._building || this._driver?.building?.()) throw codedError('post-effect', 'Cannot change the post chain while building effects. Make changes before or after the build.');
+  }
+  /** @internal */
   _sync() {
+    this._assertEditable();
     this._syncAA();   // any change to the list, a switch or the method can change whether FXAA is wanted (a temporal effect going off, say)
     this._rescale();
-    if (!this._pipe && !this.active) return;
-    if (!this._own.on && this._pipe) return;   // the game owns the built chain (post.take())
-    syncChain(this);
+    if (!this._own.on) return;   // the game owns the chain (post.take()), even before first build
+    const ownRetire = !Array.isArray(this._stagingRetire);
+    const retire = ownRetire ? (this._stagingRetire = []) : this._stagingRetire;
+    const retireStart = retire.length;
+    this._building = true;
+    try {
+      if (this._driver?.sync) this._pipe = this._driver.sync();
+      else if (this._pipe || this.active) syncChain(this);
+    } catch (err) {
+      restorePostEffects(retire.splice(retireStart));
+      throw err;
+    } finally {
+      this._building = false;
+      if (ownRetire) this._stagingRetire = null;
+    }
+    if (ownRetire) {
+      for (const { impl, final } of retire) impl?.dispose?.(final);
+    }
   }
 
   /**
@@ -499,20 +680,28 @@ export class PostFX {
    * @param {number} dt @param {any} [target] @returns {void}
    */
   render(dt, target = null) {
-    this._followCamera();
+    this._followView();
     if (!this.active) { drawDirect(this, target); return; }
     renderChain(this, dt, target);
   }
   /**
-   * @internal engine.camera was assigned. Passes take the camera when they are built, so the chain is built again from the list, as for a list change. While the game owns the chain it is the game's to change; the rebuild waits for the hand-back.
+   * @internal engine.camera or engine.scene was assigned while post.take() held the chain, or before a build ran: catch up once the engine owns the chain again.
    */
-  _followCamera() {
-    const now = this.engine.camera, old = this._camera;
-    if (now === old || !this._own.on) return;
-    this._camera = now;
-    for (const e of this._list) freeImpl(e);
-    this._sync();
+  _followView() {
+    const nowCam = this.engine.camera, nowScene = this.engine.scene;
+    if (!this._own.on) return;
+    if (nowCam !== this._camera) {
+      this._camera = nowCam;
+      for (const e of this._list) freeImpl(e);
+      this._sync();
+    } else if (this._pipe && this._pipe.scene && this._pipe.scene !== nowScene) {
+      this._sync();
+    }
   }
+  /** @internal */
+  _prepareSceneSwap() { return preparePostViewSwap(this, { camera: this.engine.camera }); }
+  /** @internal */
+  _prepareCameraSwap(next) { return preparePostViewSwap(this, { camera: next }); }
   /** @internal The renderer's clear color when it stands in for a missing background: opaque and cleared by three (not the game), else null */
   _clearColor() {
     const r = this.engine.renderer;

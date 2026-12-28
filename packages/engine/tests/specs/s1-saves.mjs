@@ -221,4 +221,98 @@ export const specs = [
       check('ctx.track ends a raw saves.define with the module', r.held && !r.after, JSON.stringify(r));
     },
   },
+  {
+    name: '[guard] S1 saves: photo album limits, pending writes and overlapping restores',
+    url: '/tests/threads/',
+    notRealWebGPU: 'Node attachment queue with an in-memory store',
+    async run({ check }) {
+      const { photo, Photo } = await import('../../modules/photo/Photo.js');
+      const { Saves } = await import('../../core/saves/Saves.js');
+      for (const maxAlbum of [-1, 1.5, NaN, Infinity]) {
+        const rejects = f => { try { f(); } catch (err) { return /maxAlbum/.test(err.message); } return false; };
+        check(`reject maxAlbum=${maxAlbum} before storage access`, rejects(() => photo({ maxAlbum })) && rejects(() => new Photo({}, { maxAlbum })));
+      }
+      const rows = new Map(), erased = [], written = [], events = [];
+      let full = false;
+      const e = {
+        _runtime: {}, i18n: { set() {} }, input: { keysOf: () => [] }, has: () => false, view: {},
+        events: { emit: (_, shot) => events.push(shot) }, host: { fetch: async url => ({ blob: () => new Blob([url]) }) },
+      };
+      const s = e.saves = new Saves(e, { store: {
+        open: async () => true, slots: async () => [], blobs: async () => [...rows.values()],
+        async putBlobIf(row) { if (full) throw Error('quota'); written.push(row.id); rows.set(row.id, row); },
+        async deleteBlobIf(_, id) { erased.push(id); rows.delete(id); },
+      } });
+      await s.whenReady;
+      const old = { id: 'old', at: 1, blob: new Blob(['old']) };
+      rows.set(old.id, old);
+      const off = new Photo(e, { maxAlbum: 0 });
+      await off.restore();
+      const shot = off._keep('one-shot');
+      await s.flush();
+      check('zero keeps the shot event and leaves saved photos alone', events[0] === shot && !off.album.length && !written.length && !erased.length && rows.has(old.id), JSON.stringify({ written, erased }));
+
+      rows.set(old.id, old); erased.length = 0;
+      const abort = new AbortController(), mod = photo({ maxAlbum: 1 });
+      const p = mod.install(e, { signal: abort.signal, input: { define() {} }, assets: { builtInSounds() {} }, ops: { define() {} }, events: { on() {} } });
+      await p.restore();   // overlaps the automatic restore
+      let failure;
+      p._fail = err => { failure = err.message; };
+      full = true;
+      p._keep('failed');
+      await s.flush();
+      await p.restore(); await s.flush();
+      check('failed replacement and restore both keep the previous attachment', failure === 'quota' && rows.has(old.id) && !erased.length);
+      full = false;
+      const a = p._keep('A'), b = p._keep('B');
+      await s.flush(); await s.flush();   // a completed write can enqueue an erase
+      check('only evicted attachments are erased, once each', erased.join() === [old.id, a.id].join(), JSON.stringify(erased));
+      const c = p._keep('C');
+      abort.abort(); mod.dispose();   // C is still queued
+      const next = new Photo(e, { maxAlbum: 2 });
+      await s.flush(); await s.flush(); await next.restore();
+      check('a removed module can finish its write but cannot prune a successor album', !p.album.length && next.album.length === 2 && rows.has(b.id) && await rows.get(c.id)?.blob.text() === 'C', JSON.stringify([...rows.keys()]));
+      for (const item of next.album) URL.revokeObjectURL(item.url);
+
+      const restored = new Photo(e, { maxAlbum: 1 }), saved = { id: 'latest', at: 2, blob: new Blob(['latest']) };
+      const delayed = Promise.withResolvers();
+      erased.length = 0;
+      s.attachments = () => delayed.promise;
+      const before = restored.restore();
+      s.attachments = async () => [old, saved, saved];
+      await restored.restore();   // evicts old, queues the erase
+      s.attachments = () => delayed.promise;
+      const during = restored.restore();
+      await s.flush();
+      delayed.resolve([old, saved]);   // both earlier reads return stale rows after the erase
+      await Promise.all([before, during]);
+      await s.flush();
+      check('duplicate rows and concurrent reads evict only the older id once', restored.album.length === 1 && restored.album[0].id === saved.id && erased.join() === old.id, JSON.stringify(erased));
+      s.attachments = async () => [{ ...old, at: 3 }];
+      await restored.restore();   // an import after deletion can legitimately bring the old id back
+      check('a later import can restore an evicted id', restored.album[0]?.id === old.id);
+      for (const item of restored.album) URL.revokeObjectURL(item.url);
+
+      const now = Date.now;
+      let first, second;
+      try {
+        Date.now = () => 1234;
+        first = new Photo(e)._keep('first');
+        second = new Photo(e)._keep('second');
+      } finally { Date.now = now; }
+      await s.flush();
+      check('shots in the same millisecond across module installs have distinct attachments', first.id !== second.id && rows.has(first.id) && rows.has(second.id));
+      URL.revokeObjectURL(first.url); URL.revokeObjectURL(second.url);
+      const latest = new Photo(e, { maxAlbum: 1 });
+      s.attachments = async () => [first, second].map(({ id }) => ({ ...rows.get(id), at: 2 }));
+      await latest.restore(); await s.flush();
+      check('a timestamp tie keeps the later shot after reopening', latest.album[0]?.id === second.id && rows.has(second.id));
+      rows.delete(second.id);
+      rows.set(old.id, old);
+      s.attachments = async () => [old];
+      await latest.restore(); await s.flush();
+      check('a record erased outside the album cannot evict an imported attachment', rows.has(old.id));
+      for (const item of latest.album) URL.revokeObjectURL(item.url);
+    },
+  },
 ];

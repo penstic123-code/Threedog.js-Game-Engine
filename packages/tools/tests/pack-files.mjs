@@ -49,7 +49,7 @@ function unshippedEntries(dir, shipped) {
 }
 
 export async function run({ check }) {
-  for (const dir of [ENGINE, TOOLS, addonDir('post-effects'), addonDir('terrain-noise')]) {
+  for (const dir of [ENGINE, addonDir('kits'), TOOLS, addonDir('post-effects'), addonDir('terrain-noise')]) {
     const label = relative(join(ENGINE, '..', '..'), dir).replace(/\\/g, '/');
     const shipped = shippedFiles(dir);
     const refs = unshippedRefs(dir, shipped), entries = unshippedEntries(dir, shipped);

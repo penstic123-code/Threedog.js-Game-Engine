@@ -3,11 +3,13 @@
 // and check that the worker script and the file it imports are in app/. Also pack examples/nav-game (the engine's nav module starts its navbuild worker the same way)
 // and check buildWorker.js is in app/. Node only, no GPU.
 import { spawnSync } from 'node:child_process';
-import { existsSync, rmSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempProject } from './fixtures/tempProject.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..'), out = join(root, 'out/pack-worker-check');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const out = tempProject('3dog-pack-worker-');
 let failed = false;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed = true; };
 
@@ -25,5 +27,4 @@ check(found.has('worker.js'), 'worker script named by new URL(...) is in app/');
 check(found.has('workerDep.js'), 'the worker script\'s own import is in app/');
 found = packed('nav-game', 'nav game');
 check(found.has('buildWorker.js'), 'the navmesh build worker (modules/nav/buildWorker.js) is in app/');
-rmSync(out, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

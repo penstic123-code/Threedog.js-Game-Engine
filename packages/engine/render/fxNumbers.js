@@ -3,8 +3,8 @@
 // Why one file: the two versions used to carry their own copies of every constant, and only a screenshot comparison noticed when one side changed. Imports nothing (both sides use it,
 // and the TSL side must not pull in effects.js, which registers ShaderChunks).
 
-/** threedogWind: sway = sin(t * (speed + gust * uWind) + origin . phase) * weight + sin(t * speed2 + origin . phase2) * weight2; lean along x, side share on z */
-export const WIND = Object.freeze({ speed: 1.2, gust: 0.6, phase: [0.31, 0.23], weight: 0.6, speed2: 2.9, phase2: [0.77, -0.4], weight2: 0.4, lean: 0.4, side: 0.6 });
+/** threedogWind: sway = sin(t * (speed + gust * uWind) + origin . phase) * weight + sin(t * speed2 + origin . phase2) * weight2; lean and gust follow the horizontal wind direction */
+export const WIND = Object.freeze({ speed: 1.2, gust: 0.6, phase: [0.31, 0.23], weight: 0.6, speed2: 2.9, phase2: [0.77, -0.4], weight2: 0.4, lean: 0.4, gustSpatialFrequency: 0.17 });
 /** threedogCloudShadow: two noise octaves (weight, then weight2 at octave x the scale), cover edge width */
 export const CLOUD = Object.freeze({ weight: 0.65, octave: 2.3, weight2: 0.35, edge: 0.25 });
 
@@ -36,7 +36,7 @@ export const WAVE_MAX = +(WAVE.x[2] + WAVE.z[2] + WAVE.xz[2]).toFixed(4);
 /** The fresnel patch: pow(1 - |view . normal|, power) * strength */
 export const FRESNEL_POWER = 3;
 /** Fallbacks when a style gives depthColor / foam without some values (light / dark neutral grays: the blend shows, no water color is picked) */
-export const DEPTH = { shallow: 0xaaaaaa, deep: 0x555555, curve: 1 };
+export const DEPTH = { shallow: 0xaaaaaa, deep: 0x555555, curve: 1, maxDistance: 4 };
 export const FOAM = { color: 0xffffff, start: 0.55, end: 0.85, opacity: 1 };
 /** Interactive water ripples (modules/water/Water.js, surface.js, render/fx/water.tsl.js): slots, ring packet width (m), wave number (rad/m), vertex lift, crest sheen */
 export const RIPPLE = Object.freeze({ slots: 8, width: 1.35, freq: 9.5, lift: 0.08, sheen: 0.28 });

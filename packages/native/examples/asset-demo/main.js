@@ -1,33 +1,44 @@
 #!/usr/bin/env node
-// Asset import demo (asset1b): loads the private bedroom glb through engine.assets, so you can see the raw -> baked swap and the texture streaming.
+// Asset import demo (asset1b): use engine.assets to see the raw -> baked swap and texture streaming.
 //   node examples/asset-demo/main.js --headless --frames 240 --stats --shot out/asset-demo.png
 //     --stats       parent mode: runs three children (cold = empty cache, hot = cache present, raw = no bake) and prints first frame time, swap / stream frames and texture memory
 //     --model <file> shows that .glb/.gltf/.fbx/.obj instead of the bedroom (camera framed on its bounds)
 //     --run <mode>  child mode (cold | hot | raw): one engine, prints one `STATS {json}` line; the shot is the end of the run
-//   The glb is private: THREEDOG_BEDROOM, else assets/bedroom.glb here (git-ignored; tools/pack.mjs bakes whatever is in assets/), else scene/bedroom.js's default path.
-//   The baked cache lives under out/, never in the repo. A packed copy (node tools/pack.mjs examples/asset-demo/main.js --out out/pack-demo) has baked/ instead of the glb.
+//   --stats defaults to a generated model. THREEDOG_BEDROOM opts in to the private room. --model wins over both.
+//   Direct runs use THREEDOG_BEDROOM or assets/bedroom.glb here. A packed copy has baked/ instead of the glb.
 import '../../src/register.js';
 import { spawnSync } from 'node:child_process';
-import { existsSync, rmSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { optionReader } from '../../src/cliOpt.js';
+import { isolateTestSession, tempProject } from '../fixtures/tempProject.mjs';
+import { makeDemoBox } from './obj-fixture.mjs';
 
 const args = process.argv.slice(2), opt = optionReader(args);
 const frames = Number(opt('--frames') ?? 240), shot = opt('--shot'), mode = opt('--run');
-const HERE = import.meta.dirname, OUT = resolve(HERE, '../../out'), CACHE = resolve(OUT, 'asset-demo-cache');
+const HERE = import.meta.dirname, statsRoot = opt('--stats-root');
+const CACHE = statsRoot ? resolve(statsRoot, 'cache') : resolve(HERE, '../../out/asset-demo-cache');
 const LOCAL = resolve(HERE, 'assets/bedroom.glb');
-const GLB = opt('--model') ? resolve(opt('--model')) : process.env.THREEDOG_BEDROOM || (existsSync(LOCAL) || existsSync(resolve(HERE, 'baked/index.json')) ? LOCAL : 'Z:/Lucent/scenes/imported/nc_bedroom_day/nc_bedroom_day.glb');
+const GLB = resolve(opt('--model') || process.env.THREEDOG_BEDROOM || LOCAL);
 
 if (args.includes('--stats')) {
-  mkdirSync(OUT, { recursive: true });
+  isolateTestSession();
+  const work = tempProject('asset-demo-');
+  const generated = !opt('--model') && !process.env.THREEDOG_BEDROOM;
+  const model = generated ? makeDemoBox(resolve(work, 'box.obj')) : opt('--model') ? GLB : null;
   const child = (m, png) => {
-    if (m === 'cold') rmSync(CACHE, { recursive: true, force: true });
-    const r = spawnSync(process.execPath, [import.meta.filename, '--headless', '--run', m, '--frames', String(frames), '--shot', png], { encoding: 'utf8', env: process.env });
+    const r = spawnSync(process.execPath, [import.meta.filename, '--headless', '--run', m, '--frames', String(frames), '--shot', png,
+      '--stats-root', work, '--save-dir', resolve(work, 'saves-' + m), ...(model ? ['--model', model] : [])], { encoding: 'utf8' });
     const line = (r.stdout || '').split('\n').find(l => l.startsWith('STATS '));
-    if (!line) { console.error(r.stdout, r.stderr); throw new Error(`child ${m} failed`); }
-    return JSON.parse(line.slice(6));
+    if (r.status !== 0 || !line) { console.error(r.stdout, r.stderr); throw r.error ?? new Error(`child ${m} failed`); }
+    const result = JSON.parse(line.slice(6)), { describe, swapFrame, streamFrame } = result;
+    if (describe.state !== (m === 'raw' ? 'raw' : 'baked') || (m === 'hot' && swapFrame !== 0))
+      throw new Error(`${m}: unexpected model state (${describe.state}, swap frame ${swapFrame})`);
+    if (generated && m !== 'raw' && (streamFrame == null || describe.textures.topLevels[0] !== '256x256/256x256'))
+      throw new Error(`${m}: the test texture did not stream to full size`);
+    return result;
   };
-  const png = m => shot ? shot.replace(/(\.png)?$/, `-${m}.png`) : resolve(OUT, `asset-demo-${m}.png`);
+  const png = m => shot ? shot.replace(/(\.png)?$/, `-${m}.png`) : resolve(work, `asset-demo-${m}.png`);
   const res = {};
   for (const m of ['cold', 'hot', 'raw']) res[m] = child(m, png(m));
   const mb = n => (n / 1048576).toFixed(2) + ' MB';
@@ -35,8 +46,10 @@ if (args.includes('--stats')) {
   for (const m of ['cold', 'hot', 'raw']) { const r = res[m];
     console.log(`${m.padEnd(5)} ${(r.firstFrameMs + ' ms').padEnd(13)} ${(r.swapFrame === null ? '-' : `frame ${r.swapFrame} (${r.swapMs} ms)`).padEnd(18)} ${(r.streamFrame === null ? '-' : `frame ${r.streamFrame}`).padEnd(20)} ${mb(r.bytesFirst)} -> ${mb(r.bytesEnd)}   ${r.describe.vram.resident} (original ${r.describe.vram.before}, baked ${r.describe.vram.after})`); }
   console.log('describe().assets (hot):', JSON.stringify(res.hot.describe, null, 1));
-  if (shot || true) { console.log('compare raw vs baked (hot):'); spawnSync(process.execPath, [resolve(HERE, '../../bin/compare.mjs'), png('raw'), png('hot')], { stdio: 'inherit' }); }
-  if (shot) { const { copyFileSync } = await import('node:fs'); copyFileSync(png('hot'), shot); }
+  console.log('compare raw vs baked (hot):');
+  const comparison = spawnSync(process.execPath, [resolve(HERE, '../../bin/compare.mjs'), png('raw'), png('hot')], { stdio: 'inherit' });
+  if (comparison.status !== 0) throw comparison.error ?? new Error('raw vs baked comparison failed');
+  if (shot) copyFileSync(png('hot'), shot);
   process.exit(0);
 }
 
@@ -44,7 +57,7 @@ const THREE = await import('three');
 const { ceilingLight, roomShadows } = await import('../../scene/bedroomLight.js');
 const { createEngine } = await import('../../src/engine.js');
 if (!existsSync(GLB) && !existsSync(resolve(HERE, 'baked/index.json'))) throw new Error(`bedroom asset not found: ${GLB} (set THREEDOG_BEDROOM)`);
-const engine = createEngine({ title: 'asset-demo', name: 'asset-demo', width: 1280, height: 720, headless: true, lights: false, ...(process.env.DEMO_QUALITY === 'off' ? { draw: (s, c) => engine.renderer.render(s, c) } : { quality: 'low' }), assets: { root: HERE, cacheDir: CACHE } });
+const engine = createEngine({ title: 'asset-demo', name: 'asset-demo', tools: true, saveDir: opt('--save-dir') ?? undefined, width: 1280, height: 720, headless: true, lights: false, ...(process.env.DEMO_QUALITY === 'off' ? { draw: (s, c) => engine.renderer.render(s, c) } : { quality: 'low' }), assets: { root: statsRoot ?? HERE, cacheDir: CACHE } });
 await engine.start();
 engine.scene.background = new THREE.Color(0x9bc4e8);
 // camera and sun as in scene/bedroom.js

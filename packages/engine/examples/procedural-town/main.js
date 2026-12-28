@@ -3,7 +3,9 @@
 // The generators are picture/gen/townLayout.js (in this folder) -> district.js -> buildings.js (pure modules, run in the gen worker); the three part models (window, door, chimney)
 // are models.js. main.js holds wiring only: the ground, the modules, the camera views.
 // Parameter: ?view=street | overview | edge
-import { createEngine, pageParams, openWorld, fixedRig, presets, gen, hlod } from '../../index.js';
+import { createEngine, pageParams, fixedRig, gen, hlod } from '../../index.js';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import gens from 'virtual:threedog-gen';
 import packs from './models.js';
 

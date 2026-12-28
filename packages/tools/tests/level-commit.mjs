@@ -20,18 +20,21 @@ const scene = n => {
   return root;
 };
 
-function stand(files) {
+function stand(files, options = {}) {
   const events = [], live = new Set(), on = {};
+  const loading = { tasks: new Map(), _limit: p => p };
   const e = {
+    loading,
     events: { emit: (n, d) => { events.push(n); on[n]?.(d); }, on: () => ({ remove() {} }) },
     assets: { wholeModel: async n => { if (!files[n]) throw new Error('no file ' + n); return files[n](); }, trim() {} },
     _commits: { invalidate() { events.push('invalidate'); } }, world: { zone: null, get: () => null },
     add: o => { live.add(o); }, remove: o => { live.delete(o); }, rays: { addStatic: () => ({ remove() {} }) },
-    control: { movement: { stepHeight: 0.3, height: 1.8 } }, ops: { allow: f => f() }, i18n: { set() {}, t: k => k },
-    saves: { _replace: new StateReplace({ loading: { _limit: p => p } }) }, _modules: new Map(), stream: { ready: true }, onFrame: () => ({ remove() {} }), ui: { get: () => null },
+    movement: { stepHeight: 0.3, height: 1.8 }, ops: { allow: f => f() }, i18n: { set() {}, t: k => k },
+    freeze: () => ({ remove() {} }), _modules: new Map(), _runtime: { settled: () => true, sync() {} }, onFrame: () => ({ remove() {} }), ui: { get: () => null },
   };
+  e.saves = { _replace: new StateReplace(e) };
   let part = null;
-  const m = level({ url: 'a' }), ctx = { ground: { provide() {} }, track: h => h, feeds() {}, saves: fakeSaves((k, p) => { part = p; }) };
+  const m = level({ url: 'a', ...options }), ctx = { ground: { provide() {} }, track: h => h, feeds() {}, saves: fakeSaves((k, p) => { part = p; }) };
   return { e, m, api: m.install(e, ctx), events, live, part };
 }
 
@@ -63,8 +66,39 @@ export async function run({ check }) {
   await Promise.resolve();
   check('playable is its own later moment', events.indexOf('level:loaded') < events.indexOf('level:playable') && api.playable);
 
+  const fault = new Error('walk failed');
+  const failure = stand({}, { walkable() { throw fault; } });
+  const built = scene('built'), parent = new THREE.Group(), a = new THREE.Group(), b = new THREE.Group(), tail = new THREE.Group();
+  const wall = built.children[0].clone();
+  wall.name = 'col_wall';
+  built.add(parent, wall);
+  parent.add(a, b, tail);
+  parent.position.x = 100;
+  parent.scale.set(2, 1, 3);
+  a.position.x = 3;
+  a.userData.id = true;
+  b.userData.template = 'npc';
+  b.userData.hlod = true;
+  for (let i = 0; i < 2; i++) {
+    const thrown = await failure.api.load(built).catch(err => err);
+    check('scene preparation reports the original error', thrown === fault && failure.api.ready, String(thrown));
+    check('failed classification never hides caller scenery', wall.visible && !('budgetTag' in built.userData));
+    check('a failed prepare returns both nodes in order and preserves their local pose and flags',
+      a.parent === parent && b.parent === parent && parent.children[0] === a && parent.children[1] === b && parent.children[2] === tail
+      && a.position.x === 3 && !('hlod' in a.userData) && b.userData.hlod === true);
+  }
+
+  const heightFault = stand({}, { cellSize: 0 });
+  const rejected = await heightFault.api.load(built).catch(err => err);
+  check('heightfield refusal restores the same source', rejected?.code === 'level-size' && a.parent === parent && b.parent === parent && wall.visible, String(rejected));
+  parent.remove(b);
+  const placed = [];
+  Object.assign(e.world, { define: () => ({ remove() {} }), add: rec => { placed.push(rec); }, setOrigin() {} });
+  await api.load(built);
+  check('retry commits the world pose once and hides only the collision mesh', placed.length === 1 && placed[0].position.x === 106
+    && a.userData.hlod === false && !wall.visible && built.children[0].visible);
   // the rule saves.save goes through
-  const q = new StateReplace({ loading: { _limit: p => p }, freeze: () => ({ remove() {} }) }), order = [];
+  const q = e.saves._replace, order = [];
   let finish;
   const load = q.run(null, () => new Promise(res => { finish = res; }));
   const save = q.read(async () => { order.push('save'); return true; });

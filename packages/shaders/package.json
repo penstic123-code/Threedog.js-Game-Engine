@@ -1,0 +1,53 @@
+{
+  "name": "@threedog/shaders",
+  "version": "4.0.0",
+  "description": "Pure TSL shaders, procedural tsl-textures, 3D LUT color grading, and 3D volumetric clouds with Beer cloud shadows for threedog",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/penstic123-code/Threedog.js-Game-Engine.git",
+    "directory": "packages/shaders"
+  },
+  "homepage": "https://github.com/penstic123-code/Threedog.js-Game-Engine#readme",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./textures": {
+      "types": "./textures.d.ts",
+      "default": "./textures.js"
+    },
+    "./fx": {
+      "types": "./fx.d.ts",
+      "default": "./fx.js"
+    },
+    "./clouds": {
+      "types": "./clouds.d.ts",
+      "default": "./clouds.js"
+    },
+    "./lut": {
+      "types": "./lut.d.ts",
+      "default": "./lut.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts"
+  ],
+  "dependencies": {
+    "tsl-textures": "^3.0.6"
+  },
+  "peerDependencies": {
+    "threedog": "^4.0.0",
+    "three": "^0.188.0"
+  }
+}

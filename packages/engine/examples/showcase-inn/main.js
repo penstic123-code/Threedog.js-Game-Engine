@@ -4,7 +4,9 @@
 // plaster, timber, floors and cloth plus parametric metals and glass, lamps and fires in lumens and kelvin with smoke and dust. The picture's light is the sun and sky of `calendar` + `sky` + `fog` and the lamps; no hand-written ambient light,
 // URL: ?cam=<view> &time=<afternoon|golden|blue|night|loop|HH:MM> &preset=<low|medium|high>   (params.js, views.js)
 import { params, query } from './params.js';   // query: ?time=golden turned into a clock the engine's URL state reads
-import { createEngine, calendar, sky, fog, settings, fixedRig, lightPool, particles, presets, parseClock, THREE } from 'threedog';
+import { createEngine, fixedRig, lightPool, particles, parseClock, THREE } from 'threedog';
+import { calendar, sky, fog, settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createMaterials } from './materials.js';
 import { Builder } from './build.js';
 import { buildInn } from './inn.js';

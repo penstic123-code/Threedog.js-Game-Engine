@@ -5,10 +5,11 @@
 // Why sliced: the sky-view table costs 70-110 ms to build in one go; it is rebuilt when the sun has moved LUT_STEP_DEG (an angle, not a frame count) and
 // the rows are an engine.jobs generator (a third of a row per step), so the frame budget of engine.jobs, shared with every other build job (the environment map included), decides how many fit.
 import * as THREE from 'three/webgpu';
-import { createAtmosphere, SKYVIEW_SIZE, SUN_ANGULAR_DIAMETER_DEG } from './atmosphere.js';
+import { createAtmosphere, EARTH, SKYVIEW_SIZE, SUN_ANGULAR_DIAMETER_DEG } from './atmosphere.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { reportError } from '../../core/base/errors.js';
 import { luminance, lumaOf } from '../../render/fxNumbers.js';
+import { resetExposure } from '../../render/exposureCore.js';
 import { checkKeyframes } from './shader.js';
 
 /** The sun may move this far (degrees of elevation) before the sky-view table is built again. A physical limit of the eye is about 0.5 degree of sky colour change; 0.25 keeps it below that. */
@@ -24,12 +25,75 @@ const DISC_CAP = 6e4 / 1000;   // scene units (render/units.js UNIT)
 const OVERRIDE_KEYS = ['name', 'sun', 'sky', 'radiance', 'keyframes'];
 const tables = new Map();      // planet fields (JSON) -> atmosphere: the transmittance and multiple-scattering tables take ~0.3 s and depend on the planet only
 
+// A caller may edit the two RGB arrays. Keep both the shared Earth defaults and cached tables independent of those edits.
+function copyPlanet(planet) {
+  const p = { ...planet };
+  if (p.rayleighScattering) p.rayleighScattering = p.rayleighScattering.slice();
+  if (p.ozoneAbsorption) p.ozoneAbsorption = p.ozoneAbsorption.slice();
+  return p;
+}
+
 const atmosphereFor = planet => {
   const key = JSON.stringify(planet);
   let a = tables.get(key);
   if (!a) { a = createAtmosphere(planet); tables.set(key, a); }
   return a;
 };
+
+// Shared 1x1 dummy sky-view texture for stylized mode (zero 192x108 LUT allocation & 0 ms CPU startup).
+const DUMMY_SKYVIEW = (() => {
+  const t = new THREE.DataTexture(new Uint16Array([0, 0, 0, 0x3c00]), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  t.name = 'sky-view-dummy';
+  return t;
+})();
+
+function skyViewTexture() {
+  const [W, H] = SKYVIEW_SIZE;
+  // Half floats let every GPU filter the table linearly.
+  const texture = new THREE.DataTexture(new Uint16Array(W * H * 4), W, H, THREE.RGBAFormat, THREE.HalfFloatType);
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.name = 'sky-view';
+  return texture;
+}
+
+const drawsSky = o => o.radiance !== undefined || o.keyframes !== undefined;
+
+// Analytic stylized day/dusk/blue-hour/midnight stops keyed by sin(sunElevation) in [-1, 1].
+// All values sit in normalized 0..4 PBR space so PointLight(2..8), emissiveIntensity(1..3) and bloom(1.05) work out of the box.
+const _cTmp = new THREE.Color();
+const hexLin = h => { _cTmp.setHex(h); return [_cTmp.r, _cTmp.g, _cTmp.b]; };
+const STYLIZED_STOPS = [
+  { e: -0.45, zenith: hexLin(0x090f1d), mid: hexLin(0x131e30), horizon: hexLin(0x212f44), glow: hexLin(0x3e5270), mie: 0.14, sun: hexLin(0x9bb2d6), sunI: 0.18 }, // R39: analytic sky palette curve
+  { e: -0.18, zenith: hexLin(0x0d1629), mid: hexLin(0x1a2840), horizon: hexLin(0x2d3f59), glow: hexLin(0x4f6687), mie: 0.18, sun: hexLin(0xa8bfe0), sunI: 0.24 }, // R39: analytic sky palette curve
+  { e: -0.04, zenith: hexLin(0x142147), mid: hexLin(0x3b3563), horizon: hexLin(0x8f5243), glow: hexLin(0xd97343), mie: 0.40, sun: hexLin(0xff9d5c), sunI: 0.85 }, // R39: analytic sky palette curve
+  { e:  0.08, zenith: hexLin(0x1b305e), mid: hexLin(0x554970), horizon: hexLin(0xd47640), glow: hexLin(0xf08c3a), mie: 0.48, sun: hexLin(0xffad61), sunI: 1.85 }, // R39: analytic sky palette curve
+  { e:  0.22, zenith: hexLin(0x23447d), mid: hexLin(0x635d85), horizon: hexLin(0xd98f55), glow: hexLin(0xf0a658), mie: 0.40, sun: hexLin(0xffc985), sunI: 2.15 }, // R39: analytic sky palette curve
+  { e:  0.48, zenith: hexLin(0x2968bf), mid: hexLin(0x6aa3e0), horizon: hexLin(0xb8d1eb), glow: hexLin(0xf5e6c8), mie: 0.24, sun: hexLin(0xfff6e8), sunI: 2.55 }, // R39: analytic sky palette curve
+  { e:  1.00, zenith: hexLin(0x2362ba), mid: hexLin(0x63a0e0), horizon: hexLin(0xbad4ed), glow: hexLin(0xf5ebd6), mie: 0.20, sun: hexLin(0xfffaf0), sunI: 2.70 }, // R39: analytic sky palette curve
+];
+const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+function evalStylizedCurve(sinElev) {
+  const S = STYLIZED_STOPS;
+  if (sinElev <= S[0].e) return S[0];
+  if (sinElev >= S[S.length - 1].e) return S[S.length - 1];
+  let i = 0;
+  while (i < S.length - 2 && sinElev > S[i + 1].e) i++;
+  const a = S[i], b = S[i + 1], t = (sinElev - a.e) / (b.e - a.e);
+  const st = t * t * (3 - 2 * t);
+  return {
+    zenith: lerp3(a.zenith, b.zenith, st),
+    mid: lerp3(a.mid, b.mid, st),
+    horizon: lerp3(a.horizon, b.horizon, st),
+    glow: lerp3(a.glow, b.glow, st),
+    mie: a.mie + (b.mie - a.mie) * st,
+    sun: lerp3(a.sun, b.sun, st),
+    sunI: a.sunI + (b.sunI - a.sunI) * st,
+  };
+}
 
 /** A colour an override gives, as linear rgb: a THREE.Color, hex number, css string or [r, g, b] array (already linear, scene units) */
 const rgbOf = (v, where) => {
@@ -57,21 +121,35 @@ function parseKeyframes(rows) {
 export const skyLight = (top, horizon, ambient) => ambient * (lumaOf(top) + lumaOf(horizon)) / 2;
 
 export class SkyLight {
-  /** @param {any} sky @param {object} [planet] fields of atmosphere.js EARTH to override (a small planet) */
-  constructor(sky, planet = {}) {
+  /** @param {any} sky @param {object} [opts] sky() options ({ mode, atmosphere, zenith, mid, horizon, glow, mie, sunIntensity, ambient }) */
+  constructor(sky, opts = {}) {
     this.sky = sky;
-    this._planet = { ...planet };
-    this.atm = atmosphereFor(this._planet);
-    const [W, H] = SKYVIEW_SIZE;
-    this._half = new Uint16Array(W * H * 4);
-    // half float, because every GPU filters it linearly (a 32-bit float needs a device feature); the table holds scene-unit radiance up to a few hundred
-    this.texture = new THREE.DataTexture(this._half, W, H, THREE.RGBAFormat, THREE.HalfFloatType);
-    this.texture.minFilter = this.texture.magFilter = THREE.LinearFilter;
-    this.texture.generateMipmaps = false;
-    this.texture.name = 'sky-view';
+    const mode = opts.mode ?? (opts.atmosphere != null ? 'physical' : 'stylized');
+    if (mode !== 'stylized' && mode !== 'physical') {
+      throw codedError('sky-option', `sky({ mode: ${JSON.stringify(mode)} }): mode must be 'stylized' or 'physical'`);
+    }
+    this.mode = mode;
+    this._planet = copyPlanet(opts.atmosphere);
+    this.stylized = {
+      zenith: opts.zenith != null ? rgbOf(opts.zenith, 'sky({ zenith })') : null,
+      mid: opts.mid != null ? rgbOf(opts.mid, 'sky({ mid })') : null,
+      horizon: opts.horizon != null ? rgbOf(opts.horizon, 'sky({ horizon })') : null,
+      glow: opts.glow != null ? rgbOf(opts.glow, 'sky({ glow })') : null,
+      mie: opts.mie != null ? numOf(opts.mie, 'sky({ mie })') : null,
+      sunIntensity: opts.sunIntensity != null ? numOf(opts.sunIntensity, 'sky({ sunIntensity })') : null,
+      ambient: opts.ambient != null ? numOf(opts.ambient, 'sky({ ambient })') : 0.85,
+    };
+    this.atm = mode === 'physical' ? atmosphereFor(this._planet) : null;
+    this.texture = this.atm ? skyViewTexture() : DUMMY_SKYVIEW;
     /** The dome's { value } objects of the light environment: sky.uniforms takes them (shader.js reads them back each render) */
     this.uniforms = {
-      uSkyView: { value: this.texture }, uSkyViewMap: { value: new THREE.Vector3() }, uSkyMode: { value: 1 },
+      uSkyView: { value: this.texture }, uSkyViewMap: { value: new THREE.Vector3() },
+      uSkyMode: { value: this.mode === 'physical' ? 1 : 0 },
+      uSkyStylized: { value: this.mode === 'stylized' ? 1 : 0 },
+      uMid: { value: new THREE.Color(0x888888) },
+      uGlow: { value: new THREE.Color(0xffffff) },
+      uMie: { value: 0.6 },
+      uSkyAmbient: { value: this.stylized.ambient },
       uSunRadiance: { value: new THREE.Vector3() }, uSunCosEdge: { value: Math.cos(SUN_ANGULAR_DIAMETER_DEG / 2 * DEG) }, uSunDisc: { value: 1 },
       uSkyGain: { value: new THREE.Vector3(1, 1, 1) }, uCloudLight: { value: 1 },
       uTintLuma: { value: 1 }, uTintTop: { value: 0 }, uTintHorizon: { value: 0 }, uTintNorm: { value: new THREE.Vector3(1, 1, 1) }, uFlash: { value: new THREE.Vector2() },
@@ -83,22 +161,49 @@ export class SkyLight {
     /** @type {{ name: string, sun?: any, sky?: any, radiance?: Function, keyframes?: any }[]} later entries win */ this._overrides = [];
     /** @type {number[] | null} the active keyframes' sun colour this frame (normalised to luminance 1, frame.js) */ this.keyframeSun = null;
     /** @type {{ top: number[], horizon: number[], ambient: number } | null} the active keyframes' zenith / horizon colours and ambient now (linear rgb, frame.js) */ this.keyframeSky = null;
+    /** @type {{ zenith: number[], mid: number[], horizon: number[], glow: number[], mie: number, ambient: number } | null} */ this.stylizedSky = null;
     this._irr = null;                     // the cached sky irradiance of this.view (describe)
     /** What the last frames cost: the proof that the table is never built in one frame */
-    this.stats = { builds: 0, frameRows: 0, maxRowsInFrame: 0, buildMs: this.atm.buildMs };
+    this.stats = { builds: 0, frameRows: 0, maxRowsInFrame: 0, buildMs: this.atm ? this.atm.buildMs : 0 };
     this.sun = { dir: new THREE.Vector3(0, 1, 0), elevation: Math.PI / 2, color: [1, 1, 1], illuminance: 0, irradiance: [0, 0, 0], horizontal: 0,
       source: { color: 'model', illuminance: 'model', dir: 'model' } };
     this.skySource = { gain: 'model', tint: 'model', radiance: 'model' };
   }
 
+  /** Live stylized palette & lighting update; pass null for any key to return it to the automatic time-of-day curve. */
+  setStylized(spec) {
+    if (!spec || typeof spec !== 'object') return;
+    const st = this.stylized;
+    for (const k of ['zenith', 'mid', 'horizon', 'glow']) {
+      if (k in spec) st[k] = spec[k] == null ? null : rgbOf(spec[k], `sky.set({ ${k} })`);
+    }
+    for (const k of ['mie', 'sunIntensity']) {
+      if (k in spec) st[k] = spec[k] == null ? null : numOf(spec[k], `sky.set({ ${k} })`);
+    }
+    if ('ambient' in spec) st.ambient = spec.ambient == null ? 0.85 : numOf(spec.ambient, 'sky.set({ ambient })');
+    this.version++;
+    if (this.sky._env) this.sky._env.deferred = true;
+  }
+
   /** Planet of the atmosphere (engine.gfx.sky.atmosphere): a new one rebuilds the tables (about 0.3 s) and the sky-view table at once. A one-off setting call, not for every frame */
   setPlanet(planet) {
-    this._planet = { ...planet };
-    this.atm = atmosphereFor(this._planet);
+    const next = copyPlanet(planet), atm = atmosphereFor(next);
+    if (this.texture === DUMMY_SKYVIEW) {
+      const texture = skyViewTexture();
+      try { this.sky._entries.radiance(this._shape?.radiance ?? null, texture); }
+      catch (err) { texture.dispose(); throw err; }
+      this.texture = this.uniforms.uSkyView.value = texture;
+    }
+    this._planet = next;
+    this.mode = 'physical';
+    this.atm = atm;
     this.stats.buildMs = this.atm.buildMs;
-    this.view = null; this._abort();
+    this.view = null; this._irr = null; this._abort();
+    this._applyShape();
   }
-  get planet() { return { ...this.atm.params }; }
+  get planet() {
+    return copyPlanet({ ...EARTH, ...this._planet });
+  }
 
   /** Overrides in force, newest last (their names are what describe().sky lists) */
   get overrides() { return this._overrides.map(o => o.name); }
@@ -138,13 +243,31 @@ export class SkyLight {
       o.radiance = spec.radiance;
     }
     if (spec.keyframes !== undefined) o.keyframes = parseKeyframes(spec.keyframes);
-    this._overrides.push(o);
+    this._setOverrides([...this._overrides, o]);
+    return { name: o.name, remove: () => { if (this._overrides.includes(o)) this._setOverrides(this._overrides.filter(v => v !== o)); } };
+  }
+
+  // A rejected hook must leave the previous entries in force, including a handle whose removal exposed a bad hook.
+  _setOverrides(next) {
+    this.sky._entries.radiance(next.findLast(drawsSky)?.radiance ?? null);
+    this._overrides = next;
     this._applyShape();
-    return { name: o.name, remove: () => { const i = this._overrides.indexOf(o); if (i >= 0) { this._overrides.splice(i, 1); this._applyShape(); } } };
+  }
+
+  /** Analytic normalized sun model for stylized mode */
+  _stylizedSunAt(elevation) {
+    const cur = evalStylizedCurve(Math.sin(elevation));
+    const y = luminance(cur.sun[0], cur.sun[1], cur.sun[2]);
+    const color = y > 0 ? [cur.sun[0] / y, cur.sun[1] / y, cur.sun[2] / y] : [1, 1, 1];
+    const illuminance = this.stylized.sunIntensity ?? cur.sunI;
+    return { color, illuminance, curve: cur };
   }
 
   /** A sun value that is a function of the sun (override sun.color / illuminance), called with the sun now; any other value as it is */
-  _val(x) { return typeof x === 'function' ? x({ dir: this.sun.dir, elevation: this.sun.elevation, model: this.atm.sunAt(this.sun.elevation) }) : x; }
+  _val(x) {
+    const model = this.mode === 'physical' ? this.atm.sunAt(this.sun.elevation) : this._stylizedSunAt(this.sun.elevation);
+    return typeof x === 'function' ? x({ dir: this.sun.dir, elevation: this.sun.elevation, model }) : x;
+  }
 
   /** The newest override that gives `pick(o)`, or null */
   _latest(pick) {
@@ -153,19 +276,27 @@ export class SkyLight {
   }
 
   /** The newest override that gives the sky's colours, by radiance or by keyframes (one source for the dome: the newest wins), or null */
-  get _shape() {
-    for (let i = this._overrides.length - 1; i >= 0; i--) { const o = this._overrides[i]; if (o.radiance !== undefined || o.keyframes !== undefined) return o; }
-    return null;
-  }
+  get _shape() { return this._overrides.findLast(drawsSky) ?? null; }
 
   /** The keyframes drawing the sky now ({ rows, lightPeak, ambientPeak, name }), or null while the model or a radiance function does */
   get kf() { return this._shape?.keyframes ?? null; }
 
-  /** The dome's radiance function changes with the overrides: one dome rebuild (a recompile), only when the function itself changed */
+  /** Publish the mode and gains once the dome has accepted the new texture or radiance hook. */
   _applyShape() {
     const o = this._shape;
-    this.sky._entries.radiance(o?.radiance ?? null);
-    this.uniforms.uSkyMode.value = o?.keyframes ? 0 : 1;   // keyframes draw their gradient; otherwise the dome's radiance (the model's table, or a function)
+    if (o?.keyframes) {
+      this.uniforms.uSkyMode.value = 0;
+      this.uniforms.uSkyStylized.value = 0;
+    } else if (o?.radiance) {
+      this.uniforms.uSkyMode.value = 1;
+      this.uniforms.uSkyStylized.value = 0;
+    } else if (this.mode === 'stylized') {
+      this.uniforms.uSkyMode.value = 0;
+      this.uniforms.uSkyStylized.value = 1;
+    } else {
+      this.uniforms.uSkyMode.value = 1;
+      this.uniforms.uSkyStylized.value = 0;
+    }
     if (!o?.keyframes) { this.keyframeSun = null; this.keyframeSky = null; }
     this._applySky();
   }
@@ -180,7 +311,8 @@ export class SkyLight {
   /** The sun for a sun at `d` (unit vector toward the sun): model values, with the newest overrides over them. Writes this.sun */
   _sun(d) {
     const elevation = Math.asin(Math.max(-1, Math.min(1, d.y)));
-    const m = this.atm.sunAt(elevation), s = this.sun;
+    const m = this.mode === 'physical' ? this.atm.sunAt(elevation) : this._stylizedSunAt(elevation);
+    const s = this.sun;
     // the keyframes' sun colour is an override value like sun.color: the newest override that gives one wins
     const c = this._latest(o => o.sun?.color ?? (o.keyframes && o.keyframes === this.kf ? this.keyframeSun ?? undefined : undefined)), i = this._latest(o => o.sun?.illuminance);
     s.dir.copy(d); s.elevation = elevation;
@@ -190,11 +322,28 @@ export class SkyLight {
     s.irradiance = [s.color[0] * s.illuminance, s.color[1] * s.illuminance, s.color[2] * s.illuminance];
     s.horizontal = s.illuminance * Math.max(0, Math.sin(elevation));
     s.source = { color: c ? `override:${c.name}` : 'model', illuminance: i ? `override:${i.name}` : 'model', dir: this._latest(o => o.sun?.dir) ? `override:${this._latest(o => o.sun?.dir).name}` : 'model' };
+    if (this.mode === 'stylized') {
+      const cur = m.curve, st = this.stylized;
+      this.stylizedSky = {
+        zenith: st.zenith ?? cur.zenith,
+        mid: st.mid ?? cur.mid,
+        horizon: st.horizon ?? cur.horizon,
+        glow: st.glow ?? cur.glow,
+        mie: st.mie ?? cur.mie,
+        ambient: st.ambient,
+      };
+    }
     return s;
   }
 
   /** Disc radiance (scene units) of the sun from its irradiance, capped for the half float (see DISC_CAP); the disc is one colour, drawn on the dome only */
   _disc() {
+    if (this.mode === 'stylized' && !this._shape?.radiance) {
+      const dayVis = Math.max(0, Math.min(1, (Math.sin(this.sun.elevation) + 0.04) / 0.14));
+      const discScale = 3.2 * dayVis;
+      this.uniforms.uSunRadiance.value.set(this.sun.color[0] * discScale, this.sun.color[1] * discScale, this.sun.color[2] * discScale);
+      return;
+    }
     const half = SUN_ANGULAR_DIAMETER_DEG / 2 * DEG, omega = 2 * Math.PI * (1 - Math.cos(half)), irr = this.sun.irradiance;
     const L = irr.map(v => v / omega), k = Math.min(1, DISC_CAP / Math.max(...L, 1e-30));
     this.uniforms.uSunRadiance.value.set(L[0] * k, L[1] * k, L[2] * k);
@@ -202,18 +351,37 @@ export class SkyLight {
 
   /**
    * Every frame: take the sun's direction, give the sun its values and keep the sky-view table in step with it. Returns this.sun.
-   * The first table is built whole (loading); later ones as an engine.jobs job after the sun moved LUT_STEP_DEG.
+   * In stylized mode: 0 ms analytic update (no 192x108 LUT build). In physical mode: first table built whole, later ones sliced via engine.jobs.
    */
   update(dir) {
     const s = this._sun(dir);
     this.stats.frameRows = 0;
-    // the table is for the model's own sun elevation (an override of the direction moves the disc, not the sky); with a direction override the table follows it too:
-    // one sun, one sky
-    // a jump is a step between two frames (JUMP_DEG), not the drift away from the table being built: a table takes 35-55 frames, a 40 s day moves the sun
-    // 5-8 degrees meanwhile, and measuring against the table made every table of a plain day a whole build (a 120 ms frame)
     const stepped = this._lastElevation === undefined || Math.abs(s.elevation - this._lastElevation) > JUMP_DEG * DEG;
+    const hadLast = this._lastElevation !== undefined;
     this._lastElevation = s.elevation;
-    if (!this.view || this._jumped || stepped) { this._jumped = false; this.settle(s.elevation); }
+    if (this.mode === 'stylized') {
+      const jumped = this._jumped;
+      if (jumped || (hadLast && stepped)) {
+        this._jumped = false;
+        this.version++;
+        if (jumped && this.sky._env) this.sky._env.deferred = true;
+        resetExposure(this.sky.engine);
+      } else if (this.version === 0) {
+        this.version = 1;
+      }
+      // Track stylized cloud illumination across day/dusk/night (no double-dimming with nightDim in shader).
+      const nightT = Math.min(1, Math.max(0, -Math.sin(s.elevation) * 4));
+      this.cloudLight = 1 - nightT * 0.74;
+      this._disc();
+      return s;
+    }
+    if (!this.view || this._jumped || stepped) {
+      const wasReady = !!this.view;
+      this._jumped = false;
+      this.settle(s.elevation);
+      if (this.sky._env) this.sky._env.deferred = true;
+      if (wasReady) resetExposure(this.sky.engine);
+    }
     else if (!this._pending && Math.abs(s.elevation - this.view.sunElevation) > LUT_STEP_DEG * DEG) this._build(s.elevation);
     this._disc();
     return s;
@@ -221,6 +389,7 @@ export class SkyLight {
 
   /** Queue the table for `elevation` as a job: a part of a row per step (ROW_PARTS), so engine.jobs packs as many rows into a frame as its budget allows, next to whatever else is queued; the last step publishes it */
   _build(elevation) {
+    if (this.mode !== 'physical') return;
     const L = this, [W, H] = SKYVIEW_SIZE, st = this.stats, ctl = new AbortController(), p = this._pending = { elevation, next: 0, ctl };
     this.sky.engine.jobs.add(function* skyViewTable() {
       let view = null;
@@ -243,6 +412,7 @@ export class SkyLight {
 
   /** Finish the table now, whole: loading, a scene state replaced (a jump in time) and tests; never from a frame's update once the first table exists */
   settle(elevation = this.sun.elevation) {
+    if (this.mode !== 'physical') { this.version++; return; }
     this._abort();
     this._publish(this.atm.buildSkyView(elevation));
   }
@@ -252,7 +422,7 @@ export class SkyLight {
 
   /** A finished table becomes the texture the dome samples; the readings that depend on it are made again when asked */
   _publish(view) {
-    const [W, H] = SKYVIEW_SIZE, src = view.data, dst = this._half, toHalf = THREE.DataUtils.toHalfFloat, one = toHalf(1);
+    const [W, H] = SKYVIEW_SIZE, src = view.data, dst = this.texture.image.data, toHalf = THREE.DataUtils.toHalfFloat, one = toHalf(1);
     for (let i = 0, n = W * H; i < n; i++) {
       dst[i * 4] = toHalf(src[i * 3]); dst[i * 4 + 1] = toHalf(src[i * 3 + 1]); dst[i * 4 + 2] = toHalf(src[i * 3 + 2]); dst[i * 4 + 3] = one;
     }
@@ -266,6 +436,19 @@ export class SkyLight {
 
   /** Sky radiance (scene units, linear rgb) toward elevation / azimuth-from-the-sun, radians, from the table in use (with the sky overrides' gain and tint) */
   radiance(elevation, azimuth, out = [0, 0, 0]) {
+    if (this.mode === 'stylized') {
+      const st = this.stylizedSky;
+      if (!st) { out[0] = out[1] = out[2] = 0; return out; }
+      const y = Math.max(0, Math.sin(elevation));
+      const g = this.uniforms.uSkyGain.value;
+      const amb = st.ambient;
+      for (let c = 0; c < 3; c++) {
+        const lower = st.horizon[c] + (st.mid[c] - st.horizon[c]) * Math.min(1, y / 0.35);
+        const col = y < 0.35 ? lower : st.mid[c] + (st.zenith[c] - st.mid[c]) * Math.min(1, (y - 0.35) / 0.65);
+        out[c] = col * amb * (c === 0 ? g.x : c === 1 ? g.y : g.z);
+      }
+      return out;
+    }
     this.atm.skyRadiance(this.view, elevation, azimuth, out);
     const g = this.uniforms.uSkyGain.value;
     out[0] *= g.x; out[1] *= g.y; out[2] *= g.z;
@@ -283,13 +466,20 @@ export class SkyLight {
       // the cosine integral of a gradient that is linear in sin(elevation) from the horizon colour H to the zenith colour Z: pi * (H / 3 + 2 Z / 3); the ambient column scales it
       return k.top.map((z, c) => Math.PI * (k.horizon[c] / 3 + 2 * z / 3) * k.ambient * [g.x, g.y, g.z][c]);
     }
+    if (this.mode === 'stylized') {
+      const st = this.stylizedSky;
+      if (!st) return null;
+      const gain = [g.x, g.y, g.z];
+      return [0, 1, 2].map(c => Math.PI * (st.horizon[c] * 0.28 + st.mid[c] * 0.42 + st.zenith[c] * 0.30) * st.ambient * gain[c]);
+    }
+    if (!this.view) return null;
     this._irr ??= this.atm.skyIrradiance(this.view);
     return [this._irr[0] * g.x, this._irr[1] * g.y, this._irr[2] * g.z];
   }
 
   /** Where the sky irradiance reading comes from: the model, the override that draws the sky (a radiance function adds that it is not integrated), and the gain / tint over either */
   _irradianceSource() {
-    const k = this.skySource, shape = this._shape, base = shape ? `override:${shape.name}${shape.radiance ? ' (a shader function: not integrated)' : ''}` : 'model';
+    const k = this.skySource, shape = this._shape, base = shape ? `override:${shape.name}${shape.radiance ? ' (a shader function: not integrated)' : ''}` : this.mode;
     return k.gain === 'model' && k.tint === 'model' ? base : `${base} x override (gain: ${k.gain}, tint: ${k.tint})`;
   }
 
@@ -297,7 +487,8 @@ export class SkyLight {
   describe(extra = {}) {
     const s = this.sun, r = x => +x.toPrecision(6), rgb = a => a.map(r), v = this.view;
     return {
-      model: 'Hillaire 2020 (modules/sky/atmosphere.js)',
+      mode: this.mode,
+      model: this.mode === 'physical' ? 'Hillaire 2020 (modules/sky/atmosphere.js)' : 'Analytic 3-band + Mie stylized sky (modules/sky/light.js)',
       sun: {
         elevationDeg: r(s.elevation / DEG), dir: rgb(s.dir.toArray()),
         color: { value: rgb(s.color), source: s.source.color },
@@ -314,5 +505,5 @@ export class SkyLight {
     };
   }
 
-  dispose() { this._abort(); this.texture.dispose(); }
+  dispose() { this._abort(); if (this.texture !== DUMMY_SKYVIEW) this.texture.dispose(); }
 }

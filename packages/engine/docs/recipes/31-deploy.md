@@ -1,7 +1,7 @@
-# Deploy
+# Browser deploy
 
 > **Covers:** putting the built game on a web server, at the root or under a sub-path.
-> **Use when:** publishing the game.
+> **Use when:** publishing a browser game. Native distribution uses its pack tool, not Vite or a static web server.
 > **Shortest:** `npm run build`, then copy `dist/`.
 > **Sections:** At the site root (`https://example.com/`) · Under a sub-path (`https://example.com/my-game/`) · The server
 

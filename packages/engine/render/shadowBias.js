@@ -65,11 +65,28 @@ const carried = new WeakMap();
  * @param {{ bias?: { depth?: number, normal?: number }, blur?: number }} [first] the handle's options: bias and blur in meters, left out the defaults
  */
 export function holdShadow(light, filter, first = {}) {
-  const s = light.shadow, was = { bias: s.bias, normalBias: s.normalBias, radius: s.radius }, game = { bias: false, normalBias: false, radius: false, ...carried.get(s) };
+  const s = light.shadow, was = { bias: s.bias, normalBias: s.normalBias, radius: s.radius };
+  // External author lights preserve their exact bias/normalBias/radius (including explicit Three defaults 0/0/1)
+  // unless the author explicitly opts into managed shadow bias or passes options via shadows.add().
+  const preserveAll = !!first.preserveAuthor;
+  // A managed light may already carry a nonzero bias for its previous box.
+  const before = written.get(s), radius = writtenRadius.get(s), author = carried.get(s);
+  const game = {
+    bias: preserveAll || author?.bias || s.bias !== (before?.bias ?? 0),
+    normalBias: preserveAll || author?.normalBias || s.normalBias !== (before?.normalBias ?? 0),
+    radius: preserveAll || author?.radius || s.radius !== (radius ?? 1),
+  };
   let spec = first.bias ?? {}, blur = first.blur ?? DEFAULT_BLUR;
   carried.delete(s);
   // three picks the filter when it builds the light's shadow node, so a new one rebuilds it
-  const filters = s.filterNode === undefined;
+  const observe = () => {
+    const last = written.get(s) ?? was;
+    if (s.bias !== last.bias) game.bias = true;
+    if (s.normalBias !== last.normalBias) game.normalBias = true;
+    if (s.radius !== (writtenRadius.get(s) ?? was.radius)) game.radius = true;
+  };
+  const previousFilter = s.filterNode;
+  const filters = previousFilter == null;
   if (filters) { s.filterNode = filter; rebuildShadow(light); }
   return {
     /** @param {{ depth?: number, normal?: number } | undefined} b */
@@ -79,9 +96,8 @@ export function holdShadow(light, filter, first = {}) {
     /** true while the game's own radius is on the light: a cascade set copies it to its maps then */
     get gameRadius() { return game.radius; },
     frame() {
-      const w = written.get(s), keep = { bias: s.bias, normalBias: s.normalBias, radius: s.radius }, r = writtenRadius.get(s);
-      if (w) { if (s.bias !== w.bias) game.bias = true; if (s.normalBias !== w.normalBias) game.normalBias = true; }
-      if (r !== undefined && s.radius !== r) game.radius = true;
+      observe();
+      const keep = { bias: s.bias, normalBias: s.normalBias, radius: s.radius };
       writeBias(s, spec);
       writeBlur(s, blur);
       if (game.bias) s.bias = keep.bias;
@@ -91,12 +107,14 @@ export function holdShadow(light, filter, first = {}) {
       writtenRadius.set(s, s.radius);
     },
     remove() {
+      observe();
       if (!game.bias) s.bias = was.bias;
       if (!game.normalBias) s.normalBias = was.normalBias;
       if (!game.radius) s.radius = was.radius;
-      written.delete(s); writtenRadius.delete(s);
+      if (before) written.set(s, before); else written.delete(s);
+      if (radius !== undefined) writtenRadius.set(s, radius); else writtenRadius.delete(s);
       if (game.bias || game.normalBias || game.radius) carried.set(s, { ...game });
-      if (filters && s.filterNode === filter) { delete s.filterNode; rebuildShadow(light); }
+      if (filters && s.filterNode === filter) { s.filterNode = previousFilter; rebuildShadow(light); }
     },
   };
 }

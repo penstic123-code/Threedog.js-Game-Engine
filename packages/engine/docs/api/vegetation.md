@@ -12,7 +12,7 @@ Vegetation (vegetation() module; grows on terrain or on any ground provider)
 ## Methods and properties
 - `vegetation.watch(hooks: { species?, change?, ring?, show?, drop?, removed? }) → { remove(): void }` — Draw the plants: the hooks a draw part that replaces 'vegetation-draw' uses. species(sp): defined or defined again (sp.source = the define() options); change(c, name): c.plants[name] placed, replaced or gone, or c.hidden[name] (felled slots) changed; ring(c, ring): LOD ring; show(c, visible); drop(c): released; removed(name): a species was removed (free what species() built). What is already there is replayed at once. Returns { remove() } (ctx.track it). Example: `ctx.track(engine.vegetation.watch({ change(c, name) { draw(c, c.plants[name]) }, drop(c) { undraw(c) } }))`
 - `vegetation.rebuild()` — Place every chunk again: after changing the ground behind the same provider (a ground function reading game state). A new setGround or level is followed automatically
-- `vegetation.define(name: string, opts: VegetationOptions) → { name, remove, ready }` — Define a kind of vegetation (a model name in model / lodGeometry: resolves first, so the result is a Promise of the species)
+- `vegetation.define(name: string, opts: VegetationOptions) → { name, remove, ready }` — Returns a handle immediately. Await handle.ready for named models in model or lodGeometry to finish loading.
 - `vegetation.isCut(species: string, cx: number, cz: number, id: number) → boolean` — Was this instance removed (cut) and not restored
 - `vegetation.cut(species: string, cx: number, cz: number, id: number, opts?: { regrowSeconds?: number }) → string` — Remove one (chop a tree). regrowSeconds: grows back after this many calendar seconds, 0 = permanent. The record is saved with the save (save key 'vegetation'). Returns the entry name
 - `vegetation.regrow(species: string, cx: number, cz: number, id: number)` — Restore one removed instance
@@ -23,12 +23,12 @@ Vegetation (vegetation() module; grows on terrain or on any ground provider)
 ## Data structures
 - **VegetationOptions** Parameters of engine.vegetation.define(name, {...})
   - `geometry?: BufferGeometry` High-detail model (this or model is required)
-  - `model?: Object3D | string | [string, ...any[]]` A model name from an asset pack ('pine', or ['flower', color] for a generator with params), resolved as content resolves it (file or generator, cache, bake; add then returns a Promise of the species), or a multi-material Object3D (one material per mesh, e.g. bark trunk + leaf cards); still one InstancedMesh per species. Its materials are cloned
+  - `model?: Object3D | string | [string, ...any[]]` A model name from an asset pack ('pine', or ['flower', color] for a generator with params), resolved as content resolves it (file or generator, cache, bake; await the definition handle's ready promise), or a multi-material Object3D (one material per mesh, e.g. bark trunk + leaf cards); still one InstancedMesh per species. Its materials are cloned
   - `lodGeometry?: BufferGeometry | Object3D | string | [string, ...any[]]` Low-detail model, drawn for plants farther than lodDistance from the camera: a model name, or with model an Object3D with the same mesh order, or a geometry drawn with the first material
   - `rule?: VegetationRule` Placement rule (random scatter per chunk)
   - `positions?: number[][]` The game's own spots instead of the random scatter: [x, z], [x, z, scale] or [x, z, scale, yaw] in world metres / size multiplier / radians.
   - `densityMap?: ((x, z) => number) | { url?, data?, width?, height?, size, center?, … }` How much of this species survives at each spot, 0 (none) ..
-  - `wind?: number | { amplitude, tsl?, uniforms? }` Wind sway amplitude, 0 = still; or this species' own sway: { amplitude, tsl, uniforms }, which vegetation.setSway() leaves alone (recipes/17)
+  - `wind?: number | { amplitude, tsl, uniforms? }` Wind sway amplitude, 0 = still; or this species' own sway: { amplitude, tsl, uniforms }, which vegetation.setSway() leaves alone (recipes/17)
   - `nearOnly?: boolean` Only generated near the player (grass, flowers)
   - `maxRing?: number` No longer drawn beyond this many rings
   - `fade?: false | { start?: number; end?: number }` Distance fade of a near-only species (grass, flowers, pebbles, debris ...): instances shrink out over a band in metres from the player instead of popping per chunk at the ring edge. Default for nearOnly: end = maxRing x chunk size, start = 65% of it. `false` keeps the hard ring edge (also the default for species that are not nearOnly).
@@ -58,3 +58,4 @@ Vegetation (vegetation() module; grows on terrain or on any ground provider)
   - `colliderHeight?: number` Height (meters) of the trunk cylinder physics gives a plant with a collider; default: the model's height times its biggest scale and stretch
   - `avoidFlat?: boolean` Avoid flattened plots (villages), default true
   - `salt?: number` Random seed offset (default computed from the name)
+<!-- Generated by apidoc.mjs: vegetation.md -->

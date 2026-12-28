@@ -4,7 +4,7 @@
 import { Matrix4 } from 'three/src/math/Matrix4.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
 
-const _pos = new Vector3(), _right = new Vector3(), _up = new Vector3(), _back = new Vector3(), _fwd = new Vector3();
+const _pos = new Vector3(), _right = new Vector3(), _up = new Vector3(), _fwd = new Vector3();
 const _curVPInv = new Matrix4(), _prevVPInv = new Matrix4(), _clipToView = new Matrix4(), _clipToPrev = new Matrix4(), _prevToClip = new Matrix4();
 const _curVP = new Matrix4();
 const _identity = Array.from(new Matrix4().identity().elements);
@@ -17,6 +17,9 @@ export function isCameraCut(prev, pos, fwd) {
   prev.pos.copy(pos); prev.fwd.copy(fwd); prev.has = true;
   return cut;
 }
+
+// The projection includes zoom and the active crop. The nominal camera FOV does not.
+export const verticalFov = projection => 2 * Math.atan(1 / Math.abs(projection.elements[5]));
 
 /** renderer -> { frameId, frame (this frame's constants), prevVP, hasPrevVP, pose } */
 const _byRenderer = new WeakMap();
@@ -35,10 +38,14 @@ export function slFrameConstants(renderer, camera, projection, jitter, reset) {
   const frameId = renderer.info.frame;
   if (frameId !== st.frameId) {
     const prevVP = st.prevVP;
-    camera.matrixWorld.extractBasis(_right, _up, _back);
-    _fwd.copy(_back).negate();
-    camera.getWorldPosition(_pos);
-    const effectiveReset = reset || isCameraCut(st.pose, _pos, _fwd);
+    camera.getWorldPosition(_pos);   // update parents and the view matrix before reading its axes
+    // The view drops model scale. Its rows match the camera actually used for projection.
+    const view = camera.matrixWorldInverse.elements;
+    _right.set(view[0], view[4], view[8]).normalize();
+    _up.set(view[1], view[5], view[9]).normalize();
+    _fwd.set(-view[2], -view[6], -view[10]).normalize();
+    const orthographicProjection = camera.isOrthographicCamera === true;
+    const effectiveReset = isCameraCut(st.pose, _pos, _fwd) || reset;
     _curVP.multiplyMatrices(projection, camera.matrixWorldInverse);
     _clipToView.copy(projection).invert();
     if (st.hasPrevVP && !effectiveReset) {
@@ -61,9 +68,10 @@ export function slFrameConstants(renderer, camera, projection, jitter, reset) {
       prevClipToClip: Array.from(_prevToClip.elements),
       jitterX: jitter[0], jitterY: jitter[1],
       near: camera.near, far: camera.far,
-      fovY: (camera.fov || 50) * Math.PI / 180,
+      orthographicProjection,
+      fovY: orthographicProjection ? 0 : verticalFov(projection),
       depthInverted: renderer.reversedDepthBuffer === true,   // 深度方向跟渲染器：反向深度时近处 1、远处 0，DLSS / 帧生成按此读深度
-      aspect: camera.aspect || 1,
+      aspect: Math.abs(projection.elements[5] / projection.elements[0]),
       reset: effectiveReset,
     };
     prevVP.copy(_curVP);

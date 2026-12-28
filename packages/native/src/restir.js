@@ -25,7 +25,7 @@ import { NodeUpdateType } from 'three/src/nodes/core/constants.js';
 import { nodeObject } from 'three/src/nodes/tsl/TSLCore.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
 import { Vector4 } from 'three/src/math/Vector4.js';
-import { emitRTCall, rtSceneArg } from './rtNodes.js';
+import { emitRTCall, rtSceneArg, RTPassNode } from './rtNodes.js';
 import { getLightTable } from './raytracing.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
 
@@ -221,7 +221,9 @@ void tsl_rsSpatial( _RTScene s, _RSFrame f, uint i, RWStructuredBuffer<float4> g
 \t_rsAdd( m, cur, pc, seed );
 \tuint nIdx[5]; float nM[5]; uint nUsed = 0u;   // the merged neighbours, for the unbiased Z
 \tfor ( uint n = 0u; n < 5u; n++ ) {
-\t\tfloat ang = _rtRand( seed ) * 6.28318531;
+\t\t// Spread visibility tests around thin occluders to reduce variance in the normalization.
+\t\tfloat angleSample = _rtRand( seed );
+\t\tfloat ang = f.spatial != 0u ? ( float( n ) + angleSample ) * ( 6.28318531 / 5.0 ) : angleSample * 6.28318531;
 \t\tfloat rad = sqrt( _rtRand( seed ) ) * 30.0;
 \t\tint2 np = pix + int2( round( cos( ang ) * rad ), round( sin( ang ) * rad ) );
 \t\tif ( all( np == pix ) || any( np < 0 ) || any( np >= int2( f.dims ) ) ) continue;
@@ -281,12 +283,7 @@ void tsl_rsShade( _RTScene s, _RSFrame f, uint i, RWStructuredBuffer<float4> gbu
 const _code = new CodeNode(HLSL_RESTIR_SRC);
 
 /** One compute pass: kind picks the HLSL entry point and which buffers / textures it is handed (see the sources above). */
-class RestirPassNode extends Node {
-  constructor(kind, args) {
-    super('void');
-    this.kind = kind;
-    this.args = args;   // not called 'p' (nor r / s / t): on a TSL node those names are swizzles
-  }
+class RestirPassNode extends RTPassNode {
   generate(builder) {
     const p = this.args, u = p.u;
     const b = (n, t) => n.build(builder, t);
@@ -331,7 +328,7 @@ class RestirNode extends Node {
  * @param {string} [o.spatial] - spatial reuse: 'biased' (default) | 'unbiased' (see tsl_rsSpatial); setSpatial() changes it at runtime.
  */
 export function createRestir({ scenePass, camera, maxSize, mode = 'restir', spatial = 'biased' }) {
-  const cap = maxSize[0] * maxSize[1];
+  const [maxWidth, maxHeight] = maxSize, cap = maxWidth * maxHeight;
   const tex = n => scenePass.getTextureNode(n).value;   // the pass's own textures: the compute passes read them as plain SRVs
   const textures = { depth: texture(tex('depth')), normalRough: texture(tex('normalRoughness')), albedo: texture(tex('albedo')), f0: texture(tex('f0')), velocity: texture(tex('velocity')) };
   const u = {
@@ -342,7 +339,7 @@ export function createRestir({ scenePass, camera, maxSize, mode = 'restir', spat
   };
   // gbuf: 2 halves x cap x 4 float4 (this frame / last frame), work: cap, final: 2 halves x cap uint4 reservoirs (see the HLSL header for the layout),
   // fresh: cap uint4, the one-frame grid reservoirs of pixels without history (only written and read while the ReGIR grid is on)
-  const radiance = new THREE.StorageTexture(maxSize[0], maxSize[1]);
+  const radiance = new THREE.StorageTexture(maxWidth, maxHeight);
   radiance.type = THREE.HalfFloatType;
   radiance.minFilter = radiance.magFilter = THREE.NearestFilter;
   const p = {
@@ -367,7 +364,7 @@ export function createRestir({ scenePass, camera, maxSize, mode = 'restir', spat
     /** The passes did not run for a while (tier gate): the reservoirs and the G-buffer copy are stale, start the history over */
     reset() { state.version = -1; },
     describe() {
-      return { mode, spatial: SPATIAL[u.spatial.value], candidates: u.cand.value, lights: state.lastLights, renderSize: state.size, bufferSize: maxSize, skipped: state.skipped, frames: state.frame, historyReset: state.version < 0 };
+      return { mode, spatial: SPATIAL[u.spatial.value], candidates: u.cand.value, lights: state.lastLights, renderSize: state.size, bufferSize: [maxWidth, maxHeight], skipped: state.skipped, frames: state.frame, historyReset: state.version < 0 };
     },
     /** Candidates the init pass draws per pixel (default CANDIDATES). For measuring and calibration only (examples/regir-noise.mjs compares 8 against 64): a runtime uniform, no recompile */
     setCandidates(n) { u.cand.value = Math.max(1, n | 0); },
@@ -378,7 +375,7 @@ export function createRestir({ scenePass, camera, maxSize, mode = 'restir', spat
       u.spatial.value = k;
     },
     /** Whether a render size fits the buffers made at prepare (they are sized for the finest preset of the window at that time). */
-    fits(w, h) { return w * h <= cap; },
+    fits(w, h) { return w <= maxWidth && h <= maxHeight; },
     /** Run the four passes; false = did not run (the render size outgrew the buffers). Quality turns the road off before that happens (it asks fits() first), so false is the guard. */
     run(renderer) {
       const dt = scenePass.getTexture('depth'), w = dt.width, h = dt.height;

@@ -24,11 +24,13 @@ import { frameId, drawStamps } from '../../render/backend.js';
 import { nearestView, viewSet } from './assetLod.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { addAim, addFeet, addLimb, ikRestore, ikRun, ikClear, ikReset } from './ik.js';
+import { addChain, addSpring } from './ikAdvanced.js';
+import { setMorph, getMorph, morphNames, morphStep, morphClear, morphDescribe } from './morphBlend.js';
 import { createMaskLayer, syncLayerWeights } from './maskLayer.js';
 import { initRootMotion, prepareRootMotion, pinRootBone, rootDelta as sampleRootDelta } from './rootMotion.js';
 import {
   GO_KEYS, findClip, shortClipName, shortClipList,
-  validateStateDefs, resolveFade, heldActionElsewhere, enterLayerState, stepLayers,
+  validateStateDefs, resolveFade, heldActionElsewhere, enterLayerState, releaseDriven, stepLayers,
 } from './clipLayer.js';
 
 export { findClip };
@@ -68,6 +70,7 @@ export class Animator {
     this._meshes = null; this._marks = null; this._drawn = 0;   // the model's meshes; on three the wrapped onBeforeRender of each stamps _drawn with the frame it was drawn in (shadow pass included), see _tierNow
     /** @internal root-motion bone/track cache (rootMotion.js) */ this._rm = null;
     this.mixer = new THREE.AnimationMixer(root);
+    this.mixer.addEventListener('finished', ev => this._finished(ev.action));
     this.clips = root.animations;
     this.actions = new Map();   // clip name (as written in the state) -> three.js AnimationAction
     this.state = null;
@@ -81,8 +84,11 @@ export class Animator {
     /** @internal the time channel's scale for this model, () => number (carrier.rate). null: engine time as it is */
     this._rate = carrier?.rate ?? null;
     this._maskLayers = [];        // masked animation layers (maskLayer.js), blended after base mixer and before IK
-    this._ik = [];                // IK layers (ik.js), run after the mixer in the order added
+    this._ik = [];                // IK layers (ik.js / ikAdvanced.js), run after the mixer in the order added
     this._ikPose = new Map();     // bone IK writes -> { q, p, n }: its pose before IK, put back before the next mixer update
+    this._morphIndex = null;      // lazy morph target index (morphBlend.js)
+    this._morphs = null;          // active morph target weight overrides (morphBlend.js)
+    this._captureBindPose();
     /** @internal ground height for addFeet, (x, z, y) => y (carrier.ground: a Character hands over its own, with platforms) */
     this._ground = carrier?.ground ?? ((x, z, y) => engine.ground.height(x, z, y));
     /** @internal may the feet stand now (carrier.standing: a Character says no while it jumps or swims) */
@@ -91,7 +97,6 @@ export class Animator {
     if (this.hasClips) {
       this._check();
       initRootMotion(this);
-      this.mixer.addEventListener('finished', ev => this._finished(ev.action));
       this._join();
     }
   }
@@ -236,7 +241,26 @@ export class Animator {
    */
   addLimb(opts) { return addLimb(this, opts); }
   /**
-   * Bone-mask animation layer (e.g. `mask: 'upper'` to swing a sword or aim a rifle while the legs keep running/strafing).
+   * Multi-bone FABRIK IK chain (tails, tentacles, spines, mechanical arms): solves N >= 2 bones toward `target` with optional `pole` bias.
+   * @example const tail = anim.addChain({ bones: ['Tail.001', 'Tail.002', 'Tail.003', 'Tail.004'], target: goal });
+   */
+  addChain(opts) { return addChain(this, opts); }
+  /**
+   * Verlet spring-bone secondary dynamics (hair, capes, tails, ribbons): trails parent motion with stiffness, damping, gravity and maxAngle clamp.
+   * @example const hair = anim.addSpring({ bones: ['Hair.001', 'Hair.002', 'Hair.003'], stiffness: 20, damping: 0.35 });
+   */
+  addSpring(opts) { return addSpring(this, opts); }
+  /**
+   * Set or smoothly fade a morph target weight across all meshes under the model (`weight: null` releases the override back to baseline/clip).
+   * @example anim.setMorph('smile', 0.8, { fade: 0.2 }); anim.setMorph('smile', null);
+   */
+  setMorph(name, weight, opts) { return setMorph(this, name, weight, opts); }
+  /** Read the current weight of a morph target by name (active override or live mesh influence, 0 if missing). */
+  getMorph(name) { return getMorph(this, name); }
+  /** List sorted unique morph target names present on meshes under this model. */
+  morphNames() { return morphNames(this); }
+  /**
+   * Bone-mask animation layer (e.g. `mask: 'upper'` to swing a sword or aim a rifle while the legs keep running/strafing; `blendMode: 'additive'` stacks deltas).
    * Returns `{ name, state, go(state | null), action(name), sync(state | null, t), set({ weight, fade }), describe(), remove() }`.
    * @example const upper = anim.addLayer({ mask: 'upper', states: { slash: { clip: 'Sword_Slash', loop: false } } });
    */
@@ -304,14 +328,13 @@ export class Animator {
    */
   sync(state, t = 0) {
     if (state == null) {
-      const l = this._driven && this._layers.find(x => x.name === this._driven);
-      if (l) { l.driven = false; l.done = true; for (const { a } of l.actions) a.paused = false; }
+      releaseDriven(this._layers, this._driven);
       this._driven = null;
       return null;
     }
     if (this._driven !== state || !this._layers.some(l => l.name === state && l.target === 1)) {
-      this._driven = null;
       if (!this._enter(state)) return null;
+      if (this._driven !== state) releaseDriven(this._layers, this._driven);
       const l = this._layers.find(x => x.name === state);
       l.driven = true; this._driven = state;
       for (const { a } of l.actions) { a.paused = true; a.enabled = true; }
@@ -383,6 +406,7 @@ export class Animator {
     this._weights();
     const pinActive = prepareRootMotion(this);
     this.mixer.update(dt);
+    if (this._morphs?.size) morphStep(this, dt);
     for (const ml of this._maskLayers) ml.step(dt);
     if (pinActive || this._rm) pinRootBone(this);
     if (this._ik.length) ikRun(this, dt);   // IK is the pose's last layer, before anything is attached to it
@@ -411,14 +435,74 @@ export class Animator {
     return { state: this.state, clip: l?.actions[0].clip ?? null, time: a ? r3(a.time) : 0, progress: dur ? r3(a.time / dur) : 0,
       driven: !!l?.driven, ...(l?.driven && { t: r3(this._t) }), weights: Object.fromEntries(this._layers.map(x => [x.name, r3(x.w / total)])),
       ...(this._maskLayers.length && { layers: this._maskLayers.map(m => m.handle.describe()) }),
-      ...(this._ik.length && { ik: this._ik.map(x => ({ kind: x.kind, bones: x.names, weight: r3(x.w) })) }) };
+      ...(this._ik.length && { ik: this._ik.map(x => ({ kind: x.kind, bones: x.names, weight: r3(x.w) })) }),
+      ...(this._morphs?.size && { morphs: morphDescribe(this) }) };
+  }
+  _captureBindPose() {
+    this._bindPose = null;        // initial bone TRS snapshot for additive layers (maskLayer.js)
+    const bp = new Map();
+    this.root.traverse(o => { if (o.isBone) bp.set(o, [o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w, o.position.x, o.position.y, o.position.z, o.scale.x, o.scale.y, o.scale.z]); });
+    if (bp.size) this._bindPose = bp;
+  }
+  _clearDrawMarks() {
+    for (const m of this._marks ?? []) if (m.o.onBeforeRender === m.mark) m.o.onBeforeRender = m.prev;
+    this._marks = this._meshes = null;
+  }
+  // A holder or a procedural rig owns concrete bones, not just clip names. Keep the
+  // entire old model until those handles leave, before any live copy is changed.
+  _swapProblem(scene) {
+    if (this._disposed) return null;
+    if (this.held || this._ik.length || this._maskLayers.length || this._morphs?.size)
+      return 'release animation holds, IK, masks and morph overrides before replacing the rig';
+    for (const layer of this._layers) for (const { clip } of layer.actions) {
+      const next = findClip(scene.animations, clip);
+      if (!next) return 'missing active clip ' + clip;
+      for (const track of next.tracks) {
+        const { nodeName } = THREE.PropertyBinding.parseTrackName(track.name);
+        if (!THREE.PropertyBinding.findNode(scene, nodeName)) return 'missing animation target ' + track.name;
+      }
+    }
+    return null;
+  }
+  // Preserve the Animator, mixer, layer weights and gameplay sync. Three bindings
+  // cache node identities, so even a clip with the same name must be reacquired.
+  _rebind() {
+    if (this._disposed) return;
+    const playback = new Map();
+    for (const layer of this._layers) for (const { a } of layer.actions) {
+      playback.set(a, { phase: a.time / (a.getClip().duration || 1), paused: a.paused, enabled: a.enabled,
+        loop: a.loop, repetitions: a.repetitions, clampWhenFinished: a.clampWhenFinished, timeScale: a.timeScale });
+    }
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.root);
+    this.actions.clear();
+    this._clearDrawMarks();
+    this._captureBindPose();
+    this._rm = this._morphIndex = null;
+    this.clips = this.root.animations;
+    this.hasClips = this.clips.length > 0;
+    if (!this.hasClips) { this._leave(); return; }
+    this._join();
+    initRootMotion(this);
+    for (const layer of this._layers) for (const x of layer.actions) {
+      const { phase, ...settings } = playback.get(x.a);
+      const a = x.a = this._action(x.clip);
+      Object.assign(a, settings);
+      a.time = layer.driven ? this._clipTime(layer.def, a.getClip().duration, this._t) : phase * a.getClip().duration;
+      a.play();
+    }
+    this._weights();
+    const pin = prepareRootMotion(this);
+    this.mixer.update(0);
+    if (pin || this._rm) pinRootBone(this);
   }
   /** Call when no longer needed to stop per-frame updates. */
   dispose() {
     this._disposed = true;
     this._leave();
-    for (const m of this._marks ?? []) if (m.o.onBeforeRender === m.mark) m.o.onBeforeRender = m.prev;
+    this._clearDrawMarks();
     ikClear(this);
+    morphClear(this);
     for (const m of [...this._maskLayers].reverse()) m.handle.remove();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.root);

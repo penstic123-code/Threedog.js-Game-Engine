@@ -1,7 +1,10 @@
 // Vehicle, character controller (mover) and animation state machine test scene: built entirely in code.
 //   floor 80×80 (y=0) · stairs_low (0.4 high, x 6→10) · stairs_high (1 high, x 6→10, z 8→12)
 //   car (spawns at (-15, 1.5, -15), nose toward +Z) · skinned dummy window.makeRig() (two bones + Idle/Walk/Run/Wave clips)
-import { createEngine, presets, world, sky, colliders, rigid, followRig, characters, THREE } from '../../index.js';
+import { createEngine, world, colliders, rigid, followRig, THREE } from '../../index.js';
+import { characters } from '@threedog/kits/rpg';
+import { sky } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { level } from '../../modules/level/index.js';
 import { interactions } from '../../modules/gameplay/Interactions.js';
 

@@ -43,7 +43,7 @@ const THREE = await import('three/webgpu');
 const { unwrapUVs } = await import('three/addons/utils/unwrapUVs.js');
 const { createEngine } = await import('../../src/engine.js');
 const { createTexelTracer } = await import('../../src/pathtrace.js');
-const engine = createEngine({ title: `lmspike ${SCENE}`, name: 'lmspike', width: 64, height: 64, headless: true, lights: false, quality: { preset: 'low', rt: true, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(dirname(import.meta.dirname)), cacheDir: resolve(import.meta.dirname, '../../out/lucent-cache') } });
+const engine = createEngine({ title: `lmspike ${SCENE}`, name: 'lmspike', width: 64, height: 64, headless: true, lights: false, quality: { preset: 'low', rt: true, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(dirname(import.meta.dirname)), cacheDir: resolve(import.meta.dirname, '../../out/room-cache') } });
 engine.gfx.gi.set({ auto: false });
 await engine.start();
 const scene = engine.scene;

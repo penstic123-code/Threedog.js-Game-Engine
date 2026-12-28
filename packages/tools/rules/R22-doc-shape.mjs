@@ -6,11 +6,11 @@
 //      cannot be added without saying what it is for and where it is taught. Every row of the generated AI.md table also names a recipe file that exists and has a route in how-tasks.mjs.
 //      The template table's keys (lib/default-layer.mjs): a key without a row is an error, and so is a row that names another API than the `check` hint for the same
 //      system (handRolled), or a hint kind placed neither in the table nor in OFF_TABLE.
-//   2. Sizes: AI.md over 7.5 KB is an error; more than 32 recipes is an error (the plan in docs/plans/done/2026-12-03-api-surface-redesign.md: a merged recipe, not a 33rd) (an index opened on demand). A new game's first read, its CLAUDE.md plus main.js as init writes them (every
+//   2. Sizes: AI.md over 7.5 KB is an error; more than 32 recipes is an error (the plan in docs/plans/done/2026-12-03-api-surface-redesign.md: a merged recipe, not a 33rd) (an index opened on demand). A new game's first read, its AGENTS.md plus main.js as init writes them (every
 //      placeholder filled, every starting point and renderer), over 12.2 KB (about 3,000 tokens, docs/plans/done/2026-11-09-agent-entry.md) is an error: the loop, the table,
 //      the three rules and pointers stay; steps and ready lines live in the recipe that owns them, reached with threedog how. A game's DESIGN.md over 12 KB and STATUS.md over 4 KB are warnings.
 //      Plus a size budget for all shipped AI docs: hand-written (recipes and the rest) and generated (API.md, api/, CODEMAP.md).
-//   3. Duplicates (warn): one sentence of 12 or more words in two hand-written docs (AI.md, recipes, READMEs, CLAUDE.md files, .claude/rules,
+//   3. Duplicates (warn): one sentence of 12 or more words in two hand-written docs (AI.md, recipes, READMEs, AGENTS.md files, .claude/rules,
 //      game docs). Both places are printed; keep it in the one that owns the topic and link from the other.
 //   4. Copied passages (error): a run of 30 or more words that appears in two docs (all of 3's docs plus COMMANDS and THREE). Why an
 //      error: a copied paragraph is a second source of the same fact; one copy gets fixed, the other goes stale, and the AI reads both.
@@ -43,7 +43,7 @@ const AI_REL = `${P.DOCS_REL}/AI.md`, AI_MAX = 7.5 * 1024, RECIPES_MAX = 32, FIR
 // +2 KB (900 -> 902) 12-09: GI volumes (engine.gfx.gi volumes and inspect gi) in recipe 23, the section already cut to its rules
 // 902 -> 1024 KB 12-09 (owner): recipes are read on demand (threedog how --read <file> §section), never all at once; the entry docs keep their own hard caps (AI.md 7.5 KB, first read 12.2 KB),
 // so this total only guards against bloat, and squeezing wording to fit it was costing clarity. Duplicates and copied passages stay errors.
-const HAND_MAX = 1024 * 1024, GENERATED_MAX = 376 * 1024, GENERATED_FILES = new Set(['API.md', 'CODEMAP.md']);
+const HAND_MAX = 1024 * 1024, GENERATED_MAX = 376 * 1024, GENERATED_FILES = new Set(['API.md']);
 const PASSAGE = 30, CARD_MAX = 6, CARD_KEYS = ['Covers', 'Use when', 'Shortest'];
 
 /** What is wrong with a recipe's card, [] when it is fine (exported for the rule tests) @param {string} text */
@@ -81,7 +81,7 @@ export function passages(files) {
       const key = ws.slice(i, i + PASSAGE).map(x => x.w).join(' ');
       const seen = first.get(key);
       if (!seen) { first.set(key, { f, line: ws[i].line }); continue; }
-      if (seen.f === f) continue;
+      if (isTranslation(seen.f, f)) continue;
       if (i !== lastHit + 1) out.push({ fa: seen.f, la: seen.line, fb: f, lb: ws[i].line, text: key.split(' ').slice(0, 10).join(' ') });
       lastHit = i;
     }
@@ -96,8 +96,8 @@ export function passages(files) {
 export function tagProblems(mem, recipeExists, resolve = ref => !!readSection(abs(P.DOCS_REL), ref)) {
   const out = [], bad = (m, msg, fix) => out.push({ level: 'error', file: m.decl, line: 1, msg: `${m.path}: ${msg}`, fix });
   for (const m of mem) {
-    if (!m.task) bad(m, 'no @task in its JSDoc', 'add "@task <what it is for, in task words>": AI.md and the game CLAUDE.md tables are cut from it');
-    if (m.section === 'wheel' && !m.why) bad(m, 'no @why in its JSDoc', 'a picture wheel says what three.js lacks: "@why no ordered effect chain"');
+    if (!m.task) bad(m, 'no @task in its JSDoc', 'add "@task <what it is for, in task words>": AI.md and the game AGENTS.md tables are cut from it');
+    if (m.section === 'wheel' && !m.why) bad(m, 'no @why in its JSDoc', 'describe the added coordination: "@why ordered effect lifecycle"');
     if (!m.recipe) { bad(m, 'no @recipe in its JSDoc', 'add "@recipe NN-name.md §section": the recipe that teaches it'); continue; }
     for (const p of m.recipe.split(/,\s*(?=\d\d-)/)) {
       const file = /^(\d\d-[\w.-]+\.md)/.exec(p)?.[1];
@@ -162,10 +162,10 @@ export default {
     if (P.MODE === 'monorepo' && existsSync(abs(AI_REL))) {
       const text = read(AI_REL), size = Buffer.byteLength(text);
       if (size > AI_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `AI.md is ${kb(size)} > ${kb(AI_MAX)}`, fix: 'AI.md is an index: keep one line per row and convention, move the detail into the recipe (or CONVENTIONS.md)' });
-      const tpl = `${P.TOOLS_REL}/templates/game/CLAUDE.md`, items = publicItems(), tags = taskRows(items), layer = defaultLayer(tags);
+      const tpl = `${P.TOOLS_REL}/templates/game/AGENTS.md`, items = publicItems(), tags = taskRows(items), layer = defaultLayer(tags);
       // the template's "Already here" table is cut from the same tag rows as AI.md (lib/default-layer.mjs): a task that was reworded breaks the cut, and the size counts the table
       for (const msg of hintProblems(tags, metadata.hints, installCalls(metadata.modules))) out.push({ level: 'error', file: `${P.TOOLS_REL}/lib/default-layer.mjs`, line: 0, msg, fix: 'the table read before writing and the check hint read after must name one API: fix the KEYS hints, OFF_TABLE, the @task of the member or the handRolled use text' });
-      for (const k of layer.missing) out.push({ level: 'error', file: AI_REL, line: 0, msg: `the game template CLAUDE.md table takes the tag row whose @task starts "${k}", and none does`, fix: `rename the key in ${P.TOOLS_REL}/lib/default-layer.mjs to the task's new start, or drop it` });
+      for (const k of layer.missing) out.push({ level: 'error', file: AI_REL, line: 0, msg: `the game template AGENTS.md table takes the tag row whose @task starts "${k}", and none does`, fix: `rename the key in ${P.TOOLS_REL}/lib/default-layer.mjs to the task's new start, or drop it` });
       for (const r of tagProblems(members(items), rec => existsSync(join(abs(P.DOCS_REL), rec)))) out.push(r);
       const recipes = walk(P.RECIPES_REL, ['.md']).length;
       if (recipes > RECIPES_MAX) out.push({ level: 'error', file: P.RECIPES_REL, line: 0, msg: `${recipes} recipes > ${RECIPES_MAX}`, fix: 'merge the new page into the recipe that owns the topic (docs/plans/done/2026-12-03-api-surface-redesign.md 5.1)' });
@@ -176,12 +176,12 @@ export default {
         const main = tplFile(v.twoD ? '2d' : 'game', 'main.js');
         return Buffer.byteLength(render(read(tpl), { name: 'game', ...v })) + Buffer.byteLength(render(read(main), { name: 'game', ...v }));
       })) : 0;
-      if (first > FIRST_READ_MAX) out.push({ level: 'error', file: tpl, line: 0, msg: `a new game's first read (CLAUDE.md + main.js) is ${kb(first)} > ${kb(FIRST_READ_MAX)}`, fix: 'every game reads both before its first line: keep the loop, the table, the three rules and one-line pointers; steps and ready lines go to the recipe that owns them (threedog how finds it)' });
+      if (first > FIRST_READ_MAX) out.push({ level: 'error', file: tpl, line: 0, msg: `a new game's first read (AGENTS.md + main.js) is ${kb(first)} > ${kb(FIRST_READ_MAX)}`, fix: 'every game reads both before its first line: keep the loop, the table, the three rules and one-line pointers; steps and ready lines go to the recipe that owns them (threedog how finds it)' });
       const sizeOf = fs => fs.reduce((n, f) => n + Buffer.byteLength(read(f).replace(/\r\n/g, '\n')), 0);   // LF bytes: a Windows checkout turns every newline into two and moved the total past the limit
       const docs = walk(P.DOCS_REL, ['.md']), isGen = f => GENERATED_FILES.has(f.split('/').pop()) || f.startsWith(`${P.API_DIR_REL}/`);
       const hand = sizeOf(docs.filter(f => !isGen(f))), gen = sizeOf(docs.filter(isGen));
       if (hand > HAND_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `hand-written AI docs (recipes, AI.md, CONVENTIONS, COMMANDS, THREE) are ${kb(hand)} > ${kb(HAND_MAX)}`, fix: 'merge or cut before adding: a fact lives in one place; a raise is recorded in docs/testing/runs.md' });
-      if (gen > GENERATED_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `generated docs (API.md, api/, CODEMAP.md) are ${kb(gen)} > ${kb(GENERATED_MAX)}`, fix: 'the public surface grew: see docs/testing/api-count.md; raise GENERATED_MAX in R22-doc-shape.mjs only with the reason' });
+      if (gen > GENERATED_MAX) out.push({ level: 'error', file: AI_REL, line: 0, msg: `generated docs (API.md, api/) are ${kb(gen)} > ${kb(GENERATED_MAX)}`, fix: 'the public surface grew: see docs/testing/api-count.md; raise GENERATED_MAX in R22-doc-shape.mjs only with the reason' });
       for (const r of entryTable(text, rec => existsSync(join(abs(P.DOCS_REL), rec)))) out.push({ ...r, file: AI_REL });
     }
     // 2. game docs
@@ -191,11 +191,13 @@ export default {
       if (existsSync(p) && statSync(p).size > max) out.push({ level: 'warn', file: rel(p), line: 0, msg: `${f} is ${kb(statSync(p).size)} > ${kb(max)}`, fix: `keep ${f} a short index: move the detail into ${where} and link it` });
     }
     // 3. duplicated sentences
-    const docs = new Set(docFiles().filter(f => !/^AGENTS\.md$|\/(COMMANDS|THREE|PERF|AGENTS)\.md$/.test(f)));
-    // AGENTS.md (root and each game's generated copy) mirrors CLAUDE.md: left out here on purpose, it would only repeat every sentence
-    for (const f of ['CLAUDE.md', ...walk('.claude/rules', ['.md']), ...P.gameDirs().map(d => rel(join(d, 'CLAUDE.md'))), `${P.TOOLS_REL}/templates/game/CLAUDE.md`]) if (existsSync(abs(f))) docs.add(f);
+    const docs = new Set(docFiles().filter(f => !/\/(COMMANDS|THREE|PERF)\.md$/.test(f)));
+    if (P.MODE === 'monorepo') {
+      for (const f of ['AGENTS.md', ...walk('.claude/rules', ['.md']), `${P.TOOLS_REL}/templates/game/AGENTS.md`]) if (existsSync(abs(f))) docs.add(f);
+    }
+    for (const d of P.gameDirs()) { const a = rel(join(d, 'AGENTS.md')); if (existsSync(abs(a))) docs.add(a); }
     // a game's docs start as copies of the template and quote the engine docs: compare a game's file only with files of the same game
-    const gameRoots = [...P.gameDirs().map(d => rel(d)).filter(Boolean).map(r => r + '/'), `${P.TOOLS_REL}/templates/game/`];
+    const gameRoots = [...P.gameDirs().map(d => rel(d)).filter(Boolean).map(r => r + '/'), `${P.TOOLS_REL}/templates/game/`, `${P.TOOLS_REL}/templates/blank/`];
     const gameOf = f => gameRoots.find(r => f.startsWith(r)) ?? null;
     const seen = new Map();
     for (const f of docs) for (const s of sentences(read(f))) {

@@ -18,15 +18,16 @@
 //   { "hints": { "random": false, "timers": false } } (named kinds); one run: THREEDOG_HINTS=off npm run check. Kinds: see KINDS.
 //   A switch that cannot work (an unknown kind, hint-off-file below line 30, a wrong hints value) is reported as its own warning, never silently ignored.
 import { metadata } from 'threedog/metadata';
-import { readFileSync, existsSync } from 'node:fs';
-import { walk, lines, codeOnly, rel, ROOT, P } from './_lib.mjs';
-import { TAGS } from './R04-real-time.mjs';
+import { nativeProject, readJson } from '../project.mjs';
+import { filterNativeHints } from '../lib/native-hint-platform.mjs';
+import { walk, lines, codeOnly, rel, ROOT, P, REAL_TIME_TAGS as TAGS } from './_lib.mjs';
 import { isArtFile } from '../paths.mjs';
 import { docRefsLine, docReadCommand } from 'threedog/error-hints';
+import { OPTIONAL_PRESETS } from '../lib/remind.mjs';
 
 /** "/source/flags", as metadata.mjs wrote it, back into a RegExp */
 const regex = s => { const m = /^\/(.*)\/(\w*)$/s.exec(s); return new RegExp(m[1], m[2]); };
-const compiled = h => ({ ...h, ...Object.fromEntries(['quiet', 'code', 'raw', 'orRaw', 'not', 'notRaw'].filter(k => h[k]).map(k => [k, regex(h[k])])),
+const compiled = h => ({ ...h, ...Object.fromEntries(['quiet', 'quietRaw', 'code', 'raw', 'orRaw', 'not', 'notRaw'].filter(k => h[k]).map(k => [k, regex(h[k])])),
   ...(h.near && { near: h.near.map(n => ({ ...n, re: regex(n.re) })) }), ...(h.yields && { yields: { ...h.yields, raw: regex(h.yields.raw) } }) });
 const HINTS = Object.fromEntries(Object.entries(metadata.hints).map(([k, h]) => [k, compiled(h)]));
 export const KINDS = Object.keys(HINTS);
@@ -73,12 +74,20 @@ export function scanText(text, active = new Set(KINDS), { art = false } = {}) {
   const add = (i, kind) => {
     if (!active.has(kind) || fileOff.has(kind) || lineOff(i).has(kind)) return;
     const { seen: what, use, docRef } = HINTS[kind];
-    out.push({ level: 'warn', line: i + 1, kind, msg: `${what}: ${L[i].trim().slice(0, 80)}`, short: `use ${use.split(/ [(;]/)[0]} · off: // hint-off(${kind})${docRef ? ` · ${docReadCommand(docRef)}` : ''}`, fix: `use ${use}${docRef ? ` · read ${docRefsLine([docRef])}` : ''}. ${HOW.replaceAll('KIND', kind)}` });
+    const head = use.split(/ [(;]/)[0];
+    const opt = OPTIONAL_PRESETS.has(kind);
+    const short = opt
+      ? `optional preset: ${head} (skip if custom) · off: // hint-off(${kind})${docRef ? ` · ${docReadCommand(docRef)}` : ''}`
+      : `use ${head} · off: // hint-off(${kind})${docRef ? ` · ${docReadCommand(docRef)}` : ''}`;
+    const fix = opt
+      ? `optional preset: ${use}${docRef ? ` · read ${docRefsLine([docRef])}` : ''} (skip if custom). ${HOW.replaceAll('KIND', kind)}`
+      : `use ${use}${docRef ? ` · read ${docRefsLine([docRef])}` : ''}. ${HOW.replaceAll('KIND', kind)}`;
+    out.push({ level: 'warn', line: i + 1, kind, msg: `${what}: ${L[i].trim().slice(0, 80)}`, short, fix });
   };
   const code = L.map(l => (/^\s*(\/\/|\*|\/\*)/.test(l) ? '' : codeOnly(l)));
   const whole = code.join('\n');
   const picture = art || /\btype:\s*['"]picture['"]/.test(text);   // on the raw text: codeOnly blanks strings
-  const quietFile = Object.fromEntries(KINDS.map(k => [k, !!HINTS[k].quiet?.test(whole)]));
+  const quietFile = Object.fromEntries(KINDS.map(k => [k, !!HINTS[k].quiet?.test(whole) || !!HINTS[k].quietRaw?.test(text)]));
   const within = (i, n) => (n.on === 'raw' ? L : code).slice(Math.max(0, i - n.lines), i + n.lines + 1).join('\n');
   const fires = (h, c, i) => !quietFile[h.kind] && !(h.gameplayOnly && picture)
     && (((!h.code || h.code.test(c)) && (!h.raw || h.raw.test(L[i]))) || !!h.orRaw?.test(L[i]))
@@ -99,26 +108,32 @@ export default {
   run() {
     // The switch belongs in the game's own package.json (games/<name>/): reading only the repo root's ignored it in this repository.
     // Both apply: the root's to every game, the game's to its own files. Each package.json is read once
-    const hintsOf = new Map(), out = [];
-    const settingOf = pj => {
-      if (!hintsOf.has(pj)) {
-        let h; try { h = existsSync(`${ROOT}/${pj}`) ? JSON.parse(readFileSync(`${ROOT}/${pj}`, 'utf8')).threedog?.hints : undefined; } catch { /* unreadable package.json: no setting */ }
-        hintsOf.set(pj, h);
+    const settings = new Map(), out = [];
+    const settingOf = (prefix, parent) => {
+      if (!settings.has(prefix)) {
+        const pj = prefix + 'package.json';
+        const pkg = readJson(`${ROOT}/${pj}`);
+        const h = pkg?.threedog?.hints;
+        const active = activeKinds(h);
+        if (parent) for (const k of active) if (!parent.has(k)) active.delete(k);
+        settings.set(prefix, { active, native: nativeProject(`${ROOT}/${prefix}`, pkg) });
         for (const msg of hintsConfigProblems(h)) out.push({ level: 'warn', file: pj, line: 1, kind: 'switch', msg, fix: `"threedog": { "hints": { "${KINDS[0]}": false } }` });
       }
-      return hintsOf.get(pj);
+      return settings.get(prefix);
     };
-    const rootSet = activeKinds(settingOf('package.json'));
+    const { active: rootSet } = settingOf('');
     if (!rootSet.size) return Object.assign([], { note: 'bypass hints are switched off for this project' });
     // a game in its own repo: its own folders. games/ and the engine's examples are this repository's layout, and there they read node_modules instead of the game
     const files = P.MODE === 'game' ? [...new Set(P.gameDirs().flatMap(d => walk(rel(d) || '.', ['.js', '.mjs'])))] : [...walk(P.GAMES_REL, ['.js', '.mjs']), ...walk(P.EXAMPLES_REL, ['.js', '.mjs'])];
     for (const f of files) {
       if (/(^|\/)(tests|docs|scripts)\//.test(f)) continue;
       const game = f.startsWith(P.GAMES_REL + '/') ? f.split('/').slice(0, 2).join('/') + '/' : null;
-      const active = game ? new Set([...activeKinds(settingOf(game + 'package.json'))].filter(k => rootSet.has(k))) : rootSet;
+      const { active, native } = settingOf(game ?? '', rootSet);
       if (!active.size) continue;
       let text; try { text = lines(f).join('\n'); } catch { continue; }
-      for (const r of scanText(text, active, { art: isArtFile(f) })) out.push({ ...r, file: f });
+      const findings = scanText(text, active, { art: isArtFile(f) });
+      // Source text cannot establish which optional services a running project enabled.
+      for (const r of native ? filterNativeHints(findings, { mode: 'check' }) : findings) out.push({ ...r, file: f });
     }
     return out;
   },

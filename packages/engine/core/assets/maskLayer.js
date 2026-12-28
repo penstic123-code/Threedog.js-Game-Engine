@@ -8,14 +8,15 @@ import { codedError } from '../base/errorHints.js';
 import { warnOnce, warnMissing } from '../base/validate.js';
 import { ikRestore, ikResync } from './ik.js';
 import {
-  GO_KEYS, shortClipName, validateStateDefs, resolveFade, enterLayerState, stepLayers,
+  GO_KEYS, shortClipName, validateStateDefs, resolveFade, enterLayerState, releaseDriven, stepLayers,
 } from './clipLayer.js';
 
-const LAYER_KEYS = ['name', 'mask', 'states', 'transitions', 'weight', 'fade'];
+const LAYER_KEYS = ['name', 'mask', 'states', 'transitions', 'weight', 'fade', 'blendMode'];
 const SET_KEYS = ['weight', 'fade'];
 const ONE = Object.freeze([1]);
 const PROP_BIT = { quaternion: 1, position: 2, scale: 4 };
 const BLEND2D_CACHE = new WeakMap();
+const _dq = new THREE.Quaternion(), _qTmp = new THREE.Quaternion(), _dp = new THREE.Vector3();
 
 const UPPER_ROOT = /spine|chest|torso|upper.?body|abdomen|bust/i;
 const ARM_NECK = /clavicle|collar|shoulder|arm|hand|finger|thumb|wrist|neck|head|jaw|eye/i;
@@ -171,6 +172,10 @@ export function createMaskLayer(anim, findClip, opts = {}) {
   const ownStates = o.states ? { ...o.states } : {};
   anim._layerSeq = (anim._layerSeq ?? 0) + 1;
   const name = o.name ?? (typeof o.mask === 'string' ? o.mask : `layer#${anim._layerSeq}`);
+  const blendMode = o.blendMode ?? 'override';
+  if (blendMode !== 'override' && blendMode !== 'additive') {
+    throw codedError('engine-misuse', `anim.addLayer('${name}'): blendMode must be 'override' or 'additive', got ${JSON.stringify(o.blendMode)}`);
+  }
   const knownStates = { ...anim.states, ...ownStates };
   for (const p of validateStateDefs(ownStates, anim.clips, knownStates, st => `states.${st}`, `anim.addLayer('${name}')`, anim.hasClips)) {
     warnOnce(p);
@@ -198,16 +203,24 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     if (i === undefined) {
       const bone = boneByName.get(nodeName), proxy = new THREE.Object3D();
       proxy.name = nodeName;
-      proxy.quaternion.copy(bone.quaternion); proxy.position.copy(bone.position); proxy.scale.copy(bone.scale);
+      const bp = anim._bindPose?.get(bone);
+      const refQ = bp ? new THREE.Quaternion(bp[0], bp[1], bp[2], bp[3]) : bone.quaternion.clone();
+      const refP = bp ? new THREE.Vector3(bp[4], bp[5], bp[6]) : bone.position.clone();
+      const refS = bp ? new THREE.Vector3(bp[7], bp[8], bp[9]) : bone.scale.clone();
+      proxy.quaternion.copy(refQ); proxy.position.copy(refP); proxy.scale.copy(refS);
       proxyRoot.add(proxy);
-      i = slots.push({ bone, proxy, bits: 0, q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3() }) - 1;
+      i = slots.push({
+        bone, proxy, bits: 0,
+        q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(),
+        refQInv: refQ.clone().invert(), refP, refS,
+      }) - 1;
       slotOf.set(nodeName, i);
     }
     return i;
   }
 
   const statesOf = st => ownStates[st] ?? anim.states[st];
-  const fadeFor = (from, to, f) => resolveFade(o.transitions ?? anim.transitions, from, to, o.fade ?? anim.fade, f);
+  const fadeFor = (from, to, f) => resolveFade(o.transitions ?? anim.transitions, from, to, st.fade, f);
 
   function maskedAction(clipName) {
     if (actions.has(clipName)) return actions.get(clipName);
@@ -227,7 +240,7 @@ export function createMaskLayer(anim, findClip, opts = {}) {
   }
 
   const st = {
-    name, bones, mixer,
+    name, bones, mixer, blendMode,
     weight: o.weight !== undefined ? Math.max(0, Math.min(1, o.weight)) : 1,
     fade: o.fade ?? anim.fade,
     state: null,
@@ -303,10 +316,30 @@ export function createMaskLayer(anim, findClip, opts = {}) {
         for (let i = 0; i < k.length; i += 2) slots[k[i]].bits |= k[i + 1];
       }
     }
-    for (const sl of slots) {
-      if (sl.bits & 1) sl.bone.quaternion.slerp(sl.proxy.quaternion, blendAlpha);
-      if (sl.bits & 2) sl.bone.position.lerp(sl.proxy.position, blendAlpha);
-      if (sl.bits & 4) sl.bone.scale.lerp(sl.proxy.scale, blendAlpha);
+    if (blendMode === 'additive') {
+      for (const sl of slots) {
+        if (sl.bits & 1) {
+          _dq.copy(sl.refQInv).multiply(sl.proxy.quaternion);
+          if (_dq.w < 0) _dq.set(-_dq.x, -_dq.y, -_dq.z, -_dq.w);
+          _qTmp.identity().slerp(_dq, blendAlpha);
+          sl.bone.quaternion.multiply(_qTmp).normalize();
+        }
+        if (sl.bits & 2) {
+          _dp.subVectors(sl.proxy.position, sl.refP);
+          sl.bone.position.addScaledVector(_dp, blendAlpha);
+        }
+        if (sl.bits & 4) {
+          sl.bone.scale.x += (sl.proxy.scale.x - sl.refS.x) * blendAlpha;
+          sl.bone.scale.y += (sl.proxy.scale.y - sl.refS.y) * blendAlpha;
+          sl.bone.scale.z += (sl.proxy.scale.z - sl.refS.z) * blendAlpha;
+        }
+      }
+    } else {
+      for (const sl of slots) {
+        if (sl.bits & 1) sl.bone.quaternion.slerp(sl.proxy.quaternion, blendAlpha);
+        if (sl.bits & 2) sl.bone.position.lerp(sl.proxy.position, blendAlpha);
+        if (sl.bits & 4) sl.bone.scale.lerp(sl.proxy.scale, blendAlpha);
+      }
     }
   };
 
@@ -344,15 +377,14 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     sync(stateName, t = 0) {
       if (st.dead) return null;
       if (stateName == null) {
-        const l = st.driven && st.layers.find(x => x.name === st.driven);
-        if (l) { l.driven = false; l.done = true; for (const { a } of l.actions) a.paused = false; }
+        releaseDriven(st.layers, st.driven);
         st.driven = null;
         enter(null, 0);
         return null;
       }
       if (st.driven !== stateName || !st.layers.some(l => l.name === stateName && l.target === 1)) {
-        st.driven = null;
         if (!enter(stateName, 0)) return null;
+        if (st.driven !== stateName) releaseDriven(st.layers, st.driven);
         const l = st.layers.find(x => x.name === stateName);
         l.driven = true; st.driven = stateName;
         for (const { a } of l.actions) { a.paused = true; a.enabled = true; }
@@ -375,25 +407,31 @@ export function createMaskLayer(anim, findClip, opts = {}) {
         name: st.name, state: st.state,
         weight: Math.round(Math.min(1, activeSum) * st.weight * 1000) / 1000,
         bones: bones.length,
+        blendMode: st.blendMode,
       };
     },
     remove() {
       if (st.dead) return;
       st.dead = true;
       const idx = anim._maskLayers.indexOf(st);
-      if (idx >= 0) anim._maskLayers.splice(idx, 1);
-      if (!anim.held) {
-        const hasIk = anim._ik.length > 0;
-        if (hasIk) ikRestore(anim);
-        st.restore();
-        if (hasIk) ikResync(anim);
+      if (idx >= 0) {
+        if (anim.held) {
+          anim._maskLayers.splice(idx, 1);
+        } else {
+          const hasIk = anim._ik.length > 0;
+          if (hasIk) ikRestore(anim);
+          for (let i = anim._maskLayers.length - 1; i >= idx; i--) anim._maskLayers[i].restore();
+          anim._maskLayers.splice(idx, 1);
+          for (let i = idx; i < anim._maskLayers.length; i++) anim._maskLayers[i].step(0);
+          if (hasIk) ikResync(anim);
+        }
       }
       mixer.stopAllAction();   // writes the stand-ins only: the bones keep the base pose restore() put back
       mixer.uncacheRoot(proxyRoot);
       actions.clear();
       filteredClips.clear();
       st.layers.length = 0;
-      if (!anim._maskLayers.length && !anim._ik.length && !anim.hasClips) anim._leave();
+      if (!anim._maskLayers.length && !anim._ik.length && !anim._morphs?.size && !anim.hasClips) anim._leave();
     },
   };
   st.handle = handle;

@@ -17,12 +17,12 @@ export function run({ check }) {
     mkdirSync(join(dir, 'picture/gen'), { recursive: true }); mkdirSync(join(dir, 'lib'), { recursive: true });
     writeFileSync(join(dir, 'picture/gen/town.js'), "import { jitter } from '../../lib/jitter.js';\nexport default { name: 'town', run: ctx => ({ v: Math.random() + jitter() }) };\n");
     writeFileSync(join(dir, 'lib/jitter.js'), 'export const jitter = () => Date.now() % 7;\n');
-    writeFileSync(join(dir, 'lib/viewy.js'), "import * as THREE from 'three';\nimport { mulberry32 } from 'threedog/gen-pure';\nexport const v = () => new THREE.Vector3();\n");
-    writeFileSync(join(dir, 'picture/gen/town.js'), "import { jitter } from '../../lib/jitter.js';\nimport { v } from '../../lib/viewy.js';\nimport { engine } from 'threedog';\nexport default { name: 'town', run: ctx => ({ v: Math.random() + jitter() }) };\n");
+    writeFileSync(join(dir, 'lib/viewy.js'), "import * as THREE from 'three';\nimport { mulberry32 } from 'threedog/gen-pure';\nimport { inventory } from '@threedog/kits/rpg';\nexport const v = () => new THREE.Vector3();\n");
+    writeFileSync(join(dir, 'picture/gen/town.js'), "import { jitter } from '../../lib/jitter.js';\nimport { v } from '../../lib/viewy.js';\nimport { engine } from 'threedog';\nimport { presets } from '@threedog/kits';\nexport default { name: 'town', run: ctx => ({ v: Math.random() + jitter() }) };\n");
     writeFileSync(join(dir, 'lib/menu.js'), 'export const flicker = () => Math.random();   // not a gen module, not imported by one\n');
     const hits = rule.run({ dirs: [dir] }).map(h => `${h.file.split('/').slice(-2).join('/')}:${h.line}`);
-    check('the gen module and the helper it imports are flagged', hits.includes('gen/town.js:4') && hits.includes('lib/jitter.js:1'), hits.join(', '));
-    check('a three import and an engine entry import are flagged, threedog/gen-pure is fine', hits.includes('lib/viewy.js:1') && !hits.includes('lib/viewy.js:2') && hits.includes('gen/town.js:3'), hits.join(', '));
+    check('the gen module and the helper it imports are flagged', hits.includes('gen/town.js:5') && hits.includes('lib/jitter.js:1'), hits.join(', '));
+    check('three, threedog and @threedog/kits imports are flagged, threedog/gen-pure is fine', hits.includes('lib/viewy.js:1') && !hits.includes('lib/viewy.js:2') && hits.includes('lib/viewy.js:3') && hits.includes('gen/town.js:3') && hits.includes('gen/town.js:4'), hits.join(', '));
     check('a file no gen module imports is left alone', !hits.some(h => h.includes('menu.js')), hits.join(', '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
   const left = rule.run().filter(r => r.level === 'error');

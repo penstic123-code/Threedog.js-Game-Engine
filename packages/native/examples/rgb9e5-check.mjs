@@ -6,7 +6,7 @@
 // 因为双线性权重在不同 GPU 的硬件里只有约 8 位小数精度，两边不是同一块硬件。
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { dirname, join, extname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { launchRealGPU } from '../../tools/browser.mjs';
@@ -19,7 +19,6 @@ const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const threeDir = dirname(dirname(createRequire(import.meta.url).resolve('three')));
-const FILTERS = { nearest: THREE.NearestFilter, linear: THREE.LinearFilter };
 // 第三项：两级预先做好的 mip（读第 1 级）；两个后端各自的参数
 const CASES = { nearest: [THREE.NearestFilter, {}], linear: [THREE.LinearFilter, {}], mips: [THREE.NearestMipmapNearestFilter, { mips: true }] };
 
@@ -61,26 +60,31 @@ for (const [name, filter, opts] of [['nearest', THREE.NearestFilter, {}], ['line
 }
 window.__done = out;
 </script>`;
-const MIME = { '.js': 'text/javascript' };
+const files = new Map([
+  ['/examples/rgb9e5-case.js', join(here, 'rgb9e5-case.js')],
+  ['/engine/render/rgb9e5.js', join(here, '../../engine/render/rgb9e5.js')],
+]);
+for (const name of ['three.core.js', 'three.nodes.js', 'three.webgpu.js', 'three.tsl.js']) {
+  files.set('/three/build/' + name, join(threeDir, 'build', name));
+}
+for (const [url, file] of files) files.set(url, readFileSync(file));
 const server = createServer((req, res) => {
   const url = req.url.split('?')[0];
-  try {
-    // rgb9e5-case.js imports the engine's encoder as ../../engine/render/rgb9e5.js, which the page asks for as /engine/...
-    const file = url.startsWith('/three/') ? join(threeDir, url.slice(7)) : url.startsWith('/examples/') ? join(here, url.slice(10)) : url.startsWith('/engine/') ? join(here, '../../engine', url.slice(8)) : null;
-    if (!file) { res.writeHead(200, { 'content-type': 'text/html' }).end(page); return; }
-    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file));
-  } catch { res.writeHead(404).end(); }
-}).listen(0);
-await new Promise(r => server.once('listening', r));
-let browserOut;
-const browser = await launchRealGPU();
+  if (url === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(page);
+  const js = files.get(url);
+  if (!js) return res.writeHead(404).end();
+  res.writeHead(200, { 'content-type': 'text/javascript' }).end(js);
+}).listen(0, '127.0.0.1');
+await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+let browserOut, browser;
 try {
+  browser = await launchRealGPU();
   const p = await browser.newPage();
   p.on('pageerror', e => console.error('[pageerror]', e.message));
-  await p.goto(`http://localhost:${server.address().port}/`);
+  await p.goto(`http://127.0.0.1:${server.address().port}/`);
   await p.waitForFunction('window.__done', null, { timeout: 60000 });
   browserOut = await p.evaluate('window.__done');
-} finally { await browser.close(); server.close(); }
+} finally { server.close(); await browser?.close(); }
 
 let failed = false;
 for (const name of Object.keys(CASES)) {

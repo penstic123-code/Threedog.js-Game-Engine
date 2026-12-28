@@ -15,9 +15,13 @@ import { readLayer } from './backend.js';
 const layerName = w => { const d = decodeW(w); return d.inactive ? 'inactive' : d.covered ? 'covered' : d.lent ? 'eaveLent' : d.eave ? 'eave' : d.sky ? 'sky' : 'open'; };
 
 export const giInfoMethods = {
+  _cameraPosition() {
+    const camera = this.e.camera;
+    return camera.parent || !camera.matrixAutoUpdate || !camera.matrixWorldAutoUpdate ? camera.getWorldPosition(this._cameraWorld) : camera.position;
+  },
   /** @internal the window's origin cell for the camera as it is now: the one rule _frame moves the window by and windowSync checks it against @param {GIPool} p */
-  _windowOrigin(p) {
-    const B = p.brickSize, cam = this.e.camera.position, S = p.window.size, cell = a => Math.floor((cam.getComponent(a) - p.shift) / B) - Math.floor(S.getComponent(a) / 2);
+  _windowOrigin(p, cam = this._cameraPosition()) {
+    const B = p.brickSize, S = p.window.size, cell = a => Math.floor((cam.getComponent(a) - p.shift) / B) - Math.floor(S.getComponent(a) / 2);
     return new THREE.Vector3(cell(0), cell(1), cell(2));
   },
   /**
@@ -80,19 +84,20 @@ export const giInfoMethods = {
   async readAt(points) {
     const p = /** @type {GIPool} */ (this.pool);
     if (!p) return null;
-    const s0 = p.spacing, ring = p.cover, maps = ring.maps(), cam = this.e.camera.position.toArray(), sh = new THREE.SphericalHarmonics3(), v3 = new THREE.Vector3(), out = new THREE.Vector3();
+    const s0 = p.spacing, ring = p.cover, maps = ring.maps(), cam = this._cameraPosition().toArray(), sh = new THREE.SphericalHarmonics3(), v3 = new THREE.Vector3(), out = new THREE.Vector3();
     const lum = (/** @type {THREE.Vector3} */ c) => 0.2126 * Math.max(c.x, 0) + 0.7152 * Math.max(c.y, 0) + 0.0722 * Math.max(c.z, 0);
     const depth = new Map(), B = p.brickSize, half = THREE.DataUtils.fromHalfFloat;
     const rows = [];
     for (const { pos, normal: Nn, view = cam } of points) {
       const nl = Math.hypot(...Nn), Nrm = Nn.map(v => v / nl), V0 = view.map((v, a) => v - pos[a]), vl = Math.hypot(...V0) || 1, V = V0.map(v => v / vl);
       const R = readPointAt(pos, Nrm, RELOCATE_MIN_FRONTFACE * s0), P = pos.map((v, a) => v + (0.2 * Nrm[a] + 0.8 * V[a]) * 0.225 * s0);
-      const cs = coverShareAt(maps, pos.map((v, a) => v + Nrm[a] * ring.texel), Nrm, ring.texel, [ring.x0, ring.z0]), dark = this.light?.dark ?? 0;
+      const on = !(this._row && !this._row.on.value());
+      const cs = coverShareAt(maps, pos.map((v, a) => v + Nrm[a] * ring.texel), Nrm, ring.texel, [ring.x0, ring.z0]), dark = on ? (this.light?.dark ?? 0) : 0;
       const share = { ...cs, openSky: 1 - dark * (1 - cs.open) };   // giPoolNode.tsl.js: a sky probe reads as a cell without a brick
       const cell = R.map(v => Math.floor((v - p.shift) / B)), hit = this.cells.find(([x, y, z, b]) => x === cell[0] && y === cell[1] && z === cell[2] && b.slot >= 0 && !b.failed);
       const row = { pos, f: +share.f.toFixed(4), sky: +share.sky.toFixed(4), open: +share.open.toFixed(4), cell };
-      // no brick shown in the cell: the empty-cell fallback of giPoolNode.tsl.js (L0 x the sky ratios under auto placement, plain L0 without)
-      if (!hit || !hit[3].onGpu) { rows.push({ ...row, brick: hit ? { key: `${hit[3].lvl}:${hit[3].coord}`, slot: hit[3].slot, onGpu: false } : null, irr: 0, keep: +this._emptyKeep(share).toFixed(4) }); continue; }
+      // No brick shown in the cell (or gi.enabled=false): use the empty-cell fallback (L0 sky when disabled because light.dark = 0).
+      if (!on || !hit || !hit[3].onGpu) { rows.push({ ...row, brick: hit ? { key: `${hit[3].lvl}:${hit[3].coord}`, slot: hit[3].slot, onGpu: !!hit[3].onGpu, ...(on ? {} : { enabled: false }) } : null, irr: 0, keep: +this._emptyKeep(share).toFixed(4) }); continue; }
       const b = hit[3], bounce = hit[4], pool = this._poolOffsets(b), shown = /** @type {Float32Array} */ (b.shown);
       if (!depth.has(b.slot)) {
         const at = slotPlace(p.layout, b.slot), dw = N * N * DEPTH_TILE, dh = N * DEPTH_TILE, d = await readLayer(this.e.renderer, p.depth, dw, dh, 0, at.bx * dw, at.by * dh);
@@ -123,5 +128,9 @@ export const giInfoMethods = {
     return rows;
   },
   /** the empty-cell fallback of giPoolNode.tsl.js on the CPU @internal @param {{ f: number, sky: number, open: number }} share */
-  _emptyKeep(share) { return 1 - (this.light?.dark ?? 0) * (1 - (share.f * share.sky + (1 - share.f) * share.open)); },
+  _emptyKeep(share) {
+    const on = !(this._row && !this._row.on.value());
+    const dark = on ? (this.light?.dark ?? 0) : 0;
+    return 1 - dark * (1 - (share.f * share.sky + (1 - share.f) * share.open));
+  },
 };

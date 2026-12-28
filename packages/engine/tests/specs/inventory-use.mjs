@@ -25,6 +25,18 @@ export const specs = [
         const b = E.ops.run('inventory.use', { item: 'broken' });
         out.broken = { ok: b.ok, code: b.code, count: I.of().count('broken'), used: used.length };
         E.dev.error = null; E.mod.get('freeze').release('error');
+        I.define('async', { stack: 1, consume: true, use: () => Promise.resolve(false) });
+        E.ops.allow(() => I.of().change('async', 1));
+        const asyncUse = E.ops.run('inventory.use', { item: 'async' });
+        out.promise = { ok: asyncUse.ok, count: I.of().count('async'), events: used.length };
+        E.dev.error = null; E.mod.get('freeze').release('error');
+        if (I.of().count('async')) E.ops.allow(() => I.of().change('async', -1));
+        used.length = 0;
+        const bag = I.of(), trade = bag.trade;
+        bag.trade = () => ({ ok: false, code: 'locked', facts: { n: 2 } });
+        const refusal = E.ops.run('inventory.trade', { take: 'broken', give: 'bottle' });
+        bag.trade = trade;
+        out.trade = [refusal.ok, refusal.code, refusal.facts?.n];
         // a full bag: drinking frees the slot the empty bottle goes in, the reason consume stays first
         E.ops.allow(() => { I.of().change('broken', -1); I.of().change('potion', 1); I.of().change('filler', 1); });
         const c = E.ops.run('inventory.use', { item: 'potion' });
@@ -34,6 +46,8 @@ export const specs = [
         return out;
       });
       const J = JSON.stringify;
+      check('async use rolls back consumption without item:use', !r.promise.ok && r.promise.count === 1 && r.promise.events === 0, J(r.promise));
+      check('a wrapped trade refusal keeps its reason and facts', J(r.trade) === J([false,'locked',2]), J(r.trade));
       check('the failure reaches the caller with its code and facts', r.refused.ok === false && r.refused.code === 'tooHealthy' && r.refused.facts?.hp === 100, J(r.refused));
       check('the item stays, with its data, and no item:use', r.refused.count === 1 && r.refused.data?.hp === 3 && r.refused.used === 0, J(r.refused));
       check('what the use wrote before it said no goes back too', r.refused.flag === null, J(r.refused));

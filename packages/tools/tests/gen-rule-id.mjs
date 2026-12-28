@@ -14,6 +14,10 @@ export function run({ check }) {
   check('Math.floor of a log and the ** operator are refused', n('const k = Math.floor(Math.log2(x) * 2);\nconst b = x ** 2 >= y;') === 2);
   check('a const set from another tainted const is followed', n('const a = Math.sin(x);\nconst b = a * 2;\nif (b > 1) {}') === 1);
   check('a transcendental value that only sets a position is fine', n('const y = Math.sin(x) * 5;\nout.push(y, Math.sqrt(z), Math.floor(x / 4) > 2);') === 0);
+  check('position names do not pollute property accesses, loops, blocks or other functions',
+    !n('function pos(){ const x = Math.cos(a); return x; } function count(){ for(let x=0;x<4;x++){} } if(lot.x<10){} Math.floor(pos.x);')
+    && !n('const x=Math.sin(a); { const x=1; if (x<4){} } function f(x){ return Math.floor(x); }'));
+  check('a shadowed name does not clear the outer binding', n('const x=Math.sin(a); { const x=1; if(x<4){} } if(x<3){}') === 1);
   const dir = mkdtempSync(join(ROOT, '.threedog', 'zz-gen-rule-id-'));
   try {
     mkdirSync(join(dir, 'picture/gen'), { recursive: true }); mkdirSync(join(dir, 'lib'), { recursive: true });

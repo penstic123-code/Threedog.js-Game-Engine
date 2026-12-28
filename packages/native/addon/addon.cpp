@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <cstdio>
+#include <mutex>
 
 static wchar_t g_crashDir[MAX_PATH] = {};
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
@@ -25,10 +26,17 @@ static LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
     if (h != INVALID_HANDLE_VALUE) {
         MINIDUMP_EXCEPTION_INFORMATION mei{ GetCurrentThreadId(), ep, FALSE };
         MINIDUMP_TYPE ty = (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory);
-        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), h, ty, ep ? &mei : nullptr, nullptr, nullptr);
+        const BOOL written = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), h, ty, ep ? &mei : nullptr, nullptr, nullptr);
+        const DWORD error = written ? ERROR_SUCCESS : GetLastError();
         CloseHandle(h);
-        fwprintf(stderr, L"[threedog-native] fatal exception 0x%08lX; minidump written to %s\n",
-            ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0UL, path);
+        if (written) {
+            fwprintf(stderr, L"[threedog-native] fatal exception 0x%08lX; minidump written to %s\n",
+                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0UL, path);
+        } else {
+            fwprintf(stderr, L"[threedog-native] MiniDumpWriteDump failed (0x%08lX): %s\n", error, path);
+        }
+    } else {
+        fwprintf(stderr, L"[threedog-native] cannot open minidump (error %lu): %s\n", GetLastError(), path);
     }
     return g_prevFilter ? g_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -59,12 +67,22 @@ static void killChildrenOnExit() {
 }
 
 static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
-    killChildrenOnExit();
-    g_prevFilter = SetUnhandledExceptionFilter(crashFilter);
-    setAddonDir();
+    static std::once_flag processSetup;
+    std::call_once(processSetup, [] {
+        killChildrenOnExit();
+        g_prevFilter = SetUnhandledExceptionFilter(crashFilter);
+        setAddonDir();
+    });
     exports["init"] = Napi::Function::New(env, Init);
     exports["beginFrame"] = Napi::Function::New(env, BeginFrame);
     exports["shutdown"] = Napi::Function::New(env, Shutdown);
+    exports["gpuValidationReceipt"] = Napi::Function::New(env, GpuValidationReceiptFn);
+    exports["debugAliasFailStep"] = Napi::Function::New(env, DebugAliasFailStep);
+    exports["debugAsyncPsoHook"] = Napi::Function::New(env, DebugAsyncPsoHook);
+    exports["debugAsyncPsoStats"] = Napi::Function::New(env, DebugAsyncPsoStats);
+    exports["onProcessExit"] = Napi::Function::New(env, OnProcessExit);
+    exports["debugReadbackFailNext"] = Napi::Function::New(env, DebugReadbackFailNext);
+    napi_add_env_cleanup_hook(env, [](void*) { pipelinePoolShutdownForEnvExit(); }, nullptr);
     exports["createBuffer"] = Napi::Function::New(env, CreateBuffer);
     exports["writeBuffer"] = Napi::Function::New(env, WriteBuffer);
     exports["createTexture"] = Napi::Function::New(env, CreateTexture);
@@ -80,7 +98,11 @@ static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
     exports["setCrashDumpDir"] = Napi::Function::New(env, SetCrashDumpDir);
     exports["release"] = Napi::Function::New(env, Release);
     exports["createShader"] = Napi::Function::New(env, CreateShader);
+    exports["cacheStats"] = Napi::Function::New(env, CacheStats);
+    exports["flushPsoCache"] = Napi::Function::New(env, FlushPsoCache);
     exports["createPipeline"] = Napi::Function::New(env, CreatePipeline);
+    exports["createPipelineAsync"] = Napi::Function::New(env, CreatePipelineAsync);
+    exports["createComputePipelineAsync"] = Napi::Function::New(env, CreateComputePipelineAsync);
     exports["beginPass"] = Napi::Function::New(env, BeginPass);
     exports["executeStream"] = Napi::Function::New(env, ExecuteStream);
     exports["endPass"] = Napi::Function::New(env, EndPass);
@@ -118,6 +140,7 @@ static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
     RegisterWebView(env, exports);
     RegisterFrameGen(env, exports);
     exports["queryUpscale"] = Napi::Function::New(env, QueryUpscale);
+    exports["queryVendorStats"] = Napi::Function::New(env, QueryVendorStats);
     exports["slStart"] = Napi::Function::New(env, SlStart);
     exports["slTiming"] = Napi::Function::New(env, SlTiming);
     exports["upscaleFsr3"] = Napi::Function::New(env, UpscaleFsr3);

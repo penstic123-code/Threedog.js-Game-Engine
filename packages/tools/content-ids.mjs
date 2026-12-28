@@ -8,16 +8,16 @@
 //
 // threedog content set|add|remove: one entry (content-write.mjs). threedog content stamp|capture and set --source: arrangements (content-stamp.mjs).
 // set --source <arrangement> <part> field=value is an explicit batch edit of every copy: copies are plain entries and never follow on their own.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { parseAst } from 'vite';
 import { abs, rel, command, CONTENT_IDS_REL } from './paths.mjs';
-import { loadGame, partOf } from './content-check/load.mjs';
+import { partOf } from './content-check/load.mjs';
 import { exportedLiteral } from './vite/vite-threedog-content-src.js';
-import { writeAtomic } from './lib/atomic.mjs';
+import { keyName, literalValue } from './lib/ast-value.mjs';
 import { isEntry } from './lib/cli-args.mjs';
-import { lit } from './content-write.mjs';
+import { freshContent, lit, sameIdSpace, writeBatch } from './content-write.mjs';
 
 const { missingIds } = await import(pathToFileURL(abs(CONTENT_IDS_REL)).href);
 
@@ -26,34 +26,57 @@ const { missingIds } = await import(pathToFileURL(abs(CONTENT_IDS_REL)).href);
  * @param {string} dir  game folder
  */
 export async function planIds(dir) {
-  const { data, parts } = await loadGame(dir);
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${rel(dir)} is not a game folder`);
+  const { data, parts, index } = await freshContent(dir);
   const byFile = new Map();
   for (const m of missingIds(data)) {   // m.index is in the joined kind; a folder kind (content/props/*.js) maps it to the file and its own index
     const at = partOf(parts, m.file, m.index);
-    if (!at) continue;
+    if (!at) throw new Error(`no source file for ${m.file}[${m.index}]`);
+    if (index.ids[m.id]?.some(e => e.kind !== m.file && sameIdSpace(m.file, e.kind))) throw new Error(`id '${m.id}' is already used by another world entry`);
+    if (/[#/]/.test(m.id)) throw new Error(`id '${m.id}' may not contain "#" or "/"`);
+    const field = m.file === 'pickups' ? 'item' : 'template';
     if (!byFile.has(at.path)) byFile.set(at.path, []);
-    byFile.get(at.path).push({ ...m, index: at.index });
+    byFile.get(at.path).push({ ...m, local: at.index, field, name: data[m.file][m.index][field] });
   }
   const out = { files: [], manual: [] };
   for (const [path, list] of byFile) {
     const code = readFileSync(path, 'utf8'), node = exportedLiteral(parseAst(code));
-    const edits = [];
+    const edits = [], spread = node?.elements?.findIndex(x => x?.type === 'SpreadElement') ?? -1;
     for (const m of list) {
-      const el = node?.type === 'ArrayExpression' ? node.elements[m.index] : null;
-      const spread = node?.elements?.slice(0, m.index + 1).some(x => x?.type === 'SpreadElement');
-      if (!el || el.type !== 'ObjectExpression' || spread) { out.manual.push(`${rel(path)}[${m.index}] -> id: '${m.id}' (not a literal in the exported array: edit by hand)`); continue; }
+      const el = node?.type === 'ArrayExpression' ? node.elements[m.local] : null;
+      // A spread or computed key may supply an id later. Even a written id: null would override the inserted one.
+      const props = el?.type === 'ObjectExpression' && (spread < 0 || m.local < spread) ? el.properties : [];
+      const fields = props.filter(p => p.type === 'Property' && keyName(p) === m.field);
+      if (fields.length !== 1 || m.name == null || literalValue(fields[0].value) !== m.name ||
+        props.some(p => p.type !== 'Property' || p.computed || keyName(p) === 'id')) {
+        out.manual.push(`${rel(path)}[${m.local}] -> id: '${m.id}' (cannot safely insert an id here: edit by hand)`);
+        continue;
+      }
       const id = lit(m.id), next = code[el.start + 1];
-      // `{ template: … }` -> `{ id: '…', template: … }`; `{}` -> `{ id: '…' }`
-      edits.push({ at: el.start + 1, text: el.properties.length ? ` id: ${id},${/\s/.test(next) ? '' : ' '}` : ` id: ${id} ` });
+      edits.push({ at: el.start + 1, text: ` id: ${id},${/\s/.test(next) ? '' : ' '}`, entry: m });
     }
     if (!edits.length) continue;
     let after = code;
     for (const e of [...edits].sort((a, b) => b.at - a.at)) after = after.slice(0, e.at) + e.text + after.slice(e.at);
     const a = code.split('\n'), b = after.split('\n'), lines = [];
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) lines.push(`${rel(path)}:${i + 1}`, `- ${a[i].trim()}`, `+ ${b[i].trim()}`);
-    out.files.push({ path, before: code, after, lines });
+    out.files.push({ path, before: code, after, lines, entries: edits.map(e => e.entry) });
   }
   return out;
+}
+
+/** Recheck the joined positions too: a new earlier part can shift an unchanged file's ids. */
+export function applyIds(dir, plan) {
+  const verify = ({ data, parts }) => {
+    for (const f of plan.files) for (const m of f.entries) {
+      const at = partOf(parts, m.file, m.index), row = data[m.file]?.[m.index];
+      if (at?.path !== f.path || at.index !== m.local || row?.id !== m.id || row[m.field] !== m.name)
+        throw new Error(`${rel(f.path)}: '${m.id}' is missing or on a different entry after loading`);
+    }
+  };
+  return writeBatch(dir, async put => {
+    for (const f of plan.files) await put(f.path, f.before, f.after);
+  }, { verify });
 }
 
 async function main(argv) {
@@ -69,14 +92,19 @@ async function main(argv) {
   if (folders.length > 1) { console.log(`✗ one game folder only, got ${folders.join(' ')}`); return 1; }
   if (folders[0]) dir = resolve(folders[0]);
   const write = !!opt.write;
-  const plan = await planIds(dir);
-  const n = plan.files.reduce((s, f) => s + f.lines.length / 3, 0);
+  let plan;
+  try { plan = await planIds(dir); } catch (e) { console.log('✗ ' + e.message); return 1; }
+  const n = plan.files.reduce((s, f) => s + f.entries.length, 0);
   for (const f of plan.files) console.log(f.lines.join('\n'));
   for (const m of plan.manual) console.log('! ' + m);
   if (!n && !plan.manual.length) { console.log(`✓ ${rel(dir)}: every stateful content entry has a written id`); return 0; }
-  if (write) for (const f of plan.files) writeAtomic(f.path, f.after);
-  console.log(write ? `✓ wrote ${n} id(s) into ${plan.files.length} file(s). Rename one later through content/renames.js: { 'old': 'new' }`
+  if (write) {
+    const done = await applyIds(dir, plan);
+    if (!done.ok) { console.log('✗ ' + done.error); return 1; }
+  }
+  console.log(write ? `wrote ${n} id(s) into ${plan.files.length} file(s). Rename one later through content/renames.js: { 'old': 'new' }`
     : `${n} id(s) to write (dry run). Run again with --write to apply`);
+  if (plan.manual.length) console.log(`! ${plan.manual.length} id(s) still need hand editing`);
   return 0;
 }
 

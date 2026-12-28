@@ -1,0 +1,50 @@
+{
+  "name": "@threedog/synth",
+  "version": "4.0.0",
+  "description": "Procedural WebAudio SFX (zzfx), zero-dependency physical footsteps & weather ambience, and optional adaptive music (tone) sharing engine.audio's single AudioContext for threedog",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/penstic123-code/Threedog.js-Game-Engine.git",
+    "directory": "packages/synth"
+  },
+  "homepage": "https://github.com/penstic123-code/Threedog.js-Game-Engine#readme",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./sfx": {
+      "types": "./sfx.d.ts",
+      "default": "./sfx.js"
+    },
+    "./foley": {
+      "types": "./foley.d.ts",
+      "default": "./foley.js"
+    },
+    "./music": {
+      "types": "./music.d.ts",
+      "default": "./music.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts"
+  ],
+  "dependencies": {
+    "tone": "^15.1.22",
+    "zzfx": "^1.4.0"
+  },
+  "peerDependencies": {
+    "threedog": "^4.0.0",
+    "three": "^0.188.0"
+  }
+}

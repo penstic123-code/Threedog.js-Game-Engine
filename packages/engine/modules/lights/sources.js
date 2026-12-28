@@ -74,6 +74,7 @@ function handleOf(pool, src) {
     get weight() { return src.slot?.w ?? 0; },
     /** Change the source: { position, color, intensity, distance, decay, priority, angle, penumbra, target, flicker, glow, name } */
     set(patch) {
+      if (src.removed) return h;
       readParams('lightPool.add().set()', keysSchema(SET_KEYS), patch);
       if ('position' in patch) { const p = patch.position; src.follow = p?.isObject3D ? p : null; src.pos = p?.isObject3D ? null : vec3(p); }
       apply(pool, src, patch);

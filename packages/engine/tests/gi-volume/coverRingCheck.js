@@ -5,7 +5,7 @@
 // the Node test cannot: the rectangle's orthographic camera hits the same heights as the whole map, the strip's rows land the same way on every backend, and copyRegion
 // splits right at the seam.
 import { GIPool } from '../../render/giPool.js';
-import { coverHeights } from '../../render/giCover.js';
+import { coverHeights } from '../../render/giCoverDraw.js';
 import { readLayer } from '../../render/backend.js';
 
 /**

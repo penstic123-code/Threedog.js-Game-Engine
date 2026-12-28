@@ -13,6 +13,8 @@
  *   / camera their overrideMaterial, background, fog, layers) are put back afterwards, also when draw throws. For an effect that draws an extra pass of
  *   its own; its targets and materials stay the effect's. clean (WebGPU): start from three's reset state (no MRT), for a quad drawn inside a node frame.
  * @typedef {{ engine: Engine, scene: import('three/webgpu').Scene, camera: import('three/webgpu').Camera, width: number, height: number, params: Record<string, any>, upscaled: 'easu' | 'taau' | null,
+ *   uv: any, pixelSize: any, sample: (uv: any) => any, sampleOffset: (x: any, y: any) => any,
+ *   projectWorld: (point: any) => { uv: any, depth: any, onScreen: any },
  *   scenePass: any, buffer: (name: string) => any, tsl: any, fx: Record<string, Function>, display: Record<string, Function>, p: Record<string, any>, borrowRenderer: BorrowRenderer }} PostNodeContext
  *   width / height: the display resolution (the drawing buffer), in whichever part of the chain the effect runs: for uv offsets. A shader inside the scene
  *   render reads three's screenSize instead (the render resolution while the scene is drawn below the buffer). upscaled: 'easu' | 'taau' | null, who
@@ -22,7 +24,7 @@
  *   indirectAO(strength) (GTAO that the scene render applies to indirect light only, render/aoCore.js; returns its handles), pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
  *   handed in so the main entry of an effect package never imports three/webgpu (its /tsl subpath may, a WebGL game never loads that) and so the nodes they make are disposed with the chain;
  *   fx: the threedog/tsl functions (wind, season ...), handed in for the same reason;
- *   p: live uniform nodes of the number, boolean (0 / 1), color and vector params, so set() of those never rebuilds the pipeline; a param read from
+ *   p: live uniform nodes of the number, boolean (0 / 1), color (THREE.Color instances; plain hex numbers like 0xffb86c are scalar float uniforms) and vector params, so set() of those never rebuilds the pipeline; a param read from
  *   ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain.
  * @typedef {{ name: string, node?: (input: any, ctx: PostNodeContext) => any, slot?: PostSlot | (string & {}), order?: number, enabled?: boolean,
  *   needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[]), backend?: 'webgpu', levels?: Partial<Record<'low' | 'medium' | 'high' | 'ultra', Record<string, any> | null>>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
@@ -51,8 +53,8 @@
  *   set(params: Record<string, any>): void, remove(): void }} PostHandle
  *   What add() and get() return. enabled reads what runs now; writing it is the game's choice on the shared point post.<name>.enabled, so a settings
  *   restriction above it still holds it off. set: params by name, unknown names throw. remove: takes it out of the chain.
- *   A RenderPass or OutputPass handed to add() gives { name: null, ... }: the engine's own stages stand in for them, so only remove() does anything.
  */
+/** @typedef {PostEffect | NonNullable<PostEffect['node']>} PostInput */
 export class PostFX {
     set antialias(m: AntialiasMethod);
     /**
@@ -86,14 +88,26 @@ export class PostFX {
      * needsBuffers ('normal' | 'diffuse' | 'velocity' | 'metalRough'), backend ('webgpu': needs three's WebGPU backend itself), levels (its precision levels: the
      * point 'gfx.<name>' joins presets, the settings menu and auto quality) and facts (shown by describe().render.post) are explained on PostEffect.
      * @example engine.gfx.post.add({ name: 'dim', node: (color, { tsl: T }) => T.vec4(color.rgb.mul(0.9), color.a), slot: 'ldr' });
-     * @param {any} x @param {{ name?: string, slot?: PostSlot | (string & {}), order?: number }} [o]
+     * @overload
+     * @param {PostInput} x
+     * @param {{ name?: string, slot?: PostSlot | (string & {}), order?: number, node?: never }} [o]
      * @returns {PostHandle}
      */
-    add(x: any, o?: {
+    add(x: PostInput, o?: {
         name?: string;
         slot?: PostSlot | (string & {});
         order?: number;
+        node?: never;
     }): PostHandle;
+    /**
+     * Add several effects in one pipeline sync. Handles follow input order.
+     * @overload
+     * @param {PostInput} x
+     * @param {PostInput} second
+     * @param {...PostInput} more
+     * @returns {PostHandle[]}
+     */
+    add(x: PostInput, second: PostInput, ...more: PostInput[]): PostHandle[];
     /**
      * An added effect's handle (as add() returns it), or undefined.
      * @example engine.gfx.post.get('bloom').set({ strength: 0.6 });
@@ -148,7 +162,7 @@ export type BorrowRenderer = (renderer: any, draw: () => any, opts?: {
  * indirectAO(strength) (GTAO that the scene render applies to indirect light only, render/aoCore.js; returns its handles), pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
  * handed in so the main entry of an effect package never imports three/webgpu (its /tsl subpath may, a WebGL game never loads that) and so the nodes they make are disposed with the chain;
  * fx: the threedog/tsl functions (wind, season ...), handed in for the same reason;
- * p: live uniform nodes of the number, boolean (0 / 1), color and vector params, so set() of those never rebuilds the pipeline; a param read from
+ * p: live uniform nodes of the number, boolean (0 / 1), color (THREE.Color instances; plain hex numbers like 0xffb86c are scalar float uniforms) and vector params, so set() of those never rebuilds the pipeline; a param read from
  * ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain.
  */
 export type PostNodeContext = {
@@ -159,6 +173,15 @@ export type PostNodeContext = {
     height: number;
     params: Record<string, any>;
     upscaled: "easu" | "taau" | null;
+    uv: any;
+    pixelSize: any;
+    sample: (uv: any) => any;
+    sampleOffset: (x: any, y: any) => any;
+    projectWorld: (point: any) => {
+        uv: any;
+        depth: any;
+        onScreen: any;
+    };
     scenePass: any;
     buffer: (name: string) => any;
     tsl: any;
@@ -206,7 +229,6 @@ export type PostEffect = {
 /**
  * What add() and get() return. enabled reads what runs now; writing it is the game's choice on the shared point post.<name>.enabled, so a settings
  * restriction above it still holds it off. set: params by name, unknown names throw. remove: takes it out of the chain.
- * A RenderPass or OutputPass handed to add() gives { name: null, ... }: the engine's own stages stand in for them, so only remove() does anything.
  */
 export type PostHandle = {
     readonly name: string;
@@ -217,4 +239,5 @@ export type PostHandle = {
     set(params: Record<string, any>): void;
     remove(): void;
 };
-import type { Engine } from '../../core';
+export type PostInput = PostEffect | NonNullable<PostEffect["node"]>;
+import type { Engine } from '../../core.js';

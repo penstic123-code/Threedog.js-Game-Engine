@@ -31,11 +31,12 @@ export function makeSkyUniforms(st, E, lightUniforms) {
     uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() },
     uSunDir: E.uSunDir, uSunColor: E.uSunColor, uNight: { value: 0 },
     uMoonBrightness: num(st.moonBrightness ?? 3),
+    uMoonlight: num(1),
     uMoonSize: num(1400), uMoonColor: color(st.moonColor ?? 0xdcdcdc),
-    uTime: E.uTime, uWeatherCloud: E.uWeatherCloud, uCloudCover: num(st.clouds?.coverage ?? (st.clouds ? 1 : 0)),
+    uTime: E.uTime, uWeatherCloud: E.uWeatherCloud, uCloudCover: num(st.clouds?.coverage ?? (st.clouds ? (cl.kind === 'volumetric' ? 0.55 : 1) : 0)),
     uSkyCloudScale: num(st.clouds?.scale ?? 0.35), uSkyCloudPhase: E.uSkyCloudPhase, uSkyCloudSpeed: { value: new THREE.Vector2(...(st.clouds?.speed ?? [0.004, 0.002])) },
     uCloudColor: color(st.clouds?.color ?? 0xf4f4f4), uCloudShade: color(st.clouds?.shade ?? 0xaaaaaa),
-    uStars: num(st.starDensity ?? 0.0025), uStarCloudDim: { value: st.dim?.stars === false ? 0 : 1 }, uStarScale: num(260), uSkyCurve: num(0.55),
+    uStars: num(st.starDensity ?? 0.004), uStarCloudDim: { value: st.dim?.stars === false ? 0 : 1 }, uStarScale: num(260), uSkyCurve: num(0.55),
   };
 }
 
@@ -66,13 +67,4 @@ export function makeDome(uniforms, st, extra, engine) {
     dome.updateMatrixWorld();
   };
   return dome;
-}
-
-/** Panorama skybox (engine.gfx.sky.replace(name)): hides the gradient dome once the texture is wanted, becomes the scene background when loaded */
-export function loadSkybox(sky, name) {
-  const e = sky.engine;
-  sky.dome.visible = false; sky._panorama = name;
-  // the load can end after another replace(): only the panorama still asked for is shown
-  e.assets.useTexture(name, t => { if (sky._panorama !== name) return; t.mapping = THREE.EquirectangularReflectionMapping; e.scene.background = t; sky.skybox = t; sky._oBg?.mark(); },
-    { where: 'sky skybox', instead: 'no panorama shows (the gradient dome stays hidden)' });
 }

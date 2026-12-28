@@ -4,6 +4,11 @@ import * as THREE from 'three';
 import * as WEBGPU from 'three/webgpu';
 import * as THREE_TSL from 'three/tsl';
 import * as TD from '../../index.js';
+import * as KITS from '@threedog/kits';
+import * as KITS_RPG from '@threedog/kits/rpg';
+import * as KITS_OW from '@threedog/kits/open-world';
+import * as KITS_PHOTO from '@threedog/kits/photo';
+import * as KITS_PRESETS from '@threedog/kits/presets';
 import * as TSL from '../../render/fx/index.js';
 import * as NOISE from '@threedog/terrain-noise';
 import * as POST from '@threedog/post-effects';
@@ -19,13 +24,13 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
 import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
 
-const PRESETS = TD.presets;
+const PRESETS = KITS_PRESETS.presets;
 const base = { ui: { loading: false }, urlState: false, pixelRatio: 1, adaptiveResolution: false };
 let n = 0;
 const made = [];
 // pixelSize decides the render resolution itself, and createEngine refuses both
 const createEngine = (o = {}) => { const { pixelRatio, ...own } = base, e = TD.createEngine({ ...own, ...(o.pixelSize ? null : { pixelRatio }), saveKey: `r3doc-${++n}`, ...o }); made.push(e); return e; };
-const MODS = { three: THREE, 'three/webgpu': WEBGPU, 'three/tsl': THREE_TSL, threedog: { ...TD, createEngine }, 'threedog/tsl': TSL, 'threedog/worker': { serve },
+const MODS = { three: THREE, 'three/webgpu': WEBGPU, 'three/tsl': THREE_TSL, threedog: { ...TD, createEngine }, 'threedog/core': { ...TD, createEngine }, '@threedog/kits': KITS, '@threedog/kits/rpg': KITS_RPG, '@threedog/kits/open-world': KITS_OW, '@threedog/kits/photo': KITS_PHOTO, '@threedog/kits/presets': KITS_PRESETS, 'threedog/tsl': TSL, 'threedog/worker': { serve },
   'threedog/pixel': PIXEL, 'threedog/grid': GRID, 'threedog/layers': LAYERS, '@threedog/terrain-noise': NOISE, '@threedog/post-effects': POST,
   'three/addons/loaders/GLTFLoader.js': { GLTFLoader }, 'three/addons/postprocessing/EffectComposer.js': { EffectComposer }, 'three/addons/postprocessing/Pass.js': PASS, 'three/addons/postprocessing/LUTPass.js': { LUTPass }, 'three/addons/objects/Reflector.js': { Reflector }, 'three/addons/utils/BufferGeometryUtils.js': BGU, 'three/addons/math/SimplexNoise.js': { SimplexNoise }, 'some-asset-pack': new Proxy({}, { has: () => true, get: () => () => ({}) }) };
 // 相对路径指向读者自己的文件，这里没有：给空壳，让块继续往下跑
@@ -41,7 +46,7 @@ async function kitchen() {
   document.getElementById('view')?.remove();
   document.body.appendChild(Object.assign(document.createElement('canvas'), { id: 'view', width: 160, height: 120 }));
   const e = createEngine({ canvas: document.getElementById('view'), bindings: { ...PRESETS.bindings.walk } });
-  const T = TD;
+  const T = { ...TD, ...KITS };
   e.use(T.openWorld({ camera: 'follow', seed: 7, terrain: NOISE.terrainPreset(), calendar: PRESETS.calendar.fourSeasons, weather: PRESETS.weather.temperate }), T.interactions({ ...PRESETS.interactions.nearest }), T.dialogue(), T.inventory(), T.pickups(), T.quests(), T.hud(), T.content(), T.particles(), T.photo());
   e.players.add({ body: { ...PRESETS.player.thirdPerson, spawn: { x: 4, z: 7 } } });
   await e.start();
@@ -62,7 +67,7 @@ window.runDoc = async blocks => {
   for (const e of made.splice(0)) { try { e.dispose(); } catch { /* 上一篇的块可能已把它弄坏 */ } }
   const engine = await kitchen();
   // A block's own `const engine = createEngine(...)` shows how to start one; the blocks after it read as code in the reader's running game, so they stay on the kitchen
-  const scope = Object.assign(Object.create(null), TD, { createEngine, engine, e: engine, THREE, canvas: document.getElementById('view'), player: engine.players.local.character, dt: 1 / 60, opts: {}, game: {}, __keep(o) { for (const k in o) if (o[k] !== undefined && k !== 'engine' && k !== 'e') scope[k] = o[k]; } });
+  const scope = Object.assign(Object.create(null), TD, KITS, { createEngine, engine, e: engine, THREE, canvas: document.getElementById('view'), player: engine.players.local.character, dt: 1 / 60, opts: {}, game: {}, __keep(o) { for (const k in o) if (o[k] !== undefined && k !== 'engine' && k !== 'e') scope[k] = o[k]; } });
   const renew = async () => { const fresh = await kitchen(); scope.engine = scope.e = fresh; scope.canvas = document.getElementById('view'); scope.player = fresh.player; };
   const out = [];
   for (const b of blocks) {

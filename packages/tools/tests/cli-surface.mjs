@@ -11,7 +11,7 @@ import { devServerInfo } from '../devinfo.mjs';
 import { pagePath, parseOptions } from '../lib/cli-args.mjs';
 import { SCRIPTS, BRIDGE, VITE, main, helpText } from '../bin/threedog.mjs';
 import { BRIEF, atPath, STEPPED } from '../threedog/pageFns.mjs';
-import { errorsCommand, errorMark, errorsSince, markReload, currentErrors } from '../threedog/errorlog.mjs';
+import { errorsCommand, errorCount, errorMark, errorsSince, markReload, currentErrors } from '../threedog/errorlog.mjs';
 import { oneLine, ONE_LINE_MAX } from '../lib/oneline.mjs';
 import errorRelay, { cutLog } from '../vite/vite-error-relay.js';
 import { NODE_RANGE, nodeSupported } from '../lib/node-version.mjs';
@@ -49,6 +49,8 @@ export async function run({ check }) {
   const rep = (n, msg) => `[browser error ×${n}, ${n + 1} total] 12:00:09 same as above: ${msg}\n`;
   mkdirSync(join(elog, '.threedog'));
   const wlog = t => writeFileSync(join(elog, '.threedog/errors.log'), t), head = '# Browser error log\n', two = head + blk('12:00:01', 'old one') + blk('12:00:02', 'old two');
+  const { diagnose } = await import('../threedog/diagnose.mjs');
+  check('[guard] page throws before the relay writes are startup errors', (await diagnose(elog, Error('the page threw before the engine existed: bad import'), { state: 'ok' })).kind === 'page-error');
   wlog(two);
   errorsCommand(elog, [], {});
   const mark = errorMark(elog);
@@ -69,15 +71,31 @@ export async function run({ check }) {
   check('[guard] errors.log cut: nothing old reads as new to verify', errorsSince(elog, before).length === 0);
   wlog(cut + blk('12:03:00', 'after the cut'));
   check('[guard] errors.log cut: a new error after it is seen by verify', errorsSince(elog, before).map(r => r.id).join() === '24');
+  const tail = blk('12:04:00', 'retained'), repeats = rep(5, 'old one');
+  const mixed = head + blk('12:00:01', 'old one') + tail;
+  wlog(mixed);
+  const cursor = errorMark(elog), count = errorCount(elog);
+  const orphan = cutLog(mixed + repeats, tail.length + repeats.length + 1);
+  wlog(orphan);
+  check('[guard] retained repeat points back to its original id for either cursor', [cursor, count].every(m => errorsSince(elog, m).map(r => r.id).join() === '1') && errorCount(elog) === 7);
+  const seen = errorMark(elog);
+  wlog(cutLog(orphan, repeats.length + 1));
+  check('[guard] cutting a read summary again keeps both cursors stable', errorMark(elog).id === 2 && !errorsSince(elog, seen).length && errorCount(elog) === 7);
+  const warning = tail.replace('[browser error]', '[browser warning]');
+  wlog(cutLog(mixed + repeats + warning, warning.length + 1));
+  check('[guard] warnings advance only the record id, repeated errors advance the count', errorMark(elog).id === 3 && errorCount(elog) === 7 && !errorsSince(elog, 7).length);
   // [guard] a hot update (the relay's own hook) marks the log like a reload: the error before it is no longer current, errors latest still shows it
   const relay = errorRelay();
   relay.configureServer({ config: { root: elog, logger: {} }, middlewares: { use() {} } });
   appendFileSync(join(elog, '.threedog/errors.log'), blk('12:05:00', 'before the hot update'));
   const wasCurrent = currentErrors(elog).length;
   // [guard] the relay's own errors.log write reaches Vite's watcher too: it is not a code change, the error just written stays current
-  relay.handleHotUpdate({ file: join(elog, '.threedog/errors.log').replace(/\\/g, '/') });
+  const hot = (file, modules) => relay.hotUpdate.handler.call({ environment: { name: 'client' } }, { file, modules });
+  hot(join(elog, '.threedog/errors.log').replace(/\\/g, '/'), [{}]);
   check('[guard] errors: the relay writing errors.log is not a hot update (status still sees the error)', currentErrors(elog).length === 1, JSON.stringify(currentErrors(elog).map(r => r.message)));
-  relay.handleHotUpdate({ file: join(elog, 'src/main.js') });
+  hot('GAMEMAP.md', []); hot('src/main.js', []);
+  check('[guard] non-module writes and filtered updates keep current errors', relay.hotUpdate.order === 'post' && currentErrors(elog).length === 1);
+  hot(join(elog, 'src/main.js'), [{}]);
   appendFileSync(join(elog, '.threedog/errors.log'), blk('12:05:09', 'after the hot update'));
   check('[guard] errors: a hot update drops older errors from the current ones; errors latest still lists them',
     wasCurrent === 1 && currentErrors(elog).map(r => r.message).join() === 'after the hot update' && /before the hot update/.test(errorsCommand(elog, ['latest', '2'], {}).text),
@@ -90,6 +108,12 @@ export async function run({ check }) {
   const { run: bridgeRun } = await import('../threedog/commands.mjs'), typo = (cmd, ...a) => bridgeRun({ evaluate: () => { throw new Error('reached the page'); } }, cmd, a).then(() => '', e => e.message);
   check('[guard] a mistyped bridge option fails naming the closest one', /did you mean --full/.test(await typo('describe', '--fulll')) && /unknown option --foo/.test(await typo('op', '--foo')) && /unknown option --fast/.test(await typo('step', '2', '--fast')));
 
+  const { waitRuntime } = await import('../threedog/play.mjs');
+  const sequence = [{ attached: false }, { attached: true, ready: false }, { attached: true, ready: true }];
+  const startup = { evaluate: async () => sequence.shift() };
+  check('[guard] status waits for attachment but exposes loading', (await waitRuntime(startup, 2000, 'attached')).raw.ready === false);
+  sequence.unshift({ attached: true, ready: false });
+  check('[guard] play waits for the applied state', (await waitRuntime(startup, 2000, 'ready')).runtime.ready);
   const pageSays = text => ({ evaluate: async () => text });
   check('[guard] inspect: an op that cannot run now is the answer, not a failure of the command', (await bridgeRun(pageSays('hero at (0, 0)\n✗ shop.buy (closed)'), 'inspect', [])).ok);
   check('[guard] inspect materials: its ✗ lines are problems found', !(await bridgeRun(pageSays('3 materials\n✗ map not sRGB'), 'inspect', ['materials'])).ok);

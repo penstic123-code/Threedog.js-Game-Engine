@@ -1,6 +1,6 @@
-// Navmesh (Recast): the fine path layer; engine.characters.findPath switches to it automatically (falls back to A* when not installed).
+// Navmesh (Recast): the fine path layer; game code should always call the public async API `engine.characters.findPath` (worker-backed; uses navmesh automatically and falls back to A* when not installed).
 //   engine.use(level({ url }), world(), colliders(), characters(), nav({ agentRadius: 0.4 }));
-// Once installed, engine.nav offers findPath(from, to) and the native objects navMesh / query / tileCache / crowd / helper.
+// Once installed, engine.nav exposes internal synchronous `findPath(from, to)` (for engine/worker use) and native objects navMesh / query / tileCache / crowd / helper.
 // version: +1 on every rebuild / unload. Native objects (crowd agents etc.) are destroyed on rebuild; code that cached them keeps the object and compares it (NPCs compare crowd): version counts per module, so a replaced nav can show the same number.
 //
 // Two grounds, one owner each. A level (ground with staticTrimeshes): one TileCache mesh cut when it loads; boxes/circles in the collision module are TileCache
@@ -75,8 +75,9 @@ export function nav(opts = {}) {
     /** +1 on rebuild / unload: code that cached native objects such as crowd agents must re-create them when it changes */
     version: 0,
     /**
-     * Path [{ x, z }...] (meters) from `from` to `to`; null if not ready or unreachable.
-     * Pass { detailed: true } to get { status: 'ok' | 'noPath' | 'notReady', path } instead: tells "navmesh not generated yet" from "generated but unreachable"
+     * @internal Internal synchronous navmesh query [{ x, z }...] (meters) from `from` to `to`; null if not ready or unreachable.
+     * Game code should call the public async API `engine.characters.findPath(from, to, done)` instead.
+     * Pass { detailed: true } to get { status: 'ok' | 'noPath' | 'notReady', path }.
      */
     findPath(from, to, o = {}) {
       syncObstacles();
@@ -117,11 +118,16 @@ export function nav(opts = {}) {
     point(p, m = api) {
       syncObstacles();
       const [x, z] = xzOf(p), y = yOf(p);
-      if (y === undefined) return { x, y: e.ground.height(x, z), z };
+      if (y === undefined) {
+        const h = e.ground.height(x, z);
+        if (Number.isFinite(h)) return { x, y: h, z };
+        const near = m.query?.findNearestPoly({ x, y: 0, z }, ANY_FLOOR);
+        return { x, y: near?.success && near.nearestRef ? near.nearestPoint.y : 0, z };
+      }
       const near = m.query?.findNearestPoly({ x, y, z }, ANY_FLOOR);
       if (!near?.success || !near.nearestRef) return { x, y, z };
       const floor = near.nearestPoint.y, r = v => +v.toFixed(2);
-      if (!sameFloor(y, floor, e.control.movement.height)) warnOnce(coded('nav-height', `nav: height ${r(y)} at x ${r(x)}, z ${r(z)} is on no floor, so ${r(floor)} is used, the nearest walkable surface there`), 'nav-height');
+      if (!sameFloor(y, floor, e.movement.height)) warnOnce(coded('nav-height', `nav: height ${r(y)} at x ${r(x)}, z ${r(z)} is on no floor, so ${r(floor)} is used, the nearest walkable surface there`), 'nav-height');
       return { x, y: floor, z };
     },
     /** @internal how far (m) a search may end from its goal for a body of this radius; the path search and the worker read it */
@@ -151,7 +157,7 @@ export function nav(opts = {}) {
       if (m.late) warnOnce(coded('nav-pending', `nav: no mesh for a body of radius ${o.radius} yet, it is being built; declare the size when the game loads (nav({ sizes }) or a character with that radius) so the first path finds it`), 'nav-pending');
       return { status: 'notReady', path: null };
     }
-    return navSearch(m, api.point(from, m), api.point(to, m), api.reach(o.radius), e.control.movement.height);
+    return navSearch(m, api.point(from, m), api.point(to, m), api.reach(o.radius), e.movement.height);
   }
 
   /** Walkable triangle mesh of the ground (world coordinates), merged into one */
@@ -303,7 +309,7 @@ export function nav(opts = {}) {
 
   /** Terrain: an empty tiled mesh, filled tile by tile around the stream sources and the paths asked for (terrainTiles.js) */
   function terrainMesh() {
-    const t = new TerrainTiles(e, lib, { cellSize, cells: api.cells, agent: api.agent }, () => { revision++; });
+    const t = new TerrainTiles(e, lib, { gen, cellSize, cells: api.cells, agent: api.agent }, () => { revision++; });
     t.size = BASE;
     Object.assign(api, { terrain: t, tiled: true, navMesh: t.navMesh, query: new lib.NavMeshQuery(t.navMesh), links: [] });
     if (crowd) api.crowd = new lib.Crowd(api.navMesh, { maxAgents, maxAgentRadius: agentRadius * 2 });
@@ -319,7 +325,7 @@ export function nav(opts = {}) {
     const i = bodyClass(e, radius), r = ladder(e)[i], cells = cellsOf(r);
     if (!i || cells <= api.cells) return api;
     if (api.meshes.has(cells)) return api.meshes.get(cells);
-    const t = new TerrainTiles(e, lib, { cellSize, cells, agent: api.agent }, () => { revision++; });
+    const t = new TerrainTiles(e, lib, { gen, cellSize, cells, agent: api.agent }, () => { revision++; });
     t.size = cells;
     const m = { size: cells, cells, radius: cells * cellSize, passes: undefined, links: [], terrain: t, tiled: true, navMesh: t.navMesh, query: new lib.NavMeshQuery(t.navMesh) };
     t.links = m.links = placeLinks(m);
@@ -361,11 +367,20 @@ export function nav(opts = {}) {
    * The pool refused an obstacle: cut the mesh again with twice the room in the worker. The old mesh keeps answering paths (without the obstacles it refused) until the new one is imported;
    * the sync after that adds every obstacle anew, and if they still do not fit this runs again.
    */
-  function grow(m) {
+  async function grow(m) {
     if (m.growing) return;
-    if (m.capacity >= LAST_OBSTACLES) return warnOnce(coded('nav-build', `nav: ${LAST_OBSTACLES} obstacles do not fit one navmesh, so some colliders cut nothing out of it`));
-    m.full = false; m.capacity *= 2;
-    const run = m.growing = cutAsync(m).then(ok => { if (ok) syncObstacles(); }, err => reportError(e, err, 'nav build', { soft: true })).finally(() => { if (m.growing === run) m.growing = null; });
+    const at = epoch;
+    try {
+      // Seating links can already have synced the new cache. Its mirror will skip a second sync at the same version, so read full here.
+      while (m.full) {
+        if (m.capacity >= LAST_OBSTACLES) return warnOnce(coded('nav-build', `nav: ${LAST_OBSTACLES} obstacles do not fit one navmesh, so some colliders cut nothing out of it`));
+        m.full = false; m.capacity *= 2;
+        m.growing = cutAsync(m);
+        if (!await m.growing || at !== epoch) return;
+        syncObstacles();
+      }
+    } catch (err) { reportError(e, err, 'nav build', { soft: true }); }
+    finally { if (at === epoch) m.growing = null; }
   }
   function syncObstacles() {
     if (!api.ready || api.tiled) return;   // terrain: colliders are input geometry, terrainTiles.js re-cuts the tiles under them
@@ -388,7 +403,7 @@ export function nav(opts = {}) {
     install(engine, ctx) {
       e = engine;
       e.i18n.set({ 'zh-CN': { 'module.nav': '导航网格' }, en: { 'module.nav': 'navmesh' } });
-      const mv = e.control.movement;
+      const mv = e.movement;
       ({ agentRadius = mv.radius, agentHeight = mv.height, maxClimb = mv.stepHeight, maxSlope = mv.maxSlope } = opts);
       api.agent = { radius: agentRadius, height: agentHeight, maxClimb, maxSlope };
       api.radius = agentRadius; api.cells = cellsOf(agentRadius); api.meshes.set(BASE, api);

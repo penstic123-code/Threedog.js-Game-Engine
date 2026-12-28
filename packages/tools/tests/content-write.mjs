@@ -12,7 +12,7 @@ import { contentWrite, contentRead, lit, stats, main as contentMain } from '../c
 import { writeChecked, writeAtomic } from '../lib/atomic.mjs';
 import { checkGame } from '../content-check.mjs';
 import { loadGame, partOf } from '../content-check/load.mjs';
-import { fileStamp } from '../content-check/index-ids.mjs';
+import { fileStamp, readIndex } from '../content-check/index-ids.mjs';
 
 export const name = 'content write: set / add / remove in place (comments kept), expect conflict, restore on failed check, one file read; folder kinds + id index';
 
@@ -90,6 +90,10 @@ export async function run({ check }) {
     check('a value computed by code is refused with its line', /computed by code.*line 4/.test((await w({ op: 'set', id: 'b', fields: { scale: 2 } })).error ?? ''));
     const g = await w({ op: 'set', id: 'g1', fields: { x: 1 } });
     check('an entry built by code (after a spread) is refused with the line of the code', !g.ok && g.generated && /props\.js:\d+.*built by code/.test(g.error), g.error);
+    const again = await w({ op: 'add', kind: 'props', entry: { id: 'g1', model: 'box' } });
+    check('a spread also owns its ids when adding to the same file', !again.ok && again.conflict && props() === before, again.error);
+    const unsetCode = await w({ op: 'set', id: 'b', unset: ['scale'] });
+    check('unset also protects a computed field', !unsetCode.ok && props() === before, unsetCode.error);
     // the editor's expect: JSON has no undefined, so null means "not set"; and a field an undo put back sits at the end of the entry
     const held = props();
     const nulled = await w({ op: 'set', id: 'c', fields: { scale: null } }), edited = await w({ op: 'set', id: 'c', fields: { scale: 2 }, expect: { scale: undefined } });
@@ -210,6 +214,21 @@ export async function run({ check }) {
     const dn = (await checkGame(dup, { write: false })).errors;
     check('[guard] without writing the index file, the duplicate id is still an error', dn.some(e => /id "x" is also used by/.test(e)), dn.join('\n'));
     check('the same key in two files of an object kind is an error naming both', de.some(e => /templates[\\/]b\.js: "crate" is also defined in .*templates[\\/]a\.js/.test(e)), de.join('\n'));
+    check('a broken join publishes no usable index', !readIndex(dup));
+
+    // Both file offsets are zero. Adding to the earlier one would move the later part's first position id.
+    const aPath = join(dup, 'content/props/a.js'), bPath = join(dup, 'content/props/b.js');
+    rmSync(join(dup, 'content/templates/b.js'));
+    writeFileSync(aPath, 'export default [];');
+    writeFileSync(bPath, "export default [{ template: 'crate' }];");
+    const early = { op: 'add', kind: 'props', file: 'content/props/a.js', entry: { id: 'new', template: 'crate' } };
+    const shifted = await contentWrite(dup, early);
+    check('same start offset still protects the next part', !shifted.ok && /shift/.test(shifted.error) && readFileSync(aPath, 'utf8') === 'export default [];', shifted.error);
+    writeFileSync(bPath, "export default [{ id: 'later', template: 'crate' }];");
+    const inserted = await contentWrite(dup, early), found = await contentRead(dup, { id: 'later' });
+    check('a written id allows the insert, then the index counts the first part', inserted.ok && found.ok && readIndex(dup)?.files['content/props/b.js'].from === 1);
+    const colliding = await contentWrite(dup, { op: 'set', id: 'new', fields: { id: 'later' } });
+    check('set cannot take an id from another part', !colliding.ok && colliding.conflict && readFileSync(aPath, 'utf8').includes("id: 'new'"));
 
     // ── the runtime join (engine contentParts) uses the same order as the tools ──
     const { contentParts } = await import(pathToFileURL(join(ENGINE, 'modules/content/parts.js')).href);

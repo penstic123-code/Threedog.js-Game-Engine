@@ -12,13 +12,21 @@
     "node": "^20.19.0 || >=22.12.0"
   },
   "workspaces": [
+    "packages/arch",
+    "packages/characters-ext",
     "packages/engine",
+    "packages/flora",
+    "packages/kits",
     "packages/post-effects",
+    "packages/shaders",
+    "packages/synth",
     "packages/terrain-noise",
     "packages/tools",
+    "packages/vfx",
     "games/*"
   ],
   "scripts": {
+    "native": "node packages/native/bin/threedog-native.mjs",
     "dev": "threedog dev",
     "build": "npm run build --workspaces --if-present",
     "check": "threedog check",
@@ -32,8 +40,10 @@
   },
   "devDependencies": {
     "@gltf-transform/cli": "^4.5.1",
+    "@types/three": "0.188.0",
+    "@webgpu/types": "0.1.74",
     "fast-check": "^4.10.2",
-    "three": "0.187.0",
+    "three": "0.188.0",
     "tweakpane": "^4.0.5"
   },
   "overrides": {

@@ -110,7 +110,7 @@ export const slotMethods = {
     for (const name of gone) for (const slot of this._modules.get(name)?.provides ?? []) if (FOUNDATION_SLOTS.has(slot)) this._refuseLate(slot, name, gone, refusal.code);
     const after = [...[...this._modules.values()].filter(m => !gone.has(m.name)), ...plan];
     const caps = new Set(after.flatMap(m => [m.name, ...(m.provides ?? [])]));
-    for (const m of after) for (const dep of m.requires ?? []) if (!caps.has(dep))
+    for (const m of after) for (const dep of m.requires ?? []) if (!caps.has(dep) && !this._installedService(dep))
       throw codedError(refusal.code, fmt(refusal.text, { gone: [...gone].join(', '), name: m.name, dep }));
     return plan;
   },

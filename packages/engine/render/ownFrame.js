@@ -12,7 +12,7 @@
 // engine stop drawing the main picture and the screen showed only the minimap (review 2026-11-03). What counts is a draw that replaces
 // the picture: the whole canvas, cleared first (autoClear on), or engine.scene itself (a RenderPass to the screen turns autoClear off).
 // How it is seen: an own `render` property on the renderer instance (three's prototype is untouched, other renderers on the page are
-// untouched), installed again when start() replaces the renderer; listed in threePatches as 'renderer-render'. Hand-back is automatic: an
+// untouched), removed with the owning engine; listed in threePatches as 'renderer-render'. Hand-back is automatic: an
 // engine frame with no outside canvas draw since the previous one draws again, so deleting the game's own render call is the whole hand-back.
 import { Vector2, Vector4 } from 'three/webgpu';
 import { warnOnce, fmt } from '../core/base/validate.js';
@@ -46,17 +46,20 @@ notePatch('renderer-render', "engine.renderer.render (that one instance, not the
  */
 export function watchOwnFrame(engine) {
   const st = engine._ownFrame = { inside: 0, outside: 0, yielded: false, what: '' };
-  const wrap = () => {
-    const r = engine.renderer;
-    if (!r || r[WRAPPED]) return;
-    const orig = r.render;
-    Object.defineProperty(r, WRAPPED, { value: true });
-    r.render = function (...a) {
-      if (!st.inside && patchOn('renderer-render') && r.getRenderTarget() === null && replaces(engine, r, a[0])) { st.outside++; st.what = named(a[0], a[1]); }
-      return orig.apply(this, a);
-    };
+  const r = engine.renderer;
+  if (!r || r[WRAPPED]) return;
+  const orig = r.render, own = Object.hasOwn(r, 'render');
+  const draw = function (...a) {
+    if (engine && !st.inside && patchOn('renderer-render') && r.getRenderTarget() === null && replaces(engine, r, a[0])) { st.outside++; st.what = named(a[0], a[1]); }
+    return orig.apply(this, a);
   };
-  wrap();
+  Object.defineProperty(r, WRAPPED, { value: draw, configurable: true });
+  r.render = draw;
+  engine.signal?.addEventListener('abort', () => {
+    engine = null;   // a game may have wrapped draw itself and kept the old function
+    if (r[WRAPPED] === draw) delete r[WRAPPED];
+    if (r.render === draw) { if (own) r.render = orig; else delete r.render; }
+  }, { once: true });
 }
 
 /**

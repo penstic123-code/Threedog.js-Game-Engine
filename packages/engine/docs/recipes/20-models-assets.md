@@ -10,6 +10,11 @@
 active radius when larger), and **the collision body and ray registration come and go with the model**.
 Large repeated areas (forests, grass) don't use this; use `content/vegetation.js` (instanced vegetation), or section 2e for plants on your own geometry.
 
+## Native file models
+During Native setup or after startup, `await engine.assets.model(path)` also loads a file directly; registered names use the manifest route. The Native loader manages its bake cache, streaming and reload. The browser manifest, Vite and `public/optimized` workflow below is a separate route. Plain Three meshes need neither a manifest nor world records.
+
+For a reusable part, keep the JS generator when dimensions will change or save a GLB for a finished shape. In a Native project see `npm.cmd run --silent schema -- geometry.reuse` for the personal library and `geometry.shape` for profiles and solid cuts. A load cache alone cannot recreate the source in another project.
+
 ## 1. Prop data
 `games/<game>/content/props.js` (a list; remember to add it to `content/index.js`):
 ```js
@@ -23,7 +28,7 @@ export default [
 ```
 Fields: `id` (stable id, see below), `model`, `place` + `x/z` (relative to the place), `floor` (multi-layer ground: a storey, bridge deck or dungeon level; the reference height of the layer it stands on; a level-marker place lends its own height), `y` (height above that
 ground), `rot`, `scale`, `collide` (`'box'` / `'circle'` / `{ circle: 0.25, occluder: false, layer: 'gate' }` (layer: recipe 14) / omitted = does not block; a circle stands on the model's base, see recipes/04-content-save.md), `static: false` (do not register for rays), `batch: false` (see 2b).
-An entry with `template` instead of `model` (`{ template: 'chest', x: 3, z: 1 }`) places a content template instance (recipe 04). A model is always an **asset name**, never a path or a function (`npm run check` reports both); a file or generator entry (built once per name + params: baked file -> dev cache -> build) means the same in content, `assets.model(name)` and `vegetation.define(name, { model })`.
+An entry with `template` instead of `model` (`{ template: 'chest', x: 3, z: 1 }`) places a content template instance (recipe 04). A content entry's `model` is an **asset name**, never a path or a function (`npm run check` reports both); a file or generator entry (built once per name + params: baked file -> dev cache -> build) can be used in content, `assets.model(name)` and `vegetation.define(name, { model })`. This restriction applies to content fields, not every model-loading API.
 The game's packs live in `assets.js` (export default one pack or a list), which main.js registers and `npm run check` imports. Write every model there, also a generated one: a model a content file names (props, templates, pickups) is looked up in `assets.js`, and an inline `engine.assets.manifest({ models })` in main.js runs but `check` cannot see it, so it reports the content's model as missing:
 ```js
 // assets.js
@@ -68,6 +73,18 @@ export const bake = { 'city-block': () => buildBlock() };
 name reads the file.
 If the generating code changes again: during development you are told to "switch to computing it live", and `npm run build` fails to remind you to
 bake again. To keep editing in Blender, write that entry in `bake.js` as `{ build, source: 'file' }`; it is never overwritten afterwards.
+External offline exports placed in `art/models/*.glb` (such as parametric MIT tree builders like `@dgreenheck/ez-tree` for `engine.vegetation.define`, or PBR textures from `art/textures/` embedded into a `.glb`) also use `source: 'file'` if listed in `bake.js`; `threedog assets optimize` then compresses color maps as sRGB ETC1S and data maps as linear UASTC.
+
+### Choosing how to reuse an asset (decision table)
+Advisory only (no new API): pick whether to reuse an asset across two games with `lib pull`, batch repeated static props, bake a fixed static building or model to GLB with `bake.js`, cache seeded procedural chunks with `engine.gen`, or keep runtime-mutable / destructible objects on the live path. **When safety cannot be proven, keep the live runtime path** and use the override switches (`source: 'file'`, `cache: false`, `batch: false`).
+
+| Asset case | Reuse path | Guardrail / override |
+|---|---|---|
+| Shared across two games / projects (code or model) | `threedog lib list` / `threedog lib pull` (§6, §2a) | Copies have no link back; each project owns and maintains its own copy. |
+| Many identical static props (tables, chairs, lamps, lanterns, crates) | Named model in `assets.js` + automatic batching (`engine.gfx.batching`, §4) | Shares geometry and material; per-instance transforms, collision, interactions and save IDs stay separate (`batch: false` opts out animated or per-copy material swaps). |
+| Fixed release-time building/model with no TSL nodes or mutable state | `bake.js` -> `public/models/baked/<name>.glb` + `index.json` (`npm run bake -- -w <game>`, §2) | Keep scripts, door state and collision separate. Mark hand-edited or external Blender exports `{ build, source: 'file' }` so `bake` never overwrites or deletes them. |
+| Seeded procedural chunks or terrain (town districts, cave zones) | `engine.gen` + dev/runtime cache (`recipes/16-world.md §7`) | Unvisited regions still need generation. Outputs below `cacheMinMs` may store index entries only. |
+| Runtime-mutable / destructible objects, or custom TSL/uniform nodes | Static shell + player delta saved by stable `id` (`recipes/16-world.md §17`), or `{ build, cache: false }` (§3) | Deleting a cache must never alter player progress. Never bake mutable state or TSL/uniform-bearing materials; keep the live runtime path when unsure. |
 
 ## 3. Models in plain three.js
 No model file yet? Write the model as one plain three.js function (any geometry, `three/addons`, a CSG library), register it by name and use the name; a `.glb` under the same name replaces it later.
@@ -185,7 +202,8 @@ The engine ships no art: the game records its source per kind in the DESIGN.md "
 ## 7. Plants on your own geometry and spots
 Plants need no model files and no random scatter: give `vegetation.define` a three.js geometry and the places. One instanced mesh per species, wind, shadows, LOD and felling come with it.
 ```js
-import { THREE, vegetation } from 'threedog';  // colliders() must be installed for the collider below
+import { THREE } from 'threedog';
+import { vegetation } from '@threedog/kits/open-world';  // colliders() must be installed for the collider below
 engine.use(vegetation({ area: { min: [-30, -30], max: [30, 30] } }));  // on any ground: setGround, a level, or the flat default
 const crown = new THREE.IcosahedronGeometry(1.2, 1).translate(0, 3, 0);  // geometry baked at its final shape; origin at the foot
 engine.vegetation.define('tree', {
@@ -199,6 +217,7 @@ A collider also gives physics a trunk cylinder as tall as the model times the bi
 of `positions`; recipe 19 section 4 has both, `densityMap` and felling (`cut`).
 
 ## 8. Every model through one setup; a node of a multi-part GLB (post-process, restyle)
+Use the model root for placement. Even a generator returning one mesh can have a group as its root so that hot edits can replace its parts. Traverse the model to reach every mesh, as below.
 ```js fragment
 const mine = new Map();  // copies share materials: one of yours per original keeps batching
 engine.assets.onModel(m => m.traverse(o => { if (o.isMesh) o.material = mine.get(o.material) ?? mine.set(o.material, myLook(o.material)).get(o.material); }));
@@ -281,7 +300,7 @@ engine.gfx.water.material.color.set(0x3070a0);  // a big engine piece hands out 
 ```
 
 **The engine ships no art.** No default picture, character model, terrain drawing or terrain generator: until the game gives one, everything is a
-plain neutral placeholder (a gray capsule for characters, a gray box for props and pickups, flat gray ground at y = 0, one white hemisphere light plus
+plain neutral placeholder (a gray capsule for characters, a gray box for props and pickups, flat gray ground at y = 0, one neutral environment map plus
 one white directional light with soft shadows, no tone curve), and the console says once in dev what is missing and how to fix it.
 
 ## 14. Where the picture lives

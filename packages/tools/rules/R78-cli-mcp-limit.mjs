@@ -1,12 +1,12 @@
 // R78 the command line stays small and the MCP tools are a subset of it (error).
 //   1. The CLI has at most CLI_MAX distinct commands: the vite commands, `map`, the SCRIPTS table and the bridge commands of threedog/command-table.mjs
-//      (bin/threedog.mjs CLI_COMMANDS, the list api-count counts too). A new command must replace one or fold into one as an option (`threedog lib list`, not `lib-list`).
+//      (bin/threedog.mjs TOOL_COMMANDS, the R55 lock scope, excluding existing Native forwards). A new command must replace one or fold into one as an option (`threedog lib list`, not `lib-list`).
 //   2. Every MCP tool is a CLI command: the tool's `cmd` (default its name) is a command, or a command followed by a sub-word (`picture_compare` and
 //      `picture-compare` are `threedog picture compare`, `lib_list` is `threedog lib list`). A tool with no command behind it would be a second tool set
 //      that no human can run and no doc describes.
 // CLI_MAX is 39, the design's number and today's count. Lower it when a command goes; never raise it without the owner.
 // Engine repository only (the tool tables belong to this package).
-import { CLI_COMMANDS } from '../bin/threedog.mjs';
+import { TOOL_COMMANDS } from '../bin/threedog.mjs';
 import { TOOLS } from '../threedog/mcp-tools.mjs';
 
 export const CLI_MAX = 39;
@@ -27,6 +27,6 @@ export function limitProblems(cli, tools, max = CLI_MAX) {
 }
 
 export default {
-  id: 'R78', title: 'At most 39 CLI commands; MCP tools are a subset of them', game: false,
-  async run() { return limitProblems(CLI_COMMANDS(), TOOLS); },
+  id: 'R78', title: 'At most 39 tool commands; MCP tools are a subset of them', game: false,
+  async run() { return limitProblems(TOOL_COMMANDS(), TOOLS); },
 };

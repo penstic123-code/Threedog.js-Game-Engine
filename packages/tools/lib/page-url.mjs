@@ -1,5 +1,10 @@
 // What the tools say about a page they drive: the address of its headless form, and which renderer drew it.
 
+export function appendQuery(page, query) {
+  const at = page.indexOf('#'), base = at < 0 ? page : page.slice(0, at);
+  return base + (base.includes('?') ? '&' : '?') + query + page.slice(base.length);
+}
+
 const BACKENDS = { webgpu: 'WebGPU', webgl2: 'WebGL2', webgl: 'WebGL', 'native-d3d12': 'Native D3D12' };
 
 /**
@@ -8,7 +13,7 @@ const BACKENDS = { webgpu: 'WebGPU', webgl2: 'WebGL2', webgl: 'WebGL', 'native-d
  */
 export function headlessUrl(page, params = {}) {
   const q = new URLSearchParams(params).toString();
-  return `${page}${page.includes('?') ? '&' : '?'}threedog-headless${q ? '&' + q : ''}`;
+  return appendQuery(page, 'threedog-headless' + (q ? '&' + q : ''));
 }
 
 /**

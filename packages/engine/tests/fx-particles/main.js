@@ -30,7 +30,7 @@ const gpuRT = new TG.RenderTarget(W, H);
 const host = renderer => {
   const scene = new THREE.Scene();
   // mod: the one point Particles reads, 'gfx.particles', whose level the page writes as h.level (gfx.post.sceneScale: particle size reads the ratio the scene is drawn at, core/scene/pixelRatio.js renderRatio; no post chain here, so 1)
-  const h = { renderer, scene, camera: cam, tier: 'high', level: 'high', mod: { get: () => ({ value: () => h.level }) }, session: { adopt: () => false, release() {} }, time: { still: false }, gfx: { uniforms: engine.gfx.uniforms, post: { sceneScale: 1 } }, assets: engine.assets,
+  const h = { renderer, scene, camera: cam, tier: 'high', level: 'high', mod: { get: () => ({ value: () => h.level }) }, _runtime: engine._runtime, time: { still: false }, gfx: { uniforms: engine.gfx.uniforms, post: { sceneScale: 1 } }, assets: engine.assets,
     add(o) { scene.add(o); return o; }, remove(o) { scene.remove(o); o.geometry?.dispose(); o.material?.dispose(); } };
   return h;
 };
@@ -231,11 +231,23 @@ window.fxPerMeter = async () => {
   out.attachWins = t.x.length; done(t);
   t = run({ ratePerMeter: 2 }, {}, []); t.h.active = false; P.update(0.01); t.o.position.x = 50; P.update(0.01); t.h.active = true; P.update(0.01);
   out.paused = xs(t.fx).length; done(t);
+  t = run({ ratePerMeter: 1 }, {}, [[2]]);
+  t.h.ratePerMeter = 0; t.o.position.x = 20; P.update(0.01);
+  t.h.ratePerMeter = 1; P.update(0.01); t.o.position.x = 22; P.update(0.01);
+  out.resume = xs(t.fx); done(t);
   t = run({ ratePerMeter: 2 }, {}, []); HGPU.time.still = true; t.o.position.x = 10; P.update(0.01);
   const during = xs(t.fx).length; HGPU.time.still = false; P.update(0.01);
   out.frozen = { during, after: xs(t.fx).length }; done(t);
   const uw = engine.gfx.uniforms.uWind.value; engine.gfx.uniforms.uWind.value = 2;
   t = run({ ratePerMeter: 2, wind: 1, windDir: [0, 0, 1] }, {}, [[1]]); P.update(0.1); out.wind = Math.abs(t.fx.pos[2]); done(t);
+  t = run({ max: 3, wind: 1, windDir: [1, 0, 0] }, {}, []);
+  P.emit('t', [0, 0, 0], { count: 1 });
+  P.emit('t', [0, 0, 0], { count: 1, overrides: { windDir: [0, 0, 2] } });
+  P.update(1);
+  out.directions = [...t.fx.vel.slice(0, 6)];
+  P.emit('t', [1, 0, 0], { count: 1000000 });
+  out.overflow = [t.fx.alive, t.fx.head, ...xs(t.fx)];
+  done(t);
   engine.gfx.uniforms.uWind.value = uw;
   t = run({ ratePerMeter: 2, max: 8 }, {}, [[100]]);
   out.cap = { n: t.x.length, first: t.x[0], last: t.x.at(-1) }; done(t);
@@ -270,7 +282,7 @@ async function softCost() {
 
 /** A real engine with a wall and a soft effect: the picture at the wall and away from it, as the engine draws it */
 async function softEngine(extra, post) {
-  const can = canvas(), e = createEngine({ canvas: can, lights: false, pixelRatio: 1, adaptiveResolution: false, ui: { loading: false }, urlState: false, saveKey: 'test-fx-soft', ...extra });
+  const can = canvas(), e = createEngine({ canvas: can, lights: false, pixelRatio: 1, adaptiveResolution: false, autoExposure: false, /* keep raw linear pixels against the black wall */ ui: { loading: false }, urlState: false, saveKey: 'test-fx-soft', ...extra });
   e.use(particles());
   e.gfx.particles.define('s', { ...STILL, soft: 2 });
   await e.start(); e.dev.halt();

@@ -2,7 +2,10 @@
 // Action example: one room, one player, one slime, one drop. Shows how an action game wires the engine's systems; the combat rules are this file's own.
 // main.js holds rules only: modules, ops (attack, damage, enemy attack, death), fixed-step logic, presentation. The room, the slime and its stats are
 // content (content/templates.js + props.js, rule R33). The engine has no health, damage or death: all of that is below, as plain game state and ops.
-import { createEngine, pageParams, openWorld, followRig, presets, interactions, inventory, pickups, content, hud, toast } from '../../index.js';
+import { createEngine, pageParams, followRig, toast } from '../../index.js';
+import { interactions, inventory, pickups, content, hud } from '@threedog/kits/rpg';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';   // the whole picture, plain three.js; ?picture=none runs the same rules under the engine's placeholder lights
 import data from './content/index.js';
 import packs from './assets.js';

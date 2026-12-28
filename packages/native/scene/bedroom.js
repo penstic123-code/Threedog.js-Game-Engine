@@ -1,15 +1,13 @@
-// Indoor bedroom scene (nc_bedroom_day.glb): GLTFLoader, an even blue sky outside (the background and the environment), DirectionalLight sunlight through the window.
+// Self-contained bedroom. THREEDOG_BEDROOM optionally supplies an ordinary GLB.
 // Plain three content only: GI, ray shadows/reflections, AO and upscaling come from the engine's quality tier (src/quality.js, `managed`).
 // Shared between Node (NativeRenderer) and Chrome WebGPU (bin/reference.mjs).
 import * as THREE from 'three/webgpu';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { makeRoom } from './room.js';
 import { skyGround } from './skyGround.js';
 
 export const SIZE = { width: 1280, height: 720 };
-export const DEFAULT_GLB = 'Z:/Lucent/scenes/imported/nc_bedroom_day/nc_bedroom_day.glb';
 const SUN_ANGULAR_SIZE = 0.8; // degrees (~solar disc soft penumbra for RT shadows), read by the engine from scene.userData
 
-// Camera from nc_bedroom_day.scene.json; sun at ~33 deg elevation so 4-pane window light lands cleanly across desk, wood floor, carpet & bed.
 const SUN_DIR = new THREE.Vector3(-0.84, 0.54, 0.04).normalize();
 // Secondary sun angle for --sun-move: low oblique sun from +Z side shining higher onto the -Z back wall & ceiling
 const SUN_DIR_ALT = new THREE.Vector3(-0.78, 0.16, 0.60).normalize();
@@ -18,18 +16,14 @@ const CAM_POS = new THREE.Vector3(1.55, 1.55, 1.5);
 const CAM_QUAT = new THREE.Quaternion(-0.09280850123259497, 0.3554190571384904, 0.03549120963361762, 0.9294107003690503);
 const CAM_FOV_DEG = 1.0821041362364843 * 180 / Math.PI;
 
-async function loadGlbBuffer() {
+async function loadGlbBuffer(glbPath) {
   if (typeof process !== 'undefined' && process.versions?.node) {
-    const { existsSync, readFileSync } = await import('node:fs');
-    const glbPath = process.env.THREEDOG_BEDROOM || DEFAULT_GLB;
-    if (!existsSync(glbPath)) {
-      throw new Error(`bedroom scene asset not found: ${glbPath} (set THREEDOG_BEDROOM to override)`);
-    }
+    const { readFileSync } = await import('node:fs');
     const buf = readFileSync(glbPath);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   }
-  const res = await fetch('/assets/nc_bedroom_day.glb');
-  if (!res.ok) throw new Error(`bedroom scene asset fetch failed: ${res.status}`);
+  const res = await fetch(glbPath);
+  if (!res.ok) throw new Error('bedroom scene asset fetch failed: ' + res.status);
   return res.arrayBuffer();
 }
 
@@ -60,8 +54,14 @@ export function build(opts = {}) {
   scene.add(sun, sun.target);
 
   async function beforeRender() {
+    const file = opts.glb ?? (typeof process !== 'undefined' && process.env?.THREEDOG_BEDROOM);
+    if (!file) {
+      scene.add(makeRoom(THREE, opts.lift));
+      return;
+    }
+    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
     const loader = new GLTFLoader();
-    const ab = await loadGlbBuffer();
+    const ab = await loadGlbBuffer(file);
     const gltf = await loader.parseAsync(ab, '');
     gltf.scene.traverse(obj => {
       if (!obj.isMesh) return;

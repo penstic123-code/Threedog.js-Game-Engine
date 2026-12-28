@@ -41,10 +41,11 @@ const shared = { geometry: null };   // the one capsule geometry of every stand-
 const standMaterials = new WeakMap();   // shared capsule material → Map<body colour, its copy in that colour>
 function standMaterial(e, colour) {
   const base = e.characters.material;
+  if (colour == null) return base;
   let byColour = standMaterials.get(base);
   if (!byColour) standMaterials.set(base, byColour = new Map());
-  let m = byColour.get(colour ?? null);
-  if (!m) byColour.set(colour ?? null, m = capsuleMaterial(base, colour));
+  let m = byColour.get(colour);
+  if (!m) byColour.set(colour, m = capsuleMaterial(base, colour));
   return m;
 }
 /** The stand-in copies of a capsule material go: it was replaced (stand-ins still holding one move to the new material on their next update) or its engine is disposed */
@@ -103,6 +104,7 @@ export function unbuildNpcView(m, rec, obj) {
   if (ch._agent && ch._crowd === e.nav?.crowd) ch._crowd.removeAgent(ch._agent);
   const model = rec && m._runtime.get(rec.id)?.model;
   if (model && model.parent === ch.root) ch.root.remove(model);
+  if (ch.vehicle) ch._leaveSeat();   // only the presentation goes away; the record stays seated
   ch.dispose();
 }
 

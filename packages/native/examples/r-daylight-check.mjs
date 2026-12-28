@@ -1,0 +1,50 @@
+import { THREE as T, createEngine, runFrames } from 'threedog-native/core';
+import { managedScene, settleDaylight, nativeDaylight } from '../src/picturePolicy.js';
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+const dir='out/R7/switch';
+mkdirSync(dir,{recursive:true});
+const e=createEngine({[managedScene]:true,headless:true,argv:[],width:640,height:360,
+  renderProfile:{exposure:'fixed',sun:{color:0xff8844}},quality:{rt:false,ddgi:false,upscaler:'off'}});
+const {scene,camera,gfx}=e,sun=gfx.lights.sun;
+const ball=new T.Mesh(new T.SphereGeometry(1,48,24),new T.MeshStandardMaterial({roughness:.22,metalness:.7}));
+scene.add(ball);camera.position.set(0,0,4);camera.lookAt(0,0,0);camera.updateMatrixWorld();
+scene.fog=new T.Fog(0x8697ce,4,16);
+settleDaylight(e);
+const frame=async name=>{
+  await runFrames(e,4);
+  assert.equal(scene.fog.color.getHex(),0x8697ce);
+  if(name)e.writePng(dir+'/'+name+'.png');
+};
+try {
+ await e.start();await frame('start');
+ const env=scene.environment;
+ assert.ok(scene.backgroundNode?.isNode);assert.ok(env.userData.managedDaylight);assert.equal(scene.background,env);
+ assert.equal(sun.intensity,nativeDaylight().sun.intensity);
+ const origin=sun.position.clone();
+ sun.position.set(-7,2,3);await frame('moved');
+ assert.equal(env.userData.daylightRevision,1);
+ sun.color.setHex(0x94ceff);await frame('blue');
+ assert.equal(env.userData.daylightRevision,2);
+ const fill=new T.HemisphereLight();scene.add(fill);await frame('fill');assert.equal(scene.environment,null);
+ fill.visible=false;await frame();assert.equal(scene.environment,env);
+ scene.remove(fill);
+ const light=new T.DirectionalLight(),group=new T.Group();group.add(light);scene.add(group);
+ await frame();assert.equal(sun.parent,null);
+ const rev=env.userData.daylightRevision;
+ group.rotation.z=1;await frame();assert.ok(env.userData.daylightRevision>rev);
+ scene.remove(group);await frame();assert.equal(sun.parent,scene);
+ const bg=new T.Color(0x112244);
+ scene.background=bg;scene.environment=null;await frame('manual');
+ assert.equal(scene.backgroundNode,null);assert.equal(scene.background,bg);assert.equal(scene.environment,null);
+ const custom=new T.DataTexture(new Uint8Array(8*4*4).fill(120),8,4);
+ custom.mapping=T.EquirectangularReflectionMapping;custom.needsUpdate=true;
+ scene.environment=custom;await frame();assert.equal(scene.environment,custom);
+ scene.environment=env;scene.background=env;
+ sun.position.copy(origin);sun.color.setHex(0xff8844);await frame('return');
+ assert.equal(scene.environment,env);assert.equal(scene.background,env);
+ const look=gfx.terms.overrideDiffuseResponse({bands:3,shade:0x8899ff,strength:.4},{mesh:ball});
+ await frame('palette');look.remove();await frame('undo');
+ custom.dispose();
+ console.log('PASS daylight and palette',env.userData.daylightRevision);
+}finally{await e.dispose()}

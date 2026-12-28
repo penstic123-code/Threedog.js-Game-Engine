@@ -22,6 +22,8 @@ export async function run({ check }) {
     check('[guard] bad JSON is one error on its line', count(bad, 'error') === 1 && bad[0].line === 1, JSON.stringify(bad));
     const dup = game(GOOD + GOOD);
     check('[guard] the same value at the same point twice is one error', count(dup, 'error') === 1 && dup[0].line === 2, JSON.stringify(dup));
+    const same = game(GOOD.replace('{', '{"point":"dusk",') + '\n' + GOOD.replace('a negative balance sold for free', 'bad'));
+    check('[guard] a global reason follows the same value at a point', same.some(w => w.line === 3 && w.msg.includes('why')), JSON.stringify(same));
     const thin = game('{"value":"economy.gold","min":0,"why":"too low"}\n');
     check('[guard] a short reason is one warning and no error', count(thin, 'warn') === 1 && count(thin, 'error') === 0, JSON.stringify(thin));
     const point = game('{"value":"shot.dark","max":0.3,"point":"dusk","why":"the pier must stay readable"}\n');

@@ -1,5 +1,11 @@
 # threedog architecture
 
+Start with the [product map](ENGINE-OVERVIEW.md). This page details shared responsibilities. Host defaults live with the Web and Native entries.
+
+Engine owns the active scene and camera. The host validates the candidate projection and builds any scene-dependent stages before publication. Scene root registration, light tracking and resource counts follow the accepted tree. Quality owns GPU passes and the projection copy used for drawing. It does not own project objects. NativeAssets extends the shared Assets service, returning file leases through the same tree traversal as manifest copies. Loading reads live tasks on demand. Saves converts a plain state record to a provider at registration. Plain systems need no data compiler. See [ownership](../packages/native/HANDOFF.md#ownership).
+
+Native project diagnosis is opt-in. `packages/native/bin/handoff.mjs` reads the project's syntax and symbols offline. `src/control/observe.js` snapshots existing describe sections, operation history and event trace for scripted launches. `core/base/Vars.js` notes writes only while event tracing is enabled. `src/control/pixel.js` shares attachment selection and decoding between numeric queries and debug PNGs. The CPU hit list is never treated as a GPU ID pass. `bin/compareObservation.mjs` checks explicit predictions and unchanged fields. See the [guide](../packages/native/HANDOFF.md) and Native checks `m0-handoff-check.mjs` and `m0-pixel-check.mjs`.
+
 This file says what the engine is made of and where each thing lives: boundaries, who owns what, how data moves, and the job of every module directory. It is for AI agents and contributors working on the engine. Games read [AI.md](../packages/engine/docs/AI.md) instead.
 
 One fact, one place:
@@ -8,10 +14,10 @@ One fact, one place:
 |---|---|
 | Why it is built this way | [design.md](design.md) |
 | Exact API names and options | [API.md](../packages/engine/docs/API.md) and the generated `api/` pages |
-| Every file, one line each | [CODEMAP.md](../packages/engine/docs/CODEMAP.md) (generated) |
+| Shared source map | [CODEMAP.md](CODEMAP.md) (generated) |
 | Plain three.js against the engine, line by line | [THREE.md](../packages/engine/docs/THREE.md) |
 | Which entry to use for a customization | [CONVENTIONS.md](../packages/engine/docs/CONVENTIONS.md), "Customization ladder" |
-| How contributors work | [CLAUDE.md](../CLAUDE.md) and `.claude/rules/` (the maintainer's own `workflow.md` is not in the public repository) |
+| How contributors work | [AGENTS.md](../AGENTS.md) and `.claude/rules/` (the maintainer's own `workflow.md` is not in the public repository) |
 
 Paths below are relative to `packages/engine/` unless they start with `packages/` or `docs/`. Each source file's header carries the detail; this page says where to look and what must hold.
 
@@ -22,11 +28,14 @@ Paths below are relative to `packages/engine/` unless they start with `packages/
 | Package | Job | Depends on |
 |---|---|---|
 | `packages/engine/` (`threedog`) | Core, modules, render, UI, docs, types. Ships no art | three.js |
+| `packages/native/` | Windows runtime, D3D12 backend, C++ addons, project launcher | Shared Engine, Three.js, host libraries and selected services |
+| `packages/native-rt/` | Optional per-pixel ray passes | Native renderer |
+| `packages/kits/` | Optional domain modules | Shared primitives |
 | `packages/tools/` (`@threedog/tools`) | CLI, rules, generators, dev server bridge, editor, templates | The engine, through Node resolution |
 | `packages/terrain-noise/` | Optional terrain generator | Nothing in core |
 | `packages/post-effects/` | Optional post effects | Used through `engine.gfx.post.add` |
 
-No package imports another by relative path (R24). `packages/tools/paths.mjs` is the one source of paths.
+Use public package exports across workspaces. R24 checks tools imports of engine code and engine test imports of tools. The in-tree Native host also imports shared implementation files directly. See [paths](../packages/tools/paths.mjs) for repository and installed layouts.
 
 ## 2. Layers
 
@@ -42,7 +51,7 @@ flowchart TB
 
 `core/`, `render/` and `ui/` depend on each other as one layer: core imports render and ui, they import core back, and many core files import three. Those folders are for finding things and are not boundaries.
 
-The line that is kept is between that layer and `modules/`: core never imports or names a module (`CLAUDE.md` hard rule 2, R25). Modules reach each other only through public API and events (R25). A module's optional neighbours are read as `engine.xxx?.` and listed in `optional`.
+The line that is kept is between that layer and `modules/`: core never imports or names a module (`AGENTS.md` hard rule 2, R25). Modules reach each other only through public API and events (R25). A module's optional neighbours are read as `engine.xxx?.` and listed in `optional`.
 
 `core/` is sorted by what a file does:
 
@@ -57,7 +66,7 @@ The line that is kept is between that layer and `modules/`: core never imports o
 | `core/audio/` | Buses, voices, audio rules |
 | `core/ops/` | Actions, shared points, owned values, control, holds, actor, wrappers |
 | `core/stream/` | Spatial streaming, cells, batching, scatter |
-| `core/threads/` | Workers (one engine-wide budget: lanes and the Draco / KTX2 decoders borrow from `engine.threads`; the watchdog restarts one silent worker, ignores main-thread stalls and fails a task open for 10 x timeout; when the budget is short the lanes with the highest `priority` keep workers and the rest stay on the main thread, no lane takes one back; among the lanes that are working the budget is split by weight 1 + `priority`, at least one each, and a worker beyond its lane's share or of a lane that stopped working moves to a lane below its share when its task ends (`_shares`, `_takeFair`, `_rebalance`), so a lane that works all the time cannot keep another on the main thread; an idle decoder is disposed and returns its worker), jobs, commits |
+| `core/threads/` | Workers (one JS lane budget, separate from Native C++ pools and asset workers: lanes and the Draco / KTX2 decoders borrow from `engine.threads`; the watchdog restarts one silent worker, ignores main-thread stalls and fails a task open for 10 x timeout; when the budget is short the lanes with the highest `priority` keep workers and the rest stay on the main thread, no lane takes one back; among the lanes that are working the budget is split by weight 1 + `priority`, at least one each, and a worker beyond its lane's share or of a lane that stopped working moves to a lane below its share when its task ends (`_shares`, `_takeFair`, `_rebalance`), so a lane that works all the time cannot keep another on the main thread; an idle decoder is disposed and returns its worker), jobs, commits |
 | `core/data/` | The data world: component columns, systems, scheduling, snapshots (host-free, runs in the browser and in Node) |
 | `core/scene/` | Things, rays, ground, camera, canvas, pixel ratio, plain three.js adoption |
 | `core/inspect/` | Describe, inspect, explain, debug views, catalog, checks, budget, picture writers |
@@ -87,7 +96,7 @@ Each row has one owner. Every other entry routes through it. The reasons are in 
 | Which renderables are static, and static content that keeps its matrices (stream / level roots and the scene itself skip three's per-render compose; a direct write is named in dev) | `staticSets` (sorted as objects enter, for passes that hide what they do not draw), `freezeContent` / `thawContent` (`engine.add` with owner stream / level, the scene-root leave) | `render/staticGeometry.js`, `core/inspect/staticWatch.js` | `static content: level parts` |
 | Light probe SH capture (cube cameras, per-probe random rotation, projection, atlas) | `captureSteps` (static bake and GI alike; visibility borrows its cameras) | `render/probeCapture.js` | `probe-capture-rotation`, `light probes`, `gi refine` |
 | Changes the engine makes to three.js | `notePatch` table | `core/scene/threePatches.js` | `Sweep` |
-| Baked indirect light for static meshes (lightmap directory: manifest, KTX2 RGB9E5 pages, uv1 per geometry; page pool, placements, batch copy) | `engine.gfx.lightmap.load` | `render/lightmapEntry.js` (the handle every game carries; loads the rest on the first load), `render/lightmap.js` (mount), `render/lightmapFormat.js` (format, keys, move test), `render/lightmapPlace.js` (placements), `render/lightmapComposite.js` (the GPU pool and its sum: keys, weather, groups), `render/lightmapSign.js` (signatures, light levels), `lightmap-uv` + `indirect-owner` in `render/fx/patchNodes.tsl.js`, `bin/lightmapFiles.mjs` (writer); the bake: `native/src/lightmapBake.js` (unwrap, pages, passes), `native/src/lightmapTexels.js` (G-buffer, dilation, a-trous, seams), `native/bin/bakeLightmap.mjs` (`threedog bake lightmap`) | R22 |
+| Baked indirect light for static meshes (lightmap directory: manifest, KTX2 RGB9E5 pages, uv1 per geometry; page pool, placements, batch copy) | `engine.gfx.lightmap.load` | `render/lightmapEntry.js` (the handle every game carries; loads the rest on the first load), `render/lightmap.js` (mount), `render/lightmapFormat.js` (format, keys, move test), `render/lightmapPlace.js` (placements), `render/lightmapComposite.js` (the GPU pool and its sum: keys, weather, groups), `render/lightmapSign.js` (signatures, light levels), `lightmap-uv` + `indirect-owner` in `render/fx/patchNodes.tsl.js`, `bin/lightmapFiles.mjs` (writer); the bake: `packages/native/src/lightmapBake.js` (unwrap, pages, passes), `packages/native/src/lightmapTexels.js` (G-buffer, dilation, a-trous, seams), `packages/native/bin/bakeLightmap.mjs` (`threedog bake lightmap`) | R22 |
 | Shader code | Named patches | `render/patches.js`, `render/slots.js` | R26 |
 | Art | The game | `picture/`, `assets.js` | `ships no art`, `no style option` |
 
@@ -95,7 +104,7 @@ Each row has one owner. Every other entry routes through it. The reasons are in 
 
 **Engine phase.** `engine.phase` runs `constructed -> starting -> loading -> ready -> running -> disposed`. It is the one "may this run yet" state. No fixed step runs before `ready` (`core/engine/loop.js`), so game time starts at the same place on every machine. `engine.ready` is true in `ready` and `running`.
 
-**Module state.** `registered -> initializing -> running | failed`, plus `blocked` and `disposed` (`core/engine/modules.js`). Hooks run only for `running` modules. A module whose required provider is not running is `blocked`; it starts by itself when the provider comes up, and `engine.dev.catalog(name).blockedBy` says on what. `critical: true` makes a failed `init` stop `start()`.
+**Module state.** `registered -> initializing -> running | failed`, plus `blocked`, `disabled` and `disposed` (`core/engine/modules.js`). Hooks run only for `running` modules. A module whose required provider is not running is `blocked`; it starts by itself when the provider comes up, and `engine.explain({ module: name })` reports the reason. With tools installed, `engine.dev.catalog(name).blockedBy` lists the dependencies. `critical: true` makes a failed `init` stop `start()`.
 
 **The `ctx`.** Everything a module adds goes through the `ctx` given to `install(e, ctx)` and `init(e, ctx)`, built in `modules.js`:
 
@@ -135,10 +144,12 @@ flowchart LR
   B --> C[Due commits]
   C --> D[onFixed]
   D --> E[Module fixed hooks by stage]
-  E --> F[onFixed late]
+  E --> F[Optional runtime compute]
+  F --> G[onFixed late]
+  G --> H[Publish committed tick]
 ```
 
-Fixed steps run at 60 per second (`STEP`, `core/time/time.js`). Then the frame runs `onFrame` callbacks, module `frame` hooks, stream, jobs, the draw, and `afterRender` hooks.
+Fixed steps run at 60 per second (`STEP`, `core/time/time.js`). [Runtime](../packages/engine/core/engine/runtime.js) waits for any asynchronous compute before the late callbacks and publication. The frame includes `onFrame`, animation and view updates, module `frame` hooks, optional builds and jobs, then drawing and `afterRender` on a drawn frame.
 
 Hooks order by stage first (`control -> ground -> environment -> gameplay -> effects -> late -> audio`), then by `before` / `after` inside a stage, then by install order. `late` is the default, so characters and rigid bodies run after `gameplay` hooks unless they say otherwise. A `before` / `after` that contradicts the stages, or forms a cycle, makes `use()` throw naming the modules.
 
@@ -222,8 +233,8 @@ Tests: `module types`, `module boundaries`, `rules`, `Provider swap`, `swap`, to
 
 | Call | Says |
 |---|---|
-| `engine.has(name)` | A module of that name or a provider of that capability is installed |
-| `engine.explain({ module })` | It runs, and if not, why (the internal `engine.usable(name)` is the same answer as a boolean) |
+| `engine.has(name)` | The requested module, service or provider is installed. A provider may still be blocked. |
+| `engine.explain({ module })` | Whether the named module is running, with its state and blockers. Use `engine.explain({ capability })` when asking about any usable provider of a capability. |
 
 A capability's shape is checked where it binds. `index.js` fills `CAP_CONTRACTS` with the contracts of the capabilities, because core imports no module. After a module change, a dev build compares each running provider's API with its contract, by name, and calls nothing. A gap warns once with `module-contract`, and `engine.dev.catalog(name).problems` lists it in any build. It does not refuse the module. `ground`, `mover` and `vehicle` have contracts but are not on the list. Behavior is checked only by `@threedog/tools/contract`. The reasons are in [design.md](design.md), section 7.2.
 
@@ -365,7 +376,7 @@ Tests: `ops`, `atomic once`, `rule R67`.
 
 ## 12. The picture
 
-**Plain three.js.** The game's `picture/` folder writes three.js and reads `engine.gfx.uniforms`. The engine has no second picture language: a module's look is a three.js material on the module (`engine.water.material`), and what the engine computes (sun, daylight, wind, cloud shadow) is a signal in `engine.gfx.uniforms`. Entries exist only for what three.js has no line for: `render/shadows.js`, `core/scene/view.js`, `render/terms.js`, `render/PostFX.js`. Cascaded sun shadows are one implementation, `CascadeNode` in `render/cascades.tsl.js` (three's `CSMShadowNode` with the margin, bias, camera and redraw rules the engine needs), built by the browser's `engine.gfx.shadows.add({ kind: 'cascades' })` and by a big scene's sun on native (the engine's `sunPolicy` in `render/shadows.js` mounts it; `Quality` writes no cascades of its own) alike; the holder only names the camera it splits. Tests: `cascades-webgpu`, native `quality-cascades-check`, `quality-cascade-bias-check`.
+**Plain three.js.** The game's `picture/` folder writes three.js and reads `engine.gfx.uniforms`. The engine has no second picture language: a module's look is a three.js material on the module (`engine.gfx.water.material`), and what the engine computes (sun, daylight, wind, cloud shadow) is a signal in `engine.gfx.uniforms`. Entries exist only for what three.js has no line for: `render/shadows.js`, `core/scene/view.js`, `render/terms.js`, `render/PostFX.js`. Cascaded sun shadows are one implementation, `CascadeNode` in `render/cascades.tsl.js` (three's `CSMShadowNode` with the margin, bias, camera and redraw rules the engine needs), built by the browser's `engine.gfx.shadows.add({ kind: 'cascades' })` and by a big scene's sun on native (the engine's `sunPolicy` in `render/shadows.js` mounts it; `Quality` writes no cascades of its own) alike; the holder only names the camera it splits. Tests: `cascades-webgpu`, native `quality-cascades-check`, `quality-cascade-bias-check`.
 
 **Adoption.** `core/scene/sceneDelta.js` makes `scene.add` at any depth equal `engine.add`. `core/scene/gameLights.js` counts plain lights in the budget. `render/ownFrame.js` lets a game take the whole frame. Every change the engine makes to three.js itself is registered with `notePatch` in `core/scene/threePatches.js` and listed in `describe().threePatches`.
 
@@ -373,7 +384,7 @@ Tests: `ops`, `atomic once`, `rule R67`.
 
 **Picture writers** (`core/inspect/pictureWriters.js`). On the dev server it records which `file:line` last wrote each picture value, and reports `picture-conflict`, `picture-held` and `picture-leftover`. It reports and never blocks, and it is not in bundles or release builds. R48 checks that engine code does not write these values.
 
-**Backends.** `render/backend.js` holds renderer facts; `render/vertexInputs.js` counts each WebGPU program's vertex inputs before its code is written and names what stacked up over the device limit (guard: `tests/specs/vertex-inputs.mjs`). `core/engine/startup.js` initializes `WebGPURenderer` (with automatic WebGL2 fallback when WebGPU is unavailable). `render/fx/` holds the engine's shaders as TSL, published as `threedog/tsl` (plain Fn exports with no side effect: a game never imports it to start). `render/slots.js` is the table of semantic patch slots. Shader code enters only as named patches (R26).
+**Backends.** `render/backend.js` holds renderer facts; `render/vertexInputs.js` counts each WebGPU program's vertex inputs before its code is written and names what stacked up over the device limit (guard: `tests/specs/vertex-inputs.mjs`). The browser host initializes `WebGPURenderer` (with automatic WebGL2 fallback when WebGPU is unavailable). `render/fx/` holds the engine's shaders as TSL, published as `threedog/tsl` (plain Fn exports with no side effect: a game never imports it to start). `render/slots.js` is the table of semantic patch slots. Use named patches for engine patch slots. Native supplies its own renderer and pipeline. See [Native](NATIVE-OVERVIEW.md).
 
 **Distance LOD.** Every switch by distance measures the same thing, how big the thing looks: `viewDistance` / `lensScale` in `core/assets/assetLod.js` (distance from the render camera times `tan(fov/2) / zoom` over the default 50° lens, so thresholds stay meters on that lens). `assets.lod` (through `THREE.LOD`), `hlod` cells, vegetation levels (the shader's switch distance), terrain chunk meshes (`modules/terrain/ChunkManager.js` `_farLod`: full within `FULL_CELLS` grid cells, half the resolution per doubling past it, 10% hysteresis, the nearest of `engine.cameras.renderCameras()`; stream source rings only decide what is loaded, and chunks physics reads or with an edit near them stay full; skirts built with the chunk in `terrainSkirt.js` hide the steps) and the Animator's update tiers read it; the Animator's rates are per second, not per frame. A world presenter's mid-distance layer (`present({ standIn })`, `modules/world/standIns.js`) reads it too: the full model (built around the stream sources, since near simulation needs it) is drawn within the presenter's `distance` as the nearest of `engine.cameras.renderCameras()` sees it (split screen: no view loses a full model next to it; the dither measures from that camera), the stand-in from there out to `standIn.radius`, capped so the outer edge of its fade lands on the far plane (real metres) (NPCs: 720 m, a 1.8 m figure about 3 pixels tall), with 10% hysteresis on building and hiding. A far version of a named model (`standIn: { model }`) switches at the table's `near` on the same measure, and hlod's merged cells use it too. Split screen is one helper too: `viewSet(engine.cameras.renderCameras())` once a frame, then `nearestView(views, point)` gives the nearest view and its distance (an orthographic view only counts when no view is perspective). `assets.lod`, the Animator, terrain, vegetation and world stand-ins use it (vegetation's `maxRing` / `shadowRing` count chunk sizes from the nearest perspective camera, and its shader dithers from the camera it draws for when that is a render camera). A new distance LOD uses it, never the player's position or a stream source. **Far hiding** of a full model (not drawn, no shadows, rays still hit it, `visible` stays the game's) is one tool, `holdFar` / `releaseFar` in `render/occlusion.js`: `assets.lod`, `hlod` and world stand-ins all call it, and it counts holders, so a mesh two of them hide comes back only when the last lets go. **Distance fades** are one dither, `render/fx/lodFade.tsl.js` (per-mesh `userData.lod` = switch, band, level in real metres from `userData.lodCamera`, on `render/fx/ditherFade.tsl.js`): vegetation levels and world stand-ins (full ↔ stand-in at the full radius, stand-in ↔ nothing at the picture radius) both use it (stand-ins draw through one patched copy per source material, never the material itself: an NPC's capsule material is the player's too), so a fade follows distance only and is the same at any frame rate.
 
@@ -458,9 +469,9 @@ A tool that needs more than the public entries goes through `engine._tools` (`co
 
 The test runner finds tests by itself (`packages/tools/lib/specs.mjs`): every `tests/specs/*.mjs` exporting `specs`, and every `packages/tools/tests/*.mjs` exporting `name` and `run`. A spec is `{ name, url, run({ ev, check, page }) }`. A malformed file or a repeated name stops the run before any browser starts. Pages draw on the real GPU by default and `--software` draws them on SwiftShader (a spec's `software` field is not read); `serial: true` runs a spec alone. A filter that matches nothing fails loudly.
 
-## 16. The 30 module directories
+## 16. Module responsibilities
 
-"Slots" lists what the directory's modules hold. "Save" is the save part name. Replacing a slot holder is described in section 8.2.
+Use the [generated module map](CODEMAP.md#modules-installed-with-engineuse) for registered names and source files. Folders can contain several modules or just helpers. The notes below explain responsibilities. “Slots” lists provided capabilities and “Save” identifies save parts. See section 8.2 for replacement.
 
 | Directory | Module (type) | Job | Slots | Save |
 |---|---|---|---|---|
@@ -468,12 +479,13 @@ The test runner finds tests by itself (`packages/tools/lib/specs.mjs`): every `t
 | `calendar/` | `calendar` (world) | Days, seasons and calendar timers over the world time channel | `calendar` | `calendar` |
 | `camera/` | none: rig factories | `followRig`, `firstPersonRig`, `fixedRig`, `topDownRig`; the service is `engine.cameras` (core/scene/cameras.js) | | `cameras` |
 | `characters/` | `characters` (actor) | Player, NPCs, movers, path requests, footsteps, vehicles | `characters` | |
-| `collision/` | `collision` (world) | Light walking collision: circles and rotated rectangles | `collision` | |
+| `collision/` | `colliders` (world) | Light walking collision: circles and rotated rectangles | `colliders` | |
 | `content/` | `content` (rules) | Loads a game's flat data into the sections of installed modules | | `content` |
 | `debug/` | `debugPanel` (ui) | Performance panel and time and weather debugging. Dev tool | | |
+| `decals/` | `decals` (picture) | Project marks onto meshes or conform them to ground height. See [Decals](../packages/engine/modules/decals/Decals.js). | | |
 | `flow/` | `flow` (rules) | Game states and scene transitions | `flow` | |
 | `gameplay/` | `inventory`, `quests`, `dialogue`, `interactions`, `pickups` (rules) | Containers and items, quest steps, dialogue, prompts near objects, ground items | `inventory`, `quests`, `dialogue`, `interactions` | `inventory`, `containers`, `quests`, `interactions` |
-| `gen/` | `gen` (world) | Procedural generator kinds run per cell on the `gen` lane; instances keyed by kind code hash and their inputs' output hashes (early cutoff), the terrain as its config plus edits in reach; kinds come from `virtual:threedog-gen`; a release keeps outputs in the player-machine cache (`core/gen/localCache.js` over `host.cacheStore`, byte-capped LRU, never over half of the browser quota the saves share; the build writes `gen/keys.json`); a release also reads the pack (`core/gen/pack.js` region files in `gen/pack/`, written by `threedog bake --gen` through `packages/tools/gen-pack.mjs` / `lib/genPack.mjs`; kinds declare `ship` and `pack.cells`) before that cache (`packages/tools/vite/vite-threedog-cache.js` `threedogGen`, page and worker bundles); `engine: 'proxy'` kinds (`genProxy.js`) are the cells' far stand-ins, drawn through `engine.stream.standIns` by hlod; a kind may read a file or a model (`inputs: { x: { file } | { model } }`): its content hash (`store.fileHash`: dev server, else `gen/keys.json` `files`, else the fetched bytes) joins the keys of the instances that read it only; check rules R84 (no `Math.random` / clock / `three` / engine runtime import) and R85 (no transcendental-function threshold) cover every gen module | | `gen:` |
+| `gen/` | `gen` (world) | Procedural generator kinds run per cell on the `gen` lane; instances keyed by kind code hash and their inputs' output hashes (early cutoff), the terrain as its config plus edits in reach; kinds come from `virtual:threedog-gen`; a release keeps outputs in the player-machine cache (`core/gen/localCache.js` over `host.cacheStore`, byte-capped LRU, never over half of the browser quota the saves share; the build writes `gen/keys.json`); a release also reads the pack (`core/gen/pack.js` region files in `gen/pack/`, written by `threedog bake --gen` through `packages/tools/gen-pack.mjs` / `lib/genPack.mjs`; kinds declare `ship` and `pack.cells`) before that cache (`packages/tools/vite/vite-threedog-cache.js` `threedogGen`, page and worker bundles); `engine: 'proxy'` kinds (`genProxy.js`) are the cells' far stand-ins, drawn through `engine.stream.standIns` by hlod; a kind may read a file or a model (`inputs: { x: { file } \| { model } }`): its content hash (`store.fileHash`: dev server, else `gen/keys.json` `files`, else the fetched bytes) joins the keys of the instances that read it only; check rules R84 (no `Math.random` / clock / `three` / engine runtime import) and R85 (no transcendental-function threshold) cover every gen module | | `gen:` |
 | `grid/` | `grids` (world) | Placement grids for anything put on cells | | `grids` |
 | `hlod/` | `hlod` (picture) | Far buildings as a few proxy meshes | | |
 | `hud/` | `hud` (ui) | Objective markers, counters, progress bars | | |
@@ -487,7 +499,7 @@ The test runner finds tests by itself (`packages/tools/lib/specs.mjs`): every `t
 | `rigid/` | `rigid` (world) | Rapier bodies, ragdolls, vehicles, buoyancy | `rigid` | `rigid` |
 | `settings/` | `settings` (ui) | The settings menu and the settings layer of shared points | | |
 | `sky/` | `sky` (picture) | Dome, clouds, fog, environment, season tint | `sky` | |
-| `fog/` | `fog` (picture) | The one fog on `scene.fogNode`: the froxel volume (compute inject + integrate, sun visibility from its shadow maps, the 16 nearest point / spot lights with up to 4 spots reading their own maps; registers `fog.off` on the adaptive ladder) on WebGPU at every tier (the tier sets cell size and update rate only), the closed-form height fog on WebGL2 (its sun shadowed by the mean visibility of a few samples per pixel ray), before the sun's maps are drawn and outside the volume; owns `fogDensity`, `fog.enabled`; maths in `render/fx/fog.tsl.js` (closed form, fogNode, toEnd), `render/fx/froxel.tsl.js` (volume) and `render/fx/sunVisibility.tsl.js` (the sun's visibility at a point of air from its one map or cascades, bias `texelDepthBias`: the one test both paths read) | `fog` | `tests/specs/fog.mjs`, `tests/specs/fog-unified.mjs` (lobby on/off, aerial perspective, tiers alike), `tests/specs/fog-sun-shadow.mjs` (WebGL2: roofed room dark, roof-hole shaft lit), `tests/fog-look` (real WebGPU: accuracy, probe, colonnade, lamps) |
+| `fog/` | `fog` (picture) | The one fog on `scene.fogNode`: the froxel volume (compute inject + integrate, sun visibility from its shadow maps, the 16 nearest point / spot lights with up to 4 spots reading their own maps; registers `fog.off` on the adaptive ladder) on WebGPU at every tier (the tier sets cell size and update rate only), the closed-form height fog on WebGL2 (its sun shadowed by the mean visibility of a few samples per pixel ray), before the sun's maps are drawn and outside the volume; owns `fogDensity`, `fog.enabled`; maths in `render/fx/fog.tsl.js` (closed form, fogNode, toEnd), `render/fx/froxel.tsl.js` (volume) and `render/fx/sunVisibility.tsl.js` (the sun's visibility at a point of air from its one map or cascades, bias `texelDepthBias`: the one test both paths read) Tests: `tests/specs/fog.mjs`, `tests/specs/fog-unified.mjs` (lobby on/off, aerial perspective, tiers alike), `tests/specs/fog-sun-shadow.mjs` (WebGL2: roofed room dark, roof-hole shaft lit), `tests/fog-look` (real WebGPU: accuracy, probe, colonnade, lamps) | `fog` | |
 | `swarm/` | `swarm` (rules) | Many same-kind objects in typed arrays on one `InstancedMesh` | `swarm` | `swarm` |
 | `terrain/` | `terrain` (world), `terrainDraw` (picture) | Chunked streamed ground from a height function or map, with edits and workers | `terrain`, `ground`, `terrain-draw` | `terrain` |
 | `timeline/` | `timeline` (rules) | Cutscenes, camera moves and scripted movement. A run has one ending (finished, skipped, dropped, failed), said by `play()`, `timeline:end` and describe; what it holds goes back in one `finally` | | |
@@ -520,7 +532,7 @@ Three levels, in the order to try them. A parameter is an option, a rule or a sh
 | Picture | Any three.js write, `engine.gfx.uniforms`, `engine.gfx.post.add` | The `picture` holder and picture slots, with `replaces` | The backend after start: it never switches |
 | Time | Channel speeds, time rate | The holder of `calendar`, through its contract | The 60-step tick: `STEP` is one constant that fixed-step code depends on |
 | Input | Bindings, contexts, gates, seats | Not a module | Contexts per seat: there is one stack |
-| Native render path (ray tracing on / off) and upscaler while the game runs | Shared points `render.rayTracing`, `render.upscaler` (core, `defineMethodPoints` in `render/graphics.js`, on every backend; settings rows `rayTracing` / `upscaler` read their `choices`; settings layer), `createEngine({ quality: { rt, upscaler } })` for the start | `Quality` (`native/src/quality.js`) per method, `switchQuality` (`native/src/engine.js`) the one switch, `resolveMethod` (`native/src/quality.js`) the one fallback chain | One switch: requests queue and read the points when they run, a request the card cannot run falls along the chain (`describe().renderer.method.fallbacks`), a refused one (no such method, a build that failed) is told (`.refused`); both keep the player's point; the fog rebuilds itself on the path change; no tier tables (`POINT_LEVELS` in `render/graphics.js` is the one level list). `packages/native/README.md` |
+| Native render path (ray tracing on / off) and upscaler while the game runs | Shared points `render.rayTracing`, `render.upscaler` (core, `defineMethodPoints` in `render/graphics.js`, on every backend; settings rows `rayTracing` / `upscaler` read their `choices`; settings layer), `createEngine({ quality: { rt, upscaler } })` for the start | `Quality` (`packages/native/src/quality.js`) per method, `switchQuality` (`packages/native/src/engine.js`) the one switch, [resolveMethod](../packages/native/src/quality/resolve.js) the one fallback chain | One switch: requests queue and read the points when they run, a request the card cannot run falls along the chain (`describe().renderer.method.fallbacks`), a refused one (no such method, a build that failed) is told (`.refused`); both keep the player's point; the fog rebuilds itself on the path change; no tier tables (`POINT_LEVELS` in `render/graphics.js` is the one level list). `packages/native/README.md` |
 | Errors while the native game runs (shader refused, file missing, device lost, a throw in the frame) | `engine.faults` (`describe().faults`, `errors.log` in the save folder) | `createEngine({ onFatal })` | One exit: `packages/native/src/faults.js`; no try/catch around a frame elsewhere. Levels and results: `packages/native/README.md` |
 | Saves | Parts, versions, `migrate` | Not a module: storage goes through `core/saves/SaveStore.js`, or a backend with its methods passed as `new Saves(engine, { store })` (3dog.native: `FsSaveStore`) | The state transaction: every replacement enters `stateReplace.js` |
 | Content | Sections, fields, packs | The owner of a section, and its format goes with it | The `validate`, `prepare`, `commit` order |

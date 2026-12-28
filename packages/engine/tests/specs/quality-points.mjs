@@ -41,6 +41,11 @@ export const specs = [
           check(`${row.name}: switch back on, the base picture again (${row.switchBack} pixels)`, row.switchBack <= tol, JSON.stringify(row));
         }
         if (row.key && row.levelLow !== undefined) {
+          if (row.name === 'shadows') {
+            check('sun cascade render targets shrink at low and return at ultra',
+              row.mapsWas.length === 4 && row.mapsWas.every(x => x === 4096) && row.mapsLow.length === 2 && row.mapsLow.every(x => x === 1024)
+              && row.mapsBack.join() === row.mapsWas.join(), JSON.stringify(row));
+          }
           if (row.stateWas !== undefined) check(`${row.name}: lowest level (${row.level.lowest}) sets its state (${row.stateLow}, was ${row.stateWas})`, row.stateLow !== row.stateWas, JSON.stringify(row));
           if (row.pixelsLow !== false) check(`${row.name}: lowest level (${row.level.lowest}) changes the picture (${row.levelLow} pixels)`, row.levelLow >= need, JSON.stringify(row));
           if (row.stateWas !== undefined) check(`${row.name}: level back, its state again (${row.stateBack}, was ${row.stateWas}; the picture is not compared: see the state table in tests/quality-points/main.js)`, row.stateBack === row.stateWas, JSON.stringify(row));

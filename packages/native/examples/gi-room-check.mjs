@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The smallest room that shows whether indirect light is right: a closed box room (4 x 2.5 x 6 m inside, 0.2 m walls, every surface diffuse albedo 0.5) with one window
 // opening and a table, lit only through the window. One column per process (one native process at a time):
-//   node examples/gi-room-check.mjs --column pt|low|medium|high|low-noRT [--lighting sky|villa] [--out dir] [--settle N] [--spp N] [--bounces N] [--diffuse]
+//   node examples/gi-room-check.mjs --column pt|low|medium|high|low-noRT [--lighting sky|daylight] [--out dir] [--settle N] [--spp N] [--bounces N] [--diffuse]
 //     --diffuse: pt column only, drops the specular lobe (pathtrace.js ptDiffuseOnly), so the room is pure Lambert 0.5 like an independent Cycles Diffuse-BSDF room (tools/ptcheck); write it to its own --out
 //     --gi: low-noRT column only, puts one GI volume (engine.gfx.gi) on the room's inside faces and waits for its bake: the volume's light against the path tracer, in absolute terms (write it to its own --out)
 //     --auto-gi: low-noRT only, use automatic placement instead of a manual volume. Reuse the pt column's AOV files in --out.
@@ -32,8 +32,8 @@
 //   node examples/gi-room-check.mjs --dump-pixels [--out dir]   writes the window regions' pixels (position, normal) of the pt AOV in --out to
 //     examples/fixtures/gi-room-window-pixels.json (geometry only, made once; the Node test gi snap window and the first-hop table read it)
 //     --bounces: the pt column's indirect bounces (default 64); 1 = the ray tiers' own traced bounce, for comparing them without the radiance cache (write it to its own --out)
-//   node examples/gi-room-check.mjs --table [--lighting sky|villa] [--out dir]     prints every column that has run, as a ratio to the path tracer
-// --lighting sky: a uniform sky of radiance 1 (scene.background = a Color), no sun; villa: the villa scene file's sky and sun (lightLucentScene), the window turned to the sun.
+//   node examples/gi-room-check.mjs --table [--lighting sky|daylight] [--out dir]     prints every column that has run, as a ratio to the path tracer
+// --lighting sky: a uniform sky of radiance 1 (scene.background = a Color), no sun; daylight: the physical sky and sun, the window turned to the sun.
 // Exposure is fixed at 1, so the linear frame is radiance. The frame is cut into regions by world position (pathtrace.js aov, written by the pt column, which therefore runs first):
 // a line of floor patches from the window to the back wall, the ceiling near and far, the back wall, the floor under the table against the open floor beside it, the floor
 // corner against the floor centre. Pixels in direct sun are left out of every region (and reported alone), so a region's light is indirect light.
@@ -46,6 +46,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 
 const args = process.argv.slice(2), opt = optionReader(args);
+const CHAR = args.includes('--character'), CHAR_AT = [-1.0, 3.0];
 const LIGHTING = opt('--lighting') ?? 'sky', COLUMN = opt('--column');
 const OUT = resolve(opt('--out') ?? resolve(import.meta.dirname, '../out/gi-room'));
 const COLUMNS = ['pt', 'low', 'medium', 'high', 'low-noRT'];
@@ -102,13 +103,14 @@ const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
 const { getRTUniforms } = await import('../src/rtNodes.js');
 const [tier, rt] = COLUMN === 'pt' ? ['low', true] : COLUMN === 'low-noRT' ? ['low', false] : [COLUMN, true];
-const engine = createEngine({ title: `gi-room ${LIGHTING} ${COLUMN}`, name: 'gi-room-check', width: W, height: H, headless: true, lights: false, quality: { preset: tier, rt, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: resolve(import.meta.dirname, '../out/lucent-cache') } });
+const engine = createEngine({ tools: true, brickGi: args.includes('--gi') || args.includes('--auto-gi'), title: `gi-room ${LIGHTING} ${COLUMN}`, name: 'gi-room-check', width: W, height: H, headless: true, lights: false, quality: { preset: tier, rt, ddgi: false, exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: resolve(import.meta.dirname, '../out/room-cache') } });
 // 这个夹具量的是一个体积对 pt（--gi）与没有体积的稳底（其余列）：自动铺在 render/gi.js 默认就是关的，这里仍写明关，让夹具不随默认变（开着屋檐、地面下的格会多出引擎自己放的 brick）
 const autoGI = args.includes('--auto-gi');
 if (autoGI && (COLUMN !== 'low-noRT' || args.includes('--gi') || opt('--lightmap'))) throw new Error('--auto-gi needs low-noRT without --gi or --lightmap');
 engine.gfx.gi.set({ auto: autoGI });
 await engine.start();
 const scene = engine.scene;
+if (COLUMN !== 'pt') engine.renderer.debug.captureIrradiance = true;
 if (args.includes('--diffuse')) scene.userData.ptDiffuseOnly = true;
 
 // ---- the room: boxes with thickness (closed solids, so no surface is seen from behind), one material
@@ -130,7 +132,6 @@ ground.position.y = -0.1; ground.receiveShadow = true;
 scene.add(room, ground);
 // --character: a 1.7 m figure (capsule, albedo 0.5) standing on the floor, moving (userData.static = false: not baked, hidden from the bake's rays, but in the pt reference and the raster picture).
 // Its feet ring on the floor is what a lightmap cannot show (the bake has no character): the ratio of the ring against the path tracer (lightmap design 8 item 14, report only).
-const CHAR = args.includes('--character'), CHAR_AT = [-1.0, 3.0];
 if (CHAR) { const c = new THREE.Mesh(new THREE.CapsuleGeometry(0.25, 1.2, 8, 16), mat); c.position.set(CHAR_AT[0], 0.85, CHAR_AT[1]); c.userData.static = false; c.castShadow = true; c.name = 'character'; scene.add(c); }
 
 if (LIGHTING === 'sky') {
@@ -139,14 +140,13 @@ if (LIGHTING === 'sky') {
   // so the ground outside the window is lit as the path tracer lights it (it sends light up through the window onto the ceiling)
   if (!rt) { const env = new THREE.DataTexture(new Float32Array(4 * 4 * 2).fill(1), 4, 2, THREE.RGBAFormat, THREE.FloatType); env.mapping = THREE.EquirectangularReflectionMapping; env.needsUpdate = true; scene.environment = env; }
 }
-else if (LIGHTING === 'villa') {
-  const { lucentModelPath, readLucentScene, lightLucentScene } = await import('./lucent-view/lucentScene.js');
-  const info = readLucentScene(lucentModelPath('villa-day').replace(/\.glb$/, '.scene.json'));
-  const travel = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(...info.sun.quat));
+else if (LIGHTING === 'daylight') {
+  const { daylight, sunTravel, SUN_LUX } = await import('./room-view/daylight.js');
+  const travel = sunTravel(THREE);
   room.rotation.y = Math.atan2(-travel.x, -travel.z) + Math.PI;   // the window's outward side (room -z) faces the sun
   room.updateMatrixWorld(true);
-  await lightLucentScene(THREE, engine, scene, info, { center: new THREE.Vector3(0, 1.25, 0), radius: 12 });
-  console.log(`sun elevation ${(Math.asin(-travel.y) * 180 / Math.PI).toFixed(1)} deg, ${info.sun.lux} lux`);
+  await daylight(THREE, engine, scene, { center: new THREE.Vector3(0, 1.25, 0), radius: 12 });
+  console.log(`sun elevation ${(Math.asin(-travel.y) * 180 / Math.PI).toFixed(1)} deg, ${SUN_LUX} lux`);
 } else throw new Error(`gi-room-check: --lighting ${LIGHTING}`);
 if (YAW) room.rotation.y = YAW * Math.PI / 180;
 room.updateMatrixWorld(true);
@@ -189,12 +189,20 @@ if (args.includes('--gi')) {
   if (opt('--seed')) engine.gfx.gi.captureSeed = Number(opt('--seed'));
   // 第一跳表要纯第一跳：一遍分几批时后一批的第一遍读得到前一批刚烘的光（高档 12 个 brick = 8 + 4，后 4 个的贴窗探针多出 10-25%），所以量第一跳时烘焙索引全按冷的写
   if (stopAt === 1) { engine.gfx.gi.firstHopOnly = true; engine.gfx.gi.indexDirty = true; }
-  let done = false; vol.whenReady.then(() => { done = true; });
+  // The fitted room stops below the open-sky sample layer. Capture a separate
+  // control above the roof instead of reading uncaptured padding as black SH.
+  const volumes = [vol];
+  if (stopAt === 1 && LIGHTING === 'sky') {
+    const [x, y, z] = SHIFT;
+    volumes.push(engine.gfx.gi.add({ kind: 'volume', name: 'sky-control',
+      box: { min: [x + 1, y + 9, z + 1], max: [x + 2, y + 10, z + 2] } }));
+  }
+  let done = false; Promise.all(volumes.map(v => v.whenReady)).then(() => { done = true; });
   for (let f = 0; f < 4000 && !done; f++) await engine.dev.step(1 / 60);
   // every pass, not just the first: the bounces come in pass by pass; --gi-pass N stops after N passes (pass 1 alone = the direct light and the sky through the window, no bounce yet)
   for (let f = 0; f < 4000 && vol.info().state !== 'ready' && vol.info().bakes < stopAt; f++) await engine.dev.step(1 / 60);
   // 精修排在反弹段之后、不挡 ready：等它做完（每个 brick 的均值里有 K 次采集，提前停的算做完），量的才是出货的 K 次平均
-  const t0 = performance.now(), K = engine.gfx.gi.tierInfo.refine, refined = () => Number(vol.info().refine.split('/')[0]);
+  const t0 = performance.now(), K = engine.gfx.gi.tierInfo.refine, refined = () => Math.min(...volumes.map(v => Number(v.info().refine.split('/')[0])));
   for (let f = 0; f < 8000 && refined() < K; f++) await engine.dev.step(1 / 60);
   // 超时还没做完：量到的不是出货的 K 次平均，判红（不是只打印）
   const refineDone = refined() >= K;
@@ -479,7 +487,7 @@ async function brickCheck() {
       const p = ix + iz * NB + iy * NB * NB, k = p * 4;
       if (decodeW(b.offsets[k + 3]).inactive) continue;
       const at = new THREE.Vector3(...[0, 1, 2].map(a => b.origin[a] + [ix, iy, iz][a] * b.s + b.offsets[k + a])).applyMatrix4(toRoomNow).toArray();
-      if (at[1] > 2.7 + b.s) {   // 屋顶以上一个间距：上半球整片天空（辐亮度 1），E(+y) = π 精确（L2 对半球阶跃的 +y 读数无截断误差）
+      if (at[1] > 2.7 + b.s && b.used?.[p] && b.captured?.[p]) {   // 屋顶以上一个间距：上半球整片天空（辐亮度 1），E(+y) = π 精确（L2 对半球阶跃的 +y 读数无截断误差）
         sh.fromArray(b.shown, ((iz * NB + iy) * NB + ix) * 27); sh.getIrradianceAt(tmp.copy(dirs[0].world), out);
         sky.push((0.2126 * out.x + 0.7152 * out.y + 0.0722 * out.z) / Math.PI);
       }
@@ -511,8 +519,8 @@ async function brickCheck() {
   const judged = samples.filter(r => r.l2 >= gate), miss = judged.filter(r => r.e < r.l2 / 1.5);
   // 门槛是自校准的：采集整体变吵（降采样、投影出错）时噪声底跟着升、判的方向变少，漏采反而查不出来。所以噪声底本身也有上限：
   // §8.6.2 的读数（低档 1.5 m 格 0.00178、高档 1 m 格 0.00111）的 2 倍，超了直接红。别的间距没有读数，只报
-  const NF_READ = { 1.5: 0.00178, 1: 0.00111 }[engine.gfx.gi.pool.spacing], nfCap = NF_READ ? 2 * NF_READ : Infinity, okN = !(nf > nfCap);
-  const okL = !miss.length && okN;
+  const NF_READ = { 1.5: 0.00178, 1: 0.00111 }[engine.gfx.gi.pool.spacing], nfCap = NF_READ ? 2 * NF_READ : Infinity, okN = Number.isFinite(nf) && nf <= nfCap;
+  const okL = okN && judged.length > 0 && !miss.length && samples.every(r => Number.isFinite(r.l2) && Number.isFinite(r.e));
   console.log(`${okL ? '✓' : '✗'} leak gate: noise floor p90 |native - ideal L2| on ${small.length} dim directions ${nf.toFixed(5)}${NF_READ ? ` (<= 2 x ${NF_READ} = ${nfCap.toFixed(5)}${okN ? '' : ' ✗ capture too noisy for the gate'})` : ' (no reading for this spacing: cap not judged)'}, gate 3 x = ${gate.toFixed(5)}; ${judged.length} directions judged, `
     + `${miss.length} below 1 / 1.5 x ideal L2${miss.slice(0, 6).map(r => `; slot ${r.slot} (${f3(r.at)}) dir ${r.dir} ${r.e.toFixed(4)} vs L2 ${r.l2.toFixed(4)} (exact ${r.an.toFixed(4)})${r.snapped ? ' snapped' : ''}`).join('')}`);
   // 角落缝探针（§8.7.7 第 2 条，低档的格上才有这只探针）：朝上只看见一条约 1° 的缝，对齐时整条漏掉；旋转后单次 rms 约 0.10，K 次平均 3 倍 rms 以内
@@ -525,21 +533,26 @@ async function brickCheck() {
   } else console.log(`  corner slit probe: none within 0.05 m of (${CORNER.join(', ')}) at spacing ${engine.gfx.gi.pool.spacing} m (the gate is the low tier's)`);
   writeFileSync(resolve(OUT, `brick-samples-${engine.gfx.gi.pool.spacing}-k${K}-s${engine.gfx.gi.captureSeed}.json`), JSON.stringify(samples));
   sky.sort((a, b) => a - b);
-  const skyMed = sky[sky.length >> 1] ?? NaN, okS = !sky.length || Math.abs(skyMed - 1) <= 0.05;
-  console.log(`${okS ? '✓' : '✗'} open-sky probes (above the roof by a spacing, ${sky.length}): E(+y)/pi median ${skyMed.toFixed(3)} min ${(sky[0] ?? NaN).toFixed(3)} max ${(sky.at(-1) ?? NaN).toFixed(3)} [0.95, 1.05]`);
+  const skyMed = sky[sky.length >> 1] ?? NaN, okS = LIGHTING !== 'sky' || Math.abs(skyMed - 1) <= 0.05;
+  if (LIGHTING === 'sky') console.log(`${okS ? '✓' : '✗'} open-sky probes (above the roof by a spacing, ${sky.length}): E(+y)/pi median ${skyMed.toFixed(3)} min ${(sky[0] ?? NaN).toFixed(3)} max ${(sky.at(-1) ?? NaN).toFixed(3)} [0.95, 1.05]`);
   return (okP ? 0 : 1) + (okC ? 0 : 1) + (okS ? 0 : 1) + (okL ? 0 : 1) + (okK ? 0 : 1);
 }
 
 /** --seed-diff：两个种子的同一组样本（同探针、同方向，顺序相同）之差 / 理想 L2 的 rms；只报（§8.7.7 第 6 条）。噪声底同漏采门槛（暗方向 |native − L2| 的 p90） */
 function seedDiff([a, b, c, d]) {
   const load = f => JSON.parse(readFileSync(resolve(f), 'utf8'));
-  const dOf = (x, y) => { const X = load(x), Y = load(y), j = X.map((r, i) => [r, Y[i]]).filter(([r]) => r.l2 > 0.02);
-    const small = X.filter(r => r.l2 > 0 && r.l2 < 0.02).map(r => Math.abs(r.e - r.l2)).sort((p, q) => p - q), nf = small[Math.floor(small.length * 0.9)] ?? NaN;
-    return { d: Math.sqrt(j.reduce((s, [r, q]) => s + ((r.e - q.e) / r.l2) ** 2, 0) / j.length), nf: nf / 0.02, n: j.length }; };
+  const dOf = (x, y) => { const X = load(x), Y = load(y);
+    if (X.length !== Y.length || ![X, Y].every(rows => rows.every(r => Number.isFinite(r.e) && Number.isFinite(r.l2)))) {
+      throw Error('seed diff requires matching finite measurements');
+    }
+    const j = X.map((r, i) => [r, Y[i]]).filter(([r]) => r.l2 > 0.02);
+    if (!j.length) throw Error('seed diff has no eligible samples');
+    const small = X.filter(r => r.l2 > 0 && r.l2 < 0.02).map(r => Math.abs(r.e - r.l2)).sort((p, q) => p - q), nf = small[Math.floor(small.length * 0.9)] ?? null;
+    return { d: Math.sqrt(j.reduce((s, [r, q]) => s + ((r.e - q.e) / r.l2) ** 2, 0) / j.length), nf: nf === null ? null : nf / 0.02, n: j.length }; };
   const k = dOf(a, b);
-  console.log(`seed diff d(K) = ${k.d.toFixed(4)} over ${k.n} samples (noise floor ~ ${k.nf.toFixed(4)} relative)${k.d === 0 ? ' ✗ zero: the rotation does nothing' : k.d < k.nf ? ' (below the noise floor)' : ''}`);
-  if (c && d) { const k2 = dOf(c, d); console.log(`seed diff d(2K) = ${k2.d.toFixed(4)}, ratio d(2K) / d(K) = ${k.d > k.nf ? (k2.d / k.d).toFixed(3) : 'n/a (d(K) below the noise floor)'} (report only)`); }
-  return k.d === 0 ? 1 : 0;
+  console.log(`seed diff d(K) = ${k.d.toFixed(4)} over ${k.n} samples (noise floor ~ ${k.nf?.toFixed(4) ?? 'n/a'} relative)${k.d === 0 ? ' ✗ zero: the rotation does nothing' : k.d < k.nf ? ' (below the noise floor)' : ''}`);
+  if (c && d) { const k2 = dOf(c, d); console.log(`seed diff d(2K) = ${k2.d.toFixed(4)}, ratio d(2K) / d(K) = ${k.nf !== null && k.d > k.nf ? (k2.d / k.d).toFixed(3) : 'n/a (d(K) below the noise floor)'} (report only)`); }
+  return k.d > 0 && Number.isFinite(k.d) ? 0 : 1;
 }
 
 /** --probe-dump / --probe-dump-wall: the native cell of the region's pixel nearest each point (room coordinates) read back on the CPU (readProbeCell, the shader's twin) beside the ideal one.

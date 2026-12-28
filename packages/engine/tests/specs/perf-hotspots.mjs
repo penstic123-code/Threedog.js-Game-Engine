@@ -119,7 +119,7 @@ export const specs = [
     async run({ check }) {
       const { Stacks } = await import('../../core/ops/stacks.js');
       const { Time } = await import('../../core/time/time.js');
-      const log = [], e = { saves: { define() {} }, events: { emit: n => log.push(n), on() {} }, session: { adopt: () => false, _keepTimer() {}, _dropTimer() {} } };   // no playthrough scope here: every timer is boot code
+      const log = [], e = { saves: { define() {} }, events: { emit: n => log.push(n), on() {} }, _runtime: { adopt: () => false, release() {} }, session: { _keepTimer() {}, _dropTimer() {} } };   // no playthrough scope here: every timer is boot code
       e.mod = new Stacks(e);
       const c = e.time = new Time(e);   // timers live on the time source: one queue
       const advance = s => e.time._move(s, null);   // one stepped move: the order inside one step (a skip cuts a segment at each due, so it never holds two)

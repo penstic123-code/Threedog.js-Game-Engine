@@ -88,9 +88,17 @@ const ixOf = n => Math.floor((n % LAYER) / M) - OFF, izOf = n => n % LAYER % M -
 const DIRS = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
 export const blockOf = v => Math.floor(v / BLOCK);
 const blockKey = (bx, bz) => (bx + 32768) * 65536 + (bz + 32768);   // a number: this key is made for every neighbour of every node a search looks at
-/** The block keys a ground:change box touches (a portal sits on an edge, so a box ending on one touches the next block too) */
-function* keysIn({ x0, z0, x1, z1 }) {
-  for (let bx = blockOf(x0 - LATT); bx <= blockOf(x1 + LATT); bx++) for (let bz = blockOf(z0 - LATT); bz <= blockOf(z1 + LATT); bz++) yield blockKey(bx, bz);
+// Ordinary walkers retain numeric keys. Pass sets are sorted by passesOf at the request boundary.
+// Variants share one byte budget and the same spatial invalidation as the base lattice.
+const layerKey = (key, passes) => passes?.length ? key + ':' + JSON.stringify(passes) : key;
+// Only inspect resident and pending entries. A large ground edit must not allocate its entire area.
+function* changedKeys({ x0, z0, x1, z1 }, maps, sampling) {
+  const left = blockOf(x0 - LATT), right = blockOf(x1 + LATT), low = blockOf(z0 - LATT), high = blockOf(z1 + LATT);
+  const touches = (bx, bz) => bx >= left && bx <= right && bz >= low && bz <= high;
+  for (const map of maps) for (const [key, value] of map) {
+    if (Array.isArray(value) ? touches(value[0], value[1]) : touches(value.bx, value.bz)) yield key;
+  }
+  if (sampling && touches(sampling.bx, sampling.bz)) yield sampling.k;
 }
 /**
  * A block map kept under a byte budget: the least recently read goes first (a Map keeps insertion order, and set() after delete() moves a key to the end, so read() refreshes).
@@ -177,11 +185,11 @@ const fill = (v, from, heap, stop = null, rev = false) => v.go ? floodLayers(v, 
  * by asking the default radius, then the top class (open ground: two asks), then halving the range between.
  * A generator over the points: run.calls counts the ground calls (a column with floors at FLOOR_CALL each) and it yields once SAMPLE_CALLS are spent; the lattice is the returned value, { clear, top, low } (top and low null when no point has a floor under its top one; see Lattice in the design, section 3.1).
  */
-function* sampleBlock(e, bx, bz, run) {
+function* sampleBlock(e, bx, bz, run, passes) {
   const ox = bx * BLOCK, oz = bz * BLOCK, L = ladder(e), K = L.length, col = e.colliders, G = e.ground, body = e.control.movement.height;
   const clear = new Uint8Array(WW), top = new Float32Array(WW), at = new Uint16Array(WW + 1), ys = [], cl = [], cols = [];
   const height = (x, z, y) => { run.calls++; return G.height(x, z, y); };
-  const walk = (x, z, r, y) => { run.calls++; return col.walkableAt(x, z, r, y); };
+  const walk = (x, z, r, y) => { run.calls++; return col.walkableAt(x, z, r, y, passes); };
   // y undefined: the top floor with every box blocking at any height (a point with one floor)
   const classes = (x, z, y) => {
     if (!walk(x, z, L[0], y)) return 0;
@@ -218,7 +226,7 @@ function sampleSlice(o, next, kept) {
       const q = next();
       if (!q) break;
       if (q.skip) continue;
-      o.sampling = { ...q, gen: sampleBlock(o.e, q.bx, q.bz, run) };
+      o.sampling = { ...q, gen: sampleBlock(o.e, q.bx, q.bz, run, q.passes) };
     }
     did = true;
     const s = o.sampling.gen.next();
@@ -289,7 +297,7 @@ function lowsOf(lat) {
  */
 function blockData(lat, bx, bz, stamp, heap, owner, k) {
   const views = [], lows = lat.low ? lowsOf(lat) : null;
-  const b = { stamp, lat, ox: bx * BLOCK, oz: bz * BLOCK, bytes: latBytes(lat), weight: weight(lat),
+  const b = { bx, bz, stamp, lat, ox: bx * BLOCK, oz: bz * BLOCK, bytes: latBytes(lat), weight: weight(lat),
     cls: c => {
       if (views[c]) return views[c];
       const v = views[c] = classView(lat, lows, bx, bz, heap, owner.climb, c);
@@ -359,26 +367,26 @@ export class PortalGraph {
   }
   clear() { this.blocks.clear(); this.building.clear(); this.sampling = null; }
   /** ground:change { x0, z0, x1, z1 }: forget the blocks the box touches; one queued or being sampled is dropped too, it read the old ground (a search still waiting asks for it again) */
-  drop(box) { for (const k of keysIn(box)) { this.blocks.delete(k); this.building.delete(k); if (this.sampling?.k === k) this.sampling = null; } }
+  drop(box) { for (const k of changedKeys(box, [this.blocks.map, this.building], this.sampling)) { this.blocks.delete(k); this.building.delete(k); if (this.sampling?.k === k) this.sampling = null; } }
   /** Mirror: sampled lattices from the main thread, [{ bx, bz, stamp, clear, top, low }] */
-  put(items) { for (const { bx, bz, stamp, clear, top, low } of items) { const k = blockKey(bx, bz); this.blocks.set(k, blockData({ clear, top, low }, bx, bz, stamp, this.heap, this, k)); } }
+  put(items) { for (const { bx, bz, stamp, clear, top, low, passes } of items) { const k = layerKey(blockKey(bx, bz), passes); this.blocks.set(k, blockData({ clear, top, low }, bx, bz, stamp, this.heap, this, k)); } }
   /**
    * The built block, or null while it is not. Main: the first ask queues its build, a block built before the colliders or the ground last changed is built again.
    * Mirror: a block missing or sampled for another stamp is noted in this.missing (the main thread samples those) and answered by a stub (open ground).
    * Both compare with this.stamp, which the search sets (restamp()); a search makes the block it reads first the newest in Kept (weigh), not every read: this is called twice a pop.
    */
-  block(bx, bz) {
-    const k = blockKey(bx, bz);
+  block(bx, bz, passes) {
+    const k = layerKey(blockKey(bx, bz), passes);
     if (!this.e) {
       const b = this.real(k);
-      if (!b) { this.missing.set(k, [bx, bz]); return this.stub(k, bx, bz); }
+      if (!b) { this.missing.set(k, [bx, bz]); return this.stub(k, bx, bz, passes); }
       return b;
     }
     const col = this.e.colliders;
     if (col !== this.owner) { this.clear(); this.owner = col; }   // another collision module counts from zero: an equal version says nothing
     const stamp = this.stamp, b = this.blocks.peek(k);
     if (b && b.stamp === stamp) return b;
-    if (!this.building.has(k) && !(this.sampling?.k === k && this.sampling.stamp === stamp)) this.building.set(k, [bx, bz, stamp]);
+    if (!this.building.has(k) && !(this.sampling?.k === k && this.sampling.stamp === stamp)) this.building.set(k, [bx, bz, stamp, passes]);
     return null;
   }
   /** Mirror: the sampled block for this search's stamp, or undefined */
@@ -392,12 +400,12 @@ export class PortalGraph {
    * Mirror: a not-yet-sampled block taken as open ground. Its links join any node on its edges to every portal on its edges at open-ground cost: on an edge shared with
    * a sampled block those are that block's portals (so the two meet, at whatever floor), elsewhere the portals a free edge would have. One per block per search.
    */
-  stub(k, bx, bz) {
+  stub(k, bx, bz, passes) {
     let s = this.stubs.get(k);
     if (s) return s;
     const ends = [];
     for (const [nx, nz, on] of [[bx - 1, bz, n => ixOf(n) === bx * N], [bx + 1, bz, n => ixOf(n) === (bx + 1) * N], [bx, bz - 1, n => izOf(n) === bz * N], [bx, bz + 1, n => izOf(n) === (bz + 1) * N]]) {
-      const nb = this.real(blockKey(nx, nz));
+      const nb = this.real(layerKey(blockKey(nx, nz), passes));
       if (nb) { for (const p of nb.cls(this.cls).portals) if (on(p.n)) ends.push(p); }
       else for (const c of FREE_CELLS) { const n = nodeOf(bx, bz, c); if (on(n)) ends.push({ n }); }
     }
@@ -414,9 +422,9 @@ export class PortalGraph {
     return sampleSlice(this, () => {
       const it = this.building.entries().next().value;
       if (!it) return null;
-      const [k, [bx, bz, stamp]] = it;
+      const [k, [bx, bz, stamp, passes]] = it;
       this.building.delete(k);
-      return { k, bx, bz, stamp };
+      return { k, bx, bz, stamp, passes };
     }, ({ k, bx, bz, stamp }, lat) => {
       if (stamp !== sampleStamp(this.e)) return;
       this.built++;
@@ -447,9 +455,9 @@ export class PortalGraph {
     return ix % N === 0 ? [[bx - 1, bz], [bx, bz]] : [[bx, bz - 1], [bx, bz]];
   }
   /** The block. Main: parks the search (yield WAIT) until its build has finished. Mirror: a stub at once when nobody sampled it */
-  *need(bx, bz) {
+  *need(bx, bz, passes) {
     let b;
-    while (!(b = this.block(bx, bz))) { yield WAIT; this.restamp(); }
+    while (!(b = this.block(bx, bz, passes))) { yield WAIT; this.restamp(); }
     return b;
   }
   /**
@@ -463,10 +471,10 @@ export class PortalGraph {
    * in (on the floor its y picks) and the two ends to each other, so a route crosses what no lattice walk joins. The answer lists link ends as points like portals; two ends in a row are a crossing.
    * pts[i].y is there for a portal whose column has floors and a link end with a y: none is the top floor, what ground.height(x, z) means.
    */
-  *search(s, g, c = 0, links = [], climb = 0) {
+  *search(s, g, c = 0, links = [], climb = 0, passes = undefined) {
     this.missing.clear(); this.stubs.clear(); this.cls = c; this.climb = climb; this.restamp();
     const { x: sx, z: sz } = s, { x: gx, z: gz } = g;
-    const S = yield* this.need(blockOf(sx), blockOf(sz)), G = yield* this.need(blockOf(gx), blockOf(gz));
+    const S = yield* this.need(blockOf(sx), blockOf(sz), passes), G = yield* this.need(blockOf(gx), blockOf(gz), passes);
     if (S.stub || G.stub) return MISSING;
     const miss = () => this.missing.size ? MISSING : null, cap = blockCap(Math.hypot(gx - sx, gz - sz));
     const Sv = S.cls(c), Gv = G.cls(c), from = this.cellFrom(S, Sv, sx, s.y, sz), to = this.cellFrom(G, Gv, gx, g.y, gz, true);
@@ -474,7 +482,7 @@ export class PortalGraph {
     const goalCost = new Map(), best = new Map(), came = new Map(), touched = new Set(), weighed = new Set(), open = new MinHeap(), ys = new Map();
     let spent = 0;
     // a real block read for the first time adds its weight, and is made the newest in Kept: what this search has read is evicted after everything it has not; past SEARCH_BYTES the search ends as past blockCap
-    const weigh = (b, k) => { if (b.stub || weighed.has(k)) return false; weighed.add(k); this.blocks.read(k); return (spent += b.weight) > SEARCH_BYTES; };
+    const weigh = (b, k) => { if (b.stub || weighed.has(k)) return false; weighed.add(k); this.blocks.read(layerKey(k, passes)); return (spent += b.weight) > SEARCH_BYTES; };
     if (weigh(S, blockKey(blockOf(sx), blockOf(sz))) || weigh(G, blockKey(blockOf(gx), blockOf(gz)))) return miss();
     // link ends: node -> { x, y?, z, bx, bz }; per block the ends in it; extra: node -> edges added to the portal graph (end <-> portals of its block, end <-> end across a link)
     const ends = new Map(), endsIn = new Map(), extra = new Map(), joined = new Set();
@@ -532,7 +540,7 @@ export class PortalGraph {
         const k = blockKey(bx, bz);
         touched.add(k);
         if (touched.size > cap) return miss();
-        const b = yield* this.need(bx, bz), L = b.cls(c).links, f = L.floods;
+        const b = yield* this.need(bx, bz, passes), L = b.cls(c).links, f = L.floods;
         if (b.stub && this.missing.size >= ROUND_BLOCKS) return MISSING;
         if (weigh(b, k)) return miss();
         join(b, bx, bz);
@@ -560,29 +568,34 @@ export class BlockSampler {
     return this.turn + '.' + sampleStamp(this.e);
   }
   /** Is the block sampled for the current stamp (a sampled one is now the newest); if not, it is queued */
-  ready(bx, bz) {
-    const k = blockKey(bx, bz), b = this.cache.peek(k);
+  ready(bx, bz, passes) {
+    const k = layerKey(blockKey(bx, bz), passes), b = this.cache.peek(k);
     if (b && b.stamp === this.stamp()) { this.cache.read(k); return true; }
-    if (!this.want.has(k)) this.want.set(k, [bx, bz]);
+    if (!this.want.has(k)) this.want.set(k, [bx, bz, passes]);
     return false;
   }
   /** A worker said it lacks these: queue the unsampled ones, send the sampled ones again */
-  lack(list) { for (const [bx, bz] of list) if (this.ready(bx, bz)) this.out.set(blockKey(bx, bz), this.cache.peek(blockKey(bx, bz))); }
+  lack(list, passes) {
+    for (const [bx, bz] of list) if (this.ready(bx, bz, passes)) {
+      const k = layerKey(blockKey(bx, bz), passes);
+      this.out.set(k, this.cache.peek(k));
+    }
+  }
   /** One slice: SAMPLE_CALLS ground calls on the oldest queued blocks (one already sampled meanwhile is skipped for free, one gone stale while sampled is not kept); false when none was sampled */
   pump() {
     return sampleSlice(this, () => {
       const it = this.want.entries().next().value;
       if (!it) return null;
-      const [k, [bx, bz]] = it, stamp = this.stamp();
+      const [k, [bx, bz, passes]] = it, stamp = this.stamp();
       this.want.delete(k);
-      return { k, bx, bz, stamp, skip: this.cache.peek(k)?.stamp === stamp };
-    }, ({ k, bx, bz, stamp }, lat) => {
-      if (stamp !== this.stamp()) { this.want.set(k, [bx, bz]); return; }
-      const b = { bx, bz, stamp, ...lat, bytes: latBytes(lat) };
+      return { k, bx, bz, stamp, passes, skip: this.cache.peek(k)?.stamp === stamp };
+    }, ({ k, bx, bz, stamp, passes }, lat) => {
+      if (stamp !== this.stamp()) { this.want.set(k, [bx, bz, passes]); return; }
+      const b = { bx, bz, stamp, passes, ...lat, bytes: latBytes(lat) };
       this.cache.set(k, b); this.out.set(k, b); this.built++;
     });
   }
-  drop(box) { for (const k of keysIn(box)) { this.cache.delete(k); this.out.delete(k); if (this.sampling?.k === k) { this.want.set(k, [this.sampling.bx, this.sampling.bz]); this.sampling = null; } } }
+  drop(box) { for (const k of changedKeys(box, [this.cache.map, this.out], this.sampling)) { this.cache.delete(k); this.out.delete(k); if (this.sampling?.k === k) { this.want.set(k, [this.sampling.bx, this.sampling.bz, this.sampling.passes]); this.sampling = null; } } }
   /** The blocks to broadcast this step, emptied */
   take() { const o = [...this.out.values()]; this.out.clear(); return o; }
 }

@@ -5,7 +5,6 @@ import { engineOwned } from '../../core/scene/things.js';
 import * as THREE from 'three/webgpu';
 import { resolveClouds } from './clouds.js';
 import { resolveDomeLayers } from './domeLayers.js';
-import { loadSkybox } from './shader.js';
 import { setHooks } from '../../render/fx/sky.tsl.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { fogLook } from '../../render/fogLook.js';
@@ -36,7 +35,7 @@ function resolveBackdrop(st) {
 export function domeEntries(sky, st) {
   const e = sky.engine, scene = e.scene, U = sky.uniforms;
   // clone: the panorama copy replace() makes of a game's plain Texture; the sky made it, so the sky frees it on the next replace and on dispose (the game's texture stays)
-  let cloudsHook = null, radianceHook = null, added = null, addedHere = false, clone = null;
+  let cloudOwner = null, cloudsHook = null, radianceHook = null, added = null, addedHere = false, clone = null, pending = null;
   // detached before it is freed: a skybox asset still loading leaves the background as it was until it arrives, and a frame drawn meanwhile would upload
   // the freed copy again, which nobody frees afterwards. The base background shows during that wait
   const dropClone = () => {
@@ -45,6 +44,12 @@ export function domeEntries(sky, st) {
     if (sky.skybox === clone) sky.skybox = null;
     clone.dispose(); clone = null;
   };
+  // Direct and asset textures share one ownership path. Never remap a texture used by a mesh.
+  const showTexture = texture => {
+    const tex = texture.isCubeTexture || texture.mapping !== THREE.UVMapping ? texture
+      : (clone = Object.assign(texture.clone(), { mapping: THREE.EquirectangularReflectionMapping }));
+    scene.background = tex; sky.skybox = tex;
+  };
   const layers = new Map(), ownKeys = new Set();
   // a skybox dims with the hour through scene.backgroundIntensity: it comes off with the skybox, or whatever shows next stays dimmed
   const undim = () => { if (sky.skybox && scene.background === sky.skybox) scene.backgroundIntensity = 1; };
@@ -52,26 +57,56 @@ export function domeEntries(sky, st) {
   // The dome shader from a clouds function and layers; throws (changing nothing) when a hook is not valid for its contract
   const rebuild = (hook, map) => {
     const cl = resolveClouds(st.clouds, hook);
-    const l = resolveDomeLayers([...map.values()], { names: [...map.keys()] });
-    return { nodes: { kind: cl.kind, clouds: hook ?? null, layers: l.layers, radiance: radianceHook }, uniforms: { ...cl.uniforms, ...l.uniforms } };
+    const l = resolveDomeLayers([...map.values()], { names: [...map.keys()], uniforms: cl.uniforms });
+    return { nodes: { kind: cl.kind, clouds: hook ?? null, layers: l.layers, radiance: radianceHook }, uniforms: l.uniforms };
   };
   // given: the uniforms of the hook being set. Its start values replace the old ones under those names (in place: a game's handle stays live);
   // every other hook's uniforms keep what was written since
-  const apply = (r, given) => {
-    // node dome: a new color node over the uniforms with the hook's own added (setHooks throws first on a bad hook, the dome unchanged)
-    setHooks(sky.dome.material, { ...r.uniforms, ...U }, r.nodes.kind, r.nodes);
-    for (const k of ownKeys) if (!(k in r.uniforms)) { delete U[k]; ownKeys.delete(k); }
-    for (const [k, u] of Object.entries(r.uniforms)) { if (!(k in U)) { U[k] = u; ownKeys.add(k); } else if (given && k in given) U[k].value = u.value; }
+  const apply = (r, given, view = U.uSkyView) => {
+    // Validate the exact next set, including removals. Existing handles stay live after a type change.
+    const next = { ...r.uniforms, ...U, uSkyView: view }, initial = {}, keys = Object.keys(r.uniforms);
+    for (const k of ownKeys) if (!(k in r.uniforms)) delete next[k];
+    for (const k of keys) {
+      if (k in U && !ownKeys.has(k)) throw codedError('sky-option', `Sky uniform '${k}' is reserved. Use a different name.`);
+      if (given && Object.hasOwn(given, k)) initial[k] = r.uniforms[k];
+    }
+    setHooks(sky.dome.material, next, r.nodes.kind, r.nodes, initial);
+    for (const k of ownKeys) if (!(k in next)) { delete U[k]; ownKeys.delete(k); }
+    for (const k of keys) {
+      if (!ownKeys.has(k)) { U[k] = next[k]; ownKeys.add(k); }
+      else if (initial[k]) U[k].value = initial[k].value;
+    }
   };
 
   return {
     // the dome's own radiance function (an override of the sky, light.js): the same recompile as a hook; the model's table again with null
-    radiance(fn) {
-      if (fn === radianceHook) return;
-      const was = radianceHook; radianceHook = fn;
-      try { apply(rebuild(cloudsHook, layers), null); } catch (err) { radianceHook = was; throw err; }
+    radiance(fn, view = U.uSkyView.value) {
+      // The TSL texture node captures its texture at build time. A first physical table replaces the analytic sky's dummy.
+      if (fn === radianceHook && view === U.uSkyView.value) return;
+      const next = rebuild(cloudsHook, layers);
+      next.nodes.radiance = fn;
+      apply(next, null, { value: view });
+      radianceHook = fn;
     },
-    clouds(spec) { apply(rebuild(spec, layers), spec?.uniforms); cloudsHook = spec ?? null; },
+    clouds(spec) {
+      const previous = cloudsHook, owner = cloudOwner;
+      const held = Object.entries(previous?.uniforms ?? {}).map(([k]) => [k, U[k], U[k].value]);
+      apply(rebuild(spec, layers), spec?.uniforms);
+      cloudsHook = spec ?? null;
+      const token = cloudOwner = Symbol();
+      return { remove() {
+        if (cloudOwner !== token) return false;
+        const next = rebuild(previous, layers);
+        for (const [k, holder, value] of held) {
+          if (U[k] === holder) next.uniforms[k] = { value };
+          else next.uniforms[k] = holder;
+        }
+        apply(next, previous?.uniforms);
+        cloudsHook = previous;
+        cloudOwner = owner;
+        return true;
+      } };
+    },
     layer(name, spec) {
       if (typeof name !== 'string' || !name) throw codedError('sky-option', `engine.gfx.sky.layer(name, spec): name is a non-empty string such as 'aurora'; got ${JSON.stringify(name)}`);
       const next = new Map(layers);
@@ -92,17 +127,21 @@ export function domeEntries(sky, st) {
       if (impl !== false && impl != null && typeof impl !== 'string' && !impl.isTexture && !impl.isObject3D) throw codedError('sky-option', 'engine.gfx.sky.replace(sky): sky is a skybox asset name, a THREE.Texture or a THREE.Object3D; null gives the dome back, false draws no sky');
       if (added) { if (addedHere) scene.remove(added); added = null; addedHere = false; }
       undim();
-      sky._ownSky = null; sky._noSky = impl === false; sky._panorama = null;
+      sky._ownSky = null; sky._noSky = impl === false; pending = null;
       dropClone();   // every branch below replaces the background the copy was on
       // false: no drawn sky. The signals keep running and the scene shows its base background (a game's palette color lives there)
       if (impl === false) { sky.skybox = null; sky._backdrop = null; sky.dome.visible = false; scene.background = e.baseBackground; sky._oBg.manual(false); sky._oBg.mark(); return; }
       if (impl == null) { sky.skybox = null; scene.background = sky._backdrop?.color ?? null; sky.dome.visible = !sky._backdrop; sky._oBg.manual(false); sky._oBg.mark(); return; }
       sky.dome.visible = false; sky._backdrop = null;   // a backdrop left on would be written over this sky every frame
-      if (typeof impl === 'string') loadSkybox(sky, impl);
-      else if (impl.isTexture) {
-        const tex = impl.isCubeTexture || impl.mapping !== THREE.UVMapping ? impl : (clone = Object.assign(impl.clone(), { mapping: THREE.EquirectangularReflectionMapping }));
-        scene.background = tex; sky.skybox = tex;
-      } else if (impl.isObject3D) {
+      if (typeof impl === 'string') {
+        const request = pending = { background: scene.background };
+        e.assets.useTexture(impl, texture => {
+          if (pending !== request || scene.background !== request.background) return;
+          pending = null;
+          showTexture(texture); sky._oBg.mark();
+        }, { where: 'sky skybox', instead: 'no panorama shows (the gradient dome stays hidden)' });
+      } else if (impl.isTexture) showTexture(impl);
+      else if (impl.isObject3D) {
         addedHere = !impl.parent; if (addedHere) scene.add(engineOwned('sky', impl));
         added = impl; sky._ownSky = impl; scene.background = null; sky.skybox = null;
       }
@@ -110,7 +149,7 @@ export function domeEntries(sky, st) {
     },
     /** the module goes: the game's own sky added here and a background the sky wrote go with it; a background the game wrote stays */
     dispose() {
-      sky._panorama = null;
+      pending = null;
       if (added && addedHere) scene.remove(added);
       undim();
       if (scene.background && (scene.background === sky.skybox || scene.background === sky._backdrop?.color)) scene.background = e.baseBackground;

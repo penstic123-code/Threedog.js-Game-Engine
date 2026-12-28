@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // End-to-end check for the unified ThreeDog Native control protocol (runs cube-game headless under WARP).
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { NativeClient, listSessions, waitForSession } from '../src/control/client.js';
@@ -44,7 +45,7 @@ try {
   // 1. THREEDOG_PACKED=1 must refuse to start devBridge.
   {
     const packedDir = join(workDir, 'packed');
-    const r = spawnSync(process.execPath, [gameEntry, '--dev', '--headless', '--warp', '--play', '--frames', '2'], {
+    const r = spawnSync(process.execPath, [gameEntry, '--dev', '--headless', '--warp', '--play', '--frames', '2', '--save-dir', saveDir], {
       cwd: nativeDir,
       env: { ...process.env, THREEDOG_PACKED: '1', THREEDOG_DEV: '1', THREEDOG_DEV_ROOT: packedDir },
       encoding: 'utf8',
@@ -181,6 +182,7 @@ try {
   }
   assert.equal(polled.ready, true, 'async texture readback should complete');
   assert.equal(polled.width, 320);
+  assert.equal(statSync(polled.path).size, polled.bytes);
 
   const shotA = await client.call('capture.frame', { path: 'shots/a.png', diagnose: true });
   assert.ok(statSync(shotA.path).size > 500);
@@ -189,17 +191,28 @@ try {
   assert.equal(shotThumb.width, 320);
   const reg = await client.call('capture.region', { x: 10, y: 10, width: 100, height: 80, path: 'shots/crop.png' });
   assert.equal(reg.width, 100);
+  const small = await client.call('capture.region', { x: 0, y: 0, width: 64, height: 32, outWidth: 16 });
+  assert.deepEqual([small.width, small.height], [16, 8]);
   assert.equal(reg.height, 80);
   const diff = await client.call('capture.diff', { a: 'shots/a.png', b: 'shots/a.png' });
   assert.equal(diff.mae, 0);
   const seq = await client.call('capture.sequence', { count: 3, interval: 1 });
   assert.equal(seq.count, 3);
+  assert.ok(seq.samples.every(sample => !('path' in sample)));
+  const saved = await client.call('capture.sequence', { count: 2, interval: 1, outDir: 'shots/seq', width: 320 });
+  assert.deepEqual(saved.samples.map(s => s.path), ['seq_000.png', 'seq_001.png'].map(file => join(workDir, 'shots', 'seq', file)));
+  for (const { path } of saved.samples) assert.ok(statSync(path).size > 100);
   console.log('[check] capture.* OK');
 
   // 10. Profiler capture, summary, memory, passes.
   const prof = await client.call('profiler.capture', { frames: 8, warmup: 2 });
   assert.ok(prof.samples >= 8);
   assert.ok(prof.note.includes('concurrently'));
+  assert.ok(prof.cpuFrameMs.onePercentLowFps > 0);
+  assert.ok(!('onePercentLowFps' in prof.gpuFrameMs));
+  const single = await client.call('profiler.capture', { frames: 1, warmup: 0 });
+  assert.equal(single.cpuFrameMs.count, 0);
+  assert.ok(single.note.includes('warmup'));
   const mem = await client.call('profiler.memory');
   assert.ok(mem.jsMB.rss > 0);
   const dc = await client.call('profiler.drawCalls');
@@ -207,16 +220,16 @@ try {
   console.log('[check] profiler.* OK');
 
   // 11. CLI `threedog shot --live --width 320` (B1 + B10 default picture check) & `ctl.mjs` CLI.
-  const cliShot = spawnSync(process.execPath, [cliBin, 'shot', '--live', 'shots/cli.png', '--width', '320'], {
+  // Keep servicing the RPC client's idle sockets while the separate CLIs run.
+  const runCli = promisify(execFile);
+  const cliShot = await runCli(process.execPath, [cliBin, 'shot', '--live', 'shots/cli.png', '--width', '320'], {
     cwd: workDir, encoding: 'utf8', timeout: 60000,
   });
-  assert.equal(cliShot.status, 0, `cli shot failed: ${cliShot.stderr}\n${cliShot.stdout}`);
   assert.ok(statSync(join(workDir, 'shots/cli.png')).size > 500);
   assert.ok(!cliShot.stdout.includes('fallback: WebGPU'), `unexpected fallback label: ${cliShot.stdout}`);
   assert.ok(!cliShot.stdout.includes('Picture: skipped'), `picture check should run on native without --no-picture: ${cliShot.stdout}`);
 
-  const ctlRes = spawnSync(process.execPath, [ctlBin, 'engine.status', '--root', workDir], { encoding: 'utf8', timeout: 15000 });
-  assert.equal(ctlRes.status, 0, `ctl.mjs failed: ${ctlRes.stderr}`);
+  const ctlRes = await runCli(process.execPath, [ctlBin, 'engine.status', '--root', workDir], { encoding: 'utf8', timeout: 15000 });
   assert.equal(JSON.parse(ctlRes.stdout).ok, true);
 
   // 12. Error log mirror exists (B2).

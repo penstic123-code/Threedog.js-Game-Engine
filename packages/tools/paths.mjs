@@ -8,7 +8,7 @@
 import { existsSync, statSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, dirname, sep, resolve, basename } from 'node:path';
-import { TOOLS, readJson, subdirs, project, within, norm } from './project.mjs';
+import { TOOLS, readJson, subdirs, project, nativeProject, within, norm } from './project.mjs';
 import { parseOptions } from './lib/cli-args.mjs';
 import { devServerInfo } from './devinfo.mjs';
 export { TOOLS, project, within };
@@ -17,6 +17,7 @@ const PROJECT = project();
 /** 'monorepo' or 'game' (see project()) */
 export const MODE = PROJECT.mode;
 export const ROOT = PROJECT.root;
+export const ASSET_TOOLS_ROOT = PROJECT.assetToolsRoot;
 /** A path with / separators (shown in rules, generated docs, urls) */
 export const posix = p => p.split(sep).join('/');
 /** Relative to ROOT, separated by / */
@@ -36,6 +37,7 @@ export const ENGINE_CODE_DIRS_REL = ['core', 'modules', 'render', 'ui'].map(d =>
 export const CORE_REL = `${ENGINE_REL}/core`;
 export const MODULES_REL = `${ENGINE_REL}/modules`;
 export const INDEX_JS_REL = `${ENGINE_REL}/index.js`;
+export const ENGINE_ENTRY_FILES_REL = ['index.js', 'core-entry.js', 'kits-rpg-internal.js', 'kits-open-world-internal.js', 'kits-photo-internal.js', 'kits-presets-internal.js'].map(f => `${ENGINE_REL}/${f}`);
 export const INDEX_DTS_REL = `${ENGINE_REL}/index.d.ts`;
 export const TYPES_REL = `${ENGINE_REL}/types`;
 /**
@@ -45,6 +47,8 @@ export const TYPES_REL = `${ENGINE_REL}/types`;
 export const TYPES_GEN_REL = `${TYPES_REL}/generated`;
 /** The generated facts about modules, sections and contracts (metadata.mjs) */
 export const METADATA_REL = `${CORE_REL}/inspect/metadata.generated.js`;
+/** Split lightweight section -> module call table imported by content loader (avoids pulling 141 KB metadata.generated.js into runtime). */
+export const SECTION_HOMES_REL = `${CORE_REL}/inspect/sectionHomes.generated.js`;
 /**
  * Source files already migrated to "JSDoc → generated d.ts" (relative to the repo root). To migrate a file: add a line here → write JSDoc in the source →
  * delete the matching declarations from the hand-written d.ts → npm run map.
@@ -52,8 +56,8 @@ export const METADATA_REL = `${CORE_REL}/inspect/metadata.generated.js`;
  */
 export const MIGRATED_JS_REL = [
   `${ENGINE_REL}/ui/UI.js`, `${ENGINE_REL}/ui/browserUI.js`, `${ENGINE_REL}/ui/Focus.js`, `${ENGINE_REL}/ui/LoadingScreen.js`,
-  `${ENGINE_REL}/render/areas.js`, `${ENGINE_REL}/render/gi.js`, `${ENGINE_REL}/render/giBake.js`, `${ENGINE_REL}/render/giBricks.js`, `${ENGINE_REL}/render/lighting.js`, `${ENGINE_REL}/render/materials.js`, `${ENGINE_REL}/render/modeling.js`, `${ENGINE_REL}/render/occlusion.js`, `${ENGINE_REL}/render/patches.js`, `${ENGINE_REL}/render/PostFX.js`,
-  `${ENGINE_REL}/modules/water/Water.js`, `${ENGINE_REL}/modules/fog/index.js`, `${ENGINE_REL}/modules/calendar/Calendar.js`, `${ENGINE_REL}/modules/calendar/index.js`, `${ENGINE_REL}/modules/sky/Sky.js`, `${ENGINE_REL}/modules/sky/skyModule.js`, `${ENGINE_REL}/modules/weather/Weather.js`, `${ENGINE_REL}/modules/weather/weatherDraw.js`, `${ENGINE_REL}/modules/particles/Particles.js`, `${ENGINE_REL}/modules/swarm/Swarm.js`, `${ENGINE_REL}/modules/ambience/Ambience.js`, `${ENGINE_REL}/modules/music/Music.js`, `${ENGINE_REL}/modules/timeline/Timeline.js`, `${ENGINE_REL}/modules/debug/DebugPanel.js`, `${ENGINE_REL}/modules/hlod/index.js`, `${ENGINE_REL}/modules/gen/index.js`, `${ENGINE_REL}/modules/gen/Gen.js`, `${ENGINE_REL}/modules/lights/index.js`, `${ENGINE_REL}/modules/hud/index.js`, `${ENGINE_REL}/modules/flow/index.js`,
+  `${ENGINE_REL}/render/graphics.js`, `${ENGINE_REL}/render/areas.js`, `${ENGINE_REL}/render/detail.js`, `${ENGINE_REL}/render/gi.js`, `${ENGINE_REL}/render/giBake.js`, `${ENGINE_REL}/render/giBricks.js`, `${ENGINE_REL}/render/lighting.js`, `${ENGINE_REL}/render/materials.js`, `${ENGINE_REL}/render/modeling.js`, `${ENGINE_REL}/render/occlusion.js`, `${ENGINE_REL}/render/patches.js`, `${ENGINE_REL}/render/PostFX.js`,
+  `${ENGINE_REL}/modules/water/Water.js`, `${ENGINE_REL}/modules/fog/index.js`, `${ENGINE_REL}/modules/calendar/Calendar.js`, `${ENGINE_REL}/modules/calendar/index.js`, `${ENGINE_REL}/modules/sky/Sky.js`, `${ENGINE_REL}/modules/sky/skyModule.js`, `${ENGINE_REL}/modules/weather/Weather.js`, `${ENGINE_REL}/modules/weather/index.js`, `${ENGINE_REL}/modules/weather/weatherDraw.js`, `${ENGINE_REL}/modules/particles/Particles.js`, `${ENGINE_REL}/modules/swarm/Swarm.js`, `${ENGINE_REL}/modules/ambience/Ambience.js`, `${ENGINE_REL}/modules/music/Music.js`, `${ENGINE_REL}/modules/timeline/Timeline.js`, `${ENGINE_REL}/modules/debug/DebugPanel.js`, `${ENGINE_REL}/modules/hlod/index.js`, `${ENGINE_REL}/modules/gen/index.js`, `${ENGINE_REL}/modules/gen/Gen.js`, `${ENGINE_REL}/modules/lights/index.js`, `${ENGINE_REL}/modules/hud/index.js`, `${ENGINE_REL}/modules/flow/index.js`,
   `${ENGINE_REL}/modules/net/Net.js`, `${ENGINE_REL}/modules/net/index.js`, `${ENGINE_REL}/modules/net/transports.js`,
   `${ENGINE_REL}/modules/world/World.js`, `${ENGINE_REL}/modules/world/index.js`, `${ENGINE_REL}/modules/grid/index.js`, `${ENGINE_REL}/modules/grid/Grid.js`, `${ENGINE_REL}/modules/grid/Layer.js`, `${ENGINE_REL}/modules/grid/tileset.js`,
   `${ENGINE_REL}/core/base/Random.js`, `${ENGINE_REL}/core/input/inputSeat.js`, `${ENGINE_REL}/core/threads/Commits.js`, `${ENGINE_REL}/core/threads/Threads.js`, `${ENGINE_REL}/core/ops/Ops.js`, `${ENGINE_REL}/core/scene/pose.js`, `${ENGINE_REL}/core/threads/Jobs.js`, `${ENGINE_REL}/core/base/Events.js`, `${ENGINE_REL}/core/stream/Stream.js`, `${ENGINE_REL}/core/stream/Batching.js`, `${ENGINE_REL}/core/scene/Rays.js`, `${ENGINE_REL}/core/inspect/dev.js`, `${ENGINE_REL}/core/base/I18n.js`, `${ENGINE_REL}/core/audio/Audio.js`, `${ENGINE_REL}/core/audio/audioVoice.js`, `${ENGINE_REL}/core/input/Input.js`, `${ENGINE_REL}/core/saves/Saves.js`, `${ENGINE_REL}/core/saves/saveWriter.js`, `${ENGINE_REL}/core/saves/saveSlots.js`, `${ENGINE_REL}/core/saves/session.js`, `${ENGINE_REL}/core/engine/page.js`, `${ENGINE_REL}/core/inspect/Budget.js`,
@@ -63,22 +67,30 @@ export const MIGRATED_JS_REL = [
 // Gameplay-side add-ons such as the terrain generator (world shape is not a picture, so it may not live in a style) and shared post effects:
 // npm name `@threedog/<name>`, monorepo folder packages/<name>/ (one workspace each). Listed by name so rules scan them.
 /** Add-on package names (without the @threedog/ scope) */
-const ADDON_PKGS = ['terrain-noise', 'post-effects'];
+const ADDON_PKGS = ['terrain-noise', 'post-effects', 'kits', 'shaders', 'flora', 'arch', 'vfx', 'characters-ext', 'synth'];
 /** Absolute folder of an add-on package (monorepo: packages/<name>; game mode: node_modules/@threedog/<name>) */
 export const addonDir = name => MODE === 'monorepo' ? abs(`packages/${name}`) : join(abs('node_modules/@threedog'), name);
 /** Add-on folders scanned as project source, relative to ROOT (game mode: the installed copies under node_modules/@threedog) */
 export const ADDONS_REL = ADDON_PKGS.map(n => rel(addonDir(n)));
-/** Entry file of an add-on import such as '@threedog/terrain-noise', null for anything else */
+/** Entry file of an add-on import such as '@threedog/terrain-noise' or '@threedog/kits/rpg', null for anything else */
 export const optionalEntry = spec => {
-  const a = spec.startsWith('@threedog/') ? spec.slice('@threedog/'.length).split('/')[0] : null;
-  return a && ADDON_PKGS.includes(a) ? join(addonDir(a), 'index.js') : null;
+  if (!spec.startsWith('@threedog/')) return null;
+  const parts = spec.slice('@threedog/'.length).split('/');
+  const a = parts[0];
+  if (!a || !ADDON_PKGS.includes(a)) return null;
+  const dir = addonDir(a);
+  if (parts.length > 1) {
+    const sub = join(dir, parts.slice(1).join('/') + '.js');
+    if (existsSync(sub)) return sub;
+  }
+  return join(dir, 'index.js');
 };
 export const EXAMPLES_REL = `${ENGINE_REL}/examples`;
 export const ENGINE_TESTS_REL = `${ENGINE_REL}/tests`;
 export const DOCS_REL = `${ENGINE_REL}/docs`;
 export const API_MD_REL = `${DOCS_REL}/API.md`;
 export const API_DIR_REL = `${DOCS_REL}/api`;
-export const CODEMAP_REL = `${DOCS_REL}/CODEMAP.md`;
+export const CODEMAP_REL = MODE === 'monorepo' ? 'docs/CODEMAP.md' : `${DOCS_REL}/CODEMAP.md`;
 export const RECIPES_REL = `${DOCS_REL}/recipes`;
 export const EVENTS_GEN_REL = `${CORE_REL}/base/events.generated.js`;
 export const CORE_DTS_REL = `${TYPES_REL}/core.d.ts`;
@@ -141,16 +153,33 @@ export function notGameSource(p, start, isDir) {
 export const SOURCE_DIRS_REL = [...ENGINE_CODE_DIRS_REL, ...ADDONS_REL, EXAMPLES_REL, ENGINE_TESTS_REL, TOOLS_REL, GAMES_REL];
 /** Native engine: not scanned as game source, but the duplicate rules (R10, R31) compare their code with the engine's (folders relative to the repo root; absent ones are skipped) */
 export const NATIVE_REL = 'packages/native';
+/** Use the same Native checkout for offline topic discovery and the CLI it describes. */
+export function findNativeDir(entry = 'threedog-native.mjs', dir = ROOT) {
+  const hasBin = p => !!p && existsSync(join(p, 'bin', entry));
+  // A Native launcher prefers the project's installation. Resolve its public
+  // manifest only: discovery must never import game code or a local package.
+  if (MODE === 'game' && dir === ROOT || nativeProject(dir)) {
+    try {
+      const file = createRequire(join(resolve(dir), 'package.json')).resolve('threedog-native/package.json');
+      if (readJson(file)?.name === 'threedog-native' && hasBin(dirname(file))) return dirname(file);
+    } catch { /* no accessible installation */ }
+  }
+  // An explicit tools runtime override must fail closed if it is missing.
+  const candidates = process.env.THREEDOG_NATIVE_DIR ? [resolve(process.env.THREEDOG_NATIVE_DIR)]
+    : [process.env.THREEDOG_ENGINE_DIR && resolve(process.env.THREEDOG_ENGINE_DIR, NATIVE_REL),
+      MODE === 'monorepo' && join(ROOT, NATIVE_REL), join(TOOLS, '..', 'native')];
+  return candidates.find(hasBin) ?? null;
+}
 export const DUP_EXTRA_DIRS_REL = ['src', 'bin', 'tools', 'examples'].map(d => `${NATIVE_REL}/${d}`);
 /** Game code (examples + games/*): only checked for direct new materials, type checking, key text, etc. */
 export const GAME_CODE_DIRS_REL = [EXAMPLES_REL, GAMES_REL];
 /** Generated docs and declarations (not edited by hand, exempt from size checks) */
 export const GENERATED = [
-  new RegExp(`^${DOCS_REL}/API\\.md$`), new RegExp(`^${API_DIR_REL}/`), new RegExp(`^${DOCS_REL}/CODEMAP\\.md$`), /\/GAMEMAP\.md$/,
-  new RegExp(`^${TYPES_GEN_REL}/`), new RegExp(`^${ENGINE_REL}/llms\\.txt$`), new RegExp(`^${METADATA_REL}$`),
+  new RegExp(`^${DOCS_REL}/API\\.md$`), new RegExp(`^${API_DIR_REL}/`), /^docs\/CODEMAP\.md$/, new RegExp(`^${DOCS_REL}/CODEMAP\\.md$`), /\/GAMEMAP\.md$/,
+  new RegExp(`^${TYPES_GEN_REL}/`), new RegExp(`^${ENGINE_REL}/llms\\.txt$`), new RegExp(`^${METADATA_REL}$`), new RegExp(`^${SECTION_HOMES_REL}$`),
 ];
 
-/** Every game folder (with a main.js), absolute paths (see project().gameDirs) */
+/** Every game folder (web or standalone Native), absolute paths (see project().gameDirs) */
 export const gameDirs = PROJECT.gameDirs;
 
 /**
@@ -177,7 +206,7 @@ export function workspaceOf(dir) {
 export function findWorkspace(name) {
   if (!name) return null;
   const list = workspaces();
-  const n = String(name).replace(/[\\/]$/, '');
+  const n = posix(String(name)).replace(/[\\/]$/, '');
   // a path from the current folder ('.', '../farm', an absolute path) names the workspace at that path: `check -w .` inside a game said "not found"
   const at = canon(n);
   const exact = list.find(d => d === at || rel(d) === n || basename(d) === n || '@threedog/' + basename(d) === n || (d === ENGINE && (n === 'engine' || n === ENGINE_PKG)));

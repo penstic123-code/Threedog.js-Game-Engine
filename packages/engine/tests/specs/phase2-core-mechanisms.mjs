@@ -194,6 +194,10 @@ export const specs = [
         a.state = 'cave';
         amb.update(1);
         const inCave = { filters: { ...a.info.filters }, reverb: a.info.reverb?.place };
+        let atomic = false;
+        const before = JSON.stringify(amb.info);
+        try { amb.rules([{ sound: 'hum' }, { filter: 3 }]); }
+        catch { atomic = before === JSON.stringify(amb.info) && a.info.filters.sfx === 450 && a.info.reverb?.place === 0.65; }
         a.state = null;
         amb.update(1);
         const outCave = { filters: { ...a.info.filters }, reverb: a.info.reverb?.place };
@@ -203,9 +207,10 @@ export const specs = [
         const afterStop = { filters: { ...a.info.filters }, reverb: a.info.reverb?.place };
         h1.remove(); h2.remove();
         a.reverb(null);
-        return { badCombo, inCave, outCave, afterStop };
+        return { atomic, badCombo, inCave, outCave, afterStop };
       });
       check('filter rule with sound is refused with ambience-rule', r.badCombo === 'ambience-rule', JSON.stringify(r));
+      check('a rejected replacement preserves the rules and active room', r.atomic, JSON.stringify(r));
       check('combined cave rule activates reverb and aggregates min filter Hz across rules', r.inCave.reverb === 0.65 && r.inCave.filters.sfx === 450 && r.inCave.filters.ambience === 800 && r.inCave.filters.music === 800, JSON.stringify(r.inCave));
       check('leaving cave clears both filter and reverb place', Object.keys(r.outCave.filters).length === 0 && r.outCave.reverb == null, JSON.stringify(r.outCave));
       check('ambience._stop() releases active filter handle and reverb place immediately', Object.keys(r.afterStop.filters).length === 0 && r.afterStop.reverb == null, JSON.stringify(r.afterStop));

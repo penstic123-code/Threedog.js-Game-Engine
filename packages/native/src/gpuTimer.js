@@ -7,7 +7,7 @@ export class NativeGpuTimer extends WebGpuTimer {
   constructor(renderer, suspend = null) { super(renderer); this.suspend = suspend; }
   end() {
     const ms = this.r?.backend?.gpuMs;   // about two frames old; null until the first resolves
-    if (ms != null && !this.suspend?.()) this.ms = ms;
+    this.ms = Number.isFinite(ms) && !this.suspend?.() ? ms : null;
   }
-  computeFrame() {}   // no per-pass compute table here: renderer.frame.describe() has the pass times
+  get supported() { return false; }   // Native pass times live on renderer.frame.describe()
 }

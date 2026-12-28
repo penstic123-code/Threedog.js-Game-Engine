@@ -31,8 +31,8 @@ const CEILING_KB = { webgpu: 1159 };   // the classic WebGL route (ceiling 1125)
  *  import.meta.env), and lazy-loading it would not bring the load near 650; so the ceiling moved to the next round number: 660
  *  Now: first load ~658 KB, ceiling 660. It holds the engine core and the render wheels (GI, shadows, probes, post) with describe / describeText, the budget and the scenario
  *  state; it does not hold the lazy chunks: the inspect readers (scene, seen, materials, perf, gi, hdr) and engine.dev.catalog with the picture menu (core/inspect/inspectTools.js), and the lightmap mount
- *  (render/lightmap.js, loaded by the first lightmap load or by a baked directory at start) */
-const FIRST_KB = { webgpu: 660 };
+ *  2026-12-22 4.0.0: 3.3 L2 core/render primitives (renderProfile, audio.addDsp, Animator springBone/morphTarget/multi-bone IK/maskLayer, stylized TSL helpers, probe visibility/shadow filter updates) grew first load from 658 -> 671 KB gzip while 4.0.0 stripped all 6 L3 contracts from the root entry (0 L3 modules in first load); ceiling moved 660 -> 675. */
+const FIRST_KB = { webgpu: 675 };
 /** rendered bytes of three/build/three.module.js allowed in the first load: the re-exports three/webgpu keeps, no renderer code */
 const THREE_MODULE_MAX_BYTES = 1024;
 

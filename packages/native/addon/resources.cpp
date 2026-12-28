@@ -17,8 +17,37 @@ std::unordered_map<uint32_t, uint32_t> g_slotNum;
 std::unordered_map<uint32_t, uint8_t> g_slotKind;
 std::vector<uint32_t> g_resFree, g_sampFree;
 std::unordered_set<uint32_t> g_indirectIds;
+std::unordered_map<uint32_t, uint32_t> g_indirectParents;
 bool g_indirectDirty = false;
 uint32_t g_next = 1;
+
+static uint32_t parentOf(uint32_t id) {
+    auto it = g_viewParent.find(id);
+    return it != g_viewParent.end() ? it->second : id;
+}
+
+void markIndirectAdded(uint32_t id) {
+    if (g_indirectIds.insert(id).second) {
+        g_indirectParents[parentOf(id)]++;
+    }
+    g_indirectDirty = true;
+}
+
+void markIndirectRemoved(uint32_t id) {
+    if (g_indirectIds.erase(id) > 0) {
+        uint32_t p = parentOf(id);
+        auto it = g_indirectParents.find(p);
+        if (it != g_indirectParents.end()) {
+            if (it->second <= 1) g_indirectParents.erase(it);
+            else it->second--;
+        }
+    }
+}
+
+void touchIndirectParent(uint32_t resId) {
+    if (resId == 0) return;
+    if (g_indirectParents.count(parentOf(resId)) > 0) g_indirectDirty = true;
+}
 
 // 资源槽从 1 开始：槽 0（堆索引 0）是 device.cpp 写好的常驻空描述符，代表「没有资源」
 static uint32_t g_resNext = 1, g_sampNext = 0;
@@ -38,6 +67,7 @@ static ComputePipelineHandle g_mipPsoArr;
 static ComputePipelineHandle g_mipPso3D;
 static SamplerHandle g_mipSampler;
 static std::unordered_map<uint32_t, std::vector<BindingSetHandle>> g_mipBindings;
+uint32_t mipBindingCount() { return (uint32_t)g_mipBindings.size(); }
 
 void cleanupResources() {
     g_resFree.clear();
@@ -113,19 +143,29 @@ uint32_t registerHandle(ResourceHandle r, HandleKind kind, SlotTable table, cons
     return id;
 }
 
-void replaceSlot(uint32_t id, const SlotWriter& write) {
-    SlotTable table = (SlotTable)g_slotKind.at(id);
-    uint32_t slot = allocWrittenSlot(table, write);
-    auto& fs = g_frames[g_frameIdx];
-    (table == SlotTable::Res ? fs.pendingResFree : fs.pendingSampFree).push_back(g_slotNum[id]);
-    g_slotNum[id] = slot;
-    g_heapIdx[id] = heapIndexOf(table, slot);
-}
-
 void rewriteSlot(uint32_t id, const SlotWriter& write) { write(g_slotNum.at(id), g_heapIdx.at(id)); }
 
+uint32_t stageResSlot(const SlotWriter& write) {
+    return allocWrittenSlot(SlotTable::Res, write);
+}
+
+void cancelStagedResSlot(uint32_t slot) {
+    g_resFree.push_back(slot);
+}
+
+void commitStagedResSlot(uint32_t id, uint32_t newSlot) {
+    auto& fs = g_frames[g_frameIdx];
+    fs.pendingResFree.push_back(g_slotNum.at(id));
+    g_slotNum[id] = newSlot;
+    g_heapIdx[id] = heapIndexOf(SlotTable::Res, newSlot);
+}
+
 SlotWriter textureSrvWriter(ITexture* tex) {
-    return [tex](uint32_t slot, uint32_t) { g_nv->writeDescriptorTable(g_resTable, BindingSetItem::Texture_SRV(slot, tex)); };
+    return [tex](uint32_t slot, uint32_t) {
+        if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::Texture_SRV(slot, tex))) {
+            fail("writeDescriptorTable(Texture_SRV) failed");
+        }
+    };
 }
 
 // 一次 draw / dispatch 的一个绑定：uniform 录制时上传到每帧环形缓冲，其余由 rgBinding 同时登记读写和要的状态
@@ -175,8 +215,10 @@ SlotWriter textureUavWriter(ITexture* tex, uint32_t mip) {
     return [tex, mip](uint32_t slot, uint32_t) {
         const auto& td = tex->getDesc();
         uint32_t numSlices = td.dimension == TextureDimension::Texture3D ? 1 : td.arraySize;
-        g_nv->writeDescriptorTable(g_resTable, BindingSetItem::Texture_UAV(
-            slot, tex, nonSrgbUavAlias(td.format), TextureSubresourceSet(mip, 1, 0, numSlices)));
+        if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::Texture_UAV(
+            slot, tex, nonSrgbUavAlias(td.format), TextureSubresourceSet(mip, 1, 0, numSlices)))) {
+            fail("writeDescriptorTable(Texture_UAV) failed");
+        }
     };
 }
 
@@ -216,7 +258,9 @@ Napi::Value CreateBuffer(const Napi::CallbackInfo& i) {
     bool structured = hk == HandleKind::StructuredBuffer;
     IBuffer* b = buf.Get();
     uint32_t id = registerHandle(buf, hk, SlotTable::Res, [b, structured](uint32_t slot, uint32_t) {
-        g_nv->writeDescriptorTable(g_resTable, structured ? BindingSetItem::StructuredBuffer_SRV(slot, b) : BindingSetItem::RawBuffer_SRV(slot, b));
+        if (!g_nv->writeDescriptorTable(g_resTable, structured ? BindingSetItem::StructuredBuffer_SRV(slot, b) : BindingSetItem::RawBuffer_SRV(slot, b))) {
+            fail("writeDescriptorTable(Buffer_SRV) failed");
+        }
     });
     return Napi::Number::New(i.Env(), id);
 }
@@ -249,7 +293,7 @@ Napi::Value WriteBuffer(const Napi::CallbackInfo& i) {
         std::vector<uint8_t> copy(static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + byteLen);
         rgFn([buf, copy = std::move(copy), offset] { g_cl->writeBuffer(buf, copy.data(), copy.size(), offset); }, byteLen);
     }
-    if (g_indirectIds.count(id)) g_indirectDirty = true;
+    touchIndirectParent(id);
     return i.Env().Undefined();
 }
 
@@ -370,7 +414,7 @@ Napi::Value WriteTexture(const Napi::CallbackInfo& i) {
         std::vector<uint8_t> copy(src, src + requiredBytes);
         rgFn([t, slice, mip, copy = std::move(copy), row, depthPitch] { g_cl->writeTexture(t, slice, mip, copy.data(), row, depthPitch); }, requiredBytes);
     }
-    if (g_indirectIds.count(id)) g_indirectDirty = true;
+    touchIndirectParent(id);
     return i.Env().Undefined();
 }
 
@@ -406,7 +450,7 @@ static void blitTexture2D(ITexture* src, uint32_t smip, uint32_t sz, uint32_t sx
                           ITexture* dst, uint32_t dmip, uint32_t dz, uint32_t dx, uint32_t dy,
                           uint32_t w, uint32_t h) {
     const auto& dd = dst->getDesc();
-    auto* psoPtr = fullscreenPipeline(g_blit, "blit",
+    auto pipeline = fullscreenPipeline(g_blit, "blit",
         BindingLayoutDesc().setVisibility(ShaderType::Pixel).setRegisterSpace(0)
             .addItem(BindingLayoutItem::PushConstants(0, 32)).addItem(BindingLayoutItem::Texture_SRV(0)),
         R"(
@@ -428,9 +472,9 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
     if (!bs) fail("createBindingSet(blit) failed");
     rgUseTex(0, src, ssub, ResourceStates::ShaderResource);
     rgUseFramebuffer(fb);
-    rgFn([psoPtr, fb, bs, dx, dy, sx, sy, smip, w, h] {   // fb / bs 只活在这次拷贝里，由 lambda 持有到回放
+    rgFn([pipeline, fb, bs, dx, dy, sx, sy, smip, w, h] {   // fb / bs 只活在这次拷贝里，由 lambda 持有到回放
         GraphicsState gs;
-        gs.pipeline = psoPtr; gs.framebuffer = fb; gs.bindings = { bs };
+        gs.pipeline = pipeline.Get(); gs.framebuffer = fb; gs.bindings = { bs };
         Viewport vp((float)dx, (float)(dx + w), (float)dy, (float)(dy + h), 0.f, 1.f);
         gs.viewport.addViewportAndScissorRect(vp);
         g_cl->setGraphicsState(gs);
@@ -473,7 +517,7 @@ Napi::Value CopyTexture(const Napi::CallbackInfo& i) {
             rgUseTex(0, src, TextureSubresourceSet(smip, 1, sz, 1), ResourceStates::ResolveSource);
             rgUseTex(0, dst, TextureSubresourceSet(dmip, 1, dz, 1), ResourceStates::ResolveDest);
             rgFn([dst, dmip, dz, src, smip, sz] { g_cl->resolveTexture(dst, TextureSubresourceSet(dmip, 1, dz, 1), src, TextureSubresourceSet(smip, 1, sz, 1)); });
-            if (g_indirectIds.count(dstId)) g_indirectDirty = true;
+            touchIndirectParent(dstId);
             return i.Env().Undefined();
         }
         ITexture* sc = scratchTexture2D(sd0.width, sd0.height, sd0.format, ResourceStates::ShaderResource, "copy-resolve-scratch");
@@ -498,7 +542,7 @@ Napi::Value CopyTexture(const Napi::CallbackInfo& i) {
         for (uint32_t s = 0; s < d; s++) {
             blitTexture2D(src, smip, sz + s, sx, sy, dst, dmip, dz + s, dx, dy, w, h);
         }
-        if (g_indirectIds.count(dstId)) g_indirectDirty = true;
+        touchIndirectParent(dstId);
         return i.Env().Undefined();
     }
     if (sd.dimension == TextureDimension::Texture3D) {
@@ -514,7 +558,7 @@ Napi::Value CopyTexture(const Napi::CallbackInfo& i) {
             rgFn([dst, ds, src, ss] { g_cl->copyTexture(dst, ds, src, ss); });
         }
     }
-    if (g_indirectIds.count(dstId)) g_indirectDirty = true;
+    touchIndirectParent(dstId);
     return i.Env().Undefined();
 }
 
@@ -638,7 +682,7 @@ Napi::Value GenerateMipmaps(const Napi::CallbackInfo& i) {
             else rgDispatch((dw + 7) / 8, (dh + 7) / 8, isArr ? td.arraySize : 1);
         }
     }
-    if (g_indirectIds.count(id)) g_indirectDirty = true;
+    touchIndirectParent(id);
     return i.Env().Undefined();
 }
 
@@ -659,14 +703,62 @@ Napi::Value CreateSampler(const Napi::CallbackInfo& i) {
     ISampler* sp = samp.Get();
     uint32_t id = registerHandle(samp, HandleKind::Sampler, SlotTable::Samp, [&](uint32_t slot, uint32_t heapIdx) {
         if (isCmp) d3d12WriteComparisonSampler(d, cmp, heapIdx);
-        else g_nv->writeDescriptorTable(g_sampTable, BindingSetItem::Sampler(slot, sp));
+        else if (!g_nv->writeDescriptorTable(g_sampTable, BindingSetItem::Sampler(slot, sp))) {
+            fail("writeDescriptorTable(Sampler) failed");
+        }
     });
     return Napi::Number::New(i.Env(), id);
+}
+
+// A UI composite is in surface coordinates. Composite at full size and then
+// copy the requested subrect, including subrects away from (0, 0).
+static ITexture* readbackSource(ITexture* texture, uint32_t& id, bool ui, uint32_t mip, uint32_t slice) {
+    if (!ui || mip != 0 || slice != 0 || !webViewHasVisiblePixels()) return texture;
+    const auto& td = texture->getDesc();
+    ITexture* comp = scratchTexture2D(td.width, td.height, td.format, ResourceStates::ShaderResource, "readback-ui-comp");
+    webViewCompositeOver(texture, id, comp, 0);
+    id = 0;
+    return comp;
+}
+
+static bool isDepthStencilFormat(Format fmt) {
+    const auto& fi = getFormatInfo(fmt);
+    return fi.hasDepth || fi.hasStencil;
+}
+
+static size_t readbackPlane0Bpp(Format fmt) {
+    // Staging row pitch for BC textures describes blocks, not rows of pixels.
+    if (getFormatInfo(fmt).blockSize > 1) fail("pixel readback does not support block-compressed textures");
+    switch (fmt) {
+        case Format::D32S8:
+        case Format::D24S8:
+        case Format::D32:
+            return 4;
+        case Format::D16:
+            return 2;
+        default:
+            return getFormatInfo(fmt).bytesPerBlock;
+    }
+}
+
+struct StagingMapGuard {
+    IStagingTexture* tex = nullptr;
+    void release() {
+        if (tex && g_nv) { g_nv->unmapStagingTexture(tex); tex = nullptr; }
+    }
+    ~StagingMapGuard() { release(); }
+};
+
+static uint32_t g_debugReadbackFailNext = 0;
+Napi::Value DebugReadbackFailNext(const Napi::CallbackInfo& i) {
+    g_debugReadbackFailNext = i.Length() > 0 && i[0].IsNumber() ? u32(i[0], "debugReadbackFailNext") : 0;
+    return i.Env().Undefined();
 }
 
 Napi::Value ReadTexture(const Napi::CallbackInfo& i) {
     uint32_t texId = u32(i[0], "readTexture handle");
     auto* t = get<ITexture>(texId); auto td = t->getDesc();
+    if (td.sampleCount > 1) fail("readTexture does not support MSAA textures directly (resolve first)");
     uint32_t sx = 0, sy = 0, w = td.width, h = td.height, mip = 0, slice = 0;
     bool raw = false;
     bool compositeUI = false;
@@ -686,57 +778,55 @@ Napi::Value ReadTexture(const Napi::CallbackInfo& i) {
     uint32_t maxSlices = td.dimension == TextureDimension::Texture3D ? std::max(1u, td.depth >> mip) : td.arraySize;
     if (!inRange(sx, w, mw) || !inRange(sy, h, mh) || slice >= maxSlices) fail("readTexture out of bounds");
 
-    const auto& fi = getFormatInfo(td.format);
-    size_t bpp = fi.bytesPerBlock;
+    size_t bpp = readbackPlane0Bpp(td.format);
     bool bgra = td.format == Format::BGRA8_UNORM || td.format == Format::SBGRA8_UNORM;
     if (!raw && !bgra && td.format != Format::RGBA8_UNORM && td.format != Format::SRGBA8_UNORM) fail("readTexture of this format");
 
+    // D3D12 forbids partial pSrcBox copies on depth/stencil formats: copy the full mip plane 0 to staging and crop on CPU.
+    bool depthCopy = isDepthStencilFormat(td.format);
+    uint32_t copyW = depthCopy ? mw : w;
+    uint32_t copyH = depthCopy ? mh : h;
+    uint32_t cropX = depthCopy ? sx : 0;
+    uint32_t cropY = depthCopy ? sy : 0;
+
     TextureDesc sd;
-    sd.width = w; sd.height = h; sd.depth = 1; sd.arraySize = 1; sd.mipLevels = 1;
+    sd.width = copyW; sd.height = copyH; sd.depth = 1; sd.arraySize = 1; sd.mipLevels = 1;
     sd.format = td.format; sd.dimension = TextureDimension::Texture2D;
     sd.isRenderTarget = false; sd.initialState = ResourceStates::Unknown; sd.keepInitialState = false;
-    if (!g_readbackTex || g_readbackTexW != w || g_readbackTexH != h || g_readbackTexFmt != td.format) {
+    if (!g_readbackTex || g_readbackTexW != copyW || g_readbackTexH != copyH || g_readbackTexFmt != td.format) {
         g_readbackTex = g_nv->createStagingTexture(sd, CpuAccessMode::Read);
         if (!g_readbackTex) { dumpDebug(); fail("createStagingTexture failed"); }
-        g_readbackTexW = w; g_readbackTexH = h; g_readbackTexFmt = td.format;
+        g_readbackTexW = copyW; g_readbackTexH = copyH; g_readbackTexFmt = td.format;
     }
 
     TextureSlice srcSlice;
-    srcSlice.x = sx; srcSlice.y = sy; srcSlice.z = td.dimension == TextureDimension::Texture3D ? slice : 0;
-    srcSlice.width = w; srcSlice.height = h; srcSlice.depth = 1;
+    srcSlice.x = depthCopy ? 0 : sx; srcSlice.y = depthCopy ? 0 : sy;
+    srcSlice.z = td.dimension == TextureDimension::Texture3D ? slice : 0;
+    srcSlice.width = copyW; srcSlice.height = copyH; srcSlice.depth = 1;
     srcSlice.mipLevel = mip; srcSlice.arraySlice = td.dimension == TextureDimension::Texture3D ? 0 : slice;
     TextureSlice dstSlice;
-    dstSlice.x = 0; dstSlice.y = 0; dstSlice.z = 0; dstSlice.width = w; dstSlice.height = h; dstSlice.depth = 1;
+    dstSlice.x = 0; dstSlice.y = 0; dstSlice.z = 0; dstSlice.width = copyW; dstSlice.height = copyH; dstSlice.depth = 1;
     dstSlice.mipLevel = 0; dstSlice.arraySlice = 0;
 
-    aliasPin(texId);   // CPU 读过的贴图可能在帧外再被读，不当临时贴图
-    ITexture* readSrc = t;
+    aliasPin(texId);
     uint32_t readTexId = texId;
-    if (compositeUI && sx == 0 && sy == 0 && mip == 0 && slice == 0 && webViewHasVisiblePixels()) {
-        // Composite UI into scratch texture so CPU readback matches presented frames without mutating scene color.
-        ITexture* comp = scratchTexture2D(w, h, td.format, ResourceStates::ShaderResource, "readback-ui-comp");
-        webViewCompositeOver(t, texId, comp, 0);
-        readSrc = comp;
-        readTexId = 0;
-    }
+    ITexture* readSrc = readbackSource(t, readTexId, compositeUI, mip, slice);
     {
         RgScope scope;
         rgUseTex(readTexId, readSrc, TextureSubresourceSet(srcSlice.mipLevel, 1, srcSlice.arraySlice, 1), ResourceStates::CopySource);
-        IStagingTexture* staging = g_readbackTex.Get();   // 回读堆一直处在 CopyDest，不用转
+        IStagingTexture* staging = g_readbackTex.Get();
         rgFn([staging, dstSlice, readSrc, srcSlice] { g_cl->copyTexture(staging, dstSlice, readSrc, srcSlice); });
     }
-    flushAndWait();   // 同步回读：图在这里分段，录到现在的全部回放、提交、等完
+    flushAndWait();
 
     size_t pitch = 0;
     auto* p = (const uint8_t*)g_nv->mapStagingTexture(g_readbackTex, dstSlice.resolve(sd), CpuAccessMode::Read, &pitch);
     if (!p) fail("readTexture mapStagingTexture returned null");
-    if (pitch < (size_t)w * bpp) {
-        g_nv->unmapStagingTexture(g_readbackTex);
-        fail("readTexture staging pitch smaller than row size");
-    }
+    StagingMapGuard guard{g_readbackTex.Get()};
+    if (pitch < (size_t)(cropX + w) * bpp) fail("readTexture staging pitch smaller than row size");
     auto out = Napi::Buffer<uint8_t>::New(i.Env(), (size_t)w * h * bpp);
     for (uint32_t y = 0; y < h; y++) {
-        const uint8_t* srcRow = p + y * pitch;
+        const uint8_t* srcRow = p + (size_t)(cropY + y) * pitch + (size_t)cropX * bpp;
         uint8_t* dstRow = out.Data() + (size_t)y * w * bpp;
         if (!raw && bgra) {
             for (uint32_t x = 0; x < w; x++) {
@@ -749,7 +839,7 @@ Napi::Value ReadTexture(const Napi::CallbackInfo& i) {
             memcpy(dstRow, srcRow, (size_t)w * bpp);
         }
     }
-    g_nv->unmapStagingTexture(g_readbackTex);
+    guard.release();
     return out;
 }
 
@@ -759,6 +849,7 @@ struct AsyncTexReadback {
     TextureDesc sd;
     TextureSlice dstSlice;
     uint32_t w = 0, h = 0;
+    uint32_t cropX = 0, cropY = 0;
     size_t bpp = 4;
     bool bgra = false;
     bool raw = false;
@@ -772,11 +863,18 @@ void texReadbackOnSubmit(IEventQuery* q) {
     for (auto& [id, r] : g_texReadbacks) if (!r.query) r.query = q;
 }
 void cleanupTexReadbacks() { g_texReadbacks.clear(); }
+size_t texReadbackCount() { return g_texReadbacks.size(); }
+
+static void retireTexReadback(std::unordered_map<uint32_t, AsyncTexReadback>::iterator it) {
+    if (it->second.staging) g_frames[g_frameIdx].pendingRelease.push_back(std::move(it->second.staging));
+    g_texReadbacks.erase(it);
+}
 
 Napi::Value ReadTextureAsync(const Napi::CallbackInfo& i) {
     if (g_texReadbacks.size() >= kMaxTexReadbacks) fail("readTextureAsync queue full (max 8)");
     uint32_t texId = u32(i[0], "readTextureAsync handle");
     auto* t = get<ITexture>(texId); auto td = t->getDesc();
+    if (td.sampleCount > 1) fail("readTextureAsync does not support MSAA textures directly (resolve first)");
     uint32_t sx = 0, sy = 0, w = td.width, h = td.height, mip = 0, slice = 0;
     bool raw = false, compositeUI = false;
     if (i.Length() > 3 && i[3].IsObject()) {
@@ -795,31 +893,34 @@ Napi::Value ReadTextureAsync(const Napi::CallbackInfo& i) {
     uint32_t maxSlices = td.dimension == TextureDimension::Texture3D ? std::max(1u, td.depth >> mip) : td.arraySize;
     if (!inRange(sx, w, mw) || !inRange(sy, h, mh) || slice >= maxSlices) fail("readTextureAsync out of bounds");
 
-    const auto& fi = getFormatInfo(td.format);
+    const size_t bpp = readbackPlane0Bpp(td.format);
     bool bgra = td.format == Format::BGRA8_UNORM || td.format == Format::SBGRA8_UNORM;
     if (!raw && !bgra && td.format != Format::RGBA8_UNORM && td.format != Format::SRGBA8_UNORM) fail("readTextureAsync of this format");
 
+    bool depthCopy = isDepthStencilFormat(td.format);
+    uint32_t copyW = depthCopy ? mw : w;
+    uint32_t copyH = depthCopy ? mh : h;
+
     AsyncTexReadback r;
-    r.sd.width = w; r.sd.height = h; r.sd.depth = 1; r.sd.arraySize = 1; r.sd.mipLevels = 1;
+    r.sd.width = copyW; r.sd.height = copyH; r.sd.depth = 1; r.sd.arraySize = 1; r.sd.mipLevels = 1;
     r.sd.format = td.format; r.sd.dimension = TextureDimension::Texture2D;
     r.sd.isRenderTarget = false; r.sd.initialState = ResourceStates::Unknown; r.sd.keepInitialState = false;
     r.staging = g_nv->createStagingTexture(r.sd, CpuAccessMode::Read);
     if (!r.staging) { dumpDebug(); fail("createStagingTexture failed"); }
-    r.w = w; r.h = h; r.bpp = fi.bytesPerBlock; r.bgra = bgra; r.raw = raw;
+    r.w = w; r.h = h;
+    r.cropX = depthCopy ? sx : 0; r.cropY = depthCopy ? sy : 0;
+    r.bpp = bpp; r.bgra = bgra; r.raw = raw;
 
     TextureSlice srcSlice;
-    srcSlice.x = sx; srcSlice.y = sy; srcSlice.z = td.dimension == TextureDimension::Texture3D ? slice : 0;
-    srcSlice.width = w; srcSlice.height = h; srcSlice.depth = 1;
+    srcSlice.x = depthCopy ? 0 : sx; srcSlice.y = depthCopy ? 0 : sy;
+    srcSlice.z = td.dimension == TextureDimension::Texture3D ? slice : 0;
+    srcSlice.width = copyW; srcSlice.height = copyH; srcSlice.depth = 1;
     srcSlice.mipLevel = mip; srcSlice.arraySlice = td.dimension == TextureDimension::Texture3D ? 0 : slice;
-    r.dstSlice = {}; r.dstSlice.width = w; r.dstSlice.height = h; r.dstSlice.depth = 1;
+    r.dstSlice = {}; r.dstSlice.width = copyW; r.dstSlice.height = copyH; r.dstSlice.depth = 1;
 
     aliasPin(texId);
-    ITexture* readSrc = t; uint32_t readTexId = texId;
-    if (compositeUI && sx == 0 && sy == 0 && mip == 0 && slice == 0 && webViewHasVisiblePixels()) {
-        ITexture* comp = scratchTexture2D(w, h, td.format, ResourceStates::ShaderResource, "readback-ui-comp-async");
-        webViewCompositeOver(t, texId, comp, 0);
-        readSrc = comp; readTexId = 0;
-    }
+    uint32_t readTexId = texId;
+    ITexture* readSrc = readbackSource(t, readTexId, compositeUI, mip, slice);
     {
         RgScope scope("tex-readback", "copy");
         rgUseTex(readTexId, readSrc, TextureSubresourceSet(srcSlice.mipLevel, 1, srcSlice.arraySlice, 1), ResourceStates::CopySource);
@@ -837,39 +938,67 @@ Napi::Value ReadTexturePoll(const Napi::CallbackInfo& i) {
     auto it = g_texReadbacks.find(ticket);
     if (it == g_texReadbacks.end()) fail("readTexturePoll unknown ticket " + std::to_string(ticket));
     auto& r = it->second;
-    if (!r.query || !queryDone(r.query)) return i.Env().Null();
+    // A halted/headless host can have no present or subsequent frame.
+    // Submit once on explicit request, without a synchronous read or an extra draw.
+    bool done = false;
+    try {
+        if (!r.query && i.Length() > 1 && i[1].IsBoolean() && i[1].As<Napi::Boolean>().Value()) {
+            if (!g_passes.empty()) fail("readTexturePoll cannot submit inside an active render pass");
+            submit();
+            advanceFrame();
+        }
+        done = r.query && queryDone(r.query);
+    } catch (...) {
+        retireTexReadback(it);
+        throw;
+    }
+    if (!done) return i.Env().Null();
+
+    if (g_debugReadbackFailNext > 0) {
+        g_debugReadbackFailNext--;
+        retireTexReadback(it);
+        fail("readTexturePoll injected terminal map failure");
+    }
+
     size_t pitch = 0;
     auto* p = (const uint8_t*)g_nv->mapStagingTexture(r.staging, r.dstSlice.resolve(r.sd), CpuAccessMode::Read, &pitch);
-    if (!p) fail("readTexturePoll mapStagingTexture returned null");
-    if (pitch < (size_t)r.w * r.bpp) { g_nv->unmapStagingTexture(r.staging); fail("readTexturePoll staging pitch smaller than row size"); }
-    auto out = Napi::Buffer<uint8_t>::New(i.Env(), (size_t)r.w * r.h * r.bpp);
-    for (uint32_t y = 0; y < r.h; y++) {
-        const uint8_t* srcRow = p + y * pitch;
-        uint8_t* dstRow = out.Data() + (size_t)y * r.w * r.bpp;
-        if (!r.raw && r.bgra) {
-            for (uint32_t x = 0; x < r.w; x++) {
-                dstRow[x * 4 + 0] = srcRow[x * 4 + 2]; dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
-                dstRow[x * 4 + 2] = srcRow[x * 4 + 0]; dstRow[x * 4 + 3] = srcRow[x * 4 + 3];
-            }
-        } else memcpy(dstRow, srcRow, (size_t)r.w * r.bpp);
+    if (!p) {
+        retireTexReadback(it);
+        fail("readTexturePoll mapStagingTexture returned null");
     }
-    g_nv->unmapStagingTexture(r.staging);
-    g_texReadbacks.erase(it);
-    return out;
+    try {
+        StagingMapGuard guard{r.staging.Get()};
+        if (pitch < (size_t)(r.cropX + r.w) * r.bpp) fail("readTexturePoll staging pitch smaller than row size");
+        auto out = Napi::Buffer<uint8_t>::New(i.Env(), (size_t)r.w * r.h * r.bpp);
+        for (uint32_t y = 0; y < r.h; y++) {
+            const uint8_t* srcRow = p + (size_t)(r.cropY + y) * pitch + (size_t)r.cropX * r.bpp;
+            uint8_t* dstRow = out.Data() + (size_t)y * r.w * r.bpp;
+            if (!r.raw && r.bgra) {
+                for (uint32_t x = 0; x < r.w; x++) {
+                    dstRow[x * 4 + 0] = srcRow[x * 4 + 2]; dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+                    dstRow[x * 4 + 2] = srcRow[x * 4 + 0]; dstRow[x * 4 + 3] = srcRow[x * 4 + 3];
+                }
+            } else memcpy(dstRow, srcRow, (size_t)r.w * r.bpp);
+        }
+        guard.release();
+        g_texReadbacks.erase(it);
+        return out;
+    } catch (...) {
+        retireTexReadback(it);
+        throw;
+    }
 }
 
 Napi::Value CancelTextureReadback(const Napi::CallbackInfo& i) {
     uint32_t ticket = u32(i[0], "cancelTextureReadback ticket");
     auto it = g_texReadbacks.find(ticket);
     if (it == g_texReadbacks.end()) fail("cancelTextureReadback unknown ticket " + std::to_string(ticket));
-    g_frames[g_frameIdx].pendingRelease.push_back(std::move(it->second.staging));
-    g_texReadbacks.erase(it);
+    retireTexReadback(it);
     return i.Env().Undefined();
 }
 
 Napi::Value Release(const Napi::CallbackInfo& i) {
     uint32_t id = u32(i[0], "release handle");
-    // TLAS 句柄归 accel.cpp（重建时原槽重写、按 g_tlasId 找槽），放掉后再建会把描述符写进 0 号槽
     if (id != 0 && id == tlasHandle()) fail("release of the engine-owned TLAS handle " + std::to_string(id));
     auto& slot = g_frames[g_frameIdx];
     evictFramebuffers(id);
@@ -886,8 +1015,9 @@ Napi::Value Release(const Napi::CallbackInfo& i) {
     cullForget(id);
     g_uavMip.erase(id);
     g_uavReadOnly.erase(id);
+    // Decrement parent indirect count BEFORE erasing g_viewParent[id].
+    markIndirectRemoved(id);
     g_viewParent.erase(id);
-    g_indirectIds.erase(id);
     if (g_uniforms.erase(id) > 0) return i.Env().Undefined();
 
     auto sk = g_slotKind.find(id);

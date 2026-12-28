@@ -60,8 +60,11 @@ import { trackForModule } from '../../core/engine/moduleTypes.js';
 const DEFINE_KEYS = keysSchema(['apply', 'limits', 'menu', 'label', 'options', 'min', 'max', 'step', 'levels', 'switch']);
 
 export class Settings {
-  constructor(engine, { action = 'cancel', storageKey, presets = {}, sections = true, freezeWorld = false } = {}, track) {
+  constructor(engine, { action = 'cancel', storageKey, presets = {}, sections = true, freezeWorld = false } = {}, ctx) {
+    const track = typeof ctx === 'function' ? ctx : ctx.track;
+    /** @internal the module's scoped capability context (null only when constructed with a raw track function) */ this._ctx = typeof ctx === 'function' ? null : ctx;
     /** @internal the module's ctx.track: listeners the settings and its sections add leave with the module */ this._track = track;
+    /** @internal action -> tracked settings-layer keybind handle (replaced on rebind so handles never pile up) */ this._bindings = new Map();
     this.engine = engine;
     this.action = action;
     /** @internal */ this._leftOut = omittedRows(sections);
@@ -69,7 +72,7 @@ export class Settings {
     this.presets = mergePresets(presets);
     engine.gfx.quality.rebase({ table: this.presets });   // every point's base now comes from the game's table; releaseLimits puts the default back
     /** @internal 'gfx.<name>' -> the label and apply of a level row settings.define made (the row itself is drawn for every point) */ this._levelRows = new Map();
-    this.storageKey = storageKey || engine.saves.storageKey('settings');
+    this.storageKey = storageKey || engine.storageKey('settings');
     this.sections = new Map();
     this.custom = new Map();         // game's custom settings: key -> { def, apply }
     /** @internal keys set before start() with no row yet: init() reports the ones no row came for */ this._early = new Set();
@@ -80,12 +83,16 @@ export class Settings {
     engine.i18n.set(STRINGS);
     // the default opener is the basic cancel key (the UI focus stack hands it to the menu when nothing else is open); another action is the
     // game's, declared here and bound by the game (settings({ action: 'menu' }) + engine.input.bind('menu', ['Tab']))
-    if (action !== 'cancel') track(engine.input.define(action, { label: 'settings.action', owner: 'settings' }));
+    if (action !== 'cancel') {
+      const input = this._ctx ? this._ctx.input : engine.input;
+      const h = input.define(action, { label: 'settings.action', ...(this._ctx ? {} : { owner: 'settings' }) });
+      if (!this._ctx) track(h);
+    }
 
     const stored = this._read();
     // the player's saved keys: through input.bind with layer 'settings', the one way to rebind (the settings layer of 'input.keys'). It works before the module that
     // declares an action is installed, so nothing waits for "every action registered"
-    for (const [a, k] of Object.entries(stored.bindings || {})) if (Array.isArray(k)) engine.input.bind(a, k, { layer: 'settings' });   // [] is a saved choice (no key), only a missing entry means never saved
+    for (const [a, k] of Object.entries(stored.bindings || {})) if (Array.isArray(k)) this._bindAction(a, k);   // [] is a saved choice (no key), only a missing entry means never saved
     this._defaults = this._currentValues();    // the engine's own values before the player's saved ones: what reset() goes back to
     // Only what the player changed is stored and applied, like describe().input.rebound for keys. The rest stays with whoever owns it (the device's preset, auto quality,
     // resolution, the game), so one volume change no longer pins every graphics value for all later launches
@@ -96,11 +103,21 @@ export class Settings {
     for (const [k, v] of Object.entries(pickedOf(this))) if (!k.startsWith('gfx.')) this._apply(k, v);
     pointsChanged(this);   // the levels (and the switches of points defined already) through the same path a point defined later takes, a stored level checked on the way
     // Tabs: true = the default set; a list picks built-in and optional tabs by name (optional ones register their own settings in setup)
-    if (sections === true) for (const [id, s] of Object.entries(BUILTIN_SECTIONS)) this.sections.set(id, s);
+    if (sections === true) for (const id of Object.keys(BUILTIN_SECTIONS)) this._builtin(id);
     else if (sections) for (const s of sections) this._builtin(s.id ?? s);
     // whatever tabs the game picked: a defined row must have a place to show (the tab hides while it has none)
     if (sections) this._builtin('options');
-    if (stored.locale && engine.i18n.languages.includes(stored.locale) && stored.locale !== engine.i18n.locale) engine.i18n.setLocale(stored.locale);
+    if (stored.locale && engine.i18n.languages.includes(stored.locale) && stored.locale !== engine.i18n.locale) {
+      const prevLocale = engine.i18n.locale;
+      engine.i18n.setLocale(stored.locale);
+      const appliedLocale = engine.i18n.locale;
+      // Tracked before the i18n:change save listener below so reverse-order cleanup removes that listener first and never clobbers stored locale
+      track({ remove: () => {
+        if (engine.i18n.locale === appliedLocale && engine.i18n.languages.includes(prevLocale)) {
+          engine.i18n.setLocale(prevLocale);
+        }
+      } });
+    }
 
     this.win = createWindow(engine, {
       id: 'settings', title: () => engine.i18n.t('settings.title'), hintAction: action,
@@ -131,12 +148,13 @@ export class Settings {
     this.focus = uiFocus(engine);
     track(this.focus.setRoot(() => engine.ui.open('settings')));   // unloaded, the back key must not open a window that left the page and hold the input behind it   // session-scope: same window
     // The close button, the back key and code all go through ui.close, emitting ui:open / ui:close
-    track(engine.events.on('ui:open', id => { if (id === 'settings') this._pause(true); }));
-    track(engine.events.on('ui:close', id => { if (id === 'settings') this._pause(false); }));
-    track(engine.events.on('page:fullscreen', () => { if (engine.ui.isOpen('settings')) this.win.refresh(); }));   // Esc or the key left fullscreen while the menu shows its switch
-    track(engine.events.on('i18n:change', () => { if (this._ready) this.save(); }));
+    const events = this._ctx ? this._ctx.events : { on: (ev, fn) => track(engine.events.on(ev, fn)) };
+    events.on('ui:open', id => { if (id === 'settings') this._pause(true); });
+    events.on('ui:close', id => { if (id === 'settings') this._pause(false); });
+    events.on('page:fullscreen', () => { if (engine.ui.isOpen('settings')) this.win.refresh(); });   // Esc or the key left fullscreen while the menu shows its switch
+    events.on('i18n:change', () => { if (this._ready) this.save(); });
     // an effect defined after the player's choice was read (a precision point, a post effect added later) gets it now, its switch too; one that left takes its row away
-    track(engine.gfx.quality.followPoints((name, came) => pointsChanged(this, name, came)));
+    track(engine.gfx.quality.watchPoints((name, came) => pointsChanged(this, name, came)));
   }
 
   // ---------- reading and writing settings ----------
@@ -158,7 +176,7 @@ export class Settings {
   _hasRow(key) {
     const e = this.engine;
     return key in this._defaults || this._isMethod(key) || this.custom.has(key) || (key.startsWith('gfx.') && e.mod.has(key)) || gfxRows(e).some(r => r.switchKey === key)
-      || (key.startsWith('vol.') && key.slice(4) in e.audio.levels);
+      || (key.startsWith('vol.') && key.slice(4) in (e.audio?.levels ?? {}));
   }
   /**
    * Change a setting: applies at once and saves. Changing a graphics setting turns the preset into "custom". A key no row owns throws: storing it would read back a value nothing
@@ -189,14 +207,15 @@ export class Settings {
     const p = name === 'auto' ? {} : presetValues(this, name), def = k => this.custom.has(k) ? this.custom.get(k).def : this._defaults[k];
     // a level or share this preset does not fill goes back to its default (a level: unpinned, the device's preset runs)
     for (const k of new Set([...Object.keys(this._values), ...levelRows(this.engine).map(r => r.key), ...this._switchKeys(), 'antialias', ...methodRows(this.engine).map(r => r.key)])) {
-      if (!(presetRow(k) || this._switchKeys().includes(k) || this._isMethod(k)) || k in p) continue;
+      if (this._omit.has(k) || !(presetRow(k) || this._switchKeys().includes(k) || this._isMethod(k)) || k in p) continue;
       const d = this._switchKeys().includes(k) ? true : def(k); delete this._changed[k];   // a switch's default is allowed (one added after install has no stored default)
       if (d === undefined) delete this._values[k]; else this._values[k] = d;
       this._apply(k, d);
     }
     // the name is stored, not its numbers: the shares are worked out again on the next launch, where the device may differ
     for (const k in p) { this._values[k] = p[k]; delete this._changed[k]; this._apply(k, p[k]); }
-    this._values.quality = this._changed.quality = name;
+    this._values.quality = name;
+    if (!this._omit.has('quality')) this._changed.quality = name;
     this._autoMode();
     this.save(); this.win.refresh();
   }
@@ -227,7 +246,9 @@ export class Settings {
    */
   define(key, def, apply) {
     const o = readParams(`settings.define('${key}')`, DEFINE_KEYS, typeof apply === 'function' || apply == null ? { apply } : apply);
-    if (o.levels) return this._defineLevel(key, def, o);
+    const name = o.levels && !key.startsWith('gfx.') ? `gfx.${key}` : key;
+    if ((o.levels && this.custom.has(name)) || this._levelRows.has(name)) throw codedError('settings-row', `settings.define('${name}'): this row already exists. Remove its handle before defining it again`);
+    if (o.levels) return this._defineLevel(name, def, o);
     const limits = o.limits == null ? null : [].concat(o.limits);
     if (limits) checkLimits(this, key, def, limits);
     if (o.menu !== undefined && o.menu !== false && typeof o.menu !== 'string') throw codedError('module-params', `settings.define('${key}', ..., { menu }): menu is a tab id ('options', 'graphics', your own) or false when your own tab draws the row; got ${JSON.stringify(o.menu)}`);
@@ -240,6 +261,11 @@ export class Settings {
     if (odd !== undefined) throw codedError('settings-row', `settings.define('${key}', ..., { options }): a choice value is a string, number or boolean; got ${JSON.stringify(odd) ?? typeof odd}. Name the choice ('large') and map it in apply`);
     const why = row.menu === false ? '' : rowKindProblem(row);
     if (why) { warnOnce(coded('settings-row', `settings.define('${key}', ${JSON.stringify(def)}): the menu cannot draw this row (${why}), so the player has no control for it. Or menu: false when your own tab draws it`)); row.menu = false; }
+    // A game can take over a module's row. Keep the player's choice, never the old row's holds.
+    if (this.custom.has(key)) {
+      releaseRow(this, key);
+      if (!(key in this._changed)) delete this._values[key];
+    }
     this.custom.set(key, row);
     const picked = pickedOf(this);   // a preset's share of this row is only known now that the row says what it is a share of
     if (key in picked) this._values[key] = picked[key];
@@ -250,7 +276,7 @@ export class Settings {
     const remove = () => {
       if (this.custom.get(key) !== row) return;   // the name was defined again: that row is someone else's
       this.custom.delete(key);
-      if (limits) releaseRow(this, key);
+      releaseRow(this, key);
       if (!(key in this._changed)) delete this._values[key];
       this.win?.refresh();
     };
@@ -263,7 +289,7 @@ export class Settings {
    * and the returned remove() takes the point away again. def is the level it runs at where no preset names it.
    */
   _defineLevel(key, def, o) {
-    const e = this.engine, full = key.startsWith('gfx.') ? key : `gfx.${key}`, levels = o.levels;
+    const e = this.engine, full = key, levels = o.levels;
     for (const bad of ['limits', 'options', 'min', 'max', 'step']) if (o[bad] !== undefined) throw codedError('module-params', `settings.define('${key}', ..., { levels, ${bad} }): a precision row has levels only; its switch is the effect's own enabled point`);
     let made = null;
     if (e.mod.has(full)) {
@@ -277,13 +303,19 @@ export class Settings {
     }
     const p = e.mod.get(full), row = { label: o.label, apply: o.apply };
     this._levelRows.set(full, row);
-    const follow = o.apply ? p.watch(() => o.apply(p.value(), e)) : null;
-    o.apply?.(p.value(), e);
+    let follow;
     const remove = () => {
       if (this._levelRows.get(full) !== row) return;
       this._levelRows.delete(full); follow?.remove(); made?.remove();
       this.win?.refresh();
     };
+    row.remove = remove;
+    try {
+      if (o.apply) {
+        follow = p.watch(() => o.apply(p.value(), e));
+        o.apply(p.value(), e);
+      }
+    } catch (error) { remove(); throw error; }
     this._leavesWithModule(remove);
     return { name: full, remove };
   }
@@ -304,7 +336,7 @@ export class Settings {
       section = { title: typeof title === 'function' ? title : () => title, render, bind, when, order };
       this.sections.set(id, section);
     }
-    const remove = () => { if (this.sections.get(id) === section) { this.sections.delete(id); this.win?.refresh(); } };
+    const remove = () => { if (this.sections.get(id) === section) { this.sections.delete(id); for (const row of section.rows ?? []) row.remove(); this.win?.refresh(); } };
     this._leavesWithModule(remove);
     this.win.refresh();
     return { name: id, remove };
@@ -328,11 +360,11 @@ export class Settings {
 
   /** @internal Add a built-in or optional tab by name; an optional tab registers its own settings once (setup) */
   _builtin(id) {
+    if ((id === 'audio' && !this.engine.audio) || (id === 'saves' && !this.engine.saves)) return;
     const s = BUILTIN_SECTIONS[id] ?? OPTIONAL_SECTIONS[id];
     if (!s) throw codedError('settings-tab', `settings: no built-in tab '${id}'. Built-in: ${Object.keys(BUILTIN_SECTIONS).join(', ')}; optional: ${Object.keys(OPTIONAL_SECTIONS).join(', ')}. A tab of your own: engine.settings.defineSection('${id}', { title, render }).`);
     if (this.sections.has(id)) return;
-    this.sections.set(id, s);
-    s.setup?.(this);
+    this.sections.set(id, s.setup ? { ...s, rows: s.setup(this) } : s);
   }
   _visibleSections() {
     return [...this.sections].filter(([, s]) => !s.when || s.when(this.engine)).sort((a, b) => (a[1].order ?? 100) - (b[1].order ?? 100));
@@ -369,8 +401,8 @@ export class Settings {
       case 'rebind': this.capturing = msg.action; this.win.refresh(); break;
       case 'resetControls': this.reset('bindings'); break;
       case 'locale': e.i18n.setLocale(msg.locale); break;
-      case 'saveExport': e.saves.exportFile(msg.slot); break;
-      case 'saveImport': e.saves.importFile().then(slot => slot && this.win.refresh()); break;
+      case 'saveExport': e.saves?.exportFile(msg.slot); break;
+      case 'saveImport': e.saves?.importFile().then(slot => slot && this.win.refresh()); break;
       case 'fullscreen': e.page.setFullscreen(!e.page.fullscreen); break;
       case 'game':
         e.ui.close('settings');
@@ -379,7 +411,11 @@ export class Settings {
         break;
       case 'rangeInput':
         this._values[msg.key] = msg.value;
-        if (msg.key !== 'density' && msg.key !== 'viewDistance') this._apply(msg.key, msg.value);   // these two rebuild the world, so they apply on release
+        if (msg.key !== 'density' && msg.key !== 'viewDistance') {
+          this._preview = msg.key;
+          try { this._apply(msg.key, msg.value); }
+          finally { this._preview = null; }
+        }
         break;
       case 'rangeChange':
         // the live 'input' above already applied this value; only the two world-rebuilding rows still wait for release
@@ -399,13 +435,14 @@ export class Settings {
   reset(key) {
     if (key === 'bindings') {
       const inp = this.engine.input;
+      for (const [a, h] of [...this._bindings]) { this._bindings.delete(a); h.remove(); }
       for (const a of Object.keys(inp.rebound())) inp.bind(a, null, { layer: 'settings' });
       this.save();
       return;
     }
     // a reset takes the player's own value away: the row falls back to what the chosen preset gives it, else its default (a level: the preset's or device's).
     // 'quality' is no value of its own: resetting it, or everything, goes back to 'auto', and a reset stores no choice (a player who picks 'auto' does: applyPreset)
-    if (key === undefined || key === 'quality') { this.applyPreset('auto'); delete this._changed.quality; this.save(); if (key === 'quality') return; }
+    if (key === undefined || key === 'quality') { this.applyPreset('auto'); if (!this._omit.has('quality')) delete this._changed.quality; this.save(); if (key === 'quality') return; }
     const def = k => this.custom.has(k) ? this.custom.get(k).def : this._defaults[k];
     const keys = key === undefined ? Object.keys(this._changed).filter(k => k !== 'quality' && !this._omit.has(k)) : [key];
     for (const k of keys) {
@@ -415,13 +452,24 @@ export class Settings {
       if (v === undefined) delete this._values[k]; else this._values[k] = v;
       this._apply(k, v);   // after the stored choice is gone: a row whose apply tells "chosen" from "default" by _changed (camera.fov) reads it right
     }
-    if (presetRow(key ?? 'gfx.')) this._values.quality = matchPreset(this);
+    this._values.quality = matchPreset(this);
+    this._autoMode();
     this.save(); this.win.refresh();
+  }
+  /** @internal Replace a settings-layer binding handle for one action without piling up handles */
+  _bindAction(action, keys) {
+    const prev = this._bindings.get(action);
+    if (prev) { this._bindings.delete(action); prev.remove(); }
+    if (keys == null) { this.engine.input.bind(action, null, { layer: 'settings' }); return; }
+    const h = this._ctx
+      ? this._ctx.input.bind(action, keys, { layer: 'settings' })
+      : this._track(this.engine.input.bind(action, keys, { layer: 'settings' }));
+    this._bindings.set(action, h);
   }
   /** Replace an action's first key with code (spare keys are kept) */
   _rebind(action, code) {
     const inp = this.engine.input, cur = inp.keysOf(action);
-    inp.bind(action, [code, ...cur.slice(1).filter(k => k !== code)], { layer: 'settings' });
+    this._bindAction(action, [code, ...cur.slice(1).filter(k => k !== code)]);
     this.save();
   }
 
@@ -459,7 +507,11 @@ export class Settings {
     const bindings = this.engine.input.rebound();   // only the player's changes; restored through input.bind (layer 'settings') on the next launch
     const data = { v: 2, values: { ...this._changed }, bindings, locale: this.engine.i18n.locale };
     let stored = true;
-    try { this.engine.host.storage()?.setItem(this.storageKey, JSON.stringify(data)); } catch (e) { stored = false; warnOnce(coded('save-write', `[settings] could not store the settings (${e.message}); the choice is applied but will not survive a reload`)); }
+    try {
+      const storage = this.engine.host.storage();
+      if (!storage) throw Error('storage unavailable');
+      storage.setItem(this.storageKey, JSON.stringify(data));
+    } catch (e) { stored = false; warnOnce(coded('save-write', `[settings] could not store the settings (${e.message}); the choice is applied but will not survive a reload`)); }
     this.engine.events.emit('settings:change', this.values);   // also when the write failed: the value is applied, listeners must follow it
     return stored;
   }
@@ -471,7 +523,7 @@ export class Settings {
     // default here: unpinned, a point runs at its base and the method is the game's and device's (values reads what runs)
     const v = { renderScale: 1, autoFullscreen: !!e.page.autoFullscreen };
     for (const r of gfxRows(e)) if (r.switchKey) v[r.switchKey] = allowed(e, r.switchPoint);
-    for (const bus of Object.keys(e.audio.levels)) v['vol.' + bus] = 1;   // one slider per bus, the game's own too: a factor on the volume the game set, 1 = untouched
+    for (const bus of Object.keys(e.audio?.levels ?? {})) v['vol.' + bus] = 1;   // one slider per bus, the game's own too: a factor on the volume the game set, 1 = untouched
     return v;
   }
   _apply(key, val) { applySetting(this, key, val); }
@@ -538,15 +590,15 @@ export function settings(opts = {}) {
   return {
     name: 'settings', skipKind: 'none', type: 'ui', params: SETTINGS_PARAMS, options: opts, label: 'Settings', optional: ['flow'], stage: 'effects',
     install(e, ctx) {
-      s = new Settings(e, opts, ctx.track);
-      ctx.track(e.ui.addTitleItem('settings', { label: x => x.i18n.t('title.settings'), run: e => e.ui.open('settings') }));   // the title screen's Settings button   // session-scope: same window
+      s = new Settings(e, opts, ctx);
+      ctx.ui.addTitleItem('settings', { label: x => x.i18n.t('title.settings'), run: e => e.ui.open('settings') });   // the title screen's Settings button   // session-scope: same window
       ctx.ui.define('settings', () => s._part(), { modal: { cancel: () => s._cancel() } });
       return s;
     },
     init() { s.init(); },
     frame() { s.frame(); },
     // the tracked ui:close listener went first, so what an open menu holds is given back here
-    dispose() { s.capturing = null; s._pause(false); releaseLimits(s); },
+    dispose() { s.capturing = null; s._pause(false); for (const row of s._levelRows.values()) row.remove(); releaseLimits(s); },
     // the values the player chose (quality preset, volumes, ...) explain a picture or a sound level; open / tab / capturing say the menu holds the input
     describe() { return { open: s.engine.ui.isOpen('settings'), tab: s.current, capturing: s.capturing, values: { ...s.values } }; },
   };

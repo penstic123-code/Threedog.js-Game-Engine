@@ -37,7 +37,7 @@ export function forwardsIn(sf) {
       let path;
       if (ts.isCallExpression(e)) {
         path = pathOf(e.expression);
-        const params = m.parameters.map(p => ts.isIdentifier(p.name) ? { n: p.name.text, rest: !!p.dotDotDotToken } : null);
+        const params = m.parameters.map(p => !p.initializer && ts.isIdentifier(p.name) ? { n: p.name.text, rest: !!p.dotDotDotToken } : null);
         if (!path || params.includes(null) || e.arguments.length !== params.length) continue;
         if (!e.arguments.every((a, i) => params[i].rest ? ts.isSpreadElement(a) && a.expression.getText() === params[i].n : ts.isIdentifier(a) && a.text === params[i].n)) continue;
       } else if (ts.isGetAccessorDeclaration(m)) path = pathOf(e);

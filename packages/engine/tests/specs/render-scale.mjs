@@ -7,8 +7,8 @@ const PAGE = '/tests/pixel-size/index.html?plain=1&post=1';
 const FACTS = `window.chainFacts = async () => {
   await frames(3);
   const post = engine.gfx.post, P = post._pipe, R = engine.renderer, up = post.get('upscale');
-  const aoN = post.get('ao')?._impl?.nodes ?? [], gtao = aoN.find(n => n._aoRenderTarget), pre = aoN.find(n => n.isPassNode && n.overrideMaterial), map = aoN.find(n => n.isRTTNode);
-  const ao = gtao ? { gtaoW: gtao._aoRenderTarget.width, gtaoScale: gtao.resolutionScale, aoRes: post.get('ao')._u.resolutionScale.value, preW: pre?.renderTarget.width, mapW: map?.renderTarget.width } : null;
+  const aoN = post.get('ao')?._impl?.nodes ?? [], gtao = aoN.find(n => n._aoRenderTarget), pre = aoN.find(n => n.isPassNode && n.overrideMaterial), map = aoN.find(n => n.isDenoiseNode)?.getTextureNode().value;
+  const ao = gtao ? { gtaoW: gtao._aoRenderTarget.width, gtaoScale: gtao.resolutionScale, aoRes: post.get('ao')._u.resolutionScale.value, preW: pre?.renderTarget.width, mapW: map?.image.width } : null;
   const fsr = up?._impl?.nodes.find(n => n._rcasRT), taau = post._list.flatMap(h => h._impl?.nodes ?? []).find(n => n._historyRenderTarget);
   return { B: R.getPixelRatio(), s: post.sceneScale, canvas: R.domElement.width, sceneW: P?.scenePass.renderTarget.width ?? null, sceneH: P?.scenePass.renderTarget.height ?? null, passScale: P?.scenePass.getResolutionScale() ?? null,
     order: P?.order ?? [], key: P?.key ?? null, followers: [...post._followers].filter(f => f.renderTarget).map(f => [f.getResolutionScale(), f.renderTarget.width]), ao,
@@ -114,7 +114,7 @@ export const specs = [
         const a = engine.view.adaptive, w0 = console.warn; console.warn = () => {};
         a.steps = ['resolution'];
         Object.assign(a, { target: 60, t: 0, age: 10, cooldown: 0 }); a.on = true;
-        for (let k = 0; k < 90; k++) engine._adapt(1 / 60, 40, false, true);
+        for (let k = 0; k < 90; k++) engine._adapt(1 / 60, 40, false, 40);
         console.warn = w0; out.adaptive = await chainFacts(); a.on = false;
         // bloom's mips and an extra scene pass are drawn at a share of the buffer: they follow s (bloom keeps its own half, the pass is the scene's size)
         let bl, ex;
@@ -124,7 +124,7 @@ export const specs = [
         // a ceiling above the whole ratio (the game's setPixelRatio(1.3 x base)): adaptive steps under it keep the buffer at the ceiling and move only s
         engine.view.setPixelRatio(base * 1.3);
         Object.assign(a, { target: 60, t: 0, age: 10, cooldown: 0 }); a.on = true;
-        for (let k = 0; k < 90; k++) engine._adapt(1 / 60, 40, false, true);
+        for (let k = 0; k < 90; k++) engine._adapt(1 / 60, 40, false, 40);
         out.adaptiveHigh = await chainFacts(); a.on = false; a.steps = null; engine.view.setPixelRatio(base);
         // the player's upscale row off: no upscaling, the buffer is the ratio (the browser stretches it), no upscale stage
         engine.view.setPixelRatio(base * 0.75); engine.mod.get('render.upscaler').take({ owner: 'game', set: 'off' }); out.rowOff = await chainFacts();

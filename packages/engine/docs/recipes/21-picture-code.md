@@ -1,27 +1,14 @@
 # The whole picture in plain three.js: signals in, picture out
 
-> **Covers:** the whole picture as plain three.js in `picture/`: signals in, picture out, parts, a stylized look, pixel art; passing in your own `WebGPURenderer` instead of the one the engine makes, and who writes which value.
+> **Covers:** the whole picture as plain three.js in `picture/`: signals in, picture out, parts, declarative `renderProfile` presets, a stylized look, pixel art; passing in your own `WebGPURenderer` instead of the one the engine makes, and who writes which value.
 > **Use when:** writing or changing how the game looks. Or: the game must own the renderer (shared canvas, editor). Or: finding who set a picture value.
-> **Shortest:** the generated `picture/` folder (§1). Or: `createEngine({ renderer })`.
-> **Sections:** 1 The `picture/` folder · 2 Setup · 3 The signals · 4 The hook: `onRender` · 5 Rules · 6 Wiring parts · 7 Library · 8 Several parts, one value · 9 Picture parts from different sources · 10 A flat illustration · 11 Pixel art · 12 What the engine still does · 13 Check the picture · 14 Your own renderer · 15 Around the picture · Atmosphere · Surfaces · Who writes it · Parts you can use alone
+> **Shortest:** the generated `picture/` folder (§1). Or: `createEngine({ renderProfile })` / `createEngine({ renderer })`.
+> **Sections:** 1 The `picture/` folder · 2 Setup · Render profiles (`renderProfile`: `pbr-daylight`, `unlit-flat`, `stylized-toon`) · 3 The signals · 4 The hook: `onRender` · 5 Rules · 6 Wiring parts · 7 Library · 8 Several parts, one value · 9 Picture parts from different sources · 10 A flat illustration · 11 Pixel art · 12 What the engine still does · 13 Check the picture · 14 Your own renderer · 15 Around the picture · Atmosphere · Surfaces · Who writes it · Parts you can use alone
 
-Any picture (flat, painterly, realistic) can be plain three.js in one folder of the game: its own lights, materials, fog, sky colors and post
-passes. The engine hands it signals (time of day, weather), keeps the engineering (streaming, shadows, saves, tests) and writes none of its values.
-Working example: `examples/plain-picture/` (page `/plain-picture.html`). Every value has one writer, a line in your code. Light strengths and colors in the examples below show the calls, not a look: they come from physics or the reference picture ([recipe 26](26-judge-picture.md) "Physical anchors" and its loop); the eight look principles every picture is judged by: [LOOK.md](../LOOK.md).
+Start with plain Three materials and a camera. Add a shared picture folder when several systems need the same signals. See [sky ownership](18-sky-weather-water.md), [shot checks](26-judge-picture.md) and [LOOK](../LOOK.md). Browser example: `examples/plain-picture/`.
 
-## 1. The `picture/` folder: where all picture code goes
-`threedog init` generates `picture/index.js`: neutral studio-daylight surfaces under physical light (no style); it is yours to restyle or delete (deleting `createPicture()` leaves the engine's default sun and sky-ground ambient map active). As `DESIGN.md` grows, split it one file per job so the picture never piles up in one place:
-```
-picture/
-  index.js       the picture module (engine.use(createPicture()), then engine.picture); starts as one neutral baseline, or wires the parts below
-  palette.js     colors and key values for the whole game, each with how to judge it in a shot
-  lights.js      the key light from the signals, and the environment fill (scene.environment)
-  sky.js         background, and fog in the horizon color when the game has a sky()
-  post.js        tone curve, exposure, AO and bloom (@threedog/post-effects; one line each)
-  materials.js   materials by name; other code asks for picture.materials.wall and never builds its own
-  shaders/       your shader code: TSL .js
-  areas/<name>.js a large game's overrides for one area (a cave, an interior): only what differs
-```
+## 1. Where picture code goes: the optional `picture/` folder
+A browser project may group its palette, lights, sky, materials and post under `picture/`. Keep one-off choices near the mesh.
 To add a part, write a file that returns `{ update(signals) }` and call it from `index.js`, handing it the module's `ctx` so what it adds leaves with the picture:
 ```js
 // picture/grain.js: engine.gfx.post.add keeps the chain in order (recipe 24); grain() runs on both renderers
@@ -32,7 +19,7 @@ export function createGrain(engine, ctx) {
   return { update(s) { fx.set({ amount: 0.02 + 0.06 * s.uNight.value }); } };  // amounts: judged in shots, not a rule
 }
 ```
-Gameplay and level code use material names and signals only.
+
 
 ## 2. Setup: the engine's placeholder lights off
 ```js
@@ -44,6 +31,12 @@ engine.renderer.toneMapping = THREE.AgXToneMapping;  // a choice: the engine's r
 if (engine.gfx.sky) engine.gfx.sky.dome.visible = false;  // when you draw your own sky (a gradient sphere, a skybox)
 ```
 Without `calendar` and `sky()` `uDaylight` stays 1 and `uSunDir` straight up; with only `calendar` the daylight moves but the sun stays up. Keep both for a day cycle, even when you draw everything yourself.
+
+## Render profiles (`renderProfile`: `pbr-daylight`, `unlit-flat`, `stylized-toon`)
+Pick a declarative render baseline in `createEngine({ renderProfile })` instead of toggling lights, auto exposure, AO and tone mapping by hand: `'pbr-daylight'` (default PBR Neutral), `'unlit-flat'` (flat unlit illustration: `NoToneMapping`, lights/AO/shadows/autoExposure off), `'stylized-toon'` (clean toon shading), or a custom `{ lighting, exposure, toneMapping, ao, shadows, background }` object (conflicts with `picture: false`).
+```js fragment
+const engine = createEngine({ canvas, renderProfile: 'unlit-flat' });
+```
 
 ## 3. The signals (`engine.gfx.uniforms`, each a TSL uniform node)
 | Signal | Range | From |
@@ -66,7 +59,7 @@ of your own that the picture code reads.
 
 A sun on a path of your own: `engine.view.manual('sunDir')` once, then write `engine.gfx.uniforms.uSunDir.value` in the picture's `onRender` before the lights read it; the dome's sun follows.
 
-Written every frame: `uSkyTop` and `uSkyHorizon` take `engine.gfx.sky.top` / `engine.gfx.sky.horizon`, `uDaylight` and `uTimeOfDay` take a `daylight` / `timeOfDay` measure; a direct write made before the engine's pass (onFrame, a fixed step) is lost and warns once (`signal-overwritten`); one made in `onRender` is drawn as written. `uSunDir` (the same vector as `engine.gfx.sky.sunDir`) and `camera.aspect` stay as written: `engine.view.manual('sunDir', false)` gives one back.
+Written every frame: `uSkyTop` and `uSkyHorizon` follow `engine.gfx.sky.set({ zenith, horizon })`, `uDaylight` and `uTimeOfDay` take a `daylight` / `timeOfDay` measure; a direct write made before the engine's pass (onFrame, a fixed step) is lost and warns once (`signal-overwritten`); one made in `onRender` is drawn as written. `uSunDir` (the same vector as `engine.gfx.sky.sunDir`) and `camera.aspect` stay as written: `engine.view.manual('sunDir', false)` gives one back.
 
 ## 4. The hook: `engine.onRender`, not `onFrame`
 ```js fragment
@@ -83,26 +76,10 @@ engine.onRender(() => {
 `onRender` (default `'before'`) runs once per drawn frame after every module updated; `onFrame` runs before them and would read last frame's values (noon on the first frame).
 
 ## 5. Rules that keep the folder working in a bigger game
-- **One object's state goes through a name `picture/` exports.** Signals are global, but one street lamp shot out or one flickering sign is not. Gameplay calls
-  a name of your own and never touches the light or the material:
-  ```js fragment
-  // picture/index.js
-  export const picture = { lights, materials, lamp: id => ({ off() { lamps.get(id).intensity = 0; } }) };
-  // gameplay
-  picture.lamp(hit.id).off();
-  ```
-- **`picture/` shaders are TSL** (recipe 22); `ShaderMaterial` and `onBeforeCompile` do not run, and a GLSL material
-  stops at start and names itself.
-- **The picture follows the quality levels.** Every effect has a precision point `'gfx.<name>'` (`engine.gfx.quality.get('shadows')`) that a preset, the player or auto quality
-  changes while running, so size what costs from the level and follow it: `engine.gfx.shadows.setMapSize(sun, engine.gfx.shadows.mapSizeForLevel())`, again in
-  `engine.gfx.quality.watchRunning('gfx.shadows', fn)` (it returns a handle: `ctx.track(...)`). The generated `lights.js` does this.
+Name the owner of shared values. Use TSL for custom WebGPU shading ([22](22-shaders.md)). For quality-dependent work follow the running level, e.g. `ctx.track(engine.gfx.quality.watchRunning('gfx.shadows', fn))`.
 
 ## 6. Wiring `picture/` parts
-- **One `engine.onRender`, in `picture/index.js`.** It calls each part's `update(signals)` and holds no values. A part never adds its own hook: two hooks hide the order.
-- **Order is the call order.** Put what others read first (`palette`, a part that computes this frame's mood from signals), then lights, sky, materials, post.
-- **Who may write what:** one part owns each value (`lights.js` the lights, `sky.js` fog and background, `materials.js` the materials, `post.js` tone and exposure);
-  another part changes a signal of its own that the owner reads.
-- **Several steps in one function are fine** (`fog.color.copy(a); fog.color.lerp(b, t);`), and so is one game state taking over a value another state wrote earlier.
+When updates depend on one another, call them from the same `engine.onRender`: compute signals first, then update their consumers. Independent objects can keep local hooks.
 
 Under the dev server (`npm run dev`, `threedog shot --live`) the engine records which line last changed each value:
 ```js fragment
@@ -229,9 +206,7 @@ Light alone turns a warm wall under a cool night fill into mud. An illustrator k
 - `NoToneMapping` so the colors come out as written.
 - Lamp pools painted (an additive disc on the ground) plus a few real `PointLight`s for the spill near the camera.
 
-**Shadow sides darker than expected?** With no environment map, the ambient you write is all the fill there is. A hemisphere value copied from a scene that also had an
-environment map comes out too dark on faces away from the sun: raise the ambient, add an `AmbientLight`, or generate an environment (`engine.gfx.sky.addEnvironment()`).
-`uWeatherLight` is sized for the sun: multiplying ambient by it as well darkens rain more than the sun alone does, so give ambient a share of it.
+**Shadow sides darker than expected?** [Isolate the cause first](../LOOK.md#check-technical-causes). Verify which environment or fill is active. Stacking a hemisphere, ambient and environment can brighten even enclosed rooms. If a weather factor was designed for direct sun, check whether it also reduced the sky contribution.
 
 ## 11. Pixel art: low-resolution rendering with sharp scaling
 A ready pixel-art start with a tile map and a hero: recipe 01 section 14.
@@ -362,6 +337,8 @@ h.remove();  // back to what your code writes (engine.dev.clear('me') takes ever
 engine.dev.catalog('post');  // a capability's entries and what it holds now; also 'shadows'
 ```
 
+A visibility or material override on a part of an automatically batched model takes effect on the next batching update, including removal. For a direct edit to a static part, call `engine.gfx.batching.refresh(root)` after the edit. Keep frequently changing parts out of the batch with `part.userData.static = false` before adding the model.
+
 Which knob changes what on screen, and how to judge it for your picture: [recipe 26](26-judge-picture.md). Where picture code sits among the other ways to customize: `../CONVENTIONS.md` "Customization ladder".
 
 - The picture is not saved: after a load, your `picture/` code draws it again from your own state.
@@ -381,25 +358,33 @@ engine.gfx.terrain.material = myGroundMaterial;  // plain three.js on the module
 engine.gfx.uniforms.uWindFreq.value = 1.5; engine.gfx.uniforms.uWindAmp.value = 0.5;  // signals: live on every plant, planted ones too
 engine.vegetation.define('grass', { geometry, wind: { amplitude: 0.05, tsl } });  // your own sway: tsl: (ctx) => moved position (recipe 17)
 engine.gfx.vegetation.setColor({ tsl: c => c.color.mul(0.8) });  // code in the color slot, live on planted species
+// Enroll a generated group once. Shared materials change on every instance. Add later meshes separately.
+engine.gfx.applyEffects(group, { clouds: false }); // Lambert, Phong, Standard and Physical slots only
+// Default on imported models, terrain and applyEffects materials. Local lighting.diffuseResponse wins.
+const curve = engine.gfx.terms.overrideDiffuseResponse({
+  direct: n => n.mul(n),            // each light cosine, before shadows and surface color
+  indirect: rgb => rgb.mul(0.7),    // linear indirect diffuse after material AO, before rim and exposure
+});
+curve.remove(); // restore ordinary shading
 engine.gfx.terms.overrideCloudShadow({ tsl: c => ({ directDiffuse: c.directDiffuse.mul(myShadeNode) }) });
 engine.gfx.terms.overrideCloudShadow(false);  // no engine cloud shadow anywhere: draw your own
 engine.gfx.terms.overrideSeason(kind => ({ tsl: c => myTint(c, kind) }));  // your own season / snow tint
 ```
 
-- Wind is signals: `engine.gfx.uniforms.uWind` (weather), `uWindFreq`, `uWindAmp`. A three.js material of yours sways with `applyEffects(mat, { wind: 0.03 })`; your own shader calls `wind(position, origin, amplitude)` (`threedog/tsl`).
-- The whole plant picture is replaced as a module: `engine.use(myPlants, { replaces: 'vegetation-draw' })`.
-- `engine.gfx.terms.overrideCloudShadow(spec)` and `engine.gfx.terms.overrideSeason(spec)` put your own patch (`{ tsl, uniforms?, slot? }`, slot `lighting` / `color` by default) in place of the engine's on every material that carries the term, including ones built earlier; `false` removes the term; the handle's `remove()` gives the engine's back. The signals stay bound: `uWeatherCloud, uCloudShadow*` (and `cloudShadow(worldPos)` from `threedog/tsl`); `uFoliageTint` / `uGroundTint` / `uFoliageMix` / `uGroundMix`, `uGroundCover` (cover amount alone, x foliage, y ground) and `season(color, kind)` from `threedog/tsl`. `season` also takes `kind => spec` (`'foliage'` | `'ground'`).
-- Cloud shadow values are signals: `engine.gfx.uniforms.uCloudShadow` (darkest, 0 = none), `uCloudShadowScale`, `uCloudShadowSpeed`. The term sits on engine materials and on what you pass to `applyEffects(mat)`; your own shader calls `cloudShadow(positionWorld)` (`threedog/tsl`). The engine adds it to no other material.
+- Probe captures omit camera ambient scaling, diffuse curves and built-in rim. Use surface color or emission for bounce. Custom patches still run.
+- Wind uses uWind, uWindFreq and uWindAmp. Use applyEffects(mat, { wind: 0.03 }) or wind(position, origin, amplitude) from threedog/tsl.
+- Replace plant drawing with engine.use(myPlants, { replaces: 'vegetation-draw' }).
+- Cloud/season overrides take { tsl, uniforms?, slot? } (default lighting/color), including existing users. Pass false to disable, call handle.remove() to restore. Season accepts kind => spec (foliage/ground).
+- Signals on engine.gfx.uniforms stay bound. Clouds on engine and applyEffects materials use uWeatherCloud, uCloudShadow (0 off), uCloudShadowScale and uCloudShadowSpeed. Season uses uFoliageTint, uGroundTint, uFoliageMix, uGroundMix and uGroundCover (x foliage, y ground). Shader helpers in threedog/tsl include cloudShadow(worldPos) and season(color, kind).
 
 ## Who writes it: the ownership table
 Some three.js values the engine writes **on its own**, every frame or on a timer: the camera module places the camera, a sky keeps the shadow box around the focus. Fog and your own lights are not among them: `picture/` code is their one writer.
 Each of them is registered once (`core/ops/owned.js`), and every one behaves the same way:
 
-- **Engine** (default): the engine writes it. Adjust it while the engine keeps driving: the `set` call in the table.
-- **Taken** (`manual`): `engine.view.manual('far' | 'fov' | 'pixelRatio')` stops the engine writing it; the three.js value is yours.
-  `manual(key, false)` (or the handle's `remove()`) gives it back. No module option starts a value taken over.
-- **Written directly** without `manual`: the engine **stops writing it and keeps your value**, in release builds too, and warns once (dev) with the `manual` and hand-back calls.
-- A `timeline.tween` on an object is a temporary takeover of that object only: no warning, no hand-over (other objects stay checked).
+- **Engine** (default): use the table’s `set` call to adjust.
+- **Taken**: `engine.view.manual('far' | 'fov' | 'pixelRatio')` stops engine writes. Restore with `manual(key, false)` or `handle.remove()`.
+- **Direct write**: engine yields even in release. Dev warns once with takeover and restore calls.
+- `timeline.tween` temporarily owns only its target without warning.
 
 `engine.describe().owned` lists every value and its `writer` (`engine`, `manual:game`, `three (engine yielded)`).
 

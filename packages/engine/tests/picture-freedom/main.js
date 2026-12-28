@@ -4,7 +4,8 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { createEngine, world, content, inventory } from '../../index.js';
+import { createEngine, world } from '../../index.js';
+import { content, inventory } from '@threedog/kits/rpg';
 
 const q = new URLSearchParams(location.search), K = 4;
 const engine = window.engine = createEngine({ canvas: document.getElementById('c'), lights: false, autoExposure: false, ui: { loading: false }, urlState: false, saveKey: 'test-picture-freedom',

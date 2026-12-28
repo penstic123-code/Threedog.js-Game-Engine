@@ -31,12 +31,16 @@ import { isShown } from '../base/util.js';
 import { defineOwned, dropOwned } from '../ops/owned.js';
 
 
-// Dev warning, once: three.js adds every light up (by design, the engine never changes that), so a game light next to the engine's still-lit
-// placeholder sun and default ambient map is brighter than the game meant. Warning only; no warning when the placeholders are gone (lights: false or removed).
-const ADDED_UP = "The game added its own light ('{what}') while the engine's placeholder lights (the sun engine.gfx.lights.sun, the ambient map on scene.environment) are still in the scene, " +
-  "so the two add up and the picture is brighter than your light alone. Fix: createEngine({ lights: false }) and write the whole picture yourself, " +
-  "or keep the placeholders on purpose and ignore this. (three.js lights add up by design; nothing was changed.)";
-const placeholderOn = e => { const l = e.gfx.lights?.sun; return !!(l?.parent && l.visible && l.intensity > 0) || (!!e._defaultEnv && e.scene.environment === e._defaultEnv.texture); };
+// A fill can share a surface with the environment map. Only a directional light can overlap the engine sun.
+const ADDED_SUN = "The game added {what} alongside the engine sun. Both are directional lights. Remove one if you want only one direction.";
+const ADDED_FILL = "The game added {what} alongside the engine's scene.environment map. The map can also provide fill and reflections. Reduce the fill or scene.environmentIntensity if needed.";
+const placeholderOn = (e, source) => {
+  if (e._owned?.has('sky.environment') || e.host?.daylightFallback?.scene.deref() === e.scene) return false;
+  if (!isShown(source) || source.intensity <= 0 || !source.layers.test(e.camera.layers)) return false;
+  const l = e.gfx.lights?.sun;
+  if (source.isDirectionalLight) return !!(l?.parent === e.scene && l.visible && l.intensity > 0 && l.layers.test(e.camera.layers));
+  return !!e._defaultEnv && !e.scene.environmentNode && e.scene.environment === e._defaultEnv.texture && e.scene.environmentIntensity > 0;
+};
 
 /** The engine module that owns o (it or an ancestor carries engineOwned), else null */
 function engineOwner(o) { for (let p = o; p; p = p.parent) { const m = moduleOwnerOf(p); if (m) return m; } return null; }
@@ -105,10 +109,10 @@ export function watchGameLights(e) {
   };
   const giveBack = l => { if (!idled.delete(l)) return; if (!l.shadow.autoUpdate) setLightShadowAutoUpdate(l, true); };
   const sync = () => { view.sync(); holdCast(); };
-  const view = sceneVisitor(e.scene, {
+  const visitor = {
     enter(o) {
-      if (o.isLight && !o.isLightProbe && !o.isLightProbeGrid && o !== e.gfx.lights?.sun && !o.userData.fixedCount && !engineOwner(o) && placeholderOn(e))
-        warnOnce(fmt(ADDED_UP, { what: o.name || o.type }), 'game-light-adds-up');
+      if ((o.isDirectionalLight || o.isHemisphereLight || o.isAmbientLight) && o !== e.gfx.lights?.sun && !o.userData.fixedCount && !engineOwner(o) && placeholderOn(e, o))
+        warnOnce(() => fmt(o.isDirectionalLight ? ADDED_SUN : ADDED_FILL, { what: o.name ? o.type + ' ' + o.name : o.type }), 'game-light-adds-up');
       if (o.isRectAreaLight) loadAreaTables();
       if (!o.isPointLight && !o.isSpotLight) return;
       all.add(o);
@@ -120,16 +124,19 @@ export function watchGameLights(e) {
       all.delete(o); game.delete(o);
       giveBack(o);   // leaves as the game left it
     },
-  });
+  };
+  let view = sceneVisitor(e.scene, visitor);
+  const stop = () => { view.remove(); for (const l of all) visitor.leave(l); };
   const count = (fn) => { view.sync(); let n = 0; for (const l of all) if (fn(l)) n++; return n; };
-  e.dev.budget.metric('lights', () => count(l => isShown(l) && l.intensity > 0), { limit: MANY });
-  e.dev.budget.metric('shadowLights', () => e.renderer.shadowMap.enabled ? count(l => isShown(l) && l.castShadow && l.intensity > 0) : 0);
+  e._runtime.budget?.metric('lights', () => count(l => isShown(l) && l.intensity > 0), { limit: MANY });
+  e._runtime.budget?.metric('shadowLights', () => e.renderer.shadowMap.enabled ? count(l => isShown(l) && l.castShadow && l.intensity > 0) : 0);
   const maps = () => shadowMaps(e.renderer, e.scene);
   // a guide like the one for lights (nothing is cut at it): the sun and one point light (six maps) fit; a second shadowed point light, or one beside cascades,
   // is where the frame's triangles multiply (two of them took a 12 M triangle scene to 42 M) and nothing said so
-  e.dev.budget.metric('shadowMaps', () => maps().reduce((n, m) => n + m.faces, 0), { limit: 7 });
-  e.dev.budget.metric('shadowMapSize', () => maps().reduce((n, m) => Math.max(n, m.shadow.mapSize.x, m.shadow.mapSize.y), 0));
+  e._runtime.budget?.metric('shadowMaps', () => maps().reduce((n, m) => n + m.faces, 0), { limit: 7 });
+  e._runtime.budget?.metric('shadowMapSize', () => maps().reduce((n, m) => Math.max(n, m.shadow.mapSize.x, m.shadow.mapSize.y), 0));
   e._gameLights = {
+    rebind(scene) { stop(); view = sceneVisitor(scene, visitor); },
     /** The game's own point / spot lights (not a module's, not a pool's) */
     list() { view.sync(); return [...game]; },
     /** Every point / spot light in the scene, modules' and pools' too; a live set, for reading */
@@ -167,7 +174,7 @@ export function watchGameLights(e) {
       };
     },
     /** Engine dispose: stop watching the scene and hand every idled light back (a light may outlive the engine in another scene) */
-    dispose() { view.remove(); for (const l of game) giveBack(l); dropOwned(e, [o]); },
+    dispose() { stop(); dropOwned(e, [o]); },
     /** Whether the engine holds this light's shadow redraw now (describe) */
     idled: l => idled.has(l),
     /** Whether a shadow budget holds it now (describe) */

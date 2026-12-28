@@ -51,7 +51,7 @@ export class Music {
     this._defineAll(st.tracks || {});
     this._defineAll(opts.tracks || {});
     /** @internal stingers sounding now (their handles), and the round they belong to: _endStingers starts a new one, and a stinger file of an older round that loads after must not start */
-    this._stingers = new Set(); this._stingerRound = 0;
+    this._stingers = new Map(); this._stingerRound = 0;
     /** Name of the track playing (or wanted) @type {string | null} @internal */
     this.current = null;
     /** 0-1: how loud each stem of the playing track is (see the stems `at` range); fades in about half a second @type {number} */
@@ -147,13 +147,14 @@ export class Music {
     if (!tr) { warnMissing('track', name, [...this.tracks.keys()]); return; }
     if (!force && this.current === name && (this.playing?.name === name || this.pending?.name === name)) return;
     const from = this.current;
+    const token = ++this._token;
     this.current = name;
     if (from !== name) this.engine.events.emit('music:change', { from, to: name });
+    if (token !== this._token) return;   // the listener chose another track or stopped playback
     const audio = this.engine.audio;
     if (!audio.running || !this._ensureOutput()) { this.pending = { name, fade }; return; }   // cannot sound yet: remember it
     this.pending = null;
     this._fadeOutCurrent(fade);
-    const token = ++this._token;
     const ctx = audio.ctx, g = ctx.createGain(), vol = tr.volume ?? 1;
     g.gain.setValueAtTime(fade > 0 ? 0 : vol, ctx.currentTime);
     g.connect(this.output);
@@ -241,7 +242,7 @@ export class Music {
    */
   _endStingers() {
     this._stingerRound++;
-    for (const h of [...this._stingers]) h.remove();
+    for (const h of [...this._stingers.keys()]) h.remove();
     this._stingers.clear();
     const g = this.output?.gain, ctx = this.engine.audio.ctx;
     if (g && ctx) { g.cancelScheduledValues(ctx.currentTime); g.setValueAtTime(1, ctx.currentTime); }
@@ -276,12 +277,8 @@ export class Music {
     a.play(tr.url, { bus: 'music', volume: volume ?? tr.volume ?? 1 }).then(h => {
       if (!h) return;
       if (round !== this._stingerRound) { h.remove(); return; }   // the file loaded after its playthrough or the module ended
-      this._stingers.add(h); h.source.addEventListener?.('ended', () => this._stingers.delete(h));
-      const d = h.source.buffer?.duration || 1, g = this.output.gain, t = a.ctx.currentTime;
-      if (duck >= 1) return;
-      // scheduled on the audio clock (no timers): dip, hold for the stinger's length, come back
-      g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(duck, t + 0.15);
-      g.setValueAtTime(duck, t + d); g.linearRampToValueAtTime(1, t + d + 0.3);
+      const ended = this._trackStinger(h, duck);
+      h.source.addEventListener?.('ended', ended, { once: true });
     }).catch(err => warnOnce(err.message));
   }
 
@@ -291,12 +288,26 @@ export class Music {
     g.gain.value = volume; g.connect(a.buses.music);
     const gen = this._generate(tr, ctx, g, t + 0.02);
     const h = { remove: () => { gen.stop?.(ctx.currentTime); gen.src.stop(); } };
-    this._stingers.add(h);
-    const bed = this.output.gain;
-    if (duck < 1) { bed.cancelScheduledValues(t); bed.setValueAtTime(bed.value, t); bed.linearRampToValueAtTime(duck, t + 0.15); }
-    gen.src.onended = () => {
-      this._stingers.delete(h); g.disconnect();
-      const now = ctx.currentTime; bed.cancelScheduledValues(now); bed.setValueAtTime(bed.value, now); bed.linearRampToValueAtTime(1, now + 0.3);
+    const ended = this._trackStinger(h, duck);
+    gen.src.onended = () => { g.disconnect(); ended(); };
+  }
+
+  /** @internal The strongest live dip owns the background gain, independent of completion order. */
+  _trackStinger(h, duck) {
+    const level = () => Math.min(1, ...this._stingers.values());
+    const adjust = before => {
+      const next = level();
+      if (before === next) return;
+      const g = this.output.gain, t = this.engine.audio.ctx.currentTime;
+      g.cancelScheduledValues(t); g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(next, t + (next < before ? 0.15 : 0.3));
+    };
+    const before = level();
+    this._stingers.set(h, duck);
+    adjust(before);
+    return () => {
+      const previous = level();
+      if (this._stingers.delete(h)) adjust(previous);
     };
   }
 
@@ -398,10 +409,10 @@ export function music(opts = {}) {
   readParams('music', MUSIC_PARAMS, opts);
   let m = null;
   return {
-    name: 'music', skipKind: 'none', type: 'picture', mount: 'audio.music', params: MUSIC_PARAMS, options: opts, label: 'Music', optional: ['dialogue'], stage: 'audio',
+    name: 'music', requires: ['@audio'], skipKind: 'none', type: 'picture', mount: 'audio.music', params: MUSIC_PARAMS, options: opts, label: 'Music', optional: ['dialogue'], stage: 'audio',
     install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.music': '音乐' }, en: { 'module.music': 'music' } });
       m = new Music(e, opts, ctx.track);
-      ctx.saves.define('music', { scope: 'local', notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ override: m._overrideBy?.live ? null : m._override ?? null, intensity: m.intensity }), load: d => m._load(d) });
+      ctx.saves?.define('music', { scope: 'local', initial: { override: null, intensity: 0 }, notAtomic: 'sound, which an atomic op leaves alone: side effects go in after', save: () => ({ override: m._overrideBy?.live ? null : m._override ?? null, intensity: m.intensity }), load: d => m._load(d) });
       return m;
     },
     frame(dt) { m.frame(dt); },

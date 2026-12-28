@@ -14,7 +14,7 @@ const STRINGS = {
 /** Stable id of step i @param {any} def @param {number} i @returns {string} */
 export const stepId = (def, i) => def.steps[i]?.id ?? String(i);
 /** Stable id of part k of a parallel step @param {any} st @param {number} k @returns {string} */
-const partId = (st, k) => st?.all?.[k]?.id ?? String(k);
+export const partId = (st, k) => st?.all?.[k]?.id ?? String(k);
 /** [bool per part] -> ids of the parts that are true */
 const metIds = (st, flags) => flags.flatMap((on, k) => (on ? [partId(st, k)] : []));
 /** ids -> [bool per part] */
@@ -46,14 +46,16 @@ export function toSaved(def, s) {
  */
 export function fromSaved(id, def, q) {
   let step = q.done ? def.steps.length : indexOf(def, q.step);
-  if (step < 0) { warnOnce(coded('quest-step', fmt(STRINGS.missing, { q: id, step: String(q.step) }))); step = 0; }
+  const missing = step < 0;
+  if (missing) { warnOnce(coded('quest-step', fmt(STRINGS.missing, { q: id, step: String(q.step) }))); step = 0; }
   const s = { step, done: !!q.done };
   if (q.failed) s.failed = true;
   if (q.owed) { s.owed = { ...q.owed }; if (typeof q.owedActor === 'string') s.owedActor = q.owedActor; }
   // a save from before visited went through the list in order, so the steps behind this one are what it left
   s.visited = Array.isArray(q.visited) ? q.visited.filter(v => typeof v === 'string' && indexOf(def, v) >= 0) : def.steps.slice(0, step).map((_, i) => stepId(def, i));
   const st = def.steps[step];
-  if (q.parts && st?.all) s.parts = metFlags(st, q.parts);
+  // Part ids are local to a step. A restart must not adopt progress from a deleted step.
+  if (!missing && q.parts && st?.all) s.parts = metFlags(st, q.parts);
   for (const [sid, ids] of Object.entries(q.got || {})) {
     const i = indexOf(def, sid);
     if (i >= 0 && def.steps[i].all) (s.got ??= {})[i] = metFlags(def.steps[i], ids);

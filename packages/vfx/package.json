@@ -1,0 +1,59 @@
+{
+  "name": "@threedog/vfx",
+  "version": "4.0.0",
+  "description": "CSG booleans (three-bvh-csg), mesh fracture with Rapier rigid bridge (@dgreenheck/three-pinata), watertight manifold WASM (manifold-3d), pure TSL VFX presets, and Verlet cloth/rope for threedog",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/penstic123-code/Threedog.js-Game-Engine.git",
+    "directory": "packages/vfx"
+  },
+  "homepage": "https://github.com/penstic123-code/Threedog.js-Game-Engine#readme",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./csg": {
+      "types": "./csg.d.ts",
+      "default": "./csg.js"
+    },
+    "./fracture": {
+      "types": "./fracture.d.ts",
+      "default": "./fracture.js"
+    },
+    "./manifold": {
+      "types": "./manifold.d.ts",
+      "default": "./manifold.js"
+    },
+    "./presets": {
+      "types": "./presets.d.ts",
+      "default": "./presets.js"
+    },
+    "./cloth": {
+      "types": "./cloth.d.ts",
+      "default": "./cloth.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts"
+  ],
+  "dependencies": {
+    "three-bvh-csg": "^0.0.19",
+    "@dgreenheck/three-pinata": "^2.0.1",
+    "manifold-3d": "^4.0.0"
+  },
+  "peerDependencies": {
+    "threedog": "^4.0.0",
+    "three": "^0.188.0"
+  }
+}

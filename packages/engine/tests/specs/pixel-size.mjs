@@ -108,7 +108,7 @@ export const specs = [
         // adaptive: heavy frames and an explicit on, the same drive the adaptive tests use
         const w0 = console.warn; console.warn = () => {};
         Object.assign(a, { target: 60, t: 0, age: 10, cooldown: 0 }); a.on = true;
-        for (let s = 0; s < 8; s += 1 / 60) engine._adapt(1 / 60, 40, false, true);
+        for (let s = 0; s < 8; s += 1 / 60) engine._adapt(1 / 60, 40, false, 40);
         console.warn = w0;
         out.adaptive = { on: a.on, ratio: pr(), lowered: a.lowered };
         // the device preset learned in start(): the ratio stays, the top comes back with setPixelSize(null)

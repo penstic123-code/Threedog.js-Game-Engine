@@ -259,11 +259,17 @@ export const specs = [
         engine.events.emit('character:land', { character: p, impact: 60 });
         out.heard = heard;
         engine.audio.playSfx = sfx; other.dispose();
+        engine.input.autopilot = { x: 0, y: 1, speed: 7 };
+        step(0.05);
+        const held = stack.has('autopilot', p.id);
+        p.dispose();
+        out.unbound = held && !stack.has('autopilot', 'player');
         return out;
       });
       const J = JSON.stringify(r);
       check('one take while the speed stays, one more when it changes', r.held && r.takes === 1 && r.takesAfterChange === 2, J);
       check('the entry leaves with the autopilot', r.released, J);
+      check('unbinding a player releases the active speed override', r.unbound, J);
       check('another character makes no player sound', r.otherHeard === 0, J);
       check('a step sounds, a soft landing does not, a hard one scales with the impact up to 2', JSON.stringify(r.heard) === '[null,1,2]', J);
     },

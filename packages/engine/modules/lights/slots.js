@@ -34,9 +34,10 @@ export function score(lit, priority, distance, distSq, held) {
 }
 
 // a slot that has faded its source out lets it go: the source is free for any group again and its stand-in shows fully
-function release(pool, slot) {
+export function release(pool, slot) {
   const src = slot.src;
-  slot.src = null; slot.want = 0; slot.light.intensity = 0;
+  slot.src = null; slot.want = slot.w = 0;
+  slot.light.intensity = slot.light.userData.steadyIntensity = 0;
   if (slot.group.shadow) setLightShadowAutoUpdate(slot.light, false);   // dark: its shadow map is not rendered again until a source takes it
   if (src) { src.slot = null; if (!src.removed) setGlow(pool, src, 1); }
 }
@@ -91,16 +92,24 @@ export function update(pool, dt) {
   for (const g of pool.groups) for (const slot of g.slots) {
     const src = slot.src;
     if (!src) continue;
+    const previous = slot.w;
     slot.w = slot.want ? Math.min(1, slot.w + step) : Math.max(0, slot.w - step);
     if (slot.w === 0 && !slot.want) { release(pool, slot); continue; }
     const L = slot.light;
+    // Removal returned the source record to its owner. Fade the light as
+    // last drawn, without sampling a recycled record, target or flicker.
+    if (src.removed) {
+      L.intensity *= slot.w / previous;
+      L.userData.steadyIntensity *= slot.w / previous;
+      continue;
+    }
     pool.place(src, L);
     L.color.copy(src.color); L.distance = src.distance; L.decay = src.decay;
     L.intensity = pool.lit(src) * slot.w;
     // The level without flicker: GI's light signature reads this, so a flickering lamp does not wake the bake every frame (dusk and fades still do)
     L.userData.steadyIntensity = litOf(pool, src) * slot.w;
     if (L.isSpotLight) { L.angle = src.angle; L.penumbra = src.penumbra; L.target.updateMatrixWorld(); }
-    if (!src.removed) setGlow(pool, src, slot.w === 1 ? 0 : 1 - slot.w);   // a removed source's stand-in was put back by remove()
+    setGlow(pool, src, slot.w === 1 ? 0 : 1 - slot.w);
   }
 }
 

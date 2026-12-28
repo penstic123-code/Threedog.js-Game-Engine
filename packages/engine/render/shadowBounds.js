@@ -6,10 +6,11 @@ import { leftQuarter } from './backend.js';
 
 /**
  * A walk over the scene's visible shadow-casting meshes, any number of objects per call, gathering their bounds (zero-thickness quads left out). The one definition
- * of "where the casters are": casterBounds walks it in one go, the margin follower a slice per frame
+ * of "where the casters are": one pass initially and a slice per frame thereafter
+ * @param {((box:THREE.Box3, size:THREE.Vector3) => void) | null} [visit] optional visitor for each caster
  * @param {() => any} sceneOf the scene, read when a walk starts (a game may swap engine.scene)
  */
-function casterWalk(sceneOf) {
+function casterWalk(sceneOf, visit = null) {
   const stack = [], all = new THREE.Box3(), one = new THREE.Box3(), size = new THREE.Vector3();
   return {
     /** Visit up to n objects; the bounds once the walk is through (the next call starts a new walk), else null @param {number} n @returns {THREE.Box3 | null} */
@@ -25,18 +26,13 @@ function casterWalk(sceneOf) {
         if (!b.boundingBox) b.computeBoundingBox();
         one.copy(b.boundingBox).applyMatrix4(o.matrixWorld).getSize(size);
         // a flat quad (a backdrop ground that happens to cast) does not spread the shadow: the test is zero thickness only, so a thick slab ground still counts
-        if (Math.min(size.x, size.y, size.z) >= 0.01) all.union(one);
+        if (Math.min(size.x, size.y, size.z) >= 0.01) { all.union(one); visit?.(one, size); }
       }
       return stack.length ? null : all;
     },
   };
 }
 
-/** Bounds of the scene's shadow-casting meshes, in one go @param {any} scene */
-function casterBounds(scene) {
-  scene.updateMatrixWorld(true);
-  return /** @type {THREE.Box3} */ (casterWalk(() => scene).step(Infinity)).clone();
-}
 /** Meters past the highest caster bound a margin still reaches: what came between two walks of the scene (a streamed house, a caster switched on) and things
  *  above the world's casters (a bird). A larger margin costs no shadow detail: the depth range grows, and the bias is meters (writeBias) */
 const MARGIN_PAD = 50;
@@ -48,23 +44,79 @@ const MARGIN_SLICE = 2000;
  * The lightMargin left out: how far toward the light a box must reach so the highest caster still casts on the lowest ground, i.e. the casters' height spread
  * over the light's elevation (a 600 m peak under a 30° sun is 1200 m up the ray), plus MARGIN_PAD. A low sun is capped at 0.1 elevation (about 6°), so dawn
  * does not stretch the depth range without end.
- * @param {{ scene: any }} e the engine (anything holding the scene) @param {any} light @returns {() => number}
+ * @param {any} e the engine @param {any} light @param {boolean} adaptive
  */
-export function marginFollower(e, light) {
-  const walk = casterWalk(() => e.scene), at = new THREE.Vector3(), dir = new THREE.Vector3();
+export function marginFollower(e, light, adaptive = false) {
+  // Use the existing sliced caster walk. Snapshot the view for a whole walk,
+  // ignoring offscreen objects, subpixel details and meshes beyond the budget.
+  const view = new THREE.Matrix4(), clip = new THREE.Matrix4(), frustum = new THREE.Frustum();
+  const center = new THREE.Vector3(), casters = new THREE.Sphere();
+  let far = 0, demand = 0, walking = false, perspective = false, budget = 0, fovScale = 0;
+  const visit = (box, size) => {
+    if (!perspective || !frustum.intersectsBox(box)) return;
+    box.getCenter(center).applyMatrix4(view);
+    const radius = size.length() * .5, depth = -center.z;
+    if (depth + radius <= 0 || depth - radius > budget || radius < depth * fovScale / 256) return;
+    demand = Math.max(demand, Math.min(budget, depth + radius));
+  };
+  const walk = casterWalk(() => e.scene, adaptive ? visit : null), at = new THREE.Vector3(), dir = new THREE.Vector3();
   const heightOf = b => (b.isEmpty() ? 0 : b.max.y - b.min.y);
   // the first answer in one go (the margin a new set of cascades starts with); afterwards a slice a frame, a new walk MARGIN_EVERY frames after the last ended.
   // Matrices as the last frame drew them: the renderer keeps them current, and a walk spread over frames must not refresh the whole scene's each frame.
   // Asked before there is a scene there is nothing to measure: the height is null, the margin is the pad alone, and the first call that finds a scene measures it in one go
   let height = null, wait = MARGIN_EVERY;
-  return () => {
-    if (height === null) { if (e.scene) height = heightOf(casterBounds(e.scene)); }
-    else if (wait > 0) wait--;
-    else { const b = walk.step(MARGIN_SLICE); if (b) { height = heightOf(b); wait = MARGIN_EVERY; } }
+  function follow() {
+    if (e.scene && (height === null || wait <= 0)) {
+      const initial = height === null;
+      if (initial) e.scene.updateMatrixWorld(true);
+      if (adaptive && !walking) {
+        const cam = e.camera;
+        perspective = !!cam?.isPerspectiveCamera;
+        demand = 0;
+        if (perspective) {
+          cam.updateWorldMatrix(true, false);
+          view.copy(cam.matrixWorldInverse);
+          clip.multiplyMatrices(cam.projectionMatrix, view);
+          frustum.setFromProjectionMatrix(clip, cam.coordinateSystem, cam.reversedDepth);
+          fovScale = 1 / cam.projectionMatrix.elements[5];
+          // Upper bound on the diagonal of a projected frustum slice. Limit
+          // distant texels to about half a metre at 2048 or higher.
+          budget = Math.min(cam.far, light.shadow.mapSize.x * .5 / (2 * fovScale * Math.hypot(1, cam.aspect)));
+        }
+      }
+      const b = walk.step(initial ? Infinity : MARGIN_SLICE);
+      walking = !b;
+      if (b) {
+        height = heightOf(b);
+        b.getBoundingSphere(casters);
+        far = demand;
+        wait = adaptive ? 12 : MARGIN_EVERY;
+      }
+    } else wait--;
     light.target.updateWorldMatrix(true, false);
     dir.copy(light.position).sub(at.setFromMatrixPosition(light.target.matrixWorld)).normalize();
     return (height ?? 0) / Math.max(dir.y, 0.1) + MARGIN_PAD;
+  }
+  // A completed walk bounds even off-screen casters. Never fit to a partial slice.
+  // Keep the entire casting scene in the first map, with slack as the camera moves.
+  follow.compactEnd = (base, current) => {
+    const cam = e.camera;
+    if (!cam?.isPerspectiveCamera || casters.isEmpty()) return 0;
+    const distance = cam.getWorldPosition(at).distanceTo(casters.center) + casters.radius;
+    const end = slackReach(current, distance);
+    // The practical two-map split is always beyond one quarter of the range.
+    return end > cam.near && end < base / 4 ? end : 0;
   };
+  follow.reach = (base, current) => {
+    if (far <= base * .85) return base;
+    // Discrete levels, with hysteresis on withdrawal. Do not continually
+    // resize the projection as a vehicle moves past individual casters.
+    let next = base;
+    while (next < Math.min(far * 1.1, budget)) next *= 1.5;
+    next = Math.max(base, Math.min(next, budget));
+    return next < current && far > current * .55 ? Math.min(current, Math.max(base, budget)) : next;
+  };
+  return follow;
 }
 
 /** A reach moves to this many times what is needed when it moves, and stays until the need falls below SLACK_LOW of it */

@@ -8,8 +8,8 @@ import { withDomStub } from './dom-stub.mjs';
 
 export const engineFile = f => join(ENGINE, f.replace(/^packages\/engine\//, ''));
 
-/** Each section's own idea of what it names: [{ section, at, names, id }], read from the module that owns it. A module that will not build outside a page just adds nothing: the callers' own walks still see the data */
-export async function sectionRefs(data) {
+/** Each section's own idea of what it names: [{ section, at, names, id }], read from the module that owns it. */
+export async function sectionRefs(data, onFailure) {
   const out = [];
   await withDomStub(async () => {
     for (const [name, pack] of Object.entries(data)) {
@@ -19,7 +19,7 @@ export async function sectionRefs(data) {
         const mod = await import(pathToFileURL(engineFile(owner.file)).href);
         const s = [mod[owner.call]()].flat().map(d => d?.content?.[name]).find(Boolean);
         for (const r of s?.references?.(pack) ?? []) out.push({ section: name, at: r.at, names: r.section, id: r.id });
-      } catch { /* the callers' walks cover it */ }
+      } catch (e) { onFailure?.(name, `cannot check ${name} references with ${owner.call}: ${e?.message ?? e}`); }
     }
   });
   return out;

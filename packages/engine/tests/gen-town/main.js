@@ -1,7 +1,8 @@
 // Gen town test page: what specs/gen-town.mjs needs to build its own headless engines over the procedural town (the town folder's picture/gen/*.js through virtual:threedog-gen, so the
 // gen lane is a real worker here) and the town's three part models.
 import gens from 'virtual:threedog-gen';
-import { createEngine, terrain, gen, hlod, THREE } from '../../index.js';
+import { createEngine, gen, hlod, THREE } from '../../index.js';
+import { terrain } from '@threedog/kits/open-world';
 import packs from '../../examples/procedural-town/models.js';
 
 /** A throwaway engine (the real-time loop, so jobs spend their per-frame budget as a player's game does; headless: true advances only when stepped) over gently rolling ground with the town's kinds added; threads: false keeps every instance on the main thread (inside engine.jobs) */

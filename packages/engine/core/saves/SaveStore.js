@@ -114,7 +114,7 @@ export class SaveStore {
    * Write a save, but only while the stored record is still the one this tab expects (rev `expect`; null = no record): compare and write in ONE
    * readwrite transaction, which IndexedDB runs one at a time across tabs, so two tabs can never both pass the check. A mismatch rejects with
    * { stale: stored record } and writes nothing. localStorage: get and set run in one synchronous turn, which is as atomic as it gets there.
-   * blobs: attachment rows ([{ group, id, blob, meta, at }], an import's files) stored in the same transaction: the save and its attachments land together or not at all.
+   * blobs: attachment rows ([{ group, id, blob, meta, at, rev?, expect? }], an import's files) stored in the same transaction: the save and its attachments land together or not at all.
    * Needs IndexedDB (localStorage keeps no attachments)
    */
   async putSlot(slot, savedAt, json, rev, expect, summary = null, blobs = null) {
@@ -130,9 +130,19 @@ export class SaveStore {
       this._lsSetMeta(slot, savedAt, rev ?? '', summary);
       return;
     }
-    return this._change(blobs?.length ? ['slots', 'meta', 'blobs'] : ['slots', 'meta'], slot, cur => expect !== undefined && revOf(cur) !== expect, t => {
+    return this._change(blobs?.length ? ['slots', 'meta', 'blobs'] : ['slots', 'meta'], slot, cur => expect !== undefined && revOf(cur) !== expect, (t, abort) => {
       t.objectStore('slots').put({ slot, savedAt, json, rev }); t.objectStore('meta').put({ slot, savedAt, rev: rev ?? '', summary });
-      for (const b of blobs ?? []) t.objectStore('blobs').put(b);
+      for (const { expect: seen, ...row } of blobs ?? []) {
+        const store = t.objectStore('blobs');
+        if (seen !== undefined) {
+          // Requests on one transaction execute in order. Read before put, abort the whole import on conflict.
+          const get = store.get([row.group, row.id]);
+          get.onsuccess = () => {
+            if (claimed(get.result, seen)) abort(codedError('save-stale', `Attachment '${row.group}/${row.id}' changed in another tab. Read saves.attachments('${row.group}') before replacing it.`));
+          };
+        }
+        store.put(row);
+      }
     });
   }
   /** Keep a summary built from the stored text beside it, only while the stored save is still the one it was built from (rev); another write won: nothing changes */
@@ -151,7 +161,8 @@ export class SaveStore {
     const t = this._tx(store, 'readwrite'), g = t.objectStore([store].flat()[0]).get(key);
     let lost = false, cur = null, threw = null;
     // a put that throws (a full quota) must abort the whole transaction and reach the caller, not escape as an uncaught error of the event handler
-    g.onsuccess = () => { cur = g.result ?? null; if ((lost = clash(cur))) t.abort(); else try { write(t); } catch (e) { threw = e; t.abort(); } };
+    const abort = err => { threw = err; t.abort(); };
+    g.onsuccess = () => { cur = g.result ?? null; if ((lost = clash(cur))) t.abort(); else try { write(t, abort); } catch (e) { abort(e); } };
     try { await tx(t); } catch (e) { if (lost) throw staleError(key, cur); throw threw ?? e; }
   }
   /** Delete a save, with expect: only while the stored record is that one, as putSlot. A record already gone is no conflict: there is no newer progress to keep */

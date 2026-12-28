@@ -55,8 +55,13 @@ Napi::Value CreateStorageView(const Napi::CallbackInfo& i) {
     auto* buf = get<IBuffer>(bufId);
     uint32_t id = registerHandle(g_res[bufId], readWrite ? HandleKind::StorageUav : HandleKind::StorageSrv, SlotTable::Res,
         [buf, readWrite, stride](uint32_t slot, uint32_t heapIdx) {
-            if (stride == 0) g_nv->writeDescriptorTable(g_resTable, readWrite ? BindingSetItem::RawBuffer_UAV(slot, buf) : BindingSetItem::RawBuffer_SRV(slot, buf));
-            else d3d12WriteStructuredBufferView(buf, readWrite, stride, heapIdx);
+            if (stride == 0) {
+                if (!g_nv->writeDescriptorTable(g_resTable, readWrite ? BindingSetItem::RawBuffer_UAV(slot, buf) : BindingSetItem::RawBuffer_SRV(slot, buf))) {
+                    fail("writeDescriptorTable(RawBuffer) failed");
+                }
+            } else {
+                d3d12WriteStructuredBufferView(buf, readWrite, stride, heapIdx);
+            }
         });
     g_viewParent[id] = bufId;
     return Napi::Number::New(i.Env(), id);
@@ -138,6 +143,12 @@ static void finishReadback(std::unordered_map<uint32_t, AsyncReadback>::iterator
     g_readbacks.erase(it);
 }
 
+// A recorded copy may still reference staging. Retire it on the frame fence.
+static void retireReadback(std::unordered_map<uint32_t, AsyncReadback>::iterator it) {
+    g_frames[g_frameIdx].pendingRelease.push_back(std::move(it->second.staging));
+    g_readbacks.erase(it);
+}
+
 // readBuffer(id, offset, byteLength, dst): synchronous = the async readback plus a wait for the GPU.
 Napi::Value ReadBuffer(const Napi::CallbackInfo& i) {
     uint32_t srcId = u32(i[0], "readBuffer handle");
@@ -152,8 +163,14 @@ Napi::Value ReadBuffer(const Napi::CallbackInfo& i) {
         fail("readBuffer target buffer too small (" + std::to_string(dstByteLen) + " < " + std::to_string(byteLen) + ")");
     }
     uint32_t ticket = queueBufferReadback(srcId, src, offset, byteLen, "readBuffer");
-    flushAndWait();   // the graph is cut here and the GPU drained
-    finishReadback(g_readbacks.find(ticket), i[3], "readBuffer");
+    try {
+        flushAndWait();   // the graph is cut here and the GPU drained
+        finishReadback(g_readbacks.find(ticket), i[3], "readBuffer");
+    } catch (...) {
+        // The synchronous caller never receives a ticket it could cancel.
+        retireReadback(g_readbacks.find(ticket));
+        throw;
+    }
     return i.Env().Undefined();
 }
 
@@ -183,7 +200,6 @@ Napi::Value CancelReadback(const Napi::CallbackInfo& i) {
     uint32_t ticket = (uint32_t)num(i[0]);
     auto it = g_readbacks.find(ticket);
     if (it == g_readbacks.end()) fail("cancelReadback unknown ticket " + std::to_string(ticket));
-    g_frames[g_frameIdx].pendingRelease.push_back(std::move(it->second.staging));
-    g_readbacks.erase(it);
+    retireReadback(it);
     return i.Env().Undefined();
 }

@@ -24,6 +24,7 @@ import { releaseContext, memory } from '../../render/backend.js';
 import { freeParts, partsOf, copyOwns, kept } from '../base/freeParts.js';
 import { moduleOwnerOf } from '../scene/things.js';
 import { isEngineMade } from '../../render/patches.js';
+import { thawScene } from '../../render/staticGeometry.js';
 import { dropDefaultEnvironment } from '../../render/lights.js';
 
 /** The per-step / per-frame callback lists (onFixed, onFrame, animators, onRender, module hooks), empty: the constructor's starting state and what dispose leaves */
@@ -70,7 +71,7 @@ export function counts(e) {
   const mem = memory(e.renderer);
   const c = {
     listeners: e.events.size, fixed: e._fixed.length + e._fixedLate.length, frame: e._frame.length + e._animate.length, timers: e.time.size,
-    statics: e.rays.statics.size, streamEntries: e.stream.entries.size, jobs: e.jobs.pending, commits: e._commits.pending,
+    statics: e.rays?.statics.size ?? 0, streamEntries: e.stream?.entries.size ?? 0, jobs: e.jobs?.pending ?? 0, commits: e._commits.pending,
     geometries: mem.geometries, textures: mem.textures,
   };
   for (const m of e._modules.values()) if (m.counts) c[m.name] = m.counts(e);
@@ -87,48 +88,73 @@ export const lifecycleMethods = {
    * @param {{ keepContext?: boolean }} [opts]
    */
   dispose(opts = {}) {
-    if (opts === null || typeof opts !== 'object' || Object.keys(opts).some(k => k !== 'keepContext')) throw codedError('dispose-options', fmt(STRINGS.opts, { v: String(JSON.stringify(opts)) }));
+    // Validation precedes the irreversible host shutdown and its cached promise.
+    if (opts === null || typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(k => k !== 'keepContext') ||
+        (opts.keepContext !== undefined && typeof opts.keepContext !== 'boolean')) {
+      throw codedError('dispose-options', fmt(STRINGS.opts, { v: Object.prototype.toString.call(opts) }));
+    }
+    // An asynchronous host drains device work around the very same synchronous teardown.
+    this._runtime.closed = this._runtime.halted = true;
+    if (this.host.shutdown) return this.host.shutdown(() => this._disposeCore(opts));
+    this._disposeCore(opts);
+  },
+  /** @internal */
+  _disposeCore(opts) {
     if (this.phase === 'disposed') return;
-    this.phase = 'disposed'; this.dev.halted = true; this._starting = null;   // a finished start() must not answer a later call as if the engine were alive
+    this.phase = 'disposed'; this._runtime.halted = true; this._starting = null;   // a finished start() must not answer a later call as if the engine were alive
     this.host.frames.cancel(this._raf);
     // one step that throws must not leave the renderer, the UI and the listeners alive: a game's 'dispose' listener on a material reaches here, and three calls it inside m.dispose()
-    const tidy = fn => { try { fn(); } catch (err) { reportError(this, err, coded('module-dispose', fmt(STRINGS.part, { why: String(err?.message ?? err) })), { soft: true }); } };
+    this._disposeErrors ??= [];
+    const failed = err => { this._disposeErrors.push(err); reportError(this, err, coded('module-dispose', fmt(STRINGS.part, { why: String(err?.message ?? err) })), { soft: true }); };
+    const tidy = fn => { try { const result = fn(); if (result?.then) Promise.resolve(result).catch(failed); } catch (err) { failed(err); } };
     tidy(() => dropOwned(this, [...(this._owned?.values() ?? [])]));   // owned.js keeps a page-wide list for allowOwned
-    tidy(() => this.stream._endBuilt());   // built entries with a dispose of their own; the ones still building or waiting to mount reach it through dropBuildJobs
-    tidy(() => this.session._reclaim(this.session._scopeNow()));   // what the game hung on session.track (intervals, listeners on outside objects) ends with the engine too, not only with the next playthrough
+    for (const h of this._terms?.scoped?.values() ?? []) tidy(() => h.remove());
+    tidy(() => this.stream?._endBuilt());   // built entries with a dispose of their own; the ones still building or waiting to mount reach it through dropBuildJobs
+    tidy(() => this._runtime.reclaim(tidy));   // what the game hung on session.track (intervals, listeners on outside objects) ends with the engine too, not only with the next playthrough
     for (const m of [...this._modules.values()].reverse()) {
       this._modState.set(m.name, 'disposed');
       this._dropTracked(m.name);   // its listeners / timers go first, so nothing calls into the module while its dispose tears it down
       if (!m.dispose) continue;
-      try { syncOnly(m.dispose(this), `dispose() of module ${m.name}`, true); } catch (err) { reportError(this, err, coded('module-dispose', fmt(STRINGS.failed, { name: m.name })), { soft: true }); }
+      try { syncOnly(m.dispose(this), `dispose() of module ${m.name}`, true); } catch (err) { this._disposeErrors.push(err); reportError(this, err, coded('module-dispose', fmt(STRINGS.failed, { name: m.name })), { soft: true }); }
     }
     this._abort.abort();
     tidy(() => this._untrackValidate());
     tidy(() => this._wraps?.dispose());   // engine.wrap: every wrapped method back on its object (a game object or api may outlive the engine)
+    tidy(() => thawScene(this.scene));
     tidy(() => this._adoptAdds?.remove());   // plain scene.add on a scene that outlives the engine must not call into a dead registry
     tidy(() => this._gameLights?.dispose());
     tidy(() => this._picture?.dispose());   // dev tool: its scene watchers go with the engine
-    tidy(() => this.dev._dispose());   // before the scene is disposed: undoes every diagnostic override and view (puts swapped materials back)
+    tidy(() => this.dev?._dispose());   // before the scene is disposed: undoes every diagnostic override and view (puts swapped materials back)
     tidy(() => { for (const p of [...(this._reflectionProbes ?? [])]) p.remove(); });
     tidy(() => { for (const p of [...(this._probeSets ?? [])]) p.remove(); });
     tidy(() => this._lightmap?.remove());
-    for (const part of [this.saves, this.audio, this.time, this._commits, this.jobs, this.threads, this.stream, this.gfx.batching, this.rays, this.events]) tidy(() => part.dispose());
+    for (const part of [this.saves, this.audio, this.time, this._commits, this.jobs, this.threads, this.stream, this.gfx.batching, this.rays, this.events]) if (part) tidy(() => part.dispose());
     clearHooks(this); this._afterTick = null;
     tidy(() => this.assets.forget(this.scene));   // references and leases first: each model copy gives its lease back, its animator stops
     tidy(() => dropDefaultEnvironment(this));
     tidy(() => { const { mine, own } = engineParts(this); freeParts(this.scene, mine, { textures: true, own, tidy }); });
     // scene.environment and a background texture are let go, never disposed here: the engine's own maps (sky PMREM targets, the baseline room map) were
     // freed above by their owners, a skybox file is the asset cache's, and anything else is the game's texture (a direct write), which stays the game's to free
-    this.scene.environment = null;
-    if (this.scene.background?.isTexture) this.scene.background = null;
+    if (this._ownsScene) {
+      this.scene.environment = null;
+      if (this.scene.background?.isTexture) this.scene.background = null;
+    }
     for (const part of [this.assets, this.gfx.occlusion, this.gfx.areas, this.gfx.gi, this.gfx.post]) tidy(() => part.dispose());
     tidy(() => this._webglOnlyView?.remove()); this._webglOnlyView = null;
     tidy(() => this._gpu?.dispose());
-    tidy(() => { if (this.renderer._initialized) this.renderer.dispose(); });
-    tidy(() => { if (this._ownsRenderer && !opts.keepContext) { releaseContext(this.renderer); released.add(this.renderer.domElement); } });
+    if (this._ownsRenderer) {
+      // Three waits for an in-flight init in dispose(). A borrowed device belongs to its host or game.
+      const r = this.renderer;
+      const release = !opts.keepContext;
+      tidy(async () => {
+        if (release && r.domElement) released.add(r.domElement);
+        try { await r.dispose(); }
+        finally { if (release) releaseContext(r); }
+      });
+    }
     tidy(() => this.ui._dispose());
     tidy(() => this._materials.remove());
-    tidy(() => this._uiStyle.remove());
-    this.ui.root.remove();
+    tidy(() => this._uiStyle?.remove());
+    tidy(() => this.ui.root.remove());
   },
 };

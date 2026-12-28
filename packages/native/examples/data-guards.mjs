@@ -38,7 +38,7 @@ const s0 = w.describe().systems[0];
 if (s0.target === 'native' || !s0.nativeReason) fail('auto must fall back and name the reason: ' + JSON.stringify(s0));
 delete process.env.THREEDOG_PACKED;
 
-// 4. exec rejects non-typed-array and short columns
+// 4. exec rejects non-typed-array, wrong TypedArray types, missing columns, short columns/mask/params, and negative count
 const addon = { load: nativeTarget.load, exec: nativeTarget.exec };
 const dll = path.join(process.env.THREEDOG_SYSCACHE, fs.readdirSync(process.env.THREEDOG_SYSCACHE).find(f => f.endsWith('.dll')));
 const h = addon.load(dll);
@@ -47,7 +47,20 @@ const must = (fn, re, what) => { try { fn(); } catch (e) { if (re.test(e.message
 must(() => addon.exec(h, [{}], mask, 1, 4, 0.1, params, 1, 1), /not a TypedArray/, 'plain object column');
 must(() => addon.exec(h, [new Float32Array(2)], mask, 1, 4, 0.1, params, 1, 1), /need at least 4/, 'short column');
 must(() => addon.exec(h, [new Float32Array(8)], new Int32Array(2), 1, 4, 0.1, params, 1, 1), /mask has 2/, 'short mask');
+must(() => addon.exec(h, [new Float32Array(8)], new Float32Array(8), 1, 4, 0.1, params, 1, 1), /mask expected Int32Array/, 'wrong mask TypedArray type');
+must(() => addon.exec(h, [new Float32Array(8)], mask, 1, 4, 0.1, new Float32Array(1), 1, 1), /params expected Float64Array/, 'wrong params TypedArray type');
+must(() => addon.exec(h, [new Float32Array(8)], mask, 1, -1, 0.1, params, 1, 1), /count must not be negative/, 'negative count');
 addon.exec(h, [new Float32Array(8)], mask, 1, 4, 0.1, params, 1, 1);
+
+// 4b. Generated DLL exports ABI metadata: wrong column TypedArray type, missing column, and short params are rejected
+const typedCpp = nativeTarget.print([{ op: 'empty' }], [{ varName: '_c0_x', type: 'f32' }, { varName: '_c0_id', type: 'i32' }], ['a', 'b'], 0);
+const typedDll = nativeTarget.compileSync(typedCpp);
+const th = addon.load(typedDll);
+must(() => addon.exec(th, [new Float32Array(8)], mask, 1, 4, 0.1, new Float64Array(2), 1, 1), /expected at least 2 columns/, 'too few columns');
+must(() => addon.exec(th, [new Int32Array(8), new Int32Array(8)], mask, 1, 4, 0.1, new Float64Array(2), 1, 1), /column 0 expected Float32Array/, 'wrong column 0 type');
+must(() => addon.exec(th, [new Float32Array(8), new Float32Array(8)], mask, 1, 4, 0.1, new Float64Array(2), 1, 1), /column 1 expected Int32Array/, 'wrong column 1 type');
+must(() => addon.exec(th, [new Float32Array(8), new Int32Array(8)], mask, 1, 4, 0.1, new Float64Array(1), 1, 1), /params has 1 elements, need at least 2/, 'short params');
+addon.exec(th, [new Float32Array(8), new Int32Array(8)], mask, 1, 4, 0.1, new Float64Array(2), 1, 1);
 
 // 5. the born-this-tick rule holds in the C++ loop: a newborn made by a rows system is skipped by the native system this tick and run the next
 const w5 = createWorld({ capacity: 8, tickRate: 30, target: 'native' });

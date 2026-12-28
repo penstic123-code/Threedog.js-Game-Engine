@@ -5,6 +5,18 @@
 
 Content: actions 4 · audio 1 · items 1 · places 1 · props 8 (from templates 8) · templates 4
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: calendar(), characters(), colliders(), content(), debug(), hud(), interactions(), inventory(), openWorld(), pickups(), settings(), sky(), world()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 - **Combat rules belong to the game, not the engine**: hp, damage, hit arcs, enemy AI, drops and death are this example's ops and fixed-step code in main.js; the engine only supplies records, ops, input, saves and pickups.
@@ -55,7 +67,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | content/places.js | 5 |  |
 | content/props.js | 12 |  |
 | content/templates.js | 11 |  |
-| main.js | 149 | @ts-check Action example: one room, one player, one slime, one drop. Shows how an action game wires… |
+| main.js | 152 | @ts-check Action example: one room, one player, one slime, one drop. Shows how an action game wires… |
 | models.js | 25 | Models this example builds in code (floor, wall, pillar, enemy), registered by name through assets.… |
 | picture/index.js | 14 | @ts-check The action room's picture: wiring only. No sky.js: the engine's dome is what shows beyond… |
 | picture/lights.js | 38 | @ts-check Sun or moon and the ambient, from the signals. The ambient's sky half follows the engine'… |
@@ -101,7 +113,7 @@ Starting inventory: empty. Pickups: 0.
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 | Action | Default keys | Label | Handled in |
 |---|---|---|---|

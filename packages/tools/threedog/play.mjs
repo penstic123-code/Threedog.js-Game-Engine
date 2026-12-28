@@ -39,10 +39,22 @@ function startServer(dir) {
   return { exited: () => code, log };
 }
 
-/** Wait until the readiness answer comes; ms is how long to wait for the engine */
-async function ready(dir, driver, ms) {
-  const { runtime, raw } = await readRuntime(driver, ms);
-  return { runtime, raw, up: !!raw?.attached };
+// Only poll a page that answered. Status needs the loading view as soon as the engine attaches.
+export async function waitRuntime(driver, ms, field) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const result = await readRuntime(driver, Math.max(0, until - Date.now()));
+    const { raw } = result;
+    if (!raw || raw[field] || raw.error || raw.loading?.blocked || Date.now() >= until) return result;
+    await wait(Math.min(100, Math.max(0, until - Date.now())));
+    if (Date.now() >= until) return result;
+  }
+}
+
+async function unavailable(dir, result) {
+  const reason = result.raw?.error ? new Error('the page threw before the engine existed: ' + result.raw.error)
+    : result.error ?? new Error('timed out waiting for the engine');
+  return { ok: false, ...await diagnose(dir, reason) ?? { kind: 'command-error', text: '✗ ' + reason.message } };
 }
 
 export async function play(dir, { page, stop, timeout = 90000 } = {}) {
@@ -65,8 +77,8 @@ export async function play(dir, { page, stop, timeout = 90000 } = {}) {
         : `✗ The dev server exited while starting (code ${code}).\n${out}\nNext: fix what the output above says, then threedog play again.` };
     }
   }
-  const driver = bridgeDriver(dir, { page }), r = await ready(dir, driver, timeout);
-  if (!r.up) return { ok: false, ...(await diagnose(dir, new Error('timed out waiting for the engine'))) };
+  const driver = bridgeDriver(dir, { page }), r = await waitRuntime(driver, timeout, 'ready');
+  if (!r.raw?.attached) return unavailable(dir, r);
   startSession(dir);   // best effort: a failure only costs the speed-up, every command works without it
   const url = `${p.origin}${page ?? '/'}`;
   const how = r.raw.headless ? 'headless page connected (open the address in a browser for a live one)' : 'live browser page connected';
@@ -77,8 +89,9 @@ export async function play(dir, { page, stop, timeout = 90000 } = {}) {
 export async function status(dir, { page, task } = {}) {
   const p = await probe(dir);
   if (p.state !== 'ok') return { ok: false, ...await diagnose(dir, null, p) };
-  const driver = bridgeDriver(dir, { page }), { runtime, raw } = await readRuntime(driver, 25000);
-  if (!raw?.attached) return { ok: false, ...(await diagnose(dir, new Error('timed out waiting for the engine'))) };
+  const driver = bridgeDriver(dir, { page }), result = await waitRuntime(driver, 25000, 'attached');
+  const { runtime, raw } = result;
+  if (!raw?.attached) return unavailable(dir, result);
   if (task) return { ...await loadingTask(driver, task), runtime };
   const errs = currentErrors(dir).filter(isError), last = errs.at(-1), lv = raw.loading;
   const loading = !lv ? 'no loading info' : lv.blocked ? 'startup BLOCKED by a failed asset' : lv.done ? `loading done${lv.failed ? `, ${lv.failed} asset${lv.failed === 1 ? '' : 's'} fell back` : ''}`
@@ -101,7 +114,7 @@ export async function endProcesses(pids, { kill = killTree, alive = pidAlive, tr
   return pids.filter(alive);
 }
 
-/** Stop the dev server play started, then the command session (it only exists to speed up commands on that server; the session itself passes session: false) */
+/** Stop the dev server play started, then the command session (it only exists to speed up commands on that server) */
 export async function stopServer(dir, { session = true } = {}) {
   const r = await stopDevServer(dir);
   if (session && await stopSession(dir)) r.text += '\nThe command session stopped too.';
@@ -114,9 +127,17 @@ async function stopDevServer(dir) {
     // play's server is gone (it stops itself when idle and leaves play.json behind), so whatever answers now was started by hand
     rmSync(playFile(dir), { force: true });
     // a server started by hand stays up, but the headless browser its bridge opened (e.g. for threedog status) is closed: that one burns CPU
-    if ((await probe(dir)).state !== 'ok') {   // nothing answers and play's process is gone (e.g. killed by hand): the leftover records are stale
-      rmSync(join(dir, '.threedog/dev.json'), { force: true });
-      return { ok: true, text: '✓ Nothing is running; the leftover records were cleared.' };
+    // Only a dead recorded process proves this file stale. Never unlink after an async ping:
+    // a manual server can be busy, starting, or replaced while the probe is in flight.
+    const info = devServerInfo(dir);
+    if (info.state === 'stale' || info.state === 'none') {
+      if (info.state === 'stale') rmSync(join(dir, '.threedog/dev.json'), { force: true });
+      return { ok: true, text: '✓ No recorded dev server is running; stale records were cleared.' };
+    }
+    const ping = info.state === 'live' ? await probe(dir, info) : null;
+    if (!ping || ping.state !== 'ok') {
+      return { ok: false, kind: ping?.refused ? 'unreachable' : ping?.busy ? 'busy' : 'stop-failed',
+        text: '✗ Could not confirm the manually started dev server. Its record was kept. Retry later or check the terminal that started it.' };
     }
     const closed = await bridgeDriver(dir).closeHeadless().catch(() => false);
     return { ok: true, text: `✓ ${closed ? 'Closed the headless browser the dev bridge had opened' : 'No headless browser was open'}; `

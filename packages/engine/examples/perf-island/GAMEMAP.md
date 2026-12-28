@@ -5,6 +5,18 @@
 
 Content: props 15 (from templates 15) · templates 2 · vegetation 1
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: calendar(), characters(), colliders(), content(), debug(), openWorld(), settings(), sky(), terrain(), vegetation(), weather(), world()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -48,7 +60,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | content/props.js | 20 |  |
 | content/templates.js | 6 |  |
 | content/vegetation.js | 11 |  |
-| main.js | 83 | @ts-check Perf island: a small floating island built only from the engine's public entry points. |
+| main.js | 86 | @ts-check Perf island: a small floating island built only from the engine's public entry points. |
 | models.js | 49 | perf-island procedural models: a round tree, a sheep, a wheat tuft. Built in code, no files; regist… |
 | params.js | 27 | URL parameters of the perf island page. Import this file first in main.js: it rewrites word values … |
 | picture/index.js | 21 | @ts-check The picture of perf island: wiring only. Each part writes plain three.js from the signals… |
@@ -92,7 +104,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

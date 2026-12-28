@@ -23,10 +23,12 @@ export class NativeFrameGen {
   get active() { return this._enabled || this._reflex; }
   get enabled() { return this._enabled; }
 
-  describe() {
-    const q = native.queryFrameGen();
+  describe({ probe = false } = {}) {
+    const q = native.queryFrameGen(!!probe);
     return {
       supported: q.supported,
+      probed: !!q.probed,
+      requiresRestart: !!q.requiresRestart,
       reason: q.reason,
       adapter: q.adapter,
       hasSwapChain: q.hasSwapChain,
@@ -63,7 +65,9 @@ export class NativeFrameGen {
   }
 
   disable() {
-    native.setFrameGen({ enabled: false });
+    if (!this._enabled) return this.describe();
+    const state = native.setFrameGen({ enabled: false });
+    this._reflex = state.reflex;
     this._enabled = false;
     this._frames = 1;
     this._scenePass = null;
@@ -75,9 +79,8 @@ export class NativeFrameGen {
     return this.describe();
   }
 
-  /** SL frame token for this frame. Its sequence number is renderer.info.frame, the one frame number the upscaler (UpscaleNode.js) and the frame
-   *  constants (slCamera.js) use too: a counter of its own would restart at 0 whenever frame generation or Reflex is switched on mid-game,
-   *  and Streamline would see the frame index go backwards. Called by renderer.onFrame, i.e. whenever the node frame advances (NativeRenderer._hookNodeFrame). @internal */
+  /** Streamline issues one token for frame generation and upscaling. Pass the renderer
+   *  index for older addons that still require the explicit frame number. @internal */
   beginFrame() {
     if (!this.active) return;
     native.frameGenBeginFrame(this._engine.renderer.info.frame);
@@ -119,11 +122,7 @@ export class NativeFrameGen {
     const width = backend._frame.width;
     const height = backend._frame.height;
     // 深度和速度在场景 pass 的渲染分辨率（开了超分比输出小）：尺寸变了（超分换档、改窗口）重设 SL 的选项
-    if (depthTex.width !== this._mvecW || depthTex.height !== this._mvecH) {
-      this._mvecW = depthTex.width;
-      this._mvecH = depthTex.height;
-      this._applyOptions();
-    }
+    this._applyOptions(width, height, depthTex.width, depthTex.height);
     // 超分给相机加了抖动，深度跟着抖：告诉 SL
     const up = q?.upscaler;
 
@@ -148,14 +147,16 @@ export class NativeFrameGen {
   }
 
   _resize(width, height) {
-    if (!this._enabled || (width === this._width && height === this._height)) return;
-    this._width = width;
-    this._height = height;
-    this._applyOptions();
+    if (this._enabled) this._applyOptions(width, height, this._mvecW, this._mvecH);
   }
 
-  _applyOptions() {
+  _applyOptions(width, height, mvecWidth, mvecHeight) {
+    if (width === this._width && height === this._height && mvecWidth === this._mvecW && mvecHeight === this._mvecH) return;
+    native.setFrameGen({ enabled: true, frames: this._frames, width, height, mvecWidth, mvecHeight });
+    this._width = width;
+    this._height = height;
+    this._mvecW = mvecWidth;
+    this._mvecH = mvecHeight;
     this._reset = true;
-    native.setFrameGen({ enabled: true, frames: this._frames, width: this._width, height: this._height, mvecWidth: this._mvecW, mvecHeight: this._mvecH });
   }
 }

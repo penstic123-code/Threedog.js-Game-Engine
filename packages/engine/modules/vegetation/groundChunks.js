@@ -19,7 +19,8 @@ export const GROUND_DEFAULTS = { chunkSize: 32, viewDistance: 85, density: 1, se
 export class GroundChunks {
   /** opts: chunkSize (m), viewDistance (m drawn around each source), density, area { min: [x, z], max: [x, z] } or null (a level's walkable bounds when a level provides the ground, else unbounded), seed */
   constructor(engine, veg, opts = {}) {
-    const { chunkSize, viewDistance, density, seed, area = null } = { ...GROUND_DEFAULTS, ...opts };
+    const { chunkSize = GROUND_DEFAULTS.chunkSize, viewDistance = GROUND_DEFAULTS.viewDistance,
+      density = GROUND_DEFAULTS.density, seed = GROUND_DEFAULTS.seed, area = null } = opts;
     this.engine = engine; this.veg = veg;
     this.chunkSize = chunkSize; this._viewDistance = viewDistance; this._viewChunks = ringsFor(viewDistance, chunkSize); this._density = density; this.area = area; this.seed = seed;
     this.chunks = new Map();

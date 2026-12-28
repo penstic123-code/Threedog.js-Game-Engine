@@ -5,7 +5,10 @@
 // main.js holds wiring only: modules, the island's terrain functions, view switching and the snow-to-winter link. Objects are content (rule R33),
 // the whole picture is plain three.js in picture/.
 import { params, query, VIEW_NAMES } from './params.js';   // query: ?time=dusk style words turned into what the engine's URL state reads
-import { createEngine, openWorld, presets, content, fixedRig } from '../../index.js';
+import { createEngine, fixedRig } from '../../index.js';
+import { content } from '@threedog/kits/rpg';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';
 import { GROUND } from './picture/palette.js';
 import { mat } from './picture/materials.js';

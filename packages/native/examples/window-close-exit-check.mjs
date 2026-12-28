@@ -68,37 +68,43 @@ foreach ($h in [Wcx]::Of(${pid})) { $h.ToInt64(); ${post} }`], { encoding: 'utf8
     const child = spawn(process.execPath, [import.meta.filename, '--child', saveDir, title, mode], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '', exit = null, closedAt = 0;
     child.stdout.on('data', d => { out += d; });
-    const exited = new Promise(r => child.on('exit', (code, signal) => { exit = { code, signal, at: performance.now() }; r(); }));
-    const t0 = performance.now();
-    while (!exit && !out.includes('ready') && performance.now() - t0 < 120000) await new Promise(r => setTimeout(r, 100));
-    if (!out.includes('ready')) { check(false, `${name}: the game came up (${exit ? `exited with ${exit.code}` : 'no frames after 120 s'})`); if (!exit) child.kill(); await exited; return; }
-    if (how === 'maximize') {
-      windows(child.pid, '[void][Wcx]::PostMessage($h, 0x112, [IntPtr]0xF030, [IntPtr]::Zero)');
-      await new Promise(r => setTimeout(r, 3000));   // well over 60 frames at the new size: a frame that does not follow the swapchain is fatal by then
-      check(!exit, `${name}: the game keeps running at the maximised size`);
-    }
-    const msg = how === 'taskbar' ? '[void][Wcx]::PostMessage($h, 0x112, [IntPtr]0xF060, [IntPtr]::Zero)' : '[void][Wcx]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)';
-    const hit = windows(child.pid, msg);
-    closedAt = performance.now();
-    check(hit.length > 0, `${name}: found the game window (${hit || 'none'})`);
-    await Promise.race([exited, new Promise(r => setTimeout(r, 15000))]);
-    if (!exit) {
-      check(false, `${name}: the process exits after its window closed (still alive 15 s later, windows left: ${windows(child.pid) || 'none'})`);
-      child.kill();
+    const exited = new Promise(r => child.once('close', (code, signal) => { exit = { code, signal, at: performance.now() }; r(); }));
+    try {
+      const t0 = performance.now();
+      const drawn = () => /^ready\r?$/m.test(out);
+      while (!exit && !drawn() && performance.now() - t0 < 120000) await new Promise(r => setTimeout(r, 100));
+      if (!drawn()) { check(false, `${name}: the game came up (${exit ? `exited with ${exit.code}` : 'no frames after 120 s'})`); return; }
+      if (how === 'maximize') {
+        windows(child.pid, '[void][Wcx]::PostMessage($h, 0x112, [IntPtr]0xF030, [IntPtr]::Zero)');
+        await new Promise(r => setTimeout(r, 3000));   // well over 60 frames at the new size: a frame that does not follow the swapchain is fatal by then
+        check(!exit, `${name}: the game keeps running at the maximised size`);
+      }
+      const msg = how === 'taskbar' ? '[void][Wcx]::PostMessage($h, 0x112, [IntPtr]0xF060, [IntPtr]::Zero)' : '[void][Wcx]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)';
+      const hit = windows(child.pid, msg);
+      closedAt = performance.now();
+      check(hit.length > 0, `${name}: found the game window (${hit || 'none'})`);
+      await Promise.race([exited, new Promise(r => setTimeout(r, 15000).unref())]);
+      if (!exit) {
+        check(false, `${name}: the process exits after its window closed (still alive 15 s later, windows left: ${windows(child.pid) || 'none'})`);
+        child.kill();
+        await exited;
+      } else {
+        const s = ((exit.at - closedAt) / 1000).toFixed(1);
+        check(exit.code === 0, `${name}: the process exits by itself after its window closed, code ${exit.code} in ${s} s`);
+      }
+      const log = join(saveDir, 'errors.log');
+      const lines = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+      if (mode !== 'throw') check(lines.length === 0, `${name}: nothing in errors.log (${lines.map(l => l.code + ': ' + l.message).join(' | ') || 'empty'})`);
+      else {
+        check(lines.some(l => /module-dispose/.test(`${l.code} ${l.where}`) && /a dispose step throws/.test(l.message)), `${name}: the throwing dispose step is in errors.log (${lines.map(l => l.code + ': ' + l.message).join(' | ') || 'empty'})`);
+      }
+      const keep = args.includes('--keep') ? args[args.indexOf('--keep') + 1] : null;
+      if (keep && existsSync(log)) { mkdirSync(keep, { recursive: true }); copyFileSync(log, join(keep, `errors-${name.replace(/[^a-z0-9]+/gi, '-')}.log`)); }
+    } finally {
+      if (!exit) child.kill();
       await exited;
-    } else {
-      const s = ((exit.at - closedAt) / 1000).toFixed(1);
-      check(exit.code === 0, `${name}: the process exits by itself after its window closed, code ${exit.code} in ${s} s`);
+      rmSync(saveDir, { recursive: true, force: true, maxRetries: 5 });
     }
-    const log = join(saveDir, 'errors.log');
-    const lines = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
-    if (mode !== 'throw') check(lines.length === 0, `${name}: nothing in errors.log (${lines.map(l => l.code + ': ' + l.message).join(' | ') || 'empty'})`);
-    else {
-      check(lines.some(l => /module-dispose/.test(`${l.code} ${l.where}`) && /a dispose step throws/.test(l.message)), `${name}: the throwing dispose step is in errors.log (${lines.map(l => l.code + ': ' + l.message).join(' | ') || 'empty'})`);
-    }
-    const keep = args.includes('--keep') ? args[args.indexOf('--keep') + 1] : null;
-    if (keep && existsSync(log)) { mkdirSync(keep, { recursive: true }); copyFileSync(log, join(keep, `errors-${name.replace(/[^a-z0-9]+/gi, '-')}.log`)); }
-    rmSync(saveDir, { recursive: true, force: true });
   }
 
   await round('close button', 'close', 'plain');

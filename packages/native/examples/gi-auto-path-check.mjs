@@ -17,7 +17,7 @@ const { raysOwnIndirect } = await import('../../engine/render/lit.js');
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = createEngine({ title: `gi-auto ${PATH}`, name: 'gi-auto-path-check', width: 320, height: 180, headless: true, lights: true, quality: { preset: 'low', log: false, rt: PATH === 'rays', upscaler: opt('--upscaler') ?? 'auto' } });
+const engine = createEngine({ tools: true, title: `gi-auto ${PATH}`, name: 'gi-auto-path-check', width: 320, height: 180, headless: true, lights: true, quality: { preset: 'low', log: false, rt: PATH === 'rays', upscaler: opt('--upscaler') ?? 'auto' } });
 const scene = engine.scene, mat = new THREE.MeshStandardMaterial({ color: 0xb0a890, roughness: 1 });
 const box = (w, h, d, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; scene.add(m); };
 box(40, 0.2, 40, 0, -0.1, 0);                                       // ground

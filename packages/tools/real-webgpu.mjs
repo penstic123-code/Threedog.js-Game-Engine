@@ -5,14 +5,14 @@
 //   node packages/tools/real-webgpu.mjs --urls=/a.html,/b.html?x=1      open pages, wait, report (with --shots=dir, one PNG each)
 //   --game=<dir>  build and serve this folder instead of packages/engine   --no-build  serve the last successful real-webgpu build (with --webgl: the plain one shot / test build, the same build)
 //   --eval=<file> with --urls: run this script in each page once it stands, print what it returns (JSON)
-//   --webgl       with --urls: no backend demand, for the WebGL picture to compare with   --headed  a visible window
+//   --webgl       with --urls: disable navigator.gpu for a WebGL2 comparison   --headed  a visible window
 //   --all-webgpu  examples and tests that ask for no renderer get renderer: 'webgpu' too (a build-time rewrite of createEngine)
 // A spec with notRealWebGPU: '<why>' is listed as SKIP: its page holds no device of its own for this run to judge.
 // Each page prints its adapter, three's backend and its contexts; a page that is not on real WebGPU fails loudly, it never passes on the fallback.
 // Why build-time rewrites: test pages say forceWebGL: true so that headless runs agree, and that one word would hide the whole point of this run.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { withBrowser, buildAndPreview, launchRealGPU, newGamePage, IGNORED_CONSOLE, collect, specContext } from './browser.mjs';
+import { withBrowser, buildAndPreview, launchRealGPU, newGamePage, IGNORED_CONSOLE, collect, specContext, installTestHelpers } from './browser.mjs';
 import { ENGINE } from './paths.mjs';
 import { workspaceSpecs } from './lib/specs.mjs';
 import { waitEngine, waitLoaded } from './wait-engine.mjs';
@@ -26,7 +26,7 @@ const dir = resolve(value('game') ?? ENGINE), shots = value('shots');
 const urls = value('urls')?.split(',');
 
 /** Before any page script: what the page really got from the browser, whichever renderer object made it (test pages keep theirs private) */
-function gpuProbe() {
+function gpuProbe(waits) {
   const log = window.__gpu = { adapters: [], devices: 0, contexts: {}, errors: [], lost: [] };
   // the page's own listener counts (lifetime tests) wrap this later: the probe's listener is not the page's
   const listen = EventTarget.prototype.addEventListener;
@@ -36,23 +36,25 @@ function gpuProbe() {
     if (c) log.contexts[type] = (log.contexts[type] ?? 0) + 1;
     return c;
   };
-  const requestAdapter = GPU.prototype.requestAdapter;
-  GPU.prototype.requestAdapter = async function (...a) {
-    const adapter = await requestAdapter.apply(this, a);
-    if (!adapter) return adapter;
-    const i = adapter.info;
-    log.adapters.push({ vendor: i.vendor, architecture: i.architecture, device: i.device, description: i.description, fallback: !!(i.isFallbackAdapter ?? adapter.isFallbackAdapter) });
-    const requestDevice = adapter.requestDevice;
-    adapter.requestDevice = async function (...d) {
-      const device = await requestDevice.apply(this, d);
-      log.devices++;
-      // a validation error does not throw: the frame is dropped and the page goes on, so this is the only place it shows
-      listen.call(device, 'uncapturederror', e => { if (log.errors.length < 20) log.errors.push(e.error.message.slice(0, 400)); });
-      device.lost.then(l => { if (l.reason !== 'destroyed') log.lost.push(`${l.reason}: ${l.message}`); });   // destroyed: the page's own dispose()
-      return device;
+  if (typeof GPU !== 'undefined' && GPU.prototype.requestAdapter) {
+    const requestAdapter = GPU.prototype.requestAdapter;
+    GPU.prototype.requestAdapter = async function (...a) {
+      const adapter = await requestAdapter.apply(this, a);
+      if (!adapter) return adapter;
+      const i = adapter.info;
+      log.adapters.push({ vendor: i.vendor, architecture: i.architecture, device: i.device, description: i.description, fallback: !!(i.isFallbackAdapter ?? adapter.isFallbackAdapter) });
+      const requestDevice = adapter.requestDevice;
+      adapter.requestDevice = async function (...d) {
+        const device = await requestDevice.apply(this, d);
+        log.devices++;
+        // a validation error does not throw: the frame is dropped and the page goes on, so this is the only place it shows
+        listen.call(device, 'uncapturederror', e => { if (log.errors.length < 20) log.errors.push(e.error.message.slice(0, 400)); });
+        device.lost.then(l => { if (l.reason !== 'destroyed') log.lost.push(`${l.reason}: ${l.message}`); });   // destroyed: the page's own dispose()
+        return device;
+      };
+      return adapter;
     };
-    return adapter;
-  };
+  }
   window.__glRows = async (renderer, read, rt, x, y, w, h) => {
     const b = await read;
     if (!renderer.backend?.isWebGPUBackend) return b;
@@ -67,12 +69,7 @@ function gpuProbe() {
       try { return { value: await fn(), warns }; } finally { console.warn = orig; }
     },
     pixelReads: 0,
-    frames: (n = 2) => new Promise(r => { let k = 0; const h = window.engine.onFrame(() => { if (++k >= n) { h.remove(); r(); } }); }),
-    async until(cond, ms = 10000) {
-      const end = performance.now() + ms;
-      while (performance.now() < end) { const v = await cond(); if (v) return v; await new Promise(r => setTimeout(r, 20)); }
-      throw new Error(`__t.until: condition not met within ${ms} ms: ${String(cond).slice(0, 80)}`);
-    },
+    ...waits,
   };
 }
 
@@ -115,8 +112,8 @@ async function verdict(page, { demand = true, strict = false, expected = null } 
 
 /** A fresh page with the probe and the GPU warnings Chrome only prints to the console */
 async function open(browser, errors, gpuWarnings) {
-  const page = await newGamePage(browser, { errors, locale: 'zh-CN' });
-  await page.addInitScript(gpuProbe);
+  const page = await newGamePage(browser, { errors, webgl: !!urls && flag('webgl'), locale: 'zh-CN' });
+  await installTestHelpers(page, gpuProbe);
   page.on('console', m => { if (m.type() === 'warning' && /WGSL|\bGPU[A-Z]|\[Invalid/.test(m.text()) && !IGNORED_CONSOLE.test(m.text())) gpuWarnings.push(m.text().slice(0, 300)); });
   // the console line names no file and a missing favicon gives one on every page; a real 404 is named below
   page.on('console', () => { for (let i = errors.length - 1; i >= 0; i--) if (/^Failed to load resource.* 404/.test(errors[i])) errors.splice(i, 1); });
@@ -174,6 +171,7 @@ async function runUrl(browser, server, url) {
       writeFileSync(join(shots, `${url.replace(/\W+/g, '_').replace(/^_|_$/g, '') || 'index'}${flag('webgl') ? '.webgl' : ''}.png`), await page.screenshot());
     }
     facts = await verdict(page, { demand: !flag('webgl'), strict: !/^\/tests\//.test(url) });
+    if (flag('webgl') && !await page.evaluate(() => window.__gpu.contexts.webgl2)) bad.push('no WebGL2 canvas context');
   } catch (e) { bad.push(String(e).split('\n')[0]); }
   bad.push(...facts.why, ...errors.slice(0, 3).map(e => `console: ${e.slice(0, 300)}`), ...[...new Set(gpuWarnings)].slice(0, 3).map(w => `gpu warning: ${w}`));
   failed += bad.length ? 1 : 0;
@@ -195,5 +193,5 @@ await withBrowser(async ({ server, launch }) => {
     }
   }
 }, { exitOnFail: true, launch: () => launchRealGPU({ headless: !flag('headed') }), server: () => buildAndPreview(dir, { build: !flag('no-build'), kind: flag('webgl') ? 'plain' : 'real-webgpu', plugins: flag('webgl') ? [] : [rewrites] }) });
-console.log(`${failed ? `\n${failed} page(s) FAILED` : '\nall pages passed on real WebGPU'}${skipped ? `, ${skipped} skipped by their spec` : ''}`);
+console.log(`${failed ? `\n${failed} page(s) FAILED` : urls && flag('webgl') ? '\nall pages passed on WebGL2' : '\nall pages passed on real WebGPU'}${skipped ? `, ${skipped} skipped by their spec` : ''}`);
 process.exitCode = failed ? 1 : 0;

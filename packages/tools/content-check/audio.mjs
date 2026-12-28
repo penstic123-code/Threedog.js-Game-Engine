@@ -8,11 +8,20 @@ const RULE = ['sound', 'when', 'volume', 'fade', 'every', 'bus', 'reverb', 'filt
 const SOUND_ONLY = ['sound', 'volume', 'every', 'bus'];
 const FILTER_MIN = 80, FILTER_MAX = 20000;
 
-/** Path of the first function inside v ('' = v itself), or null */
-function fnAt(v, at = '') {
-  if (typeof v === 'function') return at || '(itself)';
-  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { const r = fnAt(x, at ? `${at}.${k}` : k); if (r) return r; }
-  return null;
+// Shared definitions are fine. Only a reference back into the current path is cyclic.
+function inspectData(v, at, err, path = new Set()) {
+  if (typeof v === 'function') return at;
+  if (!v || typeof v !== 'object') return;
+  if (path.has(v)) { err('audio', `${at} is cyclic; content must be data`); return false; }
+  path.add(v);
+  let first;
+  for (const [k, x] of Object.entries(v)) {
+    const result = inspectData(x, `${at}.${k}`, err, path);
+    if (result === false) return false;
+    first ??= result;
+  }
+  path.delete(v);
+  return first;
 }
 
 /** ctx: { c, err, warn, isObj, known, code, sounds } (code = the game's own .js source, where code-defined rules may live; sounds = asset pack sound names from assets.js) */
@@ -21,9 +30,15 @@ export function checkAudio({ c, err, warn, isObj, known, code, sounds: assetSoun
   if (a === undefined) return;
   if (!isObj(a)) return err('audio', 'audio must be an object { sounds, ambience, music, footsteps }');
   for (const k of Object.keys(a)) if (!['sounds', 'ambience', 'music', 'footsteps'].includes(k)) err('audio', `unknown audio key "${k}" (known: sounds, ambience, music, footsteps; levels stay in createEngine({ audio }))`);
-  const f = fnAt(a);
-  if (f) err('audio', `audio.${f} is a function; content is data: compare a measure ({ daylight: { gt: 0.15 } }), write volume as { base, add: { rain: 0.22 }, min, max }, or register a value with engine.audio.measure(name, fn) in code`);
-  const sounds = a.sounds || {}, music = a.music || {}, tracks = music.tracks || {};
+  const f = inspectData(a, 'audio', err);
+  if (f === false) return;
+  if (f) err('audio', `${f} is a function; content is data: compare a measure ({ daylight: { gt: 0.15 } }), write volume as { base, add: { rain: 0.22 }, min, max }, or register a value with engine.audio.measure(name, fn) in code`);
+  const table = (v, where) => {
+    if (isObj(v)) return v;
+    if (v !== undefined) err('audio', `${where} must be an object`);
+    return {};
+  };
+  const sounds = table(a.sounds, 'audio.sounds'), music = table(a.music, 'audio.music'), tracks = table(music.tracks, 'audio.music.tracks');
   const named = n => typeof n === 'string' && (n in sounds || assetSounds.has(n) || new RegExp(`['"]?${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?\\s*:`).test(code));
   const srcs = v => typeof v === 'string' ? [v] : Array.isArray(v) ? v : isObj(v) ? [v.src].flat().filter(Boolean) : [];
   for (const [n, v] of Object.entries(sounds)) for (const s of srcs(v)) if (typeof s === 'string' && PATH.test(s)) err('audio',
@@ -31,8 +46,11 @@ export function checkAudio({ c, err, warn, isObj, known, code, sounds: assetSoun
   // the runtime throws audio-synth-gone for these (core/audio/audioVoice.js soundDef); said here too so `npm run check` catches it before a run
   for (const [n, v] of Object.entries(sounds)) if (v === 'synth' || isObj(v) && 'synth' in v) err('audio',
     `audio.sounds.${n} uses the old synth form; a synth is a sound asset (engine.assets.manifest({ sounds: { name: fn } }), engine modules' built-ins are already named): write ${n}: {} or { src: 'name', params }`);
-  for (const [n, t] of Object.entries(tracks)) for (const s of [typeof t === 'string' ? t : t?.url, ...(t?.stems || []).map(x => x?.url)]) if (typeof s === 'string' && PATH.test(s)) err('audio',
+  for (const [n, t] of Object.entries(tracks)) {
+    if (t?.stems !== undefined && !Array.isArray(t.stems)) err('audio', `audio.music.tracks.${n}.stems must be a list`);
+    for (const s of [typeof t === 'string' ? t : t?.url, ...(Array.isArray(t?.stems) ? t.stems : []).map(x => x?.url)]) if (typeof s === 'string' && PATH.test(s)) err('audio',
     `audio.music.tracks.${n} names the file "${s}"; register it in an asset pack's sounds and write its name`);
+  }
 
   const checkWhen = (where, w) => {
     if (w === undefined || typeof w === 'function') return;
@@ -78,6 +96,6 @@ export function checkAudio({ c, err, warn, isObj, known, code, sounds: assetSoun
     else if (r?.track != null && !(r.track in tracks) && !named(r.track)) warn('audio', `${where} picks track "${r.track}", which audio.music.tracks does not define (tracks: ${known(tracks)})`);
     checkWhen(where, r?.when);
   });
-  for (const [type, n] of Object.entries(a.footsteps || {})) if (typeof n !== 'string' || !named(n)) warn('audio',
+  for (const [type, n] of Object.entries(table(a.footsteps, 'audio.footsteps'))) if (typeof n !== 'string' || !named(n)) warn('audio',
     `footsteps.${type} plays "${n}", which audio.sounds does not define (sounds: ${known(sounds)})`);
 }

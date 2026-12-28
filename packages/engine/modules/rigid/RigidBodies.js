@@ -15,12 +15,13 @@
 // Rapier is downloaded on demand at start() (about 1.5MB); games without physics never load it.
 import * as THREE from 'three/webgpu';
 import { vec3 } from '../../core/base/math.js';
+import { attachBorrowed } from '../../core/scene/ownedTree.js';
 import { worldGravity } from '../../core/scene/movement.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { cellsChanged } from '../../core/stream/streamCells.js';
-import { createVehicle, vehicleSeatPart, VEHICLE_KEYS, STRINGS } from './Vehicles.js';
+import { createVehicle, VEHICLE_KEYS } from './Vehicles.js';
 import { ownBox } from './ownBox.js';
-import { syncTerrain, syncTrees, treesChanged, syncGroundTrees, restandStatics, inRegion, wantsFloor, recordLocks } from './sync.js';
+import { syncTerrain, syncTrees, treesChanged, syncGroundTrees, resetGroundCopies, restandStatics, inRegion, wantsFloor, recordLocks } from './sync.js';
 import { loadRapier, warmRapier, refreshQueries } from './rapierCompat.js';
 import { Ragdolls } from './ragdoll.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
@@ -68,7 +69,7 @@ export class RigidBodies {
    */
   constructor(engine, { terrainRing = 1, buoyancy = true, waterDensity = 1000, waterDrag = 2.5,
     fallbackFloor = true } = {}) {
-    const mv = engine.control.movement;   // default capsule uses the shared character radius / height: total height = 2 * halfHeight + 2 * radius
+    const mv = engine.movement;   // default capsule uses the shared character radius / height: total height = 2 * halfHeight + 2 * radius
     const playerCapsule = { halfHeight: Math.max(0.05, (mv.height - 2 * mv.radius) / 2), radius: mv.radius };   // the local player's collider, resized to its character's radius (fitPlayerCapsule)
     this.engine = engine;
     this.terrainRing = terrainRing;
@@ -106,12 +107,14 @@ export class RigidBodies {
     this._collision = follows(() => engine.colliders);
     this._level = follows(() => engine.ground.staticTrimeshes ?? null, () => engine.ground.staticVersion?.() ?? 0);
     this._standOn = follows(() => engine.ground, G => G.revision());
+    this._resetGround = () => resetGroundCopies(this);
     this._floor = follows(() => wantsFloor(this));
     /** @internal the world changed since Rapier last built its query structures, which it does only in a step */
     this._behind = false;
     /** @internal fixed solids of engine.colliders (tilted boxes and balls): what they are, so every new world (init, _fresh) builds them; a collider only lives as long as its world */
     this._solids = new Set();
     this.vehicles = [];
+    this._vehicleObserver = null;
     /** @internal numbers vehicles added without an id */
     this._vehicleSeq = 0;
     /** @internal id -> saved physics state of a body not built yet (the save part 'rigid'; claimed when a body with that id is added) */
@@ -167,7 +170,7 @@ export class RigidBodies {
     return false;
   }
 
-  _add(mesh, desc, { id, mass = 1, friction = 0.7, restitution = 0.1, damping = 0.05, angularDamping = 0.1, fixed = false } = {}) {
+  _add(mesh, desc, { id, mass = 1, friction = 0.7, restitution = 0.1, damping = 0.05, angularDamping = 0.1, fixed = false } = {}, setup) {
     // id names the body in the save part 'rigid': two live bodies with one id would load into each other
     if (id != null && this._bodies.some(b => b.id === id)) {
       throw codedError('rigid-misuse', `rigid: id '${id}' is already used by another body or vehicle; ids name the body in saves, pick a unique one (e.g. the world record id)`);
@@ -175,38 +178,56 @@ export class RigidBodies {
     const R = this.rapier;
     const { p, q } = worldPose(mesh, 'rigid');
     // the pose registration comes first: a mesh another body or a character already owns throws here, before any Rapier body exists to leak
-    let entry;
+    const pending = this._saved.get(id);
+    const start = pending && [mesh.position.clone(), mesh.quaternion.clone()];
+    let entry, body, detach;
     const pose = this.engine._poses.add(
       mesh,
       at => { if (this.world) this.setPosition(entry, entry.place?.(at) ?? at); },
       () => entry.remove(),
       () => id != null ? `rigid body '${id}'` : 'a rigid body',
     );
-    const bd = (fixed ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic())
-      .setTranslation(p.x, p.y, p.z)
-      .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
-      .setLinearDamping(damping)
-      .setAngularDamping(angularDamping)
-      .setCanSleep(true);
-    const body = this.world.createRigidBody(bd);
-    desc.setFriction(friction).setRestitution(restitution).setMass(mass);
-    const collider = this.world.createCollider(desc, body);   // desc is kept on the entry (_desc): _fresh rebuilds the collider from it
-    if (!mesh.parent) this.engine.add(mesh, { owner: 'engine:rigid' });   // shadow casting/receiving follows the model's own settings (not forced)
-    entry = {
-      id, body, collider, mesh, object: mesh, enabled: true, volume: 0,
-      damping, angularDamping, fixed, _x: p.x, _z: p.z, _desc: desc,
-    };   // _x / _z: where sync.js looks for trunks to give it
-    entry.remove = () => this._remove(entry);
-    recordLocks(entry, body);
-    this._bodies.push(entry);
-    this._byHandle = null;
-    this._behind = true;
-    // a write to the record of this model lands here (world/views.js placed); with rigid gone first at dispose the model is on its own
-    // entry.place: a template's copy says what a written place means for it (content/templates.js)
-    entry._pose = pose;
-    // a loaded save holds this body's state (it is built after the load, e.g. by a world presenter): it continues from there, not from the record's pose
-    this._claim(entry);
-    return entry;
+    try {
+      const bd = (fixed ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic())
+        .setTranslation(p.x, p.y, p.z)
+        .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+        .setLinearDamping(damping)
+        .setAngularDamping(angularDamping)
+        .setCanSleep(true);
+      body = this.world.createRigidBody(bd);
+      desc.setFriction(friction).setRestitution(restitution).setMass(mass);
+      const collider = this.world.createCollider(desc, body);   // desc is kept on the entry (_desc): _fresh rebuilds the collider from it
+      entry = {
+        id, body, collider, mesh, object: mesh, enabled: true, volume: 0,
+        damping, angularDamping, fixed, _x: p.x, _z: p.z, _desc: desc,
+      };   // _x / _z: where sync.js looks for trunks to give it
+      entry.remove = () => this._remove(entry);
+      recordLocks(entry, body);
+      this._bodies.push(entry);
+      this._byHandle = null;
+      this._behind = true;
+      // a write to the record of this model lands here (world/views.js placed); with rigid gone first at dispose the model is on its own
+      // entry.place: a template's copy says what a written place means for it (content/templates.js)
+      entry._pose = pose;
+      if (!mesh.parent) detach = attachBorrowed(this.engine, mesh, 'engine:rigid');
+      if (entry.removed) throw codedError('rigid-misuse', 'The model was removed while its body was being added');
+      this._claim(entry);
+      setup?.(entry);
+      return entry;
+    } catch (error) {
+      if (entry && this._bodies.includes(entry)) entry.remove();
+      else if (!entry?.removed) {
+        if (body) this.world.removeRigidBody(body);
+        pose.remove();
+      }
+      detach?.();
+      if (pending) {
+        this._saved.set(id, pending);
+        mesh.position.copy(start[0]);
+        mesh.quaternion.copy(start[1]);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -271,22 +292,45 @@ export class RigidBodies {
   addWheeled(mesh, o) {
     readParams('rigid.addWheeled()', keysSchema(VEHICLE_KEYS), o);
     if (!this._ready('addWheeled')) return null;
+    const seq = this._vehicleSeq;
     const { id = 'vehicle' + ++this._vehicleSeq, ...rest } = o;
-    // id: the player's save names the vehicle it sits in by it, and the save part 'rigid' its body state (the unique check is _add's)
-    const v = createVehicle(this, mesh, rest, id);
+    try { return createVehicle(this, mesh, rest, id); }
+    catch (err) {
+      if (o.id === undefined && this._vehicleSeq === seq + 1) this._vehicleSeq = seq;
+      throw err;
+    }
+  }
+
+  _bindVehicle(v) {
     v.remove = () => this._removeVehicle(v);
     this.vehicles.push(v);
-    return v;
+    const observer = this._vehicleObserver?.(v, v._seatRadius);
+    if (v.removed) {
+      observer?.remove(false);
+      throw codedError('rigid-misuse', 'The vehicle was removed while its seats were being attached');
+    }
+    v._observer = observer;
+  }
+
+  /** @internal Attach a consumer for existing and future chassis, without importing gameplay. */
+  observeVehicles(bind) {
+    const remove = () => {
+      if (this._vehicleObserver !== bind) return;
+      this._vehicleObserver = null;
+      for (const v of this.vehicles) { v._observer?.remove(false); v._observer = null; }
+    };
+    if (this._vehicleObserver) throw codedError('rigid-misuse', 'rigid.observeVehicles(): remove the previous observer before attaching another');
+    this._vehicleObserver = bind;
+    try { for (const v of this.vehicles) v._observer = bind(v, v._seatRadius); }
+    catch (err) { remove(); throw err; }
+    return { remove };
   }
 
   /** Remove a vehicle (the occupant exits first): called by vehicle.remove() */
   _removeVehicle(v) {
     if (!this.vehicles.includes(v)) return;
-    for (const p of [...v.passengers]) p.exit({ force: true });
-    v.driver?.exit({ force: true });
+    v._observer?.remove();
     v.gone = true;
-    if (this.engine.world?.get(v.seatId)) this.engine.ops.allow(() => this.engine.world.remove(v.seatId));   // the engine's own record, removed with the car wherever that happens (a dispose is outside any op)
-    v._seatBook?.remove();
     this.vehicles = this.vehicles.filter(x => x !== v);
     this.world.removeVehicleController(v.controller);
     this._remove(v);
@@ -349,6 +393,9 @@ export class RigidBodies {
    * after a load walked on the grid mover (readyAt false) and "save, load, walk on" differed from "walk on". all: build every chunk and trunk now, no per-step budget (after a load)
    */
   _syncGround(dt, all = false) {
+    // A query without a step only refreshes a replaced ground. Do not spend the chunk budget on each ray.
+    const changed = this._standOn.sync(this._resetGround);
+    if (dt === undefined && !changed) return;
     const e = this.engine, G = e.ground;
     const CH = G.chunkSize ?? 64;
     const chunked = !!G.chunkCollision;
@@ -357,7 +404,7 @@ export class RigidBodies {
     const moved = cellsChanged(e.stream, memo, CH, this.terrainRing, PHYSICS);
     const n = memo.length;
     const treesMoved = chunked && treesChanged(this, CH);
-    this._syncT = (this._syncT || 0) + dt;
+    this._syncT = (this._syncT || 0) + (dt ?? 0);
     if (moved || treesMoved || this._srcPending || this._syncT > 0.5) {
       const src = [];
       for (let i = 0; i < n; i += 3) src.push([memo[i], memo[i + 1], memo[i + 2]]);
@@ -373,6 +420,9 @@ export class RigidBodies {
     }
   }
 
+  get terrainRing() { return this._terrainRing; }
+  set terrainRing(terrainRing) { this._terrainRing = readParams('rigid', RIGID_PARAMS, { terrainRing }).terrainRing; }
+
   // ---------- Every fixed step ----------
   /** @internal module hook */
   step(dt) {
@@ -385,7 +435,7 @@ export class RigidBodies {
     // the substeps decide how much simulated time this step covers: past MAX_SUBSTEPS that is less than the channel asked, and forces (vehicles, buoyancy) are applied per substep so they match what the world really advances
     const sub = substeps(e.time.dt('world'), dt), worldDt = sub.count * sub.dt;
     this._sub = sub;
-    const me = e.players.local?.character, focus = me ? me.position : e.view.focus;   // the local player's kinematic body follows its character
+    const me = e.players?.local?.character, focus = me ? me.position : e.view.focus;   // the local player's kinematic body follows its character
     this._syncGround(dt);
     this._upkeep();
     if (this._jointsGone) {   // dev only (set in _fresh): the old world had the game's joints and nothing re-created one since the rebuild
@@ -463,6 +513,7 @@ export class RigidBodies {
     }
 
     const scene = e.scene;
+    scene.updateWorldMatrix(true, false);
     const sceneIdentity = scene.matrixWorld.equals(_I);
     for (const b of [...this._bodies]) {
       if (b.removed || !b.enabled || b.body.isSleeping() || b.ragdoll) continue;   // ragdoll parts are drawn by ragdoll.js, through the bones
@@ -488,16 +539,18 @@ export class RigidBodies {
 
 Object.assign(RigidBodies.prototype, rigidQueries, rigidWorld);
 
-const RIGID_PARAMS = keysSchema(['terrainRing', 'buoyancy', 'waterDensity', 'waterDrag', 'fallbackFloor']);
+// One source enumerates (2n+1)^2 candidates synchronously, including during save restoration.
+const RIGID_PARAMS = keysSchema(['terrainRing', 'buoyancy', 'waterDensity', 'waterDrag', 'fallbackFloor'], {}, {
+  terrainRing: { type: 'int', min: 0, max: 32, default: 1, desc: 'Collision chunk rings per physics stream source' },
+});
 
 /** Real physics module (Rapier). Installs as engine.rigid. Requires colliders() to be installed first */
 export function rigid(opts = {}) {
   readParams('rigid', RIGID_PARAMS, opts);
   let r = null;
   return {
-    name: 'rigid', skipKind: 'none', type: 'world', provides: ['rigid'], params: RIGID_PARAMS, options: opts, label: 'Physics', noSkip: 'bodies rest while time jumps (stepping seconds of physics would only scatter them)', optional: ['characters', 'world'], requires: ['colliders'],
+    name: 'rigid', skipKind: 'none', type: 'world', provides: ['rigid'], params: RIGID_PARAMS, options: opts, label: 'Physics', noSkip: 'bodies rest while time jumps (stepping seconds of physics would only scatter them)', optional: ['characters', 'world'], requires: ['colliders', '@streaming'],
     install(e, ctx) {
-      e.i18n.set(STRINGS);
       e.i18n.set({ 'zh-CN': { 'module.rigid': '物理引擎' }, en: { 'module.rigid': 'physics' } });
       r = new RigidBodies(e, opts);
       r._fall = ctx.rule('fall', false, ['rescue']);   // shared with characters: one rule for everything that falls out of the world; no rescue unless the game chose it
@@ -505,18 +558,13 @@ export function rigid(opts = {}) {
       e.colliders.solids = r;   // tilted boxes and balls (colliders.add), and the Rapier half of colliders.sweep / overlap, are held here
       ctx.track({ remove() { if (e.colliders.solids === r) e.colliders.solids = null; } });
       r._wasm().catch(() => {});   // start loading now (see _wasm); a failure surfaces in init, which awaits the same promise
-      ctx.budget.metric('rigidBodies', () => r._bodies.length);
+      ctx.budget?.metric('rigidBodies', () => r._bodies.length);
       ctx.stream.addReadyCheck('rigid', s => !s.physics || r.ready && r.readyAt(s));   // a physics stream source waits for the collider under it
-      // the seat prompt of a vehicle is a world record (Vehicles.js): its kind carries the interact part, and a load clears unsaved records, so they are put back
-      if (e.world) {
-        ctx.track(e.world.define('vehicle', { parts: { interact: vehicleSeatPart(e, r) } }));
-        ctx.track(e.events.on('world:load', () => { for (const v of r.vehicles) v._offerSeat(); }));
-      }
-      ctx.track(e.rays.addProvider((o, d, far) => r._raycast(o, d, far)));   // engine.rays.cast(..., { targets: 'all' }) includes rigid bodies
+      if (e.rays) ctx.track(e.rays.addProvider((o, d, far) => r._raycast(o, d, far)));   // engine.rays.cast(..., { targets: 'all' }) includes rigid bodies
       // A refused load (session:failed) leaves the game as it was, physics included: no afterLoad runs after a rollback, so the state its rigid part read back is claimed here.
       ctx.track(e.events.on('ground:change', b => { r._srcPending = true; restandStatics(r, b); }));   // dug or raised ground: colliders follow on the next step, not at the half-second check a body could fall through
       ctx.track(e.events.on('session:failed', () => { r._freshDue = false; r._claimSaved(); }));
-      ctx.saves.define('rigid', { scope: 'local', notAtomic: 'the physics world is stepped, not written: a load cannot rewind what the bodies did', save: () => r._saveState(), load: d => r._loadState(d) });
+      ctx.saves?.define('rigid', { scope: 'local', initial: {}, notAtomic: 'the physics world is stepped, not written: a load cannot rewind what the bodies did', save: () => r._saveState(), load: d => r._loadState(d) });
       return r;
     },
     // a new playthrough / a load is a fresh page for physics too (_fresh), rebuilt once per load: sessionEnd only marks it due. With the world

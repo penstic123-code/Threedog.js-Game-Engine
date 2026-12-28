@@ -33,10 +33,11 @@ import { warnMissing, warnOnce, fmt, DEV } from '../base/validate.js';
 import { codedError, coded } from '../base/errorHints.js';
 import { Animator } from './Animator.js';
 import { waitLoad, freeEntry, retireEntry, takeLease, explainAsset, disposeEntries, preloadEntries, shadowDefaults, idle, modelCache, outputBudget } from './assetEntry.js';
-import { disposeProtos } from './namedModel.js';
-import { registerManifest, paramValues } from './assetManifest.js';
+import { disposeDecoders } from './assetLoad.js';
+import { disposeProtos, clonePlacement, placementOf } from './namedModel.js';
+import { registerManifest, paramValues, textureEntry } from './assetManifest.js';
 import { setParams } from './assetHot.js';
-import { wrapLod, farParts } from './assetLod.js';
+import { wrapLod, farParts, modelRoot, bootCopy, forgetLod } from './assetLod.js';
 import { schemaInfo } from '../base/params.js';
 import { hashText } from '../base/hash.js';
 import { GenStore } from '../gen/store.js';
@@ -132,29 +133,40 @@ export class Assets {
    */
   handOut(root, name, { static: isStatic = false } = {}) {
     this._handedOut = (this._handedOut ?? 0) + 1;
-    const fn = this._setup;
-    if (fn && !this._prepared?.has(root)) {
-      // one transaction: a setup that throws leaves nothing taken. The caller never gets the root, so it could not give back the copy's lease (or a LOD's levels') itself.
-      // What it holds is listed before the setup runs: a setup that took a level out and then threw would leave that level's lease outside the root
-      const held = []; root.traverse(o => { if (this._instances.has(o)) held.push(o); });
-      try {
+    const fn = this._prepared?.has(root) ? null : this._setup;
+    if (!fn && !isStatic) return root;
+    // Capture levels before setup can detach them. Static registration is part of
+    // the same transaction: the caller cannot return a copy it never received.
+    const held = [];
+    root.traverse(o => { if (this._instances.has(o)) held.push(o); });
+    try {
+      if (fn) {
         const was = DEV && [...root.position.toArray(), ...root.quaternion.toArray(), ...root.scale.toArray()];
         const r = fn(root, name);
         if (typeof r?.then === 'function') throw codedError('asset-misuse', STRINGS.asyncSetup);
         // the root's transform is the placer's (one writer): a setup that turned it would be undone by content's settle
         if (was && [...root.position.toArray(), ...root.quaternion.toArray(), ...root.scale.toArray()].some((v, i) => v !== was[i])) throw codedError('asset-misuse', fmt(STRINGS.movedRoot, { name }));
-      } catch (err) { for (const o of held) this._giveBack(o); this.forget(root); throw err; }   // both: and what the setup hung on it before it threw (each given back once)
-      (this._prepared ||= new WeakSet()).add(root);   // only once it worked. Why a WeakSet and not userData: clone() copies userData, so a clone would look prepared
+      }
+      if (isStatic) this.addStatic(root);
+      if (fn) (this._prepared ||= new WeakSet()).add(root);
+    } catch (err) {
+      for (const o of held) this._giveBack(o);
+      this.forget(root);
+      throw err;
     }
-    // after the setup: rays take the meshes it left (one it added is hit, one it removed is not). A LOD's low levels skip themselves (Rays.addStatic)
-    if (isStatic) this.addStatic(root);
     return root;
   }
   /** @internal The one static-ray registration of a handed-out copy (handOut's static, content's settle): kept per root so a hot rebuild registers the new parts again (restatic). Returns { remove() } */
   addStatic(root, opts) {
+    if (!this.engine.rays) throw codedError('engine-misuse', 'Static ray targets require rays: true');
     const s = { h: this.engine.rays.addStatic(root, opts), opts }, all = this._statics ||= new WeakMap();
     all.get(root)?.h.remove(); all.set(root, s);
-    return { remove: () => { s.h.remove(); if (all.get(root) === s) all.delete(root); } };
+    return { remove: () => { if (all.get(root) === s) this.removeStatic(root); } };
+  }
+  /** @internal Release only the registration created by handOut or content, including after a reload. */
+  removeStatic(root) {
+    const s = this._statics?.get(root);
+    if (s) { this._statics.delete(root); s.h.remove(); }
   }
   /** @internal Register the root's parts again, with the options it was first registered with (nothing when it never was) */
   restatic(root) { const s = this._statics?.get(root); if (s) { s.h.remove(); s.h = this.engine.rays.addStatic(root, s.opts); } }
@@ -301,8 +313,11 @@ export class Assets {
   }
   /** @internal the one place a lease is taken, and where describe().assets starts to report (only a game that holds something pays for the line) */
   _lease(e, name, load, by) {
-    if (!this._reported) { this._reported = true; this.engine.describe?.add?.('assets', () => this._holders()); }
+    this._report();
     return takeLease(this, e, name, load, by);
+  }
+  _report() {
+    if (!this._reported) { this._reported = true; this.engine.describe?.add?.('assets', () => this._holders()); }
   }
   /** @internal describe().assets: leases per name (a model copy is one) and the names whose release waits for them; both empty again means every lease came back */
   _holders() {
@@ -311,10 +326,15 @@ export class Assets {
   }
   /** @internal engine.explain({ asset }) */
   _explain(name) { return explainAsset(this, name); }
+  _trackCopy(root, e, by, inherited) {
+    const load = inherited ?? e.load;
+    const lease = this._lease(e, undefined, inherited, by);
+    this._instances.set(root, { e, load, lease, boot: this.engine.session?._phase() === 'boot' });
+  }
   /** @internal one copy of a loaded model, counted on the load that owns its data, which for a name that fell back belongs to the other entry */
   _copy(e, { castShadow, receiveShadow, batch } = {}, by = 'model copy') {
-    const load = e.load, gltf = load.value, root = cloneModel(gltf.scene);
-    this._instances.set(root, { e, load, lease: this._lease(e, undefined, undefined, by), boot: this.engine.session?._phase() === 'boot' });
+    const load = e.load, gltf = load.value, root = clonePlacement(gltf.scene, !!e.opts.build);
+    this._trackCopy(root, e, by);
     // the call, then the manifest entry; else a generator's own flags; else cast + receive (shadowDefaults, the same rule content props use)
     shadowDefaults(root, { castShadow: castShadow ?? e.opts.castShadow, receiveShadow: receiveShadow ?? e.opts.receiveShadow });
     root.animations = gltf.animations;   // three's own place: .clone() keeps it as clips, where userData goes through JSON and the clips would come back broken
@@ -331,7 +351,7 @@ export class Assets {
    * @param {string | any} nameOrRoot
    */
   report(nameOrRoot) {
-    const root = typeof nameOrRoot === 'string' ? null : nameOrRoot, copy = root && this._instances.get(root);
+    const root = typeof nameOrRoot === 'string' ? null : modelRoot(nameOrRoot), copy = root && this._instances.get(root);
     const e = root ? copy?.e : this.entries.get(nameOrRoot), gltf = (root ? copy?.load : e?.load)?.value;
     if (!gltf?.scene) throw codedError('asset-misuse', `assets.report: ${root ? 'that object is not a model copy from assets.model()' : `model "${nameOrRoot}" is not loaded yet (await engine.assets.model(...) first)`}`);
     return reportGltf(gltf, e, root ?? gltf.scene, this.engine.renderer);
@@ -339,6 +359,7 @@ export class Assets {
   /** Get the geometry of the first mesh in a model (for vegetation and bulk placement) */
   async geometry(nameOrUrl) {
     return this._with(this._resolve(nameOrUrl, 'model'), (gltf, load) => {
+      load.owner.releasePending = false;
       load.pinned = true;   // the geometry was handed out and we cannot know who still uses it: trim does not free it
       let g = null; gltf.scene.traverse(o => { if (!g && o.isMesh) g = o.geometry; });
       return g;
@@ -351,14 +372,7 @@ export class Assets {
    * @example engine.assets.manifest({ textures: { brick: () => makeBrickTexture(), sign: mySignCanvasTexture } }); new THREE.MeshLambertMaterial({ map: await engine.assets.texture('brick') });
   */
   async texture(nameOrUrl, opts = {}) {
-    const base = this._resolve(nameOrUrl, 'texture');
-    if (base.opts.build || base.opts.texture) return this._fetch(base);   // made in code: one texture as made, no per-option variants
-    const diff = Object.keys(opts).filter(k => k !== 'url' && JSON.stringify(opts[k]) !== JSON.stringify(base.opts[k]));
-    if (!diff.length) return this._fetch(base);
-    const key = nameOrUrl + '#' + JSON.stringify(Object.fromEntries(diff.sort().map(k => [k, opts[k]])));
-    let v = this.entries.get(key);
-    if (v?.url !== base.url) this.entries.set(key, v = { type: 'texture', url: base.url, opts: { ...base.opts, ...opts }, promise: null, variantOf: nameOrUrl, named: base.named, manifest: base.manifest });   // named: it falls back like its base
-    return this._fetch(v);
+    return this._fetch(textureEntry(this, nameOrUrl, opts));
   }
 
   /**
@@ -427,12 +441,19 @@ export class Assets {
    * Why here and not in each module: each had a different subset (a LOD level's lease, a skinned copy's skeleton, an Animator's frame hook were left behind)
    * scoped: the call is a playthrough ending (engine.add's handle). A copy taken during boot is the game's for good (it adds the same one again in every session:start), so it keeps its lease, animator and bones.
    */
-  dropCopy(root, { scoped = false } = {}) { if (scoped && this._instances.get(root)?.boot) return; this.forget(root); freeParts(root, () => false, { own: o => copyOwns(this.shared, o) }); }
+  dropCopy(root, { scoped = false } = {}) { if (scoped && bootCopy(this, root)) return; this.forget(root); freeParts(root, () => false, { own: o => copyOwns(this.shared, o) }); }
   /** @internal One object's share: its animator stopped, its lease returned if it is a model copy. A second call does nothing (the copy is no longer listed) */
   _giveBack(o) {
+    forgetLod(this, o);
+    const lease = o.userData?.lease;
+    if (placementOf(lease)) {
+      delete o.userData.lease;
+      lease.remove();
+    }
     const anim = this._animators.get(o); if (anim) { this._animators.delete(o); anim.dispose(); }
     const copy = this._instances.get(o); if (!copy) return;
     this._instances.delete(o);
+    copy.materialLease?.remove();
     copy.lease.remove();
   }
   /**
@@ -442,10 +463,12 @@ export class Assets {
   dispose() {
     disposeProtos(this.engine);   // what model prototypes made (namedModel.js): no load owns it
     disposeEntries(this);
-    for (const d of Object.values(this._dec)) clearTimeout(d.timer);
-    this.draco?.dispose(); this.ktx2?.dispose();
-    this.store.dispose();
-    this.engine.threads?.release('draco'); this.engine.threads?.release('ktx2');
+    try { disposeDecoders(this); } finally { this.store.dispose(); }
+  }
+
+  /** @internal Parameter edits and normal reads must agree on the exact cache identity. */
+  _cachedKey(name, build, params) {
+    return 'cached:' + name + ':' + JSON.stringify(params ?? null) + ':' + this._paletteKey + ':' + hashText(String(build));
   }
 
   /**
@@ -457,18 +480,20 @@ export class Assets {
    * Lookup order: files baked by npm run bake (public/models/baked/) -> the dev auto-cache (.threedog/cache, invalidated when code changes) -> build now.
    * In dev, if the generator code is newer than the baked file, it builds now and warns once.
   */
-  async cached(name, build, params) {
+  async cached(name, build, params, managed = false) {
     const src = String(build), seen = (this._cachedSrc ||= new Map()).get(name);
     if (seen != null && seen !== src) warnOnce(coded('asset-name-clash', fmt(STRINGS.sameName, { name })));
     else this._cachedSrc.set(name, src);
-    const key = 'cached:' + name + ':' + JSON.stringify(params ?? null) + ':' + this._paletteKey + ':' + hashText(src);
+    const key = this._cachedKey(name, build, params);
     const e = this.entries.get(key) || this.entries.set(key, { type: 'model', url: name, opts: { build, params }, promise: null }).get(key);
-    // Why pinned for good, also after a palette write: what leaves here is a bare geometry or a prototype that content, vegetation and pickups clone on
-    // their own, so nothing counts who uses it and a free would break placed props. Counting it needs those three modules to count their copies
+    // A direct caller keeps the exact build until disposal. Only named
+    // readers follow edits, including a change before a cache hit resumes.
+    const signal = managed ? (e.readers ||= new AbortController()).signal : null;
     return this._with(e, (g, load) => {
+      signal?.throwIfAborted();
       load.pinned = true;
       return g.geometry ?? cloneModel(g.scene);
-    });
+    }, { signal, escaped: !managed });
   }
   /** Current usage: number of geometries and textures in GPU memory */
   get memory() { return memory(this.engine.renderer); }
@@ -480,7 +505,7 @@ export class Assets {
    * engine.assets.animate(await engine.assets.model('hero')).go('attack');
    */
   animate(root, config = {}) {
-    const m = this.mapping(root), src = this._instances.get(root)?.e;
+    const m = this.mapping(root), src = this._instances.get(modelRoot(root))?.e;
     const cfg = m ? { ...m, ...config, states: { ...m.states, ...config.states }, transitions: { ...m.transitions, ...config.transitions } } : config;
     const a = new Animator(this.engine, root, cfg, m && { label: `manifest "${src.manifest}" models.${src.name}.animation`, states: Object.keys(m.states || {}).filter(k => !config.states?.[k]) });
     this._animators.get(root)?.dispose();   // one animator per model: a new one replaces the old
@@ -494,5 +519,5 @@ export class Assets {
    * @example engine.assets.mapping(model)?.states.attack   // { clip: 'Slash', loop: false }
    * @param {import('three/webgpu').Object3D} root @returns {{ states?: object, transitions?: object, fade?: number } | null}
    */
-  mapping(root) { return this._instances.get(root)?.e.opts.animation ?? null; }
+  mapping(root) { return this._instances.get(modelRoot(root))?.e.opts.animation ?? null; }
 }

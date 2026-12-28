@@ -38,7 +38,9 @@ export function cameraStep(t, c, run) {
       const cam = st.rig.camera;
       if (c.to?.lookAt?.isObject3D) c.to.lookAt.getWorldPosition(toL);
       st.look.lerpVectors(fromL, toL, k);
-      const fov = c.fov != null && cam.fov !== undefined ? (fromFov ??= cam.fov) + (c.fov - fromFov) * k : undefined;   // a real orthographic camera has none
+      st.rig.focusAt = null;   // a previous path followed the camera instead of the look target
+      const target = c.fov ?? c.to?.fov;
+      const fov = target != null && cam.fov !== undefined ? (fromFov ??= cam.fov) + (target - fromFov) * k : undefined;   // a real orthographic camera has none
       st.rig.set({ position: pos.lerpVectors(fromP, toP, k), lookAt: st.look, fov });   // the shot's look point is the display centre: the world loads where the shot looks
     },
   });
@@ -79,10 +81,11 @@ export function pathStep(t, p, run) {
   const mine = isCam ? () => onCamera(t, st) : chr ? () => !!t._held.get(chr.id)?.h.placing : () => true;
   return written(t, run, mine, {
     duration: p.duration ?? 2, ease: p.ease ?? 'inOutSine',
-    step: k => {
+    step: progress => {
+      const k = Math.min(1, Math.max(0, progress));
       if (zeroLength) pos.copy(pts[pts.length - 1]);
-      else curve.getPointAt(Math.min(1, Math.max(0, k)), pos);
-      if (p.ground) pos.y = surfaceOr(e, pos.x, pos.z, pos.y, pos.y) + (typeof p.ground === 'number' ? p.ground : 0);
+      else curve.getPointAt(k, pos);
+      if (p.ground === true || typeof p.ground === 'number') pos.y = surfaceOr(e, pos.x, pos.z, pos.y, pos.y) + (typeof p.ground === 'number' ? p.ground : 0);
       if (isCam) st.rig.set({ position: pos }); else obj.position.copy(pos);
       if (p.lookAhead && !zeroLength) {
         const k2 = Math.min(1, k + p.lookAhead);

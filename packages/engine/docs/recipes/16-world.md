@@ -3,9 +3,9 @@
 > **Covers:** world records: things that are saved, grow and change while far away; stream sources: what is loaded around which point (teleport, far camera); grid placement: cells, layers per cell, preview, baked vs changing state; tile maps made in Tiled (§13): drawn, solid, saved by cell.
 > **Use when:** an object must live on outside the view or across levels. Or: the camera or the player jumps far away. Or: towers, furniture, buildings or crops on cells.
 > **Shortest:** `engine.world.add({ id, kind, position })`. Or: `await engine.stream.teleport([x, y, z])`. Or: `engine.grids.add('board', { cell: 1, size: [16, 12] })`. Or: `await engine.grids.loadTiled('level', '/levels/level1.tmj')` (a tile map from Tiled).
-> **Sections:** 1 Three steps: data, picture, change · 2 How to change data · 3 Example: a crop grows on the · 4 Data written in content: `initial` · 5 One object from start to end: · 6 Example: something that wanders · 7 Near, far, camera, player: a huge · 8 Time and ordering rules (nothing lost, · 9 Querying nearby things · 10 zone and data limits · 11 Stream sources: what is loaded where · 12 Grid placement: towers, furniture, buildings, crops · 13 Grids and items · 14 Place, pick up, move: always ops · 15 Layers: per-cell state (soil, creep, paint) · 16 Preview · Materials · 17 Baked data vs state the player · 18 Verify
+> **Sections:** 1 Three steps: data, picture, change · 2 How to change data · 3 Example: a crop grows on the · 4 Data written in content: `initial` · 5 One object from start to end: · 6 Example: something that wanders · 7 Near, far, camera, player: a huge · 8 Time and ordering rules (nothing lost, · 9 Querying nearby things · 10 zone and data limits · 11 Stream sources: what is loaded where · 12 Grid placement: towers, furniture, buildings, crops · 13 Grids and items · 14 Place, pick up, move: always ops · 15 Layers: per-cell state (soil, creep, paint) · 16 Preview · Materials · 17 Baked data vs state the player · 18 Verify · 21 Procedural architecture: 3D WFC, modular buildings, dungeons and roads (@threedog/arch)
 
-Requires `world()` (part of `openWorld()`); the examples also use `interactions({ ...presets.interactions.nearest })` and `inventory()`. API: `../api/world.md`.
+Requires `world()` (part of `openWorld()`) and the streaming service; in Native enable `streaming: true` in `runGame` options before installing it. For example, `await runGame({ streaming: true }, engine => { engine.use(world()); });`. The examples also need any services required by their additional modules; they use `interactions({ ...presets.interactions.nearest })` and `inventory()`. API: `../api/world.md`.
 
 Anything that must remember its state, survive level changes and keep changing while far away (chests, NPCs, crops, the player itself) is one **plain data
 record** in `engine.world`: a stable id, a kind, a position, plus your own fields. The model is only how it looks when near; unloading tears down the model,
@@ -52,7 +52,8 @@ W.define('zombie', { simulate: {
 ## 3. Example: a crop grows on the calendar, press E to harvest when ripe
 The key idea: **record `plantedAt = time.now('calendar')` and compute growth = now - planted time** instead of accumulating every step: right after walking away, a save load or `engine.dev.step(60)`, with no simulate.
 ```js
-import { presets, THREE } from 'threedog';
+import { THREE } from 'threedog';
+import { presets } from '@threedog/kits/presets';
 
 const GROW = 120;  // ripe after 120 calendar seconds (the unit of time.now('calendar'))
 const growth = rec => Math.min(1, (engine.time.now('calendar') - rec.plantedAt) / GROW);  // 0..1
@@ -279,7 +280,7 @@ list, the sources of `engine.stream`:
 ```js fragment
 // teleport: the player moves only after the destination's terrain, collision and nearby models are ready
 // a new game or load during the trip abandons it: it rejects with code stream-removed and the player stays
-await engine.stream.teleport([800, 0, 300]);
+await engine.stream.teleport([800, 0, 300], { move: pos => engine.players.local.character.placeAt(pos) });
 
 // the same by hand (for a door animation or a fade)
 const dest = engine.stream.addSource([800, 0, 300], { radius: 64 });
@@ -336,7 +337,7 @@ Tile maps (`grids.loadTiled`, `grids.add({ tilesets })`) draw with a lit materia
 
 **Tiled import warning `[grid-tiled]`.** `grids.loadTiled` loads the tile layers and warns once per part it does not read; the rest of the map still loads. Image layers become `grid.images`, and a layer's `parallaxx` / `parallaxy` goes through `parallax` (recipe 21 §11). A layer's offset is ignored: layers sit on the map grid (move the cells in Tiled). Collision shapes on tiles are not read: collision is whole cells, so give a tile the property `solid` (or the layer `solid: true`). Remove the part in Tiled to silence it.
 
-## 14. Place, pick up, move: always ops
+## 14. Place, pick up, move through grid ops
 ```js
 engine.ops.run('grid.place', { grid: 'room', item: 'bed', cell: [4, 4], rotation: 1 });  // { ok, value: record id } or { ok: false, code, facts, nextActions }
 engine.ops.run('grid.move',  { id: 'furniture-3', cell: [6, 2], rotation: 0 });  // its own cells do not block it; grid: 'room' moves it to another grid
@@ -347,7 +348,7 @@ Failure codes: `outOfBounds` `occupied` `wrongGround` `notFlat` `not<Field>` (fr
 `badFields` (fields that set id / kind / grid / position / rot, which the placement owns), or your `can` code.
 Show them through i18n (`engine.i18n.t('grid.' + r.code)`). The engine ships `grid.<code>` text for its own codes (zh-CN and en; override with `engine.i18n.set`); a layer rule's `not<Field>` and your `can` codes need their own `grid.<code>` line. `engine.explain({ grid: { grid: 'room', item: 'bed', cell: [4, 4] } }).text` says which cell
 and which record is in the way.
-A placed record looks like `{ id, kind, position, rot, ...fields, grid: { id: 'room', cell: [4, 4], size: [2, 1], rotation: 1, item: 'bed' } }`; give it a picture with `world.define(kind, { present: ... })` (`rot` is yaw in radians).
+A placed record looks like `{ id, kind, position, rot, ...fields, grid: { id: 'room', cell: [4, 4], rotation: 1, item: 'bed' } }`. Named items take their size from the current definition. Give it a picture with `world.define(kind, { present: ... })` (`rot` is yaw in radians).
 
 **Occupancy is not saved separately:** `room.at(cell)` / `room.area(cell, size)` read an index built from the records' `grid` field, so a save holds each thing once. **Don't go around it** (dev): a placed record's `grid` field is frozen (editing throws); `world.set / add` outside an op trigger the ops guard; a hand-added record that overlaps another is reported and the cell stays with the first.
 
@@ -364,6 +365,10 @@ room.at([2, 2], { occupy: 'floor', level: 0 }); room.stack([2, 2]);  // one laye
 ground type and flatness are checked only on level 0 of a grid that follows the ground. The record keeps `grid.occupy` / `grid.level` when not the
 defaults. The cell <-> world math is one replaceable pair, `grids.add(name, { mapping: { toCell(x, z) => [i, j], center([i, j]) => [x, z] } })`,
 used by `toCell`, `toWorld`, tiles and flatness (footprints stay rectangles of cells).
+Solid XZ cells support a fixed translation and yaw. Wall colliders and cell rays infer orientation from [0,0] and its available neighbors along each axis.
+Keep the axes perpendicular, preserve the declared cell sizes and use at least two cells. A single row or column works. Supply the inverse in toCell.
+The box sweep and grid bounds still use the original grid axes. For other lattices or changing transforms, keep the layer data-only and supply your own geometry.
+On Native, `streaming: true` enables world records. Add `actions: true` for grid operations and `rays: true` for cell ray queries. Data layers work without rays.
 
 ## 15. Layers: per-cell state (soil, creep, paint)
 ```js
@@ -476,3 +481,34 @@ load refuses it too (`content-place`), because an entry with no place has no pos
 
 ## 20. Parts of a record
 A record that does more than sit there carries a part: a plain-data field (`pickup`, `interact`, `trigger`, `marker`), saved with the record. The module that owns the part registers it once (`world.definePart`, internal) and the world keeps who carries it. What a part does that cannot be saved is written in the kind: `world.define('medkit', { parts: { pickup: { give } } })`. Recipe 10 has the pickup part. A second owner for one part throws `world-part`.
+
+## 21. Procedural architecture: 3D WFC, modular buildings, dungeons and roads (@threedog/arch)
+Zero-dependency `@threedog/arch` (workspace pkg; standalone install: `npm i @threedog/arch`) provides a deterministic TypedArray 3D Wave Function Collapse solver (`createWfcTileset`, `solveWfc3D`, `buildWfcScene`), modular buildings with interior rooms and colliders (`createModularBuilding`), Delaunay+MST 3D dungeons (`generateDungeon`), and seeded city road/block/lot networks (`generateRoadNetwork`), plus `disposeArch` cleanup.
+```js fragment
+import { createWfcTileset, solveWfc3D, createModularBuilding, generateDungeon, generateRoadNetwork } from '@threedog/arch';
+
+const tileset = createWfcTileset([
+  { id: 'air', sockets: ['a', 'a', 'a', 'a', 'a', 'a'], weight: 2 },
+  { id: 'floor', sockets: ['f', 'f', 'a', 'f', 'f', 'f'], weight: 1 },
+]);
+const solved = solveWfc3D(tileset, { nx: 4, ny: 2, nz: 4, seed: 42 });
+const house = createModularBuilding({ seed: 7, shape: 'L', floors: 2, roof: 'gable', interior: true });
+engine.add(house.group);
+// For an untransformed house, keep the returned handles for removal on unload.
+const unit = new THREE.BoxGeometry(), material = new THREE.MeshBasicMaterial();
+const handles = [];
+for (const c of house.colliders) {
+  if (c.kind === 'wall') handles.push(engine.colliders.add({ shape: 'box', position: c.center, y: c.min[1], size: c.size }));
+  if (c.kind === 'floor') { // includes the stairs
+    const surface = new THREE.Mesh(unit, material);
+    surface.position.fromArray(c.center);
+    surface.scale.fromArray(c.size);
+    handles.push(engine.characters.support(surface));
+  }
+}
+// On unload, call remove() on each handle and dispose unit, material and house.
+const dungeon = generateDungeon({ seed: 9, roomCount: 10, floors: 2 });
+engine.add(dungeon.buildMesh({ ao: true }));
+const roads = generateRoadNetwork({ seed: 13, width: 120, depth: 120, blockSize: 30 });
+engine.add(roads.buildMesh());
+```

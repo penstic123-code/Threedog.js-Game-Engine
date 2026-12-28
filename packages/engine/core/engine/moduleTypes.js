@@ -102,7 +102,7 @@ function guard(host, kind, key) {
 /** @internal dev only: put the missing-module getters on engine.gfx and engine.audio (the Engine constructor, after both exist) */
 export function guardMounts(e) {
   if (!DEV) return;
-  for (const kind of Object.keys(MOUNTED)) { GUARD[kind].add(e[kind]); for (const key of Object.keys(MOUNTED[kind])) guard(e[kind], kind, key); }
+  for (const kind of Object.keys(MOUNTED)) { if (!e[kind]) continue; GUARD[kind].add(e[kind]); for (const key of Object.keys(MOUNTED[kind])) guard(e[kind], kind, key); }
 }
 
 /** @internal the value mounted at host[key], undefined when nothing is (a guard getter is "nothing"; reading it would throw) */

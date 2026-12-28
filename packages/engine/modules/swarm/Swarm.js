@@ -18,7 +18,8 @@
 // Reserved field names drawn by the engine when listed in fields: yaw, pitch, roll (radians, three's order 'YXZ'), scale. Details: recipes/15-combat.md.
 import * as THREE from 'three/webgpu';
 import { codedError, coded } from '../../core/base/errorHints.js';
-import { DEV, warnOnce, closest } from '../../core/base/validate.js';
+import { isPlainObject } from '../../core/base/util.js';
+import { warnOnce, closest } from '../../core/base/validate.js';
 import { readParams } from '../../core/base/params.js';
 import { refuseSave } from '../../core/base/saveValues.js';
 import { SwarmGrid } from './grid.js';
@@ -32,7 +33,28 @@ import { makeMesh, writeMesh, showSlot, hideSlot } from './draw.js';
 // serial starts at 1, so a handle is always >= SLOT and a row always < SLOT: a row passed to free is caught at once and never removes the wrong object.
 // A handle passes 2^24 after 16 births, past what a Float32 holds exactly, so every column a game names is Float64: a stored target must still resolve. Only x, y, z and colour stay Float32.
 const SLOT = 2 ** 20;
-const FIXED = ['x', 'y', 'z'], COLOR = ['r', 'g', 'b'], NOT_FIELDS = ['id', 'color'];
+// One past the largest representable serial is the exhausted save state, never a new handle.
+const END_SERIAL = 2 ** 53 / SLOT;
+function savedRows(name, v) {
+  const part = `swarm '${name}'`;
+  if (!Array.isArray(v?.id) || !isPlainObject(v.cols)) refuseSave(part, 'the part', 'must be { id, cols }', v);
+  const seen = new Set();
+  let next = 1;
+  for (const h of v.id) {
+    if (!Number.isSafeInteger(h) || h < SLOT || seen.has(h % SLOT)) refuseSave(part, 'id', 'must be unique whole-number handles (serial * 2^20 + slot)', h);
+    seen.add(h % SLOT);
+    next = Math.max(next, Math.floor(h / SLOT) + 1);
+  }
+  for (const [k, values] of Object.entries(v.cols)) {
+    if (!Array.isArray(values) || values.length !== v.id.length || !values.every(Number.isFinite))
+      refuseSave(part, `cols.${k}`, 'must have one finite number per handle', values);
+  }
+  const serial = v.serial === undefined ? next : v.serial;
+  if (!Number.isSafeInteger(serial) || serial < next || serial > END_SERIAL) refuseSave(part, 'serial', 'must follow all saved handles and fit the handle range', serial);
+  return { id: v.id, cols: v.cols, serial };
+}
+
+const FIXED = ['x', 'y', 'z'], COLOR = ['r', 'g', 'b'], NOT_FIELDS = ['id', 'color', '__proto__'];
 const OPTIONS = {
   name: { type: 'string', desc: 'unique name: shown in describe(), the key in a save' },
   capacity: { type: 'int', min: 1, max: SLOT, desc: 'most objects alive at once; all memory is taken up front' },
@@ -106,17 +128,26 @@ export class Swarm {
   spawn(o) {
     // a late callback (a timer, a bullet's onStep after a level change) may call spawn after dispose: nothing to add to, so say so once and return -1 like a full swarm
     if (this._disposed) { warnOnce(coded('swarm-disposed', `swarm '${this.name}': spawn() after dispose(), nothing was added`), `swarm-disposed-${this.name}`); return -1; }
-    if (DEV && o) this._checkSpawn(o);
-    if (o?.color !== undefined && !this._tint) throw codedError('swarm-field', `swarm '${this.name}': spawn({ color }) needs engine.swarm({ color: true }); nothing was added`);   // also in production, where _checkSpawn is off: a raw TypeError later would leave a half-made row
+    if (o) this._checkSpawn(o);
     if (this._world.count >= this.capacity) {   // world.spawn would throw world-full: a swarm's contract is -1 and a count
       this.dropped++;
       warnOnce(coded('swarm-full', `swarm '${this.name}' is full (capacity ${this.capacity}): spawn returned -1 and the object was not added`), `swarm-full-${this.name}`);
       return -1;
     }
-    const slot = this._world.spawn(this._init), h = this._serial++ * SLOT + slot, d = this.data;
-    d.id[slot] = h;
-    if (o) for (const k in o) if (k !== 'color') d[k][slot] = o[k];
-    if (o?.color !== undefined) { const c = this._tint.setHex(o.color); d.r[slot] = c.r; d.g[slot] = c.g; d.b[slot] = c.b; }
+    if (this._serial >= END_SERIAL) throw codedError('swarm-handle', `swarm '${this.name}': no safe handles remain`);
+    let init = this._init;
+    if (o) {
+      const row = { ...this._init.row };
+      for (const k of Object.keys(o)) if (k !== 'color') row[k] = o[k];
+      const color = Object.hasOwn(o, 'color') ? o.color : undefined;
+      if (color !== undefined) {
+        const c = this._tint.setHex(color);
+        row.r = c.r; row.g = c.g; row.b = c.b;
+      }
+      init = { row };
+    }
+    const slot = this._world.spawn(init), h = this._serial++ * SLOT + slot;
+    this.data.id[slot] = h;
     // last position = birth position: otherwise interpolation draws a line from where the slot's previous object was
     this._rest(slot);
     if (this.mesh) showSlot(this, slot);
@@ -124,10 +155,10 @@ export class Swarm {
     if (g?.ok) { if (this._walk) this._late.push(slot); else g.insert(slot); }
     return h;
   }
-  /** @internal dev only: a misspelt field would be dropped without a word */
+  /** @internal Validate before the data world publishes a live slot. */
   _checkSpawn(o) {
-    for (const k in o) {
-      if (k === 'color' ? this._tint : this._names.includes(k)) continue;
+    for (const k of Object.keys(o)) {
+      if (k === 'color' ? this._tint || o.color === undefined : Object.hasOwn(this._init.row, k)) continue;
       const hint = closest(k, this._names), fix = k === 'color' ? 'add color: true to engine.swarm({ ... })' : `declare it in fields${hint ? ` (did you mean ${hint}?)` : ''}; columns: ${this._names.join(', ')}`;
       throw codedError('swarm-field', `swarm '${this.name}': spawn({ ${k} }) is not a column. Fix: ${fix}`);
     }
@@ -285,16 +316,9 @@ export class Swarm {
     return { serial: this._serial, id: live.map(i => d.id[i]), cols };
   }
   /** @internal */
-  _load(v) {
-    if (!Array.isArray(v?.id) || !v.cols) refuseSave(`swarm '${this.name}'`, 'the part', 'must be { id, cols }', v);
-    // validate the whole part before touching anything: a damaged save must not leave a half-emptied swarm. Handles are serial * SLOT + slot (whole numbers >= SLOT, one per slot)
-    const seen = new Set();
-    for (const h of v.id) {
-      if (!Number.isSafeInteger(h) || h < SLOT || seen.has(h % SLOT)) refuseSave(`swarm '${this.name}'`, 'id', 'must be unique whole-number handles (serial * 2^20 + slot)', h);
-      seen.add(h % SLOT);
-    }
-    for (const k in v.cols) if (Array.isArray(v.cols[k]) && v.cols[k].length !== v.id.length) refuseSave(`swarm '${this.name}'`, `cols.${k}`, `must have one value per id (${v.id.length})`, v.cols[k].length);
-    if (v.serial !== undefined && !Number.isSafeInteger(v.serial)) refuseSave(`swarm '${this.name}'`, 'serial', 'must be a whole number', v.serial);
+  _load(v) { this._restoreRows(savedRows(this.name, v)); }
+  /** @internal All swarms in a save are checked before any are restored. */
+  _restoreRows(v) {
     this.clear();
     const ids = v.id, def = this._init.row, entities = [];
     let lost = 0, high = 0;
@@ -310,7 +334,7 @@ export class Swarm {
     for (const e of entities) { this._rest(e.id); if (this.mesh) showSlot(this, e.id); }
     if (this._grid) this._grid.ok = false;
     // restored as saved and not as a maximum: loading one save twice must give the same handles (determinism); every saved handle is smaller, so none collide
-    if (v.serial !== undefined) this._serial = v.serial;
+    this._serial = v.serial;
     if (lost) warnOnce(coded('swarm-full', `swarm '${this.name}': ${lost} saved objects did not fit capacity ${this.capacity} and were left out`), `swarm-load-${this.name}`);
   }
 }
@@ -325,7 +349,7 @@ export class Swarm {
  */
 export function swarm() {
   /** @type {Swarm[]} */ let list = [];
-  let pending = {};   // a swarm not made yet at load: kept here and filled in when it is made
+  let pending = new Map();   // a swarm not made yet at load: kept here and filled in when it is made
   const stats = s => ({ count: s.count, capacity: s.capacity, dropped: s.dropped, ...(s.saved ? { saved: true } : {}) });
   return { name: 'swarm', skipKind: 'none', type: 'rules', provides: ['swarm'], label: 'Swarm', stage: 'gameplay',
     install(e, ctx) {
@@ -337,12 +361,14 @@ export function swarm() {
       const syncMeshes = () => { for (const s of list) if (!s._disposed && s.mesh) writeMesh(s, e.time.stepBlend); };
       ctx.track(e.onBeforeDraw(syncMeshes));
       // one save part for all swarms: a load or new game also empties swarms not in saves, or last round's bullets stay on the field
-      ctx.saves.define('swarm', { notAtomic: 'simulated in bulk each step: one copy per atomic run would cost more than the op', version: 1,
-        save: () => ({ ...pending, ...Object.fromEntries(list.filter(s => s.saved).map(s => [s.name, s._save()])) }),   // pending: swarms of the loaded save not made yet stay in the next save
+      ctx.saves?.define('swarm', { notAtomic: 'simulated in bulk each step: one copy per atomic run would cost more than the op', version: 1,
+        initial: () => ({}),
+        save: () => ({ ...Object.fromEntries(pending), ...Object.fromEntries(list.filter(s => s.saved).map(s => [s.name, s._save()])) }),   // pending: swarms of the loaded save not made yet stay in the next save
         load: d => {
-          pending = { ...d };
+          if (d != null && !isPlainObject(d)) refuseSave('swarm', 'the part', 'must be a record of swarm names', d);
+          pending = new Map(Object.entries(d ?? {}).map(([name, data]) => [name, savedRows(name, data)]));
           for (const s of list) {
-            if (s.saved && d?.[s.name]) { s._load(d[s.name]); delete pending[s.name]; continue; }
+            if (s.saved && pending.has(s.name)) { s._restoreRows(pending.get(s.name)); pending.delete(s.name); continue; }
             // objects spawned before the first load / new game (at startup) are emptied with the rest: allowed, but it looks like a spawn that did not work
             if (!firstLoad && s.count) warnOnce(`engine.swarm('${s.name}'): ${s.count} objects spawned before the first new game / load were cleared by it. Spawn after the game starts (on the start event), or pass save: true`);
             s.clear();
@@ -359,8 +385,12 @@ export function swarm() {
         if (!Array.isArray(fields) || fields.some((f, i) => typeof f !== 'string' || taken.includes(f) || fields.indexOf(f) !== i))
           throw codedError('module-params', `engine.swarm('${name}'): fields is a list of new column names; ${taken.join(', ')} are taken and a name may appear once. Got ${JSON.stringify(fields)}`);
         const s = new Swarm(e, owner, o);
+        if (s.saved && pending.has(name)) {
+          try { s._restoreRows(pending.get(name)); }
+          catch (error) { s.dispose(); throw error; }
+          pending.delete(name);
+        }
         list.push(s);
-        if (s.saved && pending[name]) { s._load(pending[name]); delete pending[name]; }
         return s;
       };
     },
@@ -368,7 +398,7 @@ export function swarm() {
     counts() { let alive = 0; for (const s of list) alive += s.count; return { alive, swarms: list.length }; },   // engine.dev.counts().swarm
     describe() { return Object.fromEntries(list.map(s => [s.name, stats(s)])); },
     explain: { swarm: (e, name) => { const s = list.find(o => o.name === name); return s ? { ...stats(s), channel: s.channel, fields: s._names, moves: !!s._fn, drawn: !!s.mesh } : { error: `no swarm '${name}'; swarms: ${list.map(o => o.name).join(', ') || 'none'}` }; } },
-    dispose() { for (const s of [...list]) s.dispose(); list = []; } };
+    dispose() { for (const s of [...list]) s.dispose(); list = []; pending.clear(); } };
 }
 
 export const handRolled = [{ kind: 'pool', docRef: 'recipes/15-combat.md', seen: 'a pool or list of many shots of its own', use: 'engine.swarm: thousands of shots, crowds and debris in one draw, with reuse and hits', quiet: /\b(engine|e|eng|ctx)\.swarm\b|\bswarm\(\s*[{)]/, code: /(?:\b(?:const|let|var)\s+|\bthis\.)(?:pool|\w*(?:bullet|projectile|shot|enemy|particle|mesh|object)pool|bullets|projectiles)\s*=\s*(?:\[\s*\]|new Map\b|new Set\b)/i }];

@@ -8,7 +8,7 @@
 // Effects (dialogue node/option do, quest reward, trigger onEnter/onExit): same, one or several items or an array
 //   { setFlag: 'metFisher' }  { give: { film: 6 } }  { take: { berry: 3 } }  { bump: 'sunsetPhotos' }  { startQuest: 'first-light' }
 //   { toast: 'text' }  { particles: { name: 'sparks', at: [x, y, z], count: 40 } }
-//   { marker: 'river' } or { marker: { place: 'home', x: 2, z: 0, label: '门口' } } adds an objective marker (hud module); { clearMarker: 'river' } removes it
+//   { marker: 'river' } or { marker: { place: 'home', x: 2, z: 0, label: 'Door' } } adds an objective marker (hud module); { clearMarker: 'river' } removes it
 //   { op: ['shop.buy', { shop: 'bakery', item: 'bread' }] }   runs a game op (engine.ops.run). A game's own actions are ops (recipes/03-shared-ops.md), never new effect words,
 //   so every action has one registration and one log.
 //

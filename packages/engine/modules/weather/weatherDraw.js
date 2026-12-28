@@ -2,7 +2,7 @@
 // (the state half, Weather.js) and never changes it, so a game can replace this half (engine.use(myRain(), { replaces: 'weatherDraw' })) and keep the
 // weather table, its save and its events.
 //   shared points: sky tint, snow cover
-//   rain / snow particles that follow the camera (particles.js) and stop at the first static surface overhead (overhead.js), audio rule conditions
+//   rain / snow particles that follow the camera (particles.js) and stop at the first static surface overhead (overhead.js)
 const WEATHER_COUNT = { low: 1500, medium: 3000, high: 6000 };
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { isOptions } from '../../core/base/util.js';
@@ -14,10 +14,10 @@ import { Vector3 } from 'three/webgpu';
 
 const camPos = new Vector3();
 
-const DRAW_PARAMS = keysSchema(['particles', 'area', 'rain', 'snow']);   // the picture options of weather(): the rest are the state's
+export const DRAW_PARAMS = keysSchema(['particles', 'area', 'rain', 'snow']);   // the picture options of weather(): the rest are the state's
 const BASE = { rain: RAIN, snow: SNOW };
 
-/** engine.gfx.weather: particles and picture effects of the current weather @experimental */
+/** engine.gfx.weather: particles and picture effects of the current weather (`weather.enabled` toggles rain/snow particles only; sky tint, weather state, and audio conditions stay active) @experimental */
 export class WeatherDraw {
   /**
    * @internal
@@ -142,7 +142,7 @@ export class WeatherDraw {
     if (this._cover) { this._coverMod.amount = (c.snow ?? 0) * this._cover.strength; this._put('ground.cover', this._coverMod); }
     const on = !!e.mod.get('weather.enabled').value();   // the weather row's switch: off draws no rain or snow (the sky's tint and the sound stay)
     let shown = false;
-    for (const sys of this.systems.values()) { updateSystem(sys, on ? c[sys.field] ?? 0 : 0, camera, e.time.frozen ? 0 : dt, c.wind, this._share(sys)); shown ||= sys.object.visible; }
+    for (const sys of this.systems.values()) { updateSystem(sys, on ? c[sys.field] ?? 0 : 0, camera, e.time.frozen ? 0 : dt, c.wind, this._share(sys), e.gfx.uniforms.uWindDir.value); shown ||= sys.object.visible; }
     // the map is a render: drawn from ready on, as every render (engine.ready); before that nothing is culled
     if (shown && e.ready) this._over.update(camera.getWorldPosition(camPos), this.area);
     else this._over?.stale();   // null: no system was ever built
@@ -169,11 +169,9 @@ export function weatherDrawModule(opts) {
     install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.weatherDraw': '天气外观' }, en: { 'module.weatherDraw': 'weather drawing' } });
       ctx.track(e.mod.define('weather.enabled', { kind: 'value', base: true, save: false }));
       ctx.track(e.mod.define('gfx.weather', { levels: ['low', 'medium', 'high'], switch: 'weather.enabled' }));   // both leave with the module
-      ctx.track(e.gfx.quality.autoStep('gfx.weather', { name: 'weather.count', at: 'effects' }));   // draws fewer drops of the same buffer: nothing rebuilds
+      ctx.track(e.gfx.quality.addAutoStep('gfx.weather', { name: 'weather.count', at: 'effects' }));   // draws fewer drops of the same buffer: nothing rebuilds
       L = new WeatherDraw(e, opts);
       L._ctx = ctx;   // the weather's entries on the shared points go with this module (ctx.mod)
-      ctx.track(e.audio.condition('weather', v => [].concat(v).includes(e.weather.name)));   // audio rule condition { weather: 'rain' | ['rain', 'storm'] }
-      for (const k of ['rain', 'snow', 'wind']) ctx.track(e.audio.measure(k, () => e.weather.current[k]));   // data rules: { rain: { lt: 0.2 } }, volume add: { rain: 0.22 }
       return L;
     },
     frame(dt, e) { L.apply(e.camera, dt); },

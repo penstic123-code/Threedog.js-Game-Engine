@@ -5,7 +5,7 @@
 // weatherDraw.js the picture). Drawing for a world module goes in its drawing half, which reads the state.
 // Known limits: a definition is an object literal with name: '...' and label or install (like R16); a world module that draws from a helper
 // file it imports is not followed.
-import { ts, parse, visit, walk, read, codeOnly, strValue, lines, P } from './_lib.mjs';
+import { moduleDefsOf, hasProp, walk, read, codeOnly, lines, P } from './_lib.mjs';
 
 /** the type names, read from the engine source so this rule never keeps its own copy */
 function typeNames() {
@@ -19,15 +19,7 @@ export default {
   run() {
     const out = [], types = typeNames();
     for (const f of walk(P.MODULES_REL)) {
-      const sf = parse(f), defs = [];
-      visit(sf, n => {
-        if (!ts.isObjectLiteralExpression(n)) return;
-        const prop = k => n.properties.find(p => ts.isPropertyAssignment(p) && (p.name.text ?? p.name.getText()) === k);
-        const keys = n.properties.map(p => p.name?.text ?? p.name?.getText());
-        const name = prop('name') && strValue(prop('name').initializer);
-        if (!name || !(keys.includes('label') || keys.includes('install'))) return;
-        defs.push({ name, type: prop('type') && strValue(prop('type').initializer), line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1 });
-      });
+      const defs = moduleDefsOf(f).filter(d => hasProp(d.node, 'label') || hasProp(d.node, 'install'));
       for (const d of defs) if (!types.includes(d.type)) out.push({ level: 'error', file: f, line: d.line,
         msg: `module ${d.name} has ${d.type ? `type '${d.type}', which is not a module type` : 'no type'}`,
         fix: `add type: '<${types.join(' | ')}>' to its definition (what it may own: core/engine/moduleTypes.js)` });

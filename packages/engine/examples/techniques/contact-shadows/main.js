@@ -5,7 +5,8 @@
 //      &ao=1         add the screen-space AO pass   &probes=1  bake light probes over the yard (bounce light from the wall)
 // Test page for tests/specs/contact-shadows.mjs: window.contactTest = { THREE, points, cs, picture, applyContactShadows } (points: world spots the spec reads brightness at).
 // Shapes only here; the whole picture is picture/.
-import { createEngine, pageParams, sky, fixedRig, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, THREE } from 'threedog';
+import { sky } from '@threedog/kits/open-world';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyContactShadows, groundStatic } from './contactShadows.js';
 import { createPicture } from './picture/index.js';

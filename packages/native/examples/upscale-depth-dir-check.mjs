@@ -39,7 +39,7 @@ function build() {
 
 // 同一位姿不超分的画面（正向裸渲染器，深度方向对颜色无影响）和红板轮廓的边缘带
 const ref = await (async () => {
-  const renderer = await new NativeRenderer({ width: W, height: H, warp }).init();
+  const renderer = await new NativeRenderer({ width: W, height: H, warp, toneMapping: THREE.NoToneMapping }).init();
   const { scene, camera, step } = build();
   step(N - 1); renderer.beginFrame(); renderer.render(scene, camera);
   const px = Buffer.from(renderer.readPixels());
@@ -59,7 +59,12 @@ const bandDiff = (a, b) => { let s = 0; for (const i of band) for (let c = 0; c 
 
 const run = async (mode, reversedDepthBuffer, flip) => {
   const renderer = await new NativeRenderer({ width: W, height: H, warp, reversedDepthBuffer }).init();
-  if (!renderer.info.upscale[mode]) { await renderer.dispose(); return null; }
+  const supported = renderer.backend.probeUpscale({ [mode]: true })[mode];
+  if (supported !== true) {
+    await renderer.dispose();
+    if (supported === false) return null;
+    throw new Error('Unresolved upscaler capability: ' + mode);
+  }
   if (flip) {
     // 对照：送进 addon 的深度方向标志故意填反（其余照常），只影响这台渲染器的超分调用
     const native = renderer.backend.native, fn = mode === 'fsr3' ? 'upscaleFsr3' : 'upscaleDlss';

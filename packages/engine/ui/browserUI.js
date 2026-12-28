@@ -17,6 +17,7 @@ import { uiAfter } from '../core/time/uiClock.js';
 import { parseFadeScreen, createFadeController } from './fadeController.js';
 /** @import { Engine } from '../types/core' */
 /** @import { UIWindow, WindowOptions } from '../types/gameplay' */
+/** @internal Shared by the engine's DOM parts. */
 export { injectUICSS };
 
 /**
@@ -39,6 +40,11 @@ export function createBrowserUI(engine) {
 export function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 /** @internal icon markup of an item / thing definition (image when it has iconUrl, else its icon text) */
 export const iconHTML = def => def?.iconUrl ? `<img src="${esc(def.iconUrl)}" alt="">` : esc(def?.icon ?? '·');
+
+/** @internal Shared by windows and the loading screen. */
+export function templateTools(engine) {
+  return { esc, t: (k, p) => engine.i18n.t(k, p), icon: iconHTML };
+}
 
 /**
  * Default 'toast' UI part: show({ text, kind, ms })
@@ -75,13 +81,18 @@ export function makeBrowserWindow(engine, opts) {
   const { id, title, hintAction, render, data = () => ({}), onCancel = null, onAction = null, closable = true } = opts;
   injectUICSS();
   const w = document.createElement('div'); w.className = `threedog-ui threedog-win threedog-win-${id}`; w.hidden = true; engine.ui.root.appendChild(w);
-  const tools = { esc, t: (k, p) => engine.i18n.t(k, p), icon: iconHTML };
+  const tools = templateTools(engine);
   if (typeof onAction === 'function') {
     w.addEventListener('click', ev => {
       const b = /** @type {HTMLElement} */ (ev.target).closest?.('[data-act]');
       if (b && w.contains(b)) onAction(b.dataset.act, { ...b.dataset });
     });
   }
+  const hide = () => {
+    w.hidden = true;
+    ctx?.remove(); ctx = null;
+    focus?.remove(); focus = null;
+  };
   let focus = null, ctx = null;   // handles on the UI focus stack and the input context stack while open
   const api = {
     el: w,
@@ -97,10 +108,15 @@ export function makeBrowserWindow(engine, opts) {
     },
     toggle(on = w.hidden) {
       if (on === !w.hidden) return;
-      w.hidden = !on;
-      if (on) { ctx = engine.input.pushOwn('win-' + id); focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null), nav: () => w }); }
-      else { ctx?.remove(); ctx = null; focus?.remove(); focus = null; }
-      api.refresh();
+      if (on) {
+        const own = engine.input.pushOwn('win-' + id);
+        ctx = own; w.hidden = false;
+        try {
+          focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null), nav: () => w });
+          api.refresh();
+        } catch (err) { if (ctx === own) hide(); throw err; }
+        if (ctx !== own) return;
+      } else hide();
       engine.events.emit(on ? 'ui:open' : 'ui:close', id);
     },
   };
@@ -124,8 +140,8 @@ export function createWindow(engine, opts) {
   win.toggle = on => {
     const was = win.open;
     toggle.call(win, on);
-    if (!was && win.open) { const h = { remove: () => win.toggle(false) }; if (engine.session.adopt(h)) scope = h; }
-    else if (was && !win.open && scope) { engine.session.release(scope); scope = null; }
+    if (!was && win.open && !scope) { const h = { remove: () => win.toggle(false) }; if (engine._runtime.adopt(h)) scope = h; }
+    else if (was && !win.open && scope) { engine._runtime.release(scope); scope = null; }
   };
   return win;
 }

@@ -53,9 +53,13 @@ export function makeSystem(engine, field, spec, { area, count, base = DRIFT, ove
   } else {
     geo.setAttribute('position', new THREE.BufferAttribute(p3, 3));
     Object.assign(u, { uPx: { value: s.size }, uMaxPx: { value: s.maxSize }, uSway: { value: 0 }, uSwayAmp: { value: s.sway }, uMap: { value: null }, uUseMap: { value: 0 } });
-    if (s.texture) engine.assets.useTexture(s.texture, t => { u.uMap.value = t; u.uUseMap.value = 1; }, { where: 'weather particles', instead: 'plain streaks show instead' });
   }
-  return finish(engine, field, { field, object: line ? new THREE.LineSegments(geo, gpu.weatherLines(u, top)) : gpu.weatherPoints(u, geo, s.shape, top), uniforms: u, spec: s, count: n, line });
+  const sys = finish(engine, field, { field, object: line ? new THREE.LineSegments(geo, gpu.weatherLines(u, top)) : gpu.weatherPoints(u, geo, s.shape, top), uniforms: u, spec: s, count: n, line });
+  if (!line && s.texture) engine.assets.useTexture(s.texture, t => {
+    if (sys.disposed) return;
+    u.uMap.value = t; u.uUseMap.value = 1;
+  }, { where: 'weather particles', instead: 'plain streaks show instead' });
+  return sys;
 }
 
 function finish(engine, field, sys) {
@@ -76,7 +80,7 @@ function finish(engine, field, sys) {
  * Per frame: amount = weather.current[field]; falling particles follow the camera, fall and drift with phases advanced by the frame's dt (see shaders.js)
  * @internal
  */
-export function updateSystem(sys, amount, camera, dt, wind, share = 1) {
+export function updateSystem(sys, amount, camera, dt, wind, share = 1, direction = null) {
   sys.object.visible = amount > 0.02;
   const u = sys.uniforms, s = sys.spec;
   u.uFallOff.value = wrapAdd(u.uFallOff.value, dt * s.speed, u.uSize.value);   // accumulated: speed x elapsed time would jump when the speed changes
@@ -85,12 +89,17 @@ export function updateSystem(sys, amount, camera, dt, wind, share = 1) {
   const drawn = Math.floor(sys.count * share * Math.min(1, Math.max(0, s.density(amount))));   // share: the level's part of the buffer (weatherDraw.js _share)
   if (sys.object.isSprite) sys.object.count = drawn;   // WebGPU snow: one sprite instance per flake
   else sys.object.geometry.setDrawRange(0, drawn * (sys.line ? 2 : 1));
-  if (sys.line) u.uWindDir.value.set(wind * s.slant, wind * s.slant * 0.3);
+  if (sys.line) {
+    const drift = u.uWindDir.value;
+    if (direction) drift.copy(direction).normalize().multiplyScalar(wind * s.slant);
+    else drift.set(wind * s.slant, wind * s.slant * 0.3);
+  }
   else u.uSway.value = wrapAdd(u.uSway.value, dt, 20 * Math.PI);
 }
 
 /** Remove a system's object and free its GPU data @internal */
 export function dropSystem(engine, sys) {
+  sys.disposed = true;
   engine.scene.remove(sys.object);
   sys.object.geometry.dispose(); sys.engineMaterial.dispose();   // a material the game set stays the game's
 }

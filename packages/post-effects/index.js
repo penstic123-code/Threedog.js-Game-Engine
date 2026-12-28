@@ -16,7 +16,7 @@ import { declared, effect } from './about.js';
 export { dof } from './dof.js';
 export { bloom } from './hdr.js';
 export { outline, OUTLINE_OFF_LAYER } from './outline.js';
-export { reflections, temporalAA } from './threeNodes.js';
+export { reflections, temporalAA, motionBlur } from './threeNodes.js';
 /** @import { PostEffect } from 'threedog' */
 // luminance weights: Rec. 709 for lut's saturation, Rec. 601 for grain's fade on bright pixels (the engine's own are in render/fxNumbers.js, which is not public)
 const LUMA = [0.2126, 0.7152, 0.0722], LUMA_601 = [0.299, 0.587, 0.114];
@@ -26,8 +26,8 @@ const LUMA = [0.2126, 0.7152, 0.0722], LUMA_601 = [0.299, 0.587, 0.114];
  * It reads the picture after tone mapping and the output encoding (display sRGB, 0..1), so a LUT is one made on a finished display image, and
  * nothing here tone-maps again; for a grade on linear light before the tone curve, write an hdr effect of your own.
  * @example
- * import { LUTCubeLoader } from 'three/addons/loaders/LUTCubeLoader.js';
- * const { texture3D } = await new LUTCubeLoader().loadAsync('/luts/warm.cube');
+ * import { createLut3DTexture } from '@threedog/shaders/lut';
+ * const texture3D = createLut3DTexture(await fetch('/luts/warm.cube').then(r => r.text()));
  * engine.gfx.post.add(lut({ lut: texture3D, amount: 0.8, saturation: 1.1, temperature: 0.2 }))
  * @param {{ lut?: import('three').Data3DTexture | null, amount?: number, contrast?: number, saturation?: number, temperature?: number, enabled?: boolean, order?: number }} [o]
  *   lut: a 3D LUT texture (null = only the numbers below); amount: how much of the LUT result to use (0..1); contrast, saturation: 1 = unchanged;
@@ -41,7 +41,18 @@ export const lut = /* @__PURE__ */ effect(function lut({ lut: table = null, amou
       let c = color.rgb.add(T.vec3(p.temperature.mul(0.06), 0, p.temperature.mul(-0.06)));
       c = T.clamp(c.sub(0.5).mul(p.contrast).add(0.5), 0, 1);
       c = T.mix(T.vec3(T.dot(c, T.vec3(...LUMA))), c, p.saturation);
-      if (params.lut) { const n = params.lut.image.width; c = T.mix(c, T.texture3D(params.lut, T.clamp(c, 0, 1).mul((n - 1) / n).add(0.5 / n)).rgb, p.amount); }
+      if (params.lut) {
+        const { image: { width: n }, userData } = params.lut;
+        const lo = userData?.lutDomainMin, hi = userData?.lutDomainMax;
+        let uvw = c;
+        if (lo || hi) {
+          const min = lo ?? [0, 0, 0], max = hi ?? [1, 1, 1];
+          const span = max.map((v, i) => Math.max(v - min[i], 1e-6));
+          uvw = c.sub(T.vec3(...min)).div(T.vec3(...span));
+        }
+        const coords = T.clamp(uvw, 0, 1).mul((n - 1) / n).add(0.5 / n);
+        c = T.mix(c, T.texture3D(params.lut, coords).rgb, p.amount);
+      }
       return T.vec4(c, color.a);
     } };
 }, { cost: 'low', on: 'engine.gfx.post.add(lut({ lut: texture3D }))', recipe: 'recipes/24-post.md "Post effect chain"', limits: 'grades the finished display image (after tone mapping), not linear light' });
@@ -51,11 +62,12 @@ export const lut = /* @__PURE__ */ effect(function lut({ lut: table = null, amou
  * Nearest filtering on purpose: a linear lookup would blend neighbors into colors outside the palette. Whatever runs after lut (grain, vignette) moves off it again.
  * @example engine.gfx.post.add(lut({ lut: paletteLut([0x101014, 0x8a8a90, 0xf4f1e8]), saturation: 0 }))
  * @param {import('three').ColorRepresentation[]} colors at least 2
- * @param {number} [size] cells per side; a higher size places the borders between colors more finely
+ * @param {number} [size] integer cells per side (2..256); a higher size places the borders between colors more finely
  * @returns {import('three').Data3DTexture}
  */
 export function paletteLut(colors, size = 32) {
   if (!Array.isArray(colors) || colors.length < 2) throw codedError('post-effect', 'paletteLut(colors): colors must be an array of at least 2 colors, e.g. [0x101014, 0xf4f1e8]');
+  if (!Number.isInteger(size) || size < 2 || size > 256) throw codedError('post-effect', 'paletteLut: size must be an integer from 2 to 256');
   const pal = colors.map(c => new THREE.Color(c).getRGB({ r: 0, g: 0, b: 0 }, THREE.SRGBColorSpace));
   const data = new Uint8Array(size ** 3 * 4);
   for (let i = 0, b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++, i += 4) {
@@ -95,6 +107,6 @@ export const grain = /* @__PURE__ */ effect(function grain({ amount = 0.06, size
  */
 export const vignette = /* @__PURE__ */ effect(function vignette({ strength = 0.35, start = 0.45, enabled, order = 20 } = {}) {
   return { ...declared(vignette), name: 'vignette', slot: 'ldr', order, enabled, params: { strength, start },
-    node: (color, { tsl: T, p }) => T.vec4(color.rgb.mul(T.float(1).sub(p.strength.mul(T.smoothstep(p.start, 1, T.screenUV.sub(0.5).length().mul(1.4142))))), color.a) };
+    node: (color, { tsl: T, p }) => T.vec4(color.rgb.mul(T.float(1).sub(p.strength.mul(T.smoothstep(p.start.min(1 - 1e-6), 1, T.screenUV.sub(0.5).length().mul(1.4142))))), color.a) };
 }, { cost: 'low', on: 'engine.gfx.post.add(vignette())', recipe: 'recipes/24-post.md "Post effect chain"', limits: 'darkens toward the corners of the screen only, no lens shape' });
 

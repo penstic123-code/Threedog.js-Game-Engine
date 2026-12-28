@@ -28,7 +28,7 @@ export async function run({ check }) {
   check('a capability with no card is reported', browseProblems(real, cards.slice(1)).length === 1);
   check('a line whose capability is gone is reported', browseProblems(real, cards, { MODULES: { gone: 'x' } }).length === 1);
   const inv = await card(ENGINE, 'inventory');
-  check('a module card: solves, does not fit, install, dependencies, time, saves, example and its proof', ['Solves: ', 'Does not fit: ', "import { inventory } from 'threedog'", 'Requires: none', 'Time: ', 'as inventory, containers', 'recipes/01-start.md#pickup-something-to-take-that-goes-in-a-bag', 'run by the test "recipe 01"'].every(w => inv.text.includes(w)) && inv.text.length < 900, inv.text);
+  check('a module card: solves, does not fit, install, dependencies, time, saves, example and its proof', ['Solves: ', 'Does not fit: ', "import { inventory } from '@threedog/kits/rpg'", 'Requires: none', 'Time: ', 'as inventory, containers', 'recipes/01-start.md#pickup-something-to-take-that-goes-in-a-bag', 'run by the test "recipe 01"'].every(w => inv.text.includes(w)) && inv.text.length < 900, inv.text);
   check('facts come from the metadata: a module with no save part says so', /no save part/.test((await card(ENGINE, 'hud')).text));
   check('a group needs no install, a recipe opens the page', /nothing to install/.test((await card(ENGINE, 'time')).text) && /recipes\/15-combat\.md/.test((await card(ENGINE, '15-combat')).text));
   check('--full adds the example code, an unknown id or category fails and says where to look', /engine\.world\.add\(\{ kind: 'pickup'/.test((await card(ENGINE, 'inventory', { full: true })).text) && !(await card(ENGINE, 'bagg')).ok && !browse('stuff').ok);

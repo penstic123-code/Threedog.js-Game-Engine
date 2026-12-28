@@ -1,8 +1,5 @@
 // @ts-check
-// __NAME__ picture: neutral studio-daylight baseline in one plain three.js module; restyle or split into files as DESIGN.md grows (recipes 21, 26).
-// Physical anchors (recipes/26-judge-picture.md): Khronos PBR Neutral tone curve at exposure 1.0; CIE D65 white sun (0xffffff) to the engine's neutral sky-ground
-// ambient map at 3.2 : 0.75 on an upward surface (~4.27 : 1, Filament clear-day 105,000 : 25,000 lx); neutral overcast-to-horizon gradient (0xb8c2cc -> 0xe2e6ea);
-// 18% middle-gray dielectric (0x777777, linear ~0.184, physicallybased.info gray card) and 50% neutral clay character (0xbbbbbb, linear ~0.49, roughness 0.6).
+// __NAME__ picture: temporary placeholder daylight look — replace or delete freely for your art direction (full control: createEngine({ picture: false }); unlit/flat/pixel art: { autoExposure: false, ao: false }; recipes 21, 26).
 import { THREE } from 'threedog';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { bloom } from '@threedog/post-effects';
@@ -57,7 +54,7 @@ export function createPicture() {
     name: 'picture', type: 'picture', provides: ['picture', 'tone', 'sun', 'background'],
     /** @param {any} engine @param {any} ctx */
     install(engine, ctx) {
-      ctx.borrow(engine.renderer, { toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 1.0 });
+      ctx.borrow(engine.renderer, { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1.0 });
 
       const hasSky = engine.has('sky');
       if (hasSky) {

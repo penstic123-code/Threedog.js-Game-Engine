@@ -3,7 +3,7 @@
 // which baked bricks a light change reaches; giBake.js pickBatch schedules the woken bricks fairly.
 import * as THREE from 'three/webgpu';
 import '../../core/scene/sceneDelta.js';
-import { lightSignature, brickBox, MAX_PASSES } from '../../render/giBricks.js';
+import { lightSignature, brickBox, MAX_PASSES, Volume, Brick } from '../../render/giBricks.js';
 import { Gi } from '../../render/gi.js';
 import { pickBatch } from '../../render/giBake.js';
 import { staticFlag } from '../../render/staticGeometry.js';
@@ -14,7 +14,7 @@ const url = '/tests/threads/';
 function walked(scene) {
   const out = new Map();
   scene.traverseVisible(l => {
-    if (!l.isLight || l.isLightProbe || l.isLightProbeGrid || l.isGIPool || l.isAmbientLight || staticFlag(l) === false) return;
+    if (!l.isLight || l.isLightProbe || l.isLightProbeGrid || l.isGIPool || staticFlag(l) === false) return;
     out.set(l.id, [l.color.r, l.color.g, l.color.b].map(x => x * l.intensity));
   });
   return out;
@@ -85,6 +85,38 @@ export const specs = [{
   },
 }, {
   // the environment map's identity is part of the signature: a swapped scene.environment wakes every brick, the same texture (even needsUpdate) wakes none
+  name: 'gi light signature: finite lights, global illumination and explicit brick recovery',
+  url,
+  async run({ check }) {
+    const scene = new THREE.Scene();
+    const bake = () => bakedGrid(scene, [[0, 0, 0], [100, 0, 0]], 1);
+    for (const Light of [THREE.PointLight, THREE.SpotLight]) {
+      const g = bake(), lamp = new Light(0xffffff, 1, 5);
+      lamp.position.set(1, 2, 1); scene.add(lamp);
+      check('a new ' + lamp.type + ' wakes only the near brick', ids(woken(scene, g)) === '0,0,0');
+      scene.remove(lamp);
+    }
+    const ambient = new THREE.AmbientLight();
+    scene.add(ambient);
+    const a = bake(); ambient.intensity *= 2;
+    check('ambient changes reach both bricks', woken(scene, a).length === 2);
+    scene.environment = new THREE.Texture();
+    const env = bake(); scene.environmentRotation.z = 1;
+    check('rolling the environment wakes both bricks', woken(scene, env).length === 2);
+    scene.environment.dispose();
+    const gi = Object.assign(Object.create(Gi.prototype), { order: 0, dirty: false });
+    const v = new Volume(gi, { bounce: 1, priority: 0 });
+    let refused = false;
+    try { v.set({ bounce: 2, priority: NaN }); } catch { refused = true; }
+    check('bad priority leaves bounce and dirty unchanged', refused && v.spec.bounce === 1 && !gi.dirty);
+    v.set({ bounce: 0, priority: -1 });
+    check('valid changes apply together', gi.dirty && v.spec.bounce === 0 && v.spec.priority === -1);
+    const b = new Brick(0, [0, 0, 0], 1, 0);
+    v.bricks.add(b); b.failed = new Error('readback'); b.pending = 0;
+    const gen = b.gen; v.refresh();
+    check('explicit refresh retries in a new generation', !b.failed && b.gen === gen + 1 && b.pending === MAX_PASSES);
+  },
+}, {
   name: 'gi light signature: swapping scene.environment wakes all bricks, the same texture (needsUpdate) wakes none',
   url,
   async run({ check }) {

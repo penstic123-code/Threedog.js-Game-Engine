@@ -8,7 +8,7 @@ import { runsHere } from '../../render/postRuns.js';
 import { backendName } from '../../render/backend.js';
 import { pictureChecks } from './pictureChecks.js';
 import { someLight } from '../base/util.js';
-import { sceneFog, sceneEnvironment } from './describeRender.js';
+import { sceneFog, sceneEnvironment, outputStage } from './describeRender.js';
 
 const R34 = s => `recipes/23-lighting.md §"${s}"`, EXTRAS = R34('Soft shadows, area lights, translucency, lens flare');
 
@@ -33,7 +33,7 @@ const THREE_ROWS = [
     limits: 'exponential height fog lit by the sun and the sky; nothing shadows it yet, so no light shafts (describe().fog says why). Your own fog function: engine.use(myFog(), { replaces: "fog" })' },
   { id: 'environment map', on: e => !!sceneEnvironment(e.scene), cost: 'low', how: 'engine.scene.environment = pmrem.fromScene(new RoomEnvironment()).texture', recipe: R34('Environment maps'),
     limits: 'one map seen from one point for the whole scene: no local reflections, no shadow in it (indoors gets sky light)' },
-  { id: 'tone curve', on: e => e.renderer.toneMapping !== THREE.NoToneMapping, cost: 'low', how: 'engine.renderer.toneMapping = THREE.AgXToneMapping', recipe: R34('Exposure and the tone curve'),
+  { id: 'tone curve', on: (e, has) => has.outputOwner === 'renderer' && e.renderer.toneMapping !== THREE.NoToneMapping, cost: 'low', how: 'engine.renderer.toneMapping = THREE.AgXToneMapping', recipe: R34('Exposure and the tone curve'),
     limits: 'one curve and one exposure for the whole screen (autoExposure for one that adapts, WebGPU)' },
   { id: 'shadows', on: e => !!e.renderer.shadowMap?.enabled && someLight(e.scene, l => l.castShadow), cost: 'medium', how: 'light.castShadow = true; mesh.castShadow = mesh.receiveShadow = true',
     recipe: 'recipes/23-lighting.md', limits: 'one box per light: nothing outside it casts; each cascade or point light face is another render of the scene' },
@@ -66,11 +66,16 @@ function postRow(e, name, about, inChain) {
  * @returns {{ id: 'picture', kind: 'menu', env: any, rows: any[], checks: { id: string, text: string }[], more: string | null }}
  */
 export function pictureMenu(e, { offered = [] } = {}) {
-  const r = e.renderer, has = sceneHas(e.scene);
+  const r = e.renderer, output = outputStage(e);
+  const has = { ...sceneHas(e.scene), outputOwner: output.owner };
   const rows = THREE_ROWS.map(t => ({ id: t.id, from: 'three', on: !!t.on(e, has), runs: 'yes',
     cost: t.cost, how: t.how, recipe: t.recipe, limits: t.limits }));
   const chain = e.gfx.post?._list ?? [], names = new Set(chain.map(h => h.name));
-  for (const h of chain) rows.push(postRow(e, h.name, h._def.about, h));
+  for (const h of chain) {
+    const row = postRow(e, h.name, h._def.about, h);
+    if (h.slot === 'tone') row.on = output.effect?.name === h.name;
+    rows.push(row);
+  }
   let listed = 0;
   for (const x of offered) {
     const about = typeof x === 'function' ? x.about : x, name = typeof x === 'function' ? x.name : x?.name;
@@ -78,7 +83,7 @@ export function pictureMenu(e, { offered = [] } = {}) {
     names.add(name); listed++;
     rows.push(postRow(e, name, about, null));
   }
-  return { id: 'picture', kind: 'menu', env: { renderer: 'WebGPURenderer', backend: backendName(r), preset: e.gfx.quality.preset },
+  return { id: 'picture', kind: 'menu', env: { outputOwner: output.owner, toneEffect: output.effect?.name ?? null, renderer: r.backend?.isNativeBackend ? 'NativeRenderer' : 'WebGPURenderer', backend: backendName(r), preset: e.gfx.quality.preset },
     rows, checks: pictureChecks(e),
     more: listed ? null : "effects not added yet: threedog catalog picture lists them, or engine.dev.catalog('picture', { offered: Object.values(await import('@threedog/post-effects')) })" };
 }

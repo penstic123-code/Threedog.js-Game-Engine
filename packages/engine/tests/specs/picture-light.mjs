@@ -16,9 +16,9 @@ export const specs = [
       check(`dark to bright: starts too bright (${first}) and comes down to ${settled} over ${r.path.length} frames, never back up`, first > settled + 40 && rises === 0 && Math.abs(settled - r.path.at(-3)) < 3, JSON.stringify(r.path));
       check(`a chain rebuild on the way (bloom and temporalAA added) keeps the adapted value: ${r.path[1]}, not the goal`, r.path[1] > settled + 40, JSON.stringify(r.path.slice(0, 3)));
       const end = r.slow.steps.at(-1);
-      check(`slow easing (0.15 per second at 60 frames a second) reaches its goal: ${end} against ${r.slow.goal}, within 3`, Math.abs(end - r.slow.goal) <= 3 && r.slow.steps[0] < end, JSON.stringify(r.slow));
+      check(`slow easing (0.15 per second at 60 frames a second) reaches its goal: ${end} against ${r.slow.goal}, within 3`, Math.abs(end - r.slow.goal) <= 3 && r.slow.steps[0] < end && r.slow.goal - r.slow.steps[0] > 3, JSON.stringify(r.slow));
       check(`key 0.36 brightens (${r.keyed} > ${settled}) and writes its uniform with no rebuild`, r.keyed > settled + 15 && r.live, JSON.stringify([r.keyed, r.live]));
-      check(`max: 2 keeps the dark place darker than its goal (${r.capped} < ${r.dark})`, r.capped < r.dark - 10, String(r.capped));
+      check(`max: 2 keeps the dark place darker than its goal (${r.capped} < ${r.uncapped})`, r.capped < r.uncapped - 10, String(r.capped));
       check('order in the hdr slot: autoExposure, bloom (it reads the exposed light), temporalAA', r.order.join(',') === 'autoExposure,bloom,temporalAA', r.order.join(','));
       check(`its targets (${r.made}) go when it is removed (${r.left} left)`, r.made >= 3 && r.left <= 0, JSON.stringify([r.made, r.left]));
     },

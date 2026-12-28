@@ -40,6 +40,7 @@ export async function inspectGi(e) {
   // The GI window follows the camera in the frame hook; a camera moved since then would be measured against the old ring indices (a 6x wrong reading in one diagnosis).
   // Not stepped here: advancing time is the caller's (engine.dev.step), a check that moves the world by itself is not a check.
   const sync = e.gfx.gi.windowSync();
+  if (sync.unavailable) return { ok: false, text: `gi: not measured. ${sync.unavailable}`, data: { unavailable: sync.unavailable } };
   if (!sync.synced) return { ok: false, text: `✗ gi: not measured, ${sync.why}`, data: { notSynced: sync.why } };
   const rt = new THREE.RenderTarget(W, H, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
   const clay = new THREE.MeshStandardMaterial({ color: 0xb3b3b3, roughness: 1, metalness: 0 });

@@ -1,7 +1,10 @@
 // @ts-check
-// __NAME__: 2D blank start (--2d) — an unlit orthographic pixel view, grids() ready for tile layers or Tiled maps, no genre assumed.
-// Wired: start screen (Continue / Start), autosave, Esc = pause + settings. For a side-scroller or oblique RPG/brawler example: threedog init --example side2d | oblique2d.
-import { createEngine, presets, world, grids, followRig, settings, THREE } from 'threedog';
+// __NAME__: 2D blank start (--2d) — unlit orthographic pixel view + grids(). Examples: threedog init --example side2d | oblique2d.
+// Engine choices and active modules: GAMEMAP.md
+// Check one capability: npx threedog how --card time
+import { createEngine, world, grids, followRig, THREE } from 'threedog';
+import { settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 
 const engine = createEngine({ bindings: { ...presets.bindings.walk, ...presets.bindings.interact }, canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, pixelSize: 2, autoExposure: false, ui: { loading: { title: '__NAME__' }, title: { title: '__NAME__' } }, saveKey: '__NAME__' });
 engine.use(world(), grids(),

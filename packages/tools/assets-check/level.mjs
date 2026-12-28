@@ -3,7 +3,7 @@
 // The naming rules mirror modules/level (meshes.js COL_RE, nodes.js MARKER_RE and record ids); change them together.
 import { basename, extname } from 'node:path';
 import { sanitize } from 'threedog/spelling';
-import { renamedNodeIssues } from './names.mjs';
+import { loadedScene, loaderNames, renamedNodeIssues } from './names.mjs';
 
 const MARKER_RE = /^(spawn|spawn_.*|npc_.*|trigger_.*|marker_.*)$/i;
 
@@ -16,12 +16,12 @@ export function levelManifest(doc, file) {
   const level = basename(file, extname(file));
   const m = { file, level, spawns: [], colliders: [], triggers: [], npcs: [], markers: [], records: [], templates: {}, issues: [] };
   const issue = (severity, code, msg) => m.issues.push({ severity, code, msg });
-  const names = new Map(), ids = new Map();
+  const names = new Map(), ids = new Map(), loaded = loaderNames(doc);
   const walk = (node, underCol) => {
-    const name = sanitize(node.getName()), x = node.getExtras() || {}, position = node.getWorldTranslation().map(v => +v.toFixed(3));
+    const authored = sanitize(node.getName()), name = loaded.get(node) ?? authored, x = node.getExtras() || {}, position = node.getWorldTranslation().map(v => +v.toFixed(3));
     const col = /^col_/i.test(name) || x.collider != null;
     if (MARKER_RE.test(name)) {
-      names.set(name, (names.get(name) || 0) + 1);
+      names.set(authored, (names.get(authored) || 0) + 1);
       const mk = { name, position };
       if (/^spawn/i.test(name)) m.spawns.push(mk);
       else if (/^trigger_/i.test(name)) m.triggers.push({ ...mk, tag: name.slice(8), ...Object.fromEntries(['shape', 'radius', 'height'].filter(k => x[k] != null).map(k => [k, x[k]])) });
@@ -30,7 +30,8 @@ export function levelManifest(doc, file) {
     } else if (x.template != null || x.id != null) {
       const id = `${level}/${name}`, template = x.template != null ? String(x.template) : undefined;
       m.records.push({ id, node: name, kind: template ? 'template' : 'node', ...(template && { template }), position });
-      ids.set(id, (ids.get(id) || 0) + 1);
+      const sourceId = `${level}/${authored}`;
+      ids.set(sourceId, (ids.get(sourceId) || 0) + 1);
       if (template) m.templates[template] = (m.templates[template] || 0) + 1;
     }
     if (col && !underCol) {
@@ -40,7 +41,7 @@ export function levelManifest(doc, file) {
     }
     for (const c of node.listChildren()) walk(c, underCol || col);
   };
-  for (const s of doc.getRoot().listScenes()) for (const n of s.listChildren()) walk(n, false);
+  for (const n of loadedScene(doc)?.listChildren() ?? []) walk(n, false);
   m.issues.push(...renamedNodeIssues(doc));
   for (const [n, c] of names) if (c > 1) issue('error', 'duplicate-marker', `marker ${n} appears ${c} times; the level keeps only one of them (rename in Blender)`);
   for (const [id, c] of ids) if (c > 1) issue('error', 'duplicate-id', `record id ${id} is used by ${c} nodes, they would share one saved state (rename the nodes in Blender)`);

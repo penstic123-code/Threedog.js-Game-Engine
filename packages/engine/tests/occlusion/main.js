@@ -13,8 +13,8 @@ const renderer = new TG.WebGPURenderer({ canvas, antialias: false, forceWebGL: t
 renderer.shadowMap.enabled = true;
 // three keeps one render list per scene + camera and does not guard nesting: a render of the same pair inside another (a pass reached from a material) rebuilds the list the
 // outer render is walking. Counted here for every render the page makes; extra passes must render through a camera of their own
-let nestedSame = 0, mapRenders = 0;   // mapRenders: renders of the AO map's quad (a screen quad named RTT), for "the map updates once per frame"
-{ const orig = renderer.render, open = []; renderer.render = function (s, c) { if (s.name === 'RTT') mapRenders++; if (open.some(([a, b]) => a === s && b === c)) nestedSame++; open.push([s, c]); try { return orig.apply(this, arguments); } finally { open.pop(); } }; }
+let nestedSame = 0, mapRenders = 0, aoOutput;   // count writes to the final AO map, independent of pass names
+{ const orig = renderer.render, open = []; renderer.render = function (s, c) { if (aoOutput && s.isQuadMesh && this.getRenderTarget()?.texture === aoOutput) mapRenders++; if (open.some(([a, b]) => a === s && b === c)) nestedSame++; open.push([s, c]); try { return orig.apply(this, arguments); } finally { open.pop(); } }; }
 const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, autoExposure: false /* the page compares one frame with culling on and off: exposure adapts over time */, ui: { loading: false }, saveKey: 'test-occlusion', urlState: false });
 
 const lit = c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 });
@@ -159,6 +159,7 @@ window.occlusionCascades = async () => {
     if (c.length >= 2 && c.every(x => x.layers.isEnabled(HIDDEN_LAYER))) frames = i;
   }
   // then keep going: cascades with culling on must render frame after frame (the shadow renders and the AO prepass run inside the scene render)
+  aoOutput = engine.gfx.post.get('ao')._impl.nodes.find(n => n.isDenoiseNode).getTextureNode().value;
   const RUN = 60, before = renderer.info.frame, mapBefore = mapRenders;
   for (let i = 0; i < RUN; i++) await tick();
   const run = { frames: renderer.info.frame - before, renderErrors: [...engine._hookErrors].filter(k => /render/.test(k)), nestedSame, mapRenders: mapRenders - mapBefore };

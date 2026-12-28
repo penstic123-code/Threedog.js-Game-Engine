@@ -3,7 +3,7 @@
 // including mat2 (16 contiguous bytes as float2_c0/float2_c1 instead of 24-byte HLSL float2x2).
 import assert from 'node:assert/strict';
 import '../src/register.js';
-import HLSLNodeBuilder from '../src/HLSLNodeBuilder.js';
+const { default: HLSLNodeBuilder } = await import('../src/HLSLNodeBuilder.js');
 
 const { Matrix2, Vector3 } = await import('three');
 const { NumberUniform, Vector3Uniform, Matrix2Uniform } = await import('three/src/renderers/common/Uniform.js');

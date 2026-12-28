@@ -1,169 +1,62 @@
-// Zero-knob picture quality: mounts the effect pipeline the GPU allows (RenderPipeline + AO + upscaler + ray wheels) and runs it at the precision the engine's
-// graphics settings ask for (the 'gfx.<name>' levels, engine/render/graphics.js; `settings()` below reads them every frame). The levels only change precision;
-// who moves them is the player, a preset, or core's adaptive controller (core/scene/adaptive.js), never this class. Games only build a plain three scene (lights, meshes, materials).
-// Two hardware paths (owner 12-09), not tiers: the ray path (ray hardware + DLSS Ray Reconstruction) lights every level with per-pixel ray-traced GI, ray shadows and
-// reflections; the raster path is three's plain lighting (sky environment, sun shadow map / cascades, GTAO). Within a path the levels change precision only (render
-// resolution, local lights with exact shading, ReGIR slots, shadow-map size), never the algorithm.
-// Everything that changes at runtime is a uniform, a render-target size or a node switch, so a level change never recompiles materials. What does change what is compiled
-// (the path, the upscaler) is a different Quality: engine.js builds the new one after disposing the old (switchQuality).
+// Zero-knob picture quality orchestrator: mounts the managed RenderPipeline + AO + upscaler + ray/GI wheels.
+// Capability/method tables live in quality/resolve.js, exposure/post buffers in quality/exposurePost.js, lighting/GI helpers in quality/gi.js.
+import { attachViewSampling, useLighting } from '../../engine/render/fx/postWebGPU.tsl.js';
+import { syncDaylight } from './picturePolicy.js';
+import { ensureDefaultEnvironment } from '../../engine/render/lights.js';
+import { ScenePass } from './quality/ScenePass.js';
 import RenderPipeline from 'three/src/renderers/common/RenderPipeline.js';
 import { Vector2 } from 'three/src/math/Vector2.js';
-import { Vector3 } from 'three/src/math/Vector3.js';
-import { pass, mrt, output, specularColorBlended, vec3, vec4, uniform, rtt, Fn } from 'three/tsl';
+import * as TSL from 'three/tsl';
+import { pass, mrt, output, specularColorBlended, vec3, vec4, uniform, Fn, rtt } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
-import { native } from './addon.js';
+import { hasCustomShadow } from './ray/lightingModel.js';
 import { getRTUniforms, rtSegmentShadow } from './rtNodes.js';
-import { upscale, upscaleMRT, QUALITY_RATIOS, renderSizeOf } from './upscale/UpscaleNode.js';
-import { NativeLighting } from './lighting.js';
-import { createRestir } from './restir.js';
-import { setRegirLevers, describeRegir, describeEmitters, describeIgnoredNodes, updateRaytracingScene } from './raytracing.js';
-import { lightStoreOf, LIGHT_JUMP } from './lightStore.js';
-import { createRTGI } from './wheels/rtGI.js';
-import { RenderTarget, QuadMesh, NodeMaterial, HalfFloatType, FloatType, NearestFilter, DoubleSide, PerspectiveCamera, OrthographicCamera } from 'three/webgpu';
-import * as TSL from 'three/tsl';
-import { exposureState, exposureNode, AUTO_EXPOSURE } from '../../engine/render/exposureCore.js';
-import { ev100ToExposure } from '../../engine/render/units.js';
+import { upscale, upscaleMRT, renderSizeOf, QUALITY_RATIOS } from './upscale/UpscaleNode.js';
+import { createGiPass, getGiPass } from './gi/registry.js';
+import './gi/ddgiPass.js';
+import { ensureNativeRt } from './gi/rtLoader.js';
+import { setRegirLevers, describeRegir, describeEmitters, describeIgnoredNodes, describeRayDiagnostics, updateRaytracingScene } from './raytracing.js';
+import { HalfFloatType, UnsignedByteType, DoubleSide, PerspectiveCamera, OrthographicCamera, NodeMaterial } from 'three/webgpu';
+import { LEVELS, POINT_LEVELS, levelIn } from '../../engine/render/graphics.js';
+import { RESERVED_LAYERS } from '../../engine/render/layers.js';
+import { AUTO_EXPOSURE } from '../../engine/render/exposureCore.js';
 import { indirectAO } from '../../engine/render/aoCore.js';
-import { codedError } from '../../engine/core/base/errorHints.js';
+import { coded, codedError } from '../../engine/core/base/errorHints.js';
+import { warnOnce } from '../../engine/core/base/validate.js';
 import { sceneVisitor } from '../../engine/core/scene/sceneDelta.js';
-import { setFramePass, framePassOf } from '../../engine/render/passCompile.js';
-import { LEVELS, PRESETS, POINT_LEVELS, levelIn } from '../../engine/render/graphics.js';
+import { setFramePass, framePassOf, registerGuide } from '../../engine/render/passCompile.js';
+import { restorePostEffects } from '../../engine/render/postSwap.js';
 import { SUN_MAP } from '../../engine/render/shadows.js';
+import { POST_BYTE_BUFFERS, resolvePostBuffers } from './quality/postBuffers.js';
+import { LIGHTS, REGIR, CACHE, levelCap, CACHE_TABLE_DOWN, presetSettings, HIGH, AO_DEFAULTS, PATHS, defaultRays, RES, presetForShare, probeCaps, pickUpscaleMode, resolveMethod, methodChoices, devicePreset, cameraTypeError } from './quality/resolve.js';
+import { planPostBuffers, resolveExposure, describeExposure, buildExposure, syncExposure, readExposure, syncAO, setLinearView, readLinearView } from './quality/exposurePost.js';
+import { createPostTransactionManager } from './quality/postTransaction.js';
+import { setupQualityLighting, syncQualityLightingHistory, setupQualityGI, receivesProbes, releaseQualityGI, onQualityLightingJump, applyQualityRestir, syncRestirPool, describeGiState, describeRenderPath, describeGiInfo } from './quality/gi.js';
 
-// What each level of a graphics point turns into here: precision levers only, the same on both paths.
-// lights (gfx.lightShadows): how many shadow-casting local lights keep exact shading + shadow map (the rest of the many lights are clustered, or ReSTIR's on the ray path,
-// see lighting.js); the slots are allocated for the card's ceiling when the scene is prepared, the level only moves how many are used.
-// regir (gfx.gi): slots per cell of the ReGIR grid (regir.js; candidates for ReSTIR and hit shading's RIS drawn from the cell around the point). The buffer is made for the
-// ceiling's count once, so a level change only changes a uniform. Whether the grid runs at all is the regir option (auto: above REGIR_MIN_LIGHTS local lights).
-// cache (gfx.gi): the ray path's radiance cache (radianceCache.js, the light past rtGI's traced bounce): scale = cell fineness (a visible cell is about 1 / scale of its
-// distance wide), down = one update path per down x down pixels up to the level's 1080p paths count. radianceCache.js sizes the table for the densest level's
-// down (CACHE_TABLE_DOWN), not the window: a resize and a level change keep it, with no rebuild and no shader compile.
-// The sun's shadow-map size is the browser's table too (render/shadows.js SUN_MAP, gfx.shadows).
-// One row per level the point has (gfx.lightShadows: low, high; gfx.gi: low, medium, high); a card's ceiling is held at the point's top level (levelCap)
-const LIGHTS = { low: 4, medium: 8, high: 16 };
-const REGIR = { low: 64, medium: 128, high: 256 };
-const CACHE = { low: { scale: 25, down: 8 }, medium: { scale: 35, down: 6 }, high: { scale: 50, down: 4 } };
-/** The level the card holds a point at: its ceiling, but never above the top level the point declares (the buffers are not made bigger than the point can ever use) */
-const levelCap = (ceiling, point) => { const top = POINT_LEVELS[point].at(-1); return LEVELS.indexOf(ceiling) > LEVELS.indexOf(top) ? top : ceiling; };
-const CACHE_TABLE_DOWN = Math.min(...Object.values(CACHE).map(c => c.down));
-// the levels each point declares are the engine's (POINT_LEVELS, render/graphics.js): a level a preset names that the point lacks lands on its nearest
-/** The settings of a preset of the engine's table (render/graphics.js PRESETS): { shadows, lightShadows, gi, renderScale }, what Quality reads. Tools and tests that have no engine pass this. @param {string} name */
-export function presetSettings(name) {
-  const p = PRESETS[name];
-  if (!p) throw codedError('native-quality-option', `quality: unknown preset '${name}' (expected ${Object.keys(PRESETS).join(' | ')})`);
-  return { ...Object.fromEntries(Object.entries(POINT_LEVELS).map(([k, lv]) => [k, levelIn(p, k, lv)])), renderScale: p.renderScale ?? 1 };
+export { presetSettings, defaultRays, resolveMethod, methodChoices, devicePreset };
+
+// A material may be used by thousands of objects. Each new attachment layout invalidates it once.
+export function invalidateSceneMaterials(scene) {
+  const unique = new Set();
+  scene.traverse(({ material }) => {
+    if (Array.isArray(material)) {
+      for (const item of material) if (item) unique.add(item);
+    } else if (material) unique.add(material);
+  });
+  for (const material of unique) material.needsUpdate = true;
 }
-// the 'ao' effect's defaults (render/fx/ao.tsl.js), for a Quality that has no engine to ask
-const HIGH = presetSettings('high');   // a Quality with no settings source (a tool, the scoreboard) runs the top preset
-const AO_DEFAULTS = { radius: 1, intensity: 1, resolutionScale: 1 };
+// Disposal is irreversible. A target listener must neither mask the original
+// build error nor roll a committed replacement back onto disposed resources.
+function release(name, fn) {
+  try { fn(); }
+  catch (error) {
+    warnOnce(coded('module-dispose', 'Quality: ' + name + ' cleanup failed. Check dispose listeners. ' + String(error)), 'pipeline-dispose:' + name);
+  }
+}
 
-// The two hardware paths: what algorithm lights the picture, the same on every level of the path.
-// rays: per-pixel ray-traced GI (wheels/rtGI.js) is the whole indirect light, ray shadows and reflections, ReSTIR for many local lights; no screen-space AO (the GI rays
-//   already carry the occlusion, AO on top would darken it twice); needs DLSS Ray Reconstruction, the denoiser of the per-pixel light.
-// raster: three's plain lighting: scene.environment (sky PMREM), the sun's shadow map, GTAO on the indirect light (engine/render/aoCore.js); Quality builds no GI here,
-//   but a game's GI volumes (engine.gfx.gi: the probe brick pool read through one GIPoolLight, engine/render/gi.js) light the materials on this path as in the browser.
-//   the sun's cascades are the engine's (render/shadows.js sunPolicy), not decided here.
-// shortcut: a GPU with ray hardware but no Ray Reconstruction takes the raster path (per-pixel GI without a denoiser is grain), upgrade with the engine's own TSL denoiser (GI foundation design §5)
-const PATHS = {
-  rays:   { rtShadow: true,  rtSpecular: true,  restir: true,  ao: false },
-  raster: { rtShadow: false, rtSpecular: false, restir: false, ao: true },
-};
-// The highest level the card's video memory holds (the ReGIR and light slots are allocated for it): below 3000 MB low, 6000 medium, 10000 high, else ultra.
-// This is also the preset a native card starts on (devicePreset); a level above it is held at it, a card that small cannot hold the bigger buffers
-const VRAM_LEVELS = [[3000, 'low'], [6000, 'medium'], [10000, 'high']];
-const vramLevel = mb => VRAM_LEVELS.find(([lim]) => mb < lim)?.[1] ?? 'ultra';
-// Choose only the initial base. Explicit game options and player settings still win.
-// Below the high memory tier do not allocate a ray pipeline just because RR exists.
-export const defaultRays = ({ vramMB, software }) => !software && Number.isFinite(vramMB) && ['high', 'ultra'].includes(vramLevel(vramMB));
-const RES = ['quality', 'balanced', 'performance'];   // the upscaler's render-resolution presets, best first
-// renderScale is a share (0.5 to 1) of the best preset's render fraction: 1 draws at 1 / QUALITY_RATIOS.quality of the window, 0.75 at half of it
-const BEST_FRACTION = 1 / QUALITY_RATIOS.quality;
-const presetForShare = share => RES.reduce((best, r) => Math.abs(1 / QUALITY_RATIOS[r] - share * BEST_FRACTION) < Math.abs(1 / QUALITY_RATIOS[best] - share * BEST_FRACTION) ? r : best);
 const _v2 = new Vector2();
-const VENDORS = { 0x10de: 'NVIDIA', 0x1002: 'AMD', 0x8086: 'Intel', 0x1414: 'Microsoft' };
-
-// A change of the sun between two frames that counts as "the lighting jumped" (the temporal caches start over, _onLightingJump): LIGHT_JUMP of its colour (lightStore.js, the same
-// rule as for every other light), or 5 degrees. A time of day that runs at any watchable speed moves far less per frame; a light that is switched moves all of it.
-const LIGHT_JUMP_COS = Math.cos(5 * Math.PI / 180);
-
-/** Capabilities of the adapter the renderer runs on: the path it can run, the upscalers it has, the highest level its memory holds, and why. */
-function probeCaps(renderer, { rt = true } = {}) {
-  const a = native.queryAdapter();
-  const up = renderer.info.upscale;
-  const caps = {
-    adapter: renderer.backend.adapter,
-    vendor: VENDORS[a.vendorId] || `0x${a.vendorId.toString(16)}`,
-    vramMB: a.vramMB,
-    software: a.software,
-    rayQuery: rt && !!renderer.backend.raytracingSupported,   // rt: false = ray tracing turned off by the game or the player, same as a GPU without it
-    dlss: !!up.dlss, dlssRR: !!up.dlssRR, fsr3: !!up.fsr3,
-  };
-  caps.path = caps.rayQuery && caps.dlssRR ? 'rays' : 'raster';
-  caps.ceiling = vramLevel(caps.vramMB);
-  const why = !caps.rayQuery ? (rt ? 'no rayQuery' : 'ray tracing off') : !caps.dlssRR ? 'no DLSS-RR' : null;
-  caps.why = `${caps.adapter} (${caps.vendor}), ${caps.vramMB}MB: ${why ? `raster path (${why})` : 'ray path'}, levels up to ${caps.ceiling}`;
-  return caps;
-}
-
-/** The upscaler method a path runs: the ray path's is fixed (Ray Reconstruction), else the one asked for, 'auto' the best the card has (null: none); a method the card lacks throws native-quality-unsupported. */
-function pickUpscaleMode(c, want) {
-  if (!['auto', 'off', 'dlss', 'fsr3'].includes(want)) throw codedError('native-quality-option', `quality: unknown upscaler '${want}' (expected auto | off | dlss | fsr3)`);
-  if (c.path === 'rays') return 'dlss-rr';
-  if (want !== 'auto' && want !== 'off' && !c[want]) throw codedError('native-quality-unsupported', `quality: upscaler '${want}' is not available on ${c.adapter} (${c.why})`);
-  if (want === 'off') return null;
-  if (want !== 'auto') return want;
-  return c.dlss ? 'dlss' : c.fsr3 ? 'fsr3' : null;
-}
-
-const UPSCALER_NAMES = { dlss: 'DLSS', fsr3: 'FSR 3' };
-const UPSCALER_CHAIN = ['dlss', 'fsr3'];   // best first, then none: a request the card cannot run falls to the next one that it can
-
-/**
- * What a request for { rt, upscaler } runs on this card, worked out without building anything: { method: { rt, upscaler }, notes }. method is the pair a Quality is built with (the request, fallen back
- * along the chain): rt is true only where the ray path can run (ray hardware and DLSS Ray Reconstruction), upscaler is 'auto' on the ray path (it always runs Ray Reconstruction) and else the first of
- * the asked one, FSR 3, none that the card has ('auto' is the best it has). Every step down is a note { point, asked, got, why }: the points keep what the player asked for (never rewritten),
- * describe().renderer.method says what runs and why. An unknown upscaler name is not a fallback but a mistake: it throws native-quality-option.
- * @param {any} renderer @param {{ rt: boolean, upscaler: string }} want
- */
-export function resolveMethod(renderer, { rt, upscaler }) {
-  if (!['auto', 'off', 'dlss', 'fsr3'].includes(upscaler)) throw codedError('native-quality-option', `quality: unknown upscaler '${upscaler}' (expected auto | off | dlss | fsr3)`);
-  const caps = probeCaps(renderer), notes = [], rays = !!rt && caps.path === 'rays';
-  if (rt && !rays) notes.push({ point: 'render.rayTracing', asked: true, got: false, why: !caps.rayQuery ? `no ray tracing hardware on ${caps.adapter}` : `no DLSS Ray Reconstruction on ${caps.adapter}, which the ray path needs` });
-  if (rays) {
-    if (upscaler !== 'auto' && upscaler !== 'dlss') notes.push({ point: 'render.upscaler', asked: upscaler, got: 'dlss-rr', why: 'the ray path always runs DLSS Ray Reconstruction' });
-    return { method: { rt: true, upscaler: 'auto' }, notes };
-  }
-  let up = upscaler;
-  if (up === 'auto') up = UPSCALER_CHAIN.find(n => caps[n]) ?? 'off';
-  else if (up !== 'off') {
-    const got = UPSCALER_CHAIN.slice(UPSCALER_CHAIN.indexOf(up)).find(n => caps[n]) ?? 'off';
-    if (got !== up) notes.push({ point: 'render.upscaler', asked: up, got, why: `${UPSCALER_NAMES[up]} is not available on ${caps.adapter}` });
-    up = got;
-  }
-  return { method: { rt: false, upscaler: up }, notes };
-}
-
-/**
- * What the settings menu offers for the two method points (render/graphics.js defineMethodPoints): per key a function giving [{ value, why? }], why = this card cannot run it. Read when the menu draws.
- * draw: true = the game draws its own picture, so nothing but the plain value is on offer. @param {any} renderer @param {{ draw?: boolean }} [o]
- */
-export function methodChoices(renderer, { draw = false } = {}) {
-  const caps = probeCaps(renderer), own = 'the game draws its own picture (createEngine({ draw })), there is no render path to pick';
-  const ask = (ok, why) => (!draw && ok ? {} : { why: draw ? own : why });
-  return {
-    rayTracing: () => [{ value: false }, { value: true, ...ask(caps.path === 'rays', !caps.rayQuery ? `no ray tracing hardware on ${caps.adapter}` : `no DLSS Ray Reconstruction on ${caps.adapter}`) }],
-    upscaler: () => [{ value: 'auto', ...ask(true) }, { value: 'off' }, ...UPSCALER_CHAIN.map(n => ({ value: n, ...ask(caps[n], `${UPSCALER_NAMES[n]} is not available on ${caps.adapter}`) }))],
-  };
-}
-
-/** The preset a card starts on: the highest level its memory holds (the browser-side guess is render/graphics.js deviceDefaults; once the card is known the engine's points are rebased on this). @param {{ ceiling: string }} caps */
-export const devicePreset = caps => caps.ceiling;
-
-/** The error for a game camera `src` whose projection differs from the pipeline's camera `c`. */
-function cameraTypeError(c, src) {
-  return codedError('native-quality-camera-type', `Quality draws through a ${c.type}; the game camera is a ${src.type}. A pipeline built for one projection cannot take the other: create the engine with the camera type it will keep`);
-}
+const DEFAULT_SUN_SIZE = 0.5;
 
 export class Quality {
   /** @param {{settings?: (() => Record<string, any>) | null, upscaler?: string, log?: boolean, rt?: boolean, restir?: string, exposure?: { ev100?: number }, exposureSource?: (() => any) | null, shadowSwitch?: boolean}} opts
@@ -171,7 +64,7 @@ export class Quality {
    *  settings: the graphics levels now, read every frame: { shadows, lightShadows, gi (levels of those points: low | medium | high | ultra), renderScale (a share, 0.5 to 1) }; a missing key runs at the point's top level.
    *  engine.js passes the engine's own points (engine.gfx.quality); a bare Quality (a tool, the scoreboard) gives none and gets the 'high' preset, or presetSettings(name) for another;
    *  upscaler: 'auto' (default: DLSS, else FSR3, else none) | 'off' | 'dlss' | 'fsr3' (a method, not a precision: the ray path always uses DLSS Ray Reconstruction); a method the card lacks throws native-quality-unsupported;
-   *  rt: false turns ray tracing off (the raster path: three's plain lighting);
+   *  rt: false (default) turns ray tracing off (the raster path: three's plain lighting);
    *  restir: 'auto' (on when the scene has more local lights than the level's analytic slots on the ray path) | 'on' | 'off' | 'reference' (ReSTIR's lights, brute force with a shadow ray per light: for comparing images);
    *  restirSpatial: ReSTIR's spatial reuse, 'biased' (default; cheapest, darkens pixels next to thin occluders) | 'unbiased' (up to 11 visibility rays per pixel, about +0.4 ms at 1280x720; noisier with many lights; restir.js tsl_rsSpatial);
    *  regir: 'auto' (the ReGIR grid runs when there are more than REGIR_MIN_LIGHTS local lights) | 'on' (whatever the light count: tests, calibration) | 'off';
@@ -179,11 +72,17 @@ export class Quality {
    *  exposureSource: the engine's 'autoExposure' effect as a function ({ key, speedUp, speedDown, min, max, pivot, keepDark, keepBright, areas? } read every frame, or null = the effect is off and exposure stays 1): the one owner of auto exposure, the same effect the browser runs
    *  (histogram metering, centre weighted, darkest / brightest tenth dropped, compensation curve: engine/render/exposureCore.js). No source (a bare Quality, the scoreboard): the effect's own defaults, exposureCore.js AUTO_EXPOSURE;
    *  clock: the picture's time `{ time, dt }` in seconds (the engine passes { get time() { return engine.time.now('ambient'); } }; the object is read live): auto exposure adapts on it, so it holds still while a still freeze does; needed unless exposure.ev100 is given */
-  constructor(renderer, { settings = null, upscaler = 'auto', log = true, holdShadow = null, rt = true, restir = 'auto', restirSpatial = 'biased', regir = 'auto', exposure = {}, exposureSource = null, clock = null, aoSource = null, shadowSwitch = true } = {}) {
-    const { ev100 = null } = exposure;
-    const fixed = ev100 === null ? null : ev100ToExposure(ev100);   // the multiplier every reader below uses
-    if (ev100 !== null && !Number.isFinite(ev100)) throw codedError('native-quality-option', `quality: exposure wants { ev100: a finite EV100 }, got ${JSON.stringify(exposure)}`);
-    this.exposureOpt = { ev100, fixed };
+  constructor(renderer, { owner = null, settings = null, upscaler = 'auto', log = true, holdShadow = null, rt = defaultRays(), restir = 'auto', restirSpatial = 'biased', regir = 'auto', exposure = {}, exposureSource = null, clock = null, aoSource = null, shadowSwitch = true, postBuffers = undefined, maxPostAttachments = null, ddgi = undefined, giPass = null, sceneColor = null } = {}) {
+    if (sceneColor !== null && typeof sceneColor !== 'function') throw codedError('native-quality-option', 'quality.sceneColor must be a TSL builder function');
+    this._owner = owner;
+    this.sceneColor = sceneColor;
+    this._pipelineBuilds = 0;
+    if (giPass !== null && (typeof giPass !== 'string' || !giPass.trim())) {
+      throw codedError('native-quality-option', `quality: giPass must be a non-empty pass id or null, got ${JSON.stringify(giPass)}`);
+    }
+    this.giPassOpt = giPass;
+    this.exposureOpt = resolveExposure(exposure);
+    const { fixed } = this.exposureOpt;
     if (fixed === null && !(clock && Number.isFinite(clock.time))) throw codedError('native-quality-clock', `new Quality(renderer, { clock }): auto exposure adapts on the picture's clock, pass clock: { time } (the engine's ambient time, engine.time.now('ambient'); a tool may pass { get time() { return performance.now() / 1000; } }) or exposure: { ev100 }`, TypeError);
     this.clock = clock;
     this._ownsShadowSwitch = shadowSwitch;
@@ -196,6 +95,17 @@ export class Quality {
     this._expAreas = null;
     this._postBuild = null;
     this._baseOutputNode = null;
+    this._hdrOutputNode = null;
+    this._finalOutputNode = null;
+    this._finalColorTransform = true;
+    this._linSrc = null;
+    this._postTx = createPostTransactionManager(this);
+    this.postBuffersOn = resolvePostBuffers(postBuffers);
+    this._postBuffers = [];
+    this._postBuffersKey = '';
+    this._sceneSamples = 0;
+    this._postBuffersPacked = false;
+    this._maxPostAttachments = maxPostAttachments;
     this.renderer = renderer;
     this._was = { shadowMap: renderer.shadowMap.enabled, lighting: renderer.lighting, raytracing: renderer.raytracing, engineGI: renderer.engineGI, fogRayVisibility: renderer.fogRayVisibility };   // what dispose() puts back
     this.log = log;
@@ -210,47 +120,76 @@ export class Quality {
     this.restir = null;                  // the ReSTIR passes once mounted (see _setupLighting / _setupPipeline)
     this.scenePass = null;               // the pipeline's scene pass once mounted (frame generation tags its depth and velocity)
     this.restirWhy = 'not checked yet';
-    this._warm = 2;                      // frames that run every switchable pass once (see _apply)
     this.restirActive = null;            // the runtime switch (null until the first _apply)
     this._restirFits = true;             // the render size is inside the ReSTIR buffers (render() re-checks each frame; outside = the lights go clustered)
     // what this wrote on the game's own objects, put back by dispose(). shadows: light -> { hold } (a light whose map it froze for the ray path)
     this._written = { shadows: new Map(), pool: null };
     this.content = { changes: 0, last: null };   // describe(): what contentChanged() re-decided
-    this.caps = probeCaps(renderer, { rt });
+    this._rtRequested = !!rt;
+    this.caps = probeCaps(renderer, { rt, upscaler });
+    if (this.caps.path === 'rays' || this.caps.upscale === 'dlss-rr' || restir === 'on' || restir === 'reference' || giPass === 'rtgi' || giPass === 'restir') {
+      ensureNativeRt(giPass || (this.caps.path === 'rays' ? 'rt' : restir));
+    }
+    const envDdgi = process.env.THREEDOG_NATIVE_DDGI;
+    this.ddgiSource = owner?._attribution?.cliNoDdgi ? '--no-ddgi' : ddgi !== undefined ? 'quality.ddgi'
+      : envDdgi !== undefined ? 'THREEDOG_NATIVE_DDGI' : 'profile-auto';
+    this.ddgiOpt = ddgi !== undefined ? !!ddgi : (envDdgi !== undefined ? envDdgi !== '0' && envDdgi !== 'false' : !['unlit-flat', 'game'].includes(owner?._renderProfile?.name));
+    const useProbes = giPass ? getGiPass(giPass)?.stage === 'probe' : this.ddgiOpt;
+    this.ddgiOn = useProbes && this.caps.path === 'raster' && !!this.caps.rayHardware;
+    this._autoProbes = this.ddgiOn && this.ddgiSource === 'profile-auto' && !giPass;
     this.upscaleMode = pickUpscaleMode(this.caps, upscaler);
+    // At HD and below, a 1.5x scale starts with at most 720p. Resolve at display
+    // resolution when the raster driver can do that, retaining the adaptive steps.
+    this._nativeAA = !!owner && this.upscaleMode === 'dlss' && this.caps.dlaa && !['low','medium'].includes(this.caps.ceiling);
     this._resNotch = 0;                  // notches core's adaptive controller took the render resolution down (resolutionStep)
     this._lv = this._readLevels();
     this._sig = '';
     this.prepared = false;
     this._disposed = false;
-    this._aoNodes = null;
+    this._aoSet = null;
     this._lastDecidedScene = null;
     // Ray code is compiled into materials only when the GPU can use it. The fog reads ray visibility whenever the ray path is on, with the local lights' rays.
     this._fogRay = null;
     if (this.caps.path === 'rays') {
-      this._writeRaytracing(0.5);
+      this._writeRaytracing();
       this._fogRay = {
         segment: rtSegmentShadow,
         // metres the fog volume covers by default with ray visibility (the fog option `distance` wins; the module's own default is 96): measured at 1080p within the 1 ms budget (colonnade 0.197 ms, 16 lamps 0.772 ms)
         defaultDistance: 160,
       };
       this.renderer.fogRayVisibility = this._fogRay;
+    } else if (this.ddgiOn) {
+      // Lightweight RayQuery probe GI: sync TLAS/lights/sky for probes only (zero per-pixel ray shadows or reflections).
+      this._writeRaytracing();
     }
   }
 
-  /** The one writer of renderer.raytracing (what the materials compile ray code for, the ray path only); the gates are written only in _apply, the GI wheel in _setupGI. */
-  _writeRaytracing(sunAngularSize) {
-    this.renderer.raytracing = { shadows: true, reflections: true, sunAngularSize };
+  /** The one writer of renderer.raytracing (what the materials compile ray code for); the gates are written only in _apply, the GI wheel in _setupGI. */
+  _writeRaytracing(sunAngularSize = DEFAULT_SUN_SIZE) {
+    this.renderer.raytracing = this.caps.path === 'rays'
+      ? { shadows: true, reflections: true, sunAngularSize }
+      : { shadows: false, reflections: false, probes: !this._autoProbes || !!this.renderer.engineGI?.ddgi, sunAngularSize };
   }
 
   /** The upscale node of the pipeline (null without an upscaler): frame generation reads its camera jitter. */
   get upscaler() { return this._upscale ?? null; }
   /** The render-resolution preset in force: the one renderScale asks for, pressed down by the notches auto quality took. */
-  get res() { return RES[Math.min(RES.length - 1, RES.indexOf(presetForShare(this._lv.renderScale)) + this._resNotch)]; }
+  get _baseResolution() {
+    if (this._nativeAA && this._lv.renderScale >= 1 && this._owner.mod.get('render.upscaler').value() === 'auto') {
+      const size = this.renderer.getDrawingBufferSize(_v2);
+      if (size.width * size.height <= 1920 * 1080) return 'native';
+    }
+    return presetForShare(this._lv.renderScale);
+  }
+  get res() {
+    const index = RES.indexOf(this._baseResolution) + this._resNotch;
+    return index < 0 ? 'native' : RES[Math.min(RES.length - 1, index)];
+  }
   /** The levers in force: what the graphics levels turn into on this card, and the algorithm of its path. */
   get levers() {
     const l = this._lv, cap = lv => LEVELS.indexOf(lv) > LEVELS.indexOf(this.caps.ceiling) ? this.caps.ceiling : lv;
-    return { shadow: SUN_MAP[l.shadows], lights: LIGHTS[cap(l.lightShadows)], regir: REGIR[cap(l.gi)], cache: CACHE[cap(l.gi)], ...PATHS[this.caps.path] };
+    const path = PATHS[this.caps.path];
+    return { shadow: SUN_MAP[l.shadows], lights: LIGHTS[cap(l.lightShadows)], regir: REGIR[cap(l.gi)], cache: CACHE[cap(l.gi)], ...path, ao: path.ao && !!this._aoWanted && !this._disposed };
   }
   /** The levels the settings source gives now, a missing point at its top level and a level the point lacks at its nearest (render/graphics.js levelIn). */
   _readLevels() {
@@ -265,6 +204,7 @@ export class Quality {
   async prepare(scene, camera) {
     if (this.prepared) return;
     const r = this.renderer;
+    if (this._owner?.quality === this) this._owner.scene = scene;
     this.scene = scene;
     this.camera = camera.isOrthographicCamera ? new OrthographicCamera() : new PerspectiveCamera();
     this.camera.matrixWorldAutoUpdate = false;   // its world matrix is the game camera's, copied in
@@ -272,7 +212,7 @@ export class Quality {
     this._preparedAt = r.info.frame;
     if (this._ownsShadowSwitch) r.shadowMap.enabled = true;   // the raster path draws shadow maps; on the ray path no material sets a shadow node up (raytracing.js setupRayShadow), so none is drawn
     const sunSize = scene.userData.sunAngularSize;
-    if (r.raytracing && sunSize !== undefined) this._writeRaytracing(sunSize);
+    if ((this.caps.path === 'rays' || this.ddgiOn) && sunSize !== undefined) this._writeRaytracing(sunSize);
 
     this._setupLighting(scene);
     this._setupGI(scene);
@@ -286,13 +226,29 @@ export class Quality {
   /** Watch the drawn scene for content the decisions read. A plain scene.add tells nobody, and a game that loads its model and lights after the first frame
    *  (prepare runs on the first drawable frame, often an empty scene) kept the decisions of the empty scene. Only what can change a decision marks the scene:
    *  a light (the light road), any mesh while the ray path has no GI wheel. Not seen: castShadow switched on an
-   *  object already in the scene (call contentChanged() then). */
+   *  object already in the scene or a changed shadowNode (call contentChanged() then). */
   _watchScene(scene) {
     this._watch?.remove();
-    const note = o => {
-      if (o.isLight || (o.isMesh && this.caps.path === 'rays' && !this.renderer.engineGI)) this._contentDirty = true;
-    };
-    this._watch = sceneVisitor(scene, { enter: note, leave: o => { if (o.isLight) this._contentDirty = true; } });
+    for (const light of this._written.shadows.keys()) this._thaw(light);
+    this._sceneLights = new Set();
+    this._probeMeshes = this._autoProbes ? new Set() : null;
+    const needsGI = this.caps.path === 'rays' || this.ddgiOn || this.giPassOpt;
+    let meshes = 0;
+    this._watch = sceneVisitor(scene, {
+      enter: o => {
+        if (o.isMesh) this._probeMeshes?.add(o);
+        if (o.isLight) { this._sceneLights.add(o); this._contentDirty = true; }
+        if (o.isMesh && needsGI) {
+          meshes++;
+          if (!this.renderer.engineGI) this._contentDirty = true;
+        }
+      },
+      leave: o => {
+        this._probeMeshes?.delete(o);
+        if (o.isLight) { this._sceneLights.delete(o); this._thaw(o); }
+        if (o.isLight || (o.isMesh && needsGI && --meshes === 0 && this._ownedGI)) this._contentDirty = true;
+      },
+    });
     this._watch.sync();   // the walk of what is there now: prepare / the re-decision just read it
     this._contentDirty = false;
   }
@@ -300,7 +256,12 @@ export class Quality {
   /** Copy the game camera's pose and lens into the pipeline's camera. Not Camera.copy: that clones children and userData every frame. */
   _syncCamera(src) {
     const c = this.camera;
-    if (c.isPerspectiveCamera !== !!src.isPerspectiveCamera) throw cameraTypeError(c, src);
+    if (!!c.isPerspectiveCamera !== !!src.isPerspectiveCamera) throw cameraTypeError(c, src);
+    // A camera replacement starts a shot. Ordinary motion reuses its exposure and reconstruction.
+    if (this._sourceCamera && this._sourceCamera !== src) {
+      this.resetHistory();
+    }
+    this._sourceCamera = src;
     src.updateWorldMatrix(true, false);
     c.matrix.copy(src.matrix);
     c.matrixWorld.copy(src.matrixWorld);
@@ -316,281 +277,318 @@ export class Quality {
 
   /** The game swapped its camera (engine.camera = c). Checked at once so a camera of the wrong projection fails at the assignment, not in the middle of a frame; the pose and lens are copied each frame by render(). */
   setCamera(camera) {
-    if (this.prepared && this.camera.isPerspectiveCamera !== !!camera.isPerspectiveCamera) throw cameraTypeError(this.camera, camera);
+    // The projection is fixed before user stage builders run, not just after prepare returns.
+    if (this.camera && !!this.camera.isPerspectiveCamera !== !!camera.isPerspectiveCamera) throw cameraTypeError(this.camera, camera);
+  }
+
+  /** Four-step transaction hook for `engine.camera = camera`: validates projection in prepare, resets temporal/exposure history only on commit. */
+  prepareCameraSwap(camera) {
+    this.setCamera(camera);
+    if (!this.prepared) return null;
+    return {
+      commit: () => {
+        this.invalidatePostCandidates('camera-changed');
+        this.resetHistory();
+        this._sourceCamera = camera;
+        this._syncCamera(camera);
+      },
+    };
   }
 
   /** Many local lights: mount NativeLighting (clustered + the level's analytic slots). Decided here, so no material recompiles later.
    *  Re-run by contentChanged(): the clustered road can still be mounted late; ReSTIR cannot (it is in the scene pass's MRT and the pipeline), so a ReSTIR that is
    *  newly wanted is only reported in restirWhy. Returns what changed: { lighting, restirMissed }. */
-  _setupLighting(scene) {
-    // compile-time decisions use the allocation of the card's ceiling: ReSTIR starts from its slots, the clustered road is mounted when the lowest level (the least slots a
-    // level can use) has fewer analytic slots than the scene has local lights (the live count is a runtime lever: _apply)
-    const k = this._maxLevers.lights, kMin = LIGHTS.low;
-    let local = 0;
-    const pool = scene.userData.lightPool;
-    scene.traverse(o => { if ((o.isPointLight || o.isSpotLight) && !o.userData.lightPoolReal) local++; });   // pool sources count as lights, its few real lights do not
-    if (pool) local += pool.count;
-    // ReSTIR: compile-time structure like the ray code, so decided once. It needs Ray Reconstruction (the denoiser) and ray hardware: the ray path, every level.
-    const can = this.caps.path === 'rays';
-    const want = this.restirOpt === 'auto' ? local > k : this.restirOpt !== 'off';
-    if (want && !can && this.restirOpt !== 'auto') throw codedError('native-quality-unsupported', `quality: restir '${this.restirOpt}' needs the ray path (ray hardware with DLSS Ray Reconstruction; ${this.caps.why})`);
-    const out = { lighting: false, restirMissed: false };
-    if (this.prepared) {
-      out.restirMissed = want && can && !this.restirOn;
-      if (out.restirMissed) this.restirWhy = `off: ${local} local lights (analytic slots ${k}) appeared after the pipeline was prepared; ReSTIR is mounted only by prepare()`;
-    } else {
-      this.restirOn = want && can;
-      this.restirWhy = this.restirOn ? `on: ${local} local lights (analytic slots ${k}), up to ${this.caps.ceiling}` : want ? 'off: needs the ray path (Ray Reconstruction)' : this.restirOpt === 'off' ? 'off: disabled by the caller' : `off: ${local} local lights <= ${k} analytic slots`;
-    }
-    if (this.lighting || (local <= kMin && !this.restirOn)) return out;   // few enough for three's plain per-light shading
-    const focus = new Vector3();
-    this.lighting = new NativeLighting({ analyticSlots: this.levers.lights, maxSlots: this._maxLevers.lights, focus });
-    this.lighting.restirCompiled = this.restirOn;   // the ReSTIR switch is in the shaders from the start (level changes then never recompile); _apply flips it
-    this._focus = focus;
-    this.renderer.lighting = this.lighting;
-    out.lighting = true;
-    return out;
-  }
-
-  /** Whether the lighting changed at once since the last call (render() then calls _onLightingJump): the sun's colour by more than LIGHT_JUMP of itself, its direction by more than LIGHT_JUMP_COS,
-   *  the light count, or a lamp switched, dimmed or recoloured at once (a step of the scene's light store, LightStore.steps: confirmed one frame late, flicker and fades never count).
-   *  Reads what updateRaytracingScene just wrote (the values the rays shade with). Each frame is compared with the frame before it, not with the state at the last
-   *  restart: a time of day that runs smoothly never adds up to a jump, and the caches follow it. */
-  _lightingJumped() {
-    const u = getRTUniforms(), sun = u.sunColor.value, dir = u.sunDir.value, n = u.lightTotal.value, steps = lightStoreOf(this.scene).steps;
-    const last = this._giLit ??= { sun: sun.clone(), dir: dir.clone(), n, steps, first: true };
-    const scale = Math.max(sun.length(), last.sun.length());
-    const jumped = !last.first && (n !== last.n || steps !== last.steps || (scale > 0 && (sun.distanceTo(last.sun) > LIGHT_JUMP * scale || (sun.lengthSq() > 0 && last.sun.lengthSq() > 0 && dir.dot(last.dir) < LIGHT_JUMP_COS))));
-    last.sun.copy(sun); last.dir.copy(dir); last.n = n; last.steps = steps; last.first = false;
-    return jumped;
-  }
-
-  /** The engine's GI for the scene's content, the ray path only: the per-pixel rtGI wheel (renderer.engineGI, read by the lighting model, raytracing.js engineIndirect).
-   *  It does not depend on the scene's size or layout (no probe grid to place), so it is made once and kept while the scene has meshes. The raster path has no
-   *  engine GI: three's environment, sun shadow and GTAO light it. Returns 'none' | 'kept' | 'built' | 'dropped' ('built' / 'dropped' change what materials compile:
-   *  they must be rebuilt). Synchronous: content a game adds after start is re-decided in the frame that sees it (render: _contentDirty -> contentChanged ->
-   *  flushContent), and that frame must not wait on anything a stepped frame loop never gets to run (a module load needs the event loop). */
+  _setupLighting(scene) { return setupQualityLighting(this, scene); }
   _setupGI(scene) {
-    if (this.caps.path !== 'rays') return 'none';
-    let anyMesh = false;
-    scene.traverseVisible(o => { anyMesh ||= !!o.isMesh; });
-    const r = this.renderer;
-    if (!anyMesh) {
-      if (!r.engineGI) return 'none';
-      if (r.engineGI !== this._was.engineGI) r.engineGI.perPixel?.dispose?.();   // only the wheel this Quality built is its to free
-      r.engineGI = null;
-      return 'dropped';
+    const state = setupQualityGI(this, scene);
+    const rays = this.renderer.raytracing;
+    if (this._autoProbes && rays?.probes !== !!this.renderer.engineGI?.ddgi) {
+      try { this._writeRaytracing(rays?.sunAngularSize); }
+      catch (error) {
+        // Another renderer may own the shared ray inputs. A refused request
+        // must not leave a new pass mounted or touch a borrowed one.
+        if (state === 'built') releaseQualityGI(this);
+        throw error;
+      }
     }
-    if (r.engineGI) return 'kept';
-    r.engineGI = { set: 'rays', perPixel: createRTGI() };
-    return 'built';
+    return state;
   }
 
-  /** The lighting jumped (_lightingJumped): every cache that holds light of the old lighting starts over. Today those are the temporal ones, ReSTIR's reservoirs
-   *  the upscaler's history (Ray Reconstruction denoises the per-pixel GI over frames) and the surface-hashed radiance cache (radianceCache.js). */
-  _onLightingJump() {
-    this.restir?.reset();
-    this._upscale?.resetHistory();
-    this.renderer.engineGI?.perPixel?.cache?.clear();
+  // In-place material/visibility changes do not emit Object3D membership events.
+  _needsProbes() {
+    for (const mesh of this._probeMeshes) if (receivesProbes(mesh, this.scene)) return true;
+    return false;
+  }
+  _onLightingJump() { onQualityLightingJump(this); }
+
+  /** Request or clear on-demand scene MRT attachments for external post effects (experimental quality.postBuffers). */
+  setPostBuffers(requested = [], install = null, samples = this._sceneSamples) {
+    if (this._buildingStage) throw codedError('native-post-conflict', 'Cannot change buffers while building a scene stage');
+    if (!this.postBuffersOn) {
+      if (requested.length > 0) {
+        throw codedError('native-post-conflict', 'native post buffers require experimental quality.postBuffers: true (or THREEDOG_NATIVE_POST_BUFFERS=1)');
+      }
+    }
+    // Samples and attachments must change atomically, including rollback on a failed post build.
+    const sceneSamples = this.upscaleMode ? 0 : samples;
+    const plan = planPostBuffers(this, requested);
+    if (plan.key === this._postBuffersKey && sceneSamples === this._sceneSamples) return false;
+    // An upscaler already supplies velocity. Changing only that request changes visibility, not the MRT.
+    const sameLayout = this.upscaleMode && this._postBuffers.filter(b => b !== 'velocity').join(',') ===
+      plan.list.filter(b => b !== 'velocity').join(',');
+    const layout = { _sceneSamples: sceneSamples, _postBuffers: plan.list, _postBuffersKey: plan.key, _postBuffersPacked: plan.packed };
+    if (!sameLayout && this._pipeline && this.prepared) {
+      if (this._postHeld?.()) throw codedError('native-post-conflict', 'Release post.take() before changing post buffers');
+      this._setupPipeline(this.scene, this.camera, { install, layout });
+      this._apply();
+      return true;
+    }
+    Object.assign(this, layout);
+    return !sameLayout;
   }
 
-  _setupPipeline(scene, camera) {
+  /** Return the TSL node for an active on-demand post buffer, or null if not allocated. */
+  postBufferNode(name) {
+    if (!this.postBuffersOn || !this.scenePass || !this._postBuffers.includes(name)) return null;
+    if (name === 'metalRough' && this._postBuffersPacked) return this.scenePass.getTextureNode('velocity').zw;
+    return this.scenePass.getTextureNode(name);
+  }
+
+  get _gtao() { return this._aoSet?.gtao; }
+  get _aoPrePass() { return this._aoSet?.prePass; }
+  get _aoDenoised() { return this._aoSet?.smooth; }
+
+  _makeAO(scene, camera, strength) {
+    const set = indirectAO(scene, camera, { tsl: TSL, three: { NodeMaterial, DoubleSide }, pass, gtao: ao, denoise: this.caps.software ? null : denoise, strength, bentNormals: !!this.renderer.engineGI?.ddgi, contact: true });
+    set.prePass.renderTarget.name = 'aoPrePass';
+    set.map.value.name = 'aoDenoise';
+    return set;
+  }
+
+  // DDGI can appear after an empty prepare, or disappear with the last
+  // receiver. Only its AO guide changes layout. Preserve the scene buffers,
+  // exposure, upscaler, post ownership and temporal history.
+  _syncAOGuide(scene) {
+    const old = this._aoSet;
+    if (!old || !!old.context.value.aoBentNormalWorld === !!this.renderer.engineGI?.ddgi) return false;
+    const next = this._makeAO(scene, this.camera, this._aoStrength);
+    next.setScale(old.scale, this._aoRes);
+    next.nodes.push(registerGuide(this.scenePass, next.prePass, () => this.levers.ao));
+    this._aoSet = next;
+    useLighting(next.nodes, this.scenePass, next.context);
+    // PassNode builds the context's update list into its parent graph.
+    // Invalidate it even when the final post output still has the same identity.
+    this._pipeline.needsUpdate = true;
+    this._releaseAO(old);
+    return true;
+  }
+
+  // User scene stages can reject the new layout. Build against an unpublished pass
+  // and release only its resources on failure, leaving the live camera and output intact.
+  _buildSceneStage(scene, camera, buffers, samples) {
     const r = this.renderer;
-    const pipeline = new RenderPipeline(r);
-    const scenePass = pass(scene, camera);
-    scenePass.renderTarget.name = 'scene';   // describe().frame 里的 pass 名
-    setFramePass(r, scenePass);   // 预编译（启动与 engine.gfx.prepare）按这个 pass 的目标/MRT/上下文编，和真正画的管线同键（engine/render/passCompile.js）
-    this.scenePass = scenePass;              // 帧生成从这里取深度和速度（framegen.js），同一条管线不另画
-    const extra = {};
-    // ReSTIR shades the lights from the G-buffer: the RR guides already carry albedo, normal + roughness and velocity, f0 is the one thing it adds
-    // Pack RGB transmission into three unused guide alphas instead of allocating
-    // a full-resolution color target. The guide RGB stays on the opaque surface.
-    if (this.restirOn) extra.f0 = vec4(specularColorBlended, Fn(builder => builder.material.isSheetFilter ? output.b : output.a)());
-    // The scene pass's MRT belongs to Quality alone: output + what the upscaler needs + what ReSTIR reads.
-    const sceneMRT = this.upscaleMode ? upscaleMRT(this.upscaleMode, extra) : mrt({ output, ...extra });
-    // under ReSTIR the guides are the G-buffer it shades: blended surfaces off it (lighting.js offGBuffer, lit by the roads instead) do not write them (NativeBackend)
-    if (this.restirOn) sceneMRT.opaqueGuides = true;
-    sceneMRT.raySheets = true;
-    scenePass.setMRT(sceneMRT);
-    // Lock scenePass.setMRT so external effects cannot clobber Quality's MRT attachments.
-    scenePass.setMRT = () => { throw codedError('native-post-conflict', 'Quality owns scenePass MRT on native; pass createEngine({ draw }) to build a custom scene MRT'); };
-    const beauty = scenePass.getTextureNode('output');
-    // lights shaded by ReSTIR (radiance at render resolution, written after the scene pass) join the beauty before GI
-    let lit = beauty.rgb;
-    if (this.restirOn) {
-      const size = r.getDrawingBufferSize(new Vector2()), ratio = Math.min(...Object.values(QUALITY_RATIOS));
-      this.restir = createRestir({ scenePass, camera, maxSize: [Math.ceil(size.width / ratio), Math.ceil(size.height / ratio)], mode: this.restirOpt === 'reference' ? 'reference' : 'restir', spatial: this.restirSpatial });
-      const weight = vec3(...['albedo', 'specularAlbedo', 'f0'].map(name => scenePass.getTextureNode(name).a));
-      lit = lit.add(this.restir.node.rgb.mul(weight));
+    const scenePass = new ScenePass(scene, camera, samples);
+    scenePass.renderTarget.name = 'scene';
+    let restir = null, aoSet, sampledSource = null;
+    this._buildingStage = true;
+    try {
+      const extra = {};
+      // ReSTIR shades the lights from the G-buffer: the RR guides already carry albedo, normal + roughness and velocity, f0 is the one thing it adds
+      // Pack RGB transmission into three unused guide alphas instead of allocating
+      // a full-resolution color target. The guide RGB stays on the opaque surface.
+      if (this.restirOn) extra.f0 = vec4(specularColorBlended, Fn(builder => builder.material.isSheetFilter ? output.b : output.a)());
+      // Experimental N2 on-demand scene buffers: zero extra attachments when none are requested.
+      const packed = !this.upscaleMode && buffers.includes('velocity') && buffers.includes('metalRough');
+      if (this.postBuffersOn && buffers.length > 0) {
+        const want = new Set(buffers);
+        const hasUpscaleVel = !!this.upscaleMode;
+        if (want.has('normal')) extra.normal = TSL.normalView;
+        if (want.has('diffuse')) extra.diffuse = TSL.diffuseColor;
+        if (want.has('velocity') && !hasUpscaleVel) {
+          extra.velocity = packed ? TSL.vec4(TSL.velocity, TSL.vec2(TSL.metalness, TSL.roughness)) : TSL.velocity;
+        }
+        if (want.has('metalRough') && !packed) extra.metalRough = TSL.vec2(TSL.metalness, TSL.roughness);
+      }
+      // The scene pass's MRT belongs to Quality alone: output + what the upscaler needs + what ReSTIR reads + active N2 post buffers.
+      const sceneMRT = this.upscaleMode ? upscaleMRT(this.upscaleMode, extra) : mrt({ output, ...extra });
+      // under ReSTIR the guides are the G-buffer it shades: blended surfaces off it (lighting.js offGBuffer, lit by the roads instead) do not write them (NativeBackend)
+      if (this.restirOn) sceneMRT.opaqueGuides = true;
+      sceneMRT.raySheets = true;
+      scenePass.setMRT(sceneMRT);
+      for (const b of POST_BYTE_BUFFERS) if (b in extra) scenePass.getTexture(b).type = UnsignedByteType;
+      const beauty = scenePass.getTextureNode('output');
+      // lights shaded by ReSTIR (radiance at render resolution, written after the scene pass) join the beauty before GI
+      let lit = beauty.rgb;
+      if (this.restirOn) {
+        const size = r.getDrawingBufferSize(new Vector2()), ratio = Math.min(...Object.values(QUALITY_RATIOS));
+        restir = createGiPass('restir', { scenePass, camera, maxSize: [Math.ceil(size.width / ratio), Math.ceil(size.height / ratio)], mode: this.restirOpt === 'reference' ? 'reference' : 'restir', spatial: this.restirSpatial });
+        const weight = vec3(...['albedo', 'specularAlbedo', 'f0'].map(name => scenePass.getTextureNode(name).a));
+        lit = lit.add(restir.node.rgb.mul(weight));
+      }
+      // Ambient occlusion on the indirect light only: the shared setup (engine/render/aoCore.js says why: a depth / normal prepass, GTAO, its denoise and
+      // builtinAOContext on the scene pass, so the lighting model multiplies only its indirect diffuse / specular). The raster path's AO; the ray path gates it off (PATHS).
+      // Measured on the bedroom (RTX 5060 laptop, 200 frames): prepass 0.03 ms + denoise 0.1-0.3 ms GPU on low / medium, so the cheaper-looking
+      // alternative (last frame's AO reprojected by velocity) is not worth its ghosting at disocclusions and the velocity it needs on the non-upscaled path.
+      // shortcut: the software adapter (WARP) fails to create the denoise pipeline (cause not investigated), so it gets the raw AO; look into it if a software adapter ever matters
+      // radius / intensity / resolution come from the engine's 'ao' effect (aoSource, applied every frame by _syncAO); GTAO's other knobs stay at three's defaults, as in the browser
+      const strength = uniform(1);
+      aoSet = this._makeAO(scene, camera, strength);
+      scenePass.contextNode = TSL.context({});
+      useLighting(aoSet.nodes, scenePass, aoSet.context);
+      const source = this.restirOn ? vec4(lit, beauty.a) : beauty;
+      // Raster already has a texture. A computed composite needs a snapshot only for offset samples.
+      const sampleInput = () => source === beauty ? beauty : (sampledSource ??= rtt(source, null, null, { resolutionScale: 1 }));
+      const composite = this.sceneColor ? this.sceneColor(source, attachViewSampling({ scenePass, camera, scene, tsl: TSL }, sampleInput))
+        : this.restirOn ? source : null;
+      if (this.sceneColor && !composite?.isNode) throw codedError('native-quality-option', 'quality.sceneColor must return a TSL vec4 node');
+      return { scenePass, restir, aoSet, strength, composite, sampledSource };
+    } catch (error) {
+      this._releasePipeline({ scenePass, _aoSet: aoSet, restir, sampledSource });
+      throw error;
+    } finally { this._buildingStage = false; }
+  }
+
+  _setupPipeline(scene, camera, { install = this._postBuild, layout = null, deferRetire = false } = {}) {
+    const r = this.renderer;
+    const prevFramePass = framePassOf(r);
+    const { scenePass, restir, aoSet, strength, composite, sampledSource } = this._buildSceneStage(scene, camera, layout?._postBuffers ?? this._postBuffers, layout?._sceneSamples ?? this._sceneSamples);
+    const next = {
+      ...layout,
+      scenePass, restir, sampledSource, _aoStrength: strength,
+      _aoSet: aoSet, _aoWanted: !!this.aoSource(), _aoRes: 1,
+      _pipeline: new RenderPipeline(r), _composite: null, _upscale: null, _ae: null, _expP: null,
+      _baseOutputNode: null, _hdrOutputNode: null, _finalOutputNode: null, _finalColorTransform: true,
+      _lin: null, _linSrc: null,
+    };
+    // Keep the previous resources alive through synchronous extension callbacks.
+    const previous = Object.fromEntries(Object.keys(next).map(key => [key, this[key]]));
+    Object.assign(this, next);
+    try {
+      if (composite) {
+        this._composite = rtt(composite, null, null, { resolutionScale: 1 });
+        this._composite.renderTarget.name = 'composite';
+      }
+      const exposure = this._exposure();
+      this._upscale = this.upscaleMode ? upscale(scenePass, { mode: this.upscaleMode, quality: this.res, color: this._composite, prebuild: RES.slice(Math.max(0, RES.indexOf(this.res))), exposure: exposure.texture }) : null;
+      const out = this._upscale || this._composite || scenePass.getTextureNode('output');
+      this._baseOutputNode = TSL.vec4(out.rgb.mul(exposure.value), out.a);
+      this.installPost(null);
+      install?.();
+    } catch (error) {
+      this._releasePipeline(this);
+      Object.assign(this, previous);
+      throw error;
     }
-    // Ambient occlusion on the indirect light only: the shared setup (engine/render/aoCore.js says why: a depth / normal prepass, GTAO, its denoise and
-    // builtinAOContext on the scene pass, so the lighting model multiplies only its indirect diffuse / specular). The raster path's AO; the ray path gates it off (PATHS).
-    // Measured on the bedroom (RTX 5060 laptop, 200 frames): prepass 0.03 ms + denoise 0.1-0.3 ms GPU on low / medium, so the cheaper-looking
-    // alternative (last frame's AO reprojected by velocity) is not worth its ghosting at disocclusions and the velocity it needs on the non-upscaled path.
-    // shortcut: the software adapter (WARP) fails to create the denoise pipeline (cause not investigated), so it gets the raw AO; look into it if a software adapter ever matters
-    // radius / intensity / resolution come from the engine's 'ao' effect (aoSource, applied every frame by _syncAO); GTAO's other knobs stay at three's defaults, as in the browser
-    this._aoStrength = uniform(1);
-    const aoSet = indirectAO(scene, camera, { tsl: TSL, three: { NodeMaterial, DoubleSide }, pass, gtao: ao, denoise: this.caps.software ? null : denoise, strength: this._aoStrength });
-    const { prePass, gtao } = aoSet;
-    prePass.renderTarget.name = 'aoPrePass';
-    this._aoDenoised = aoSet.map;
-    this._aoDenoised.renderTarget.name = 'aoDenoise';
-    this._aoNodes = aoSet.nodes;
-    this._aoSet = aoSet;   // its setScale follows the upscaler's ratio (_applyScale)
-    scenePass.contextNode = aoSet.context;
-    // Lock scenePass.contextNode so external post effects cannot overwrite indirectAO.
-    Object.defineProperty(scenePass, 'contextNode', {
-      configurable: true,
-      enumerable: true,
-      get: () => aoSet.context,
-      set() { throw codedError('native-post-conflict', 'Quality owns scenePass.contextNode (indirectAO) on native; pass createEngine({ draw }) to own the scene pass'); },
-    });
-    this._aoPrePass = prePass;
-    this._gtao = gtao;
-    this._aoWanted = !!this.aoSource();   // _syncAO keeps it current each frame
-    this._aoRes = 1;
-    // The composite pass exists only where it adds something to the scene pass's output: ReSTIR's light. Without it, the upscaler,
-    // the exposure meter and the output read the scene pass's output directly.
-    const composite = this.restirOn ? vec4(lit, beauty.a) : null;
-    // 合成结果画在渲染分辨率的目标里（比例由 _applyScale 跟着放大档位走），放大节点吃它而不是场景通道的 output
-    if (composite) {
-      this._composite = rtt(composite, null, null, { resolutionScale: 1 });
-      this._composite.renderTarget.name = 'composite';   // pass name in describe().frame
+    setFramePass(r, scenePass);
+    aoSet.nodes.push(registerGuide(scenePass, aoSet.prePass, () => this.levers.ao));
+    if (!deferRetire && previous._pipeline) {
+      this._releasePipeline(previous);
+      r.releaseRenderObjectsOf(camera);
+      invalidateSceneMaterials(scene);
     }
-    this._pipeline = pipeline;
-    // the exposure is metered on the picture before upscaling, handed to the upscaler (it tone-maps its history with it) and applied after it
-    const exposure = this._exposure();
-    this._upscale = this.upscaleMode ? upscale(scenePass, { mode: this.upscaleMode, quality: this.res, color: this._composite, prebuild: RES.slice(RES.indexOf(this.res)), exposure: exposure.texture }) : null;
-    const out = this._upscale || this._composite || beauty;
-    this._baseOutputNode = TSL.vec4(out.rgb.mul(exposure.value), out.a);
-    pipeline.outputColorTransform = true;
-    pipeline.outputNode = this._baseOutputNode;
-    this._postBuild?.();
     this._applyScale();
+    this._pipelineBuilds++;
+    return { previous, prevFramePass };
   }
 
   /** Attach or refresh TSL post stages (hdr / tone / ldr / final) on top of Quality's base output node; null restores plain Quality output. */
-  setPostBuilder(fn) {
+  setPostBuilder(fn, held = null) {
+    this._postHeld = held;
     this._postBuild = fn;
     if (!this._pipeline) return;
+    if (this._postHeld?.()) return;
     if (fn) fn();
-    else {
-      this._pipeline.outputColorTransform = true;
-      this._pipeline.outputNode = this._baseOutputNode;
-      this._pipeline.needsUpdate = true;
+    else this.installPost(null);
+  }
+
+  /** Stage an async GPU-verified post graph candidate committed only at a valid frame boundary. */
+  stagePostCandidate(spec) { return this._postTx.stage(spec); }
+
+  /** Invalidate any in-flight or ready async post candidate (called on resize, scene swap, post.take(), or dispose). */
+  invalidatePostCandidates(reason = 'invalidated') { this._postTx.invalidate(reason); }
+
+  // Only Quality writes its output pipeline. The host supplies a graph builder.
+  installPost(build) {
+    const pipeline = this._pipeline;
+    if (!pipeline) return null;
+    // Post builders borrow the same view as the scene stage. Replacing it here
+    // would either recurse into this builder or silently lose the new scene.
+    const previous = this._buildingStage;
+    let graph;
+    this._buildingStage = true;
+    try { graph = build?.(this._baseOutputNode); }
+    finally { this._buildingStage = previous; }
+    this._hdrOutputNode = graph?.hdrNode ?? this._baseOutputNode;
+    this._finalOutputNode = graph?.outputNode ?? this._baseOutputNode;
+    this._finalColorTransform = !graph;
+    if (pipeline.outputNode !== this._finalOutputNode || pipeline.outputColorTransform !== !graph) {
+      pipeline.outputColorTransform = !graph;
+      pipeline.outputNode = this._finalOutputNode;
+      pipeline.needsUpdate = true;
     }
+    return graph ? { pipeline, scenePass: this.scenePass, stages: graph.stages } : null;
   }
 
-  /** The exposure the output is multiplied by: metered on the GPU each frame (shared with 3.x autoExposure), or the game's fixed multiplier. Applied after the upscaler,
-   *  which gets the scene's own light and this exposure (texture: a 1x1 texture node, or the fixed number) as its exposure input; three's output transform then applies
-   *  renderer.toneMapping and toneMappingExposure. The value lives here alone: the upscaler only reads the texture it is handed.
-   *  @returns {{ value: any, texture: any }} */
-  _exposure() {
-    const { fixed } = this.exposureOpt;
-    if (fixed !== null) return { value: TSL.float(fixed), texture: fixed };
-    // the metering, the compensation curve and these defaults are exposureCore.js's alone (3.x's autoExposure reads the same): this only supplies the uniforms,
-    // which _syncExposure keeps equal to the engine effect's params every frame (areas too: the engine's one, read live through this wrapper)
-    const e = this.exposureSource() ?? AUTO_EXPOSURE;
-    const p = { key: uniform(e.key), speedUp: uniform(e.speedUp), speedDown: uniform(e.speedDown), min: uniform(e.min), max: uniform(e.max),
-      pivot: uniform(e.pivot), keepDark: uniform(e.keepDark), keepBright: uniform(e.keepBright) };
-    this._expP = p;
-    this._exposureS ??= exposureState({ RenderTarget, FloatType });
-    this._ae?.dispose();
-    this._ae = exposureNode(this._composite || this.scenePass.getTextureNode('output'), { depth: this.scenePass.getTextureNode('depth'), tsl: TSL, three: { RenderTarget, QuadMesh, NodeMaterial, HalfFloatType, FloatType, NearestFilter }, p, S: this._exposureS, areas: { exposure: base => this._expAreas?.exposure(base) },
-      now: () => this.clock.time,   // the picture's clock (the engine's ambient time): holds still while a still freeze does
-      borrow: (r, draw) => {   // the quads draw inside the pipeline's frame: no scene-pass MRT on them, and the pipeline's target back afterwards
-        const target = r.getRenderTarget(), m = r.getMRT();
-        r.setMRT(null);
-        try { draw(); } finally { r.setRenderTarget(target); r.setMRT(m); }
-      } });
-    return { value: this._ae.exposure, texture: this._ae.texture };
+  /** The exposure the output is multiplied by: metered on the GPU each frame (shared with 3.x autoExposure), or the game's fixed multiplier. */
+  _exposure() { return buildExposure(this); }
+  _syncExposure() { syncExposure(this); }
+  /** Camera cut with the same object. Ordinary lens and pose updates keep history. */
+  resetHistory() {
+    this.resetExposure();
+    this._upscale?.resetHistory();
+    this.restir?.reset();
+    this.renderer.engineGI?.ddgi?.clear();
   }
 
-  /** Follow the engine's 'autoExposure' effect: its params are uniform writes. The effect off (source null) pins min = max = 1, the pin 3.x documents for a picture that must not depend on the clock:
-   *  exposure is exactly 1 and only the adapt pass still runs (switching the metered graph on and off would rebuild the pipeline) */
-  _syncExposure() {
-    const p = this._expP;
-    if (!p) return;
-    const e = this.exposureSource();
-    this._expAreas = e?.areas ?? null;
-    const w = e ?? { ...AUTO_EXPOSURE, min: 1, max: 1 };
-    for (const k of ['key', 'speedUp', 'speedDown', 'min', 'max', 'pivot', 'keepDark', 'keepBright']) p[k].value = w[k];
-    this._expOn = !!e;
-  }
-
-  /** Snap auto exposure to the next frame's metered goal (after loading or initial GI bake finishes so an unbaked frame cannot poison exposure). */
   resetExposure() { this._exposureS?.reset(); }
-
-  /** The exposure multiplier of the last drawn frame (GPU read-back: for tools such as bin/lookcheck.mjs, not for every frame). */
-  async readExposure() {
-    if (this.exposureOpt.fixed !== null) return this.exposureOpt.fixed;
-    if (!this._exposureS?.started) return null;
-    const px = await this.renderer.readRenderTargetPixelsAsync(this._exposureS.current, 0, 0, 1, 1);
-    return px[0];
-  }
+  readExposure() { return readExposure(this); }
 
   /** Render-resolution scale of the effect and the composite target follows the upscale preset (the scene pass is scaled by the upscaler itself). */
   _applyScale() {
     const s = this._upscale ? 1 / this._upscale.ratio : 1;
     this._aoSet?.setScale(s, this._aoRes);   // the shared AO follows the render size (engine/render/aoCore.js): prepass, denoised map, GTAO at s x the 'ao' effect's own level (gfx.ao)
     this._composite?.setResolutionScale(s);
+    this.sampledSource?.setResolutionScale(s);
   }
 
-  /** Follow the engine's 'ao' effect: radius, intensity and resolution are uniform / target writes, on or off flips the gates (one _apply, only when it changed) */
-  _syncAO() {
-    const a = this.aoSource(), want = !!a;
-    if (a) {
-      this._gtao.radius.value = a.radius;
-      this._aoStrength.value = a.intensity;
-      if (a.resolutionScale !== this._aoRes) { this._aoRes = a.resolutionScale; this._applyScale(); }
-    }
-    if (want !== this._aoWanted) { this._aoWanted = want; this._apply(); }
-  }
 
-  /** ReSTIR road on or off for this scene. Off: the four compute passes are gated (they really do not run, the radiance is a zero stand-in), the clustered road and the
-   *  pool's real lights take the local lights back. Both roads are in the shaders already, so this is only a node switch + uniforms. */
-  _applyRestir(t) {
-    if (!this.restirOn) return;
-    const on = !!t.restir && this._restirFits;   // outside the buffers made at prepare the passes cannot run: the lights go clustered (describe().restir.fits says so)
-    const was = this.restirActive;
-    this.restirActive = on;
-    if (this.lighting) this.lighting.restir = on;
-    const pool = this.scene.userData.lightPool;
-    if (pool && !this._written.pool && pool.restir !== on) this._written.pool = { pool, was: pool.restir };   // dispose() puts the pool's road back
-    pool?.setRestir(on);   // ReSTIR samples the pool's records itself; otherwise its best sources hold the real lights
-    this.renderer.frame.gate(this.restir.node, on, { why: `restir off (${this._restirFits ? 'not wanted' : 'render size outgrew its buffers'}: local lights go clustered)`, standIn: 'zero', outputs: [this.restir.radiance] });
-    if (on && was === false) this.restir.reset();
-  }
+  _syncAO() { syncAO(this); }
+  _applyRestir(t) { applyQualityRestir(this, t); }
 
   /** Push the current levels into the runtime levers. Only uniforms, target sizes and probe state: no shader changes. */
   _apply() {
     this._lv = this._readLevels();
     this._sig = this._signature();
     const t = this.levers;
-    const u = getRTUniforms();
+    if (this.caps.path === 'rays') {
+      const u = getRTUniforms();
+      this._was.rayQuality ??= { samples: u.sunShadowSamples.value, cutoff: u.specRoughCutoff.value };
+      // DLSS-RR denoises 1-2 rotated sun-disc rays. Very rough non-metals reuse RTGI.
+      u.sunShadowSamples.value = this.upscaleMode === 'dlss-rr' ? (this._lv.shadows === 'high' || this._lv.shadows === 'ultra' ? 2 : 1) : 8;
+      u.specRoughCutoff.value = 0.80;
+    }
     // AO off: prepass, GTAO and its denoise are not run at all and the scene pass samples a white stand-in (= no occlusion).
-    // the first frames run the AO pass whatever the levels say: its pipeline compiles the first time it runs, and that must not happen in the middle of the game when a level change turns it on
-    const wantAO = t.ao && this._aoWanted;
-    const aoOn = wantAO || this._warm > 0;
-    const aoWhy = t.ao ? "ao off (the 'ao' effect is off or removed)" : "ao off (the ray path's GI carries the occlusion)";
-    this.renderer.frame.gate(this._gtao, aoOn, { why: aoWhy, standIn: null, outputs: [this._gtao.getTextureNode().value] });   // only the denoise reads it: no stand-in needed
+    // Disabled means no depth prepass, even during startup. Enabling the
+    // effect later can pay a first-use compilation cost.
+    const aoOn = t.ao;
+    const aoWhy = PATHS[this.caps.path].ao ? "ao off (the 'ao' effect is off or removed)" : "ao off (the ray path's GI carries the occlusion)";
+    this.renderer.frame.gate(this._gtao, aoOn, { why: aoWhy, standIn: this._aoDenoised ? null : 'white', outputs: [this._gtao.getTextureNode().value] });
     this.renderer.frame.gate(this._aoPrePass, aoOn, { why: aoWhy, standIn: null });   // only GTAO reads it
-    this.renderer.frame.gate(this._aoDenoised, aoOn, { why: aoWhy, standIn: 'white' });
-    this.renderer.frame.standIn(this._aoDenoised.renderTarget.texture, aoOn && !wantAO ? 'white' : null);   // warm-up frames: the passes run (compile), the picture still sees no occlusion
+    if (this._aoDenoised) this.renderer.frame.gate(this._aoDenoised, aoOn, { why: aoWhy, standIn: 'white', outputs: [this._aoSet.map.value] });
     if (this.lighting) { this.lighting.analyticSlots = t.lights; this.lighting.rayShadows = t.rtShadow; }   // NativeLightsNode.setLights re-scores against it every frame: fewer shadow-casting local lights keep a map and exact shading
     this._applyRestir(t);
-    setRegirLevers(this.renderer, { mode: this.regirOpt, maxSlots: this._maxLevers.regir, slots: t.regir });
+    this.renderer.engineGI?.ddgi?.setLevel?.(this._lv.gi);
+    if (this.caps.path === 'rays' || this.ddgiOn) setRegirLevers(this.renderer, { mode: this.regirOpt, maxSlots: this._maxLevers.regir, slots: t.regir });
     if (this._upscale) { this._upscale.setQuality(this.res); this._applyScale(); }
     // the ray path's shadows (the sun's, point and spot lights': raytracing.js) come from rays, so their maps stop redrawing; the raster path draws them again.
     // The sun's map size and cascades are the engine's (render/lights.js, render/shadows.js), not written here
-    this.scene.traverse(l => {
-      if (!(l.isDirectionalLight || l.isPointLight || l.isSpotLight) || !l.castShadow || !l.shadow || l.userData.lightPoolReal) return;
-      if (!t.rtShadow) { this._thaw(l); return; }
-      if (this._written.shadows.has(l) || !l.shadow.autoUpdate) return;   // a map the game keeps static itself is not ours to switch
+    for (const l of this._sceneLights) {
+      if (!t.rtShadow || !(l.isDirectionalLight || l.isPointLight || l.isSpotLight) || !l.castShadow || !l.shadow || l.userData.lightPoolReal || hasCustomShadow(l)) { this._thaw(l); continue; }
+      if (this._written.shadows.has(l) || !l.shadow.autoUpdate) continue;   // a map the game keeps static itself is not ours to switch
       const hold = this._holdShadow?.(l) ?? null;
       this._written.shadows.set(l, { hold });
       if (hold) hold.draw(false); else l.shadow.autoUpdate = false;
-    });
+    }
   }
 
   /** Give a light's map back to drawing every frame after the ray path froze it @param {any} l */
@@ -602,7 +600,7 @@ export class Quality {
   }
 
   /** What _apply read: the levels and the resolution notches. render() compares it every frame (a handful of reads), so a preset, a player's pick or core's adaptive step lands at once. */
-  _signature() { const l = this._lv; return `${l.shadows}|${l.lightShadows}|${l.gi}|${l.renderScale}|${this._resNotch}`; }
+  _signature() { const l = this._lv; return `${l.shadows}|${l.lightShadows}|${l.gi}|${l.renderScale}|${this._resNotch}|${this.res}`; }
 
   /** The render resolution as one step of core's adaptive controller (nativeHost resolutionStep): down = the next coarser upscaler preset, up = back; the player's renderScale is the ceiling.
    *  No upscaler, no step (the picture's size is the window's). */
@@ -612,7 +610,7 @@ export class Quality {
       down: () => { if (!room()) return false; this._resNotch++; this._apply(); return true; },
       up: () => { if (this._resNotch > 0) { this._resNotch--; this._apply(); } },
       lowered: () => this._resNotch > 0,
-      text: () => `resolution preset ${presetForShare(this._lv.renderScale)} -> ${this.res}`,   // loweredText: the notice names it like the browser's resolution step
+      text: () => `resolution preset ${this._baseResolution} -> ${this.res}`,   // loweredText: the notice names it like the browser's resolution step
     };
   }
 
@@ -622,11 +620,17 @@ export class Quality {
     const r = this.renderer;
     if (!this.prepared) { r.render(scene, camera); return; }
     if (scene !== this.scene) throw codedError('native-quality-scene', `Quality.render: the scene is not the one the pipeline was prepared for; call quality.contentChanged(scene) when the game swaps its scene (engine.scene = s does)`);
-    this._watch.sync();   // one size check when nothing entered
-    if (this._contentDirty) { this._contentDirty = false; this.contentChanged(); }
-    this.flushContent();
+    this._watch.sync();
+    if (this._owner?.host?.daylightFallback && syncDaylight(this._owner, scene, this._sceneLights, camera)) ensureDefaultEnvironment(this._owner);
+    this._owner?._defaultEnv?.sync?.();
+    const daylight = scene.environmentNode ? null : scene.environment?.userData?.managedDaylight ? scene.environment : null;
+    if (daylight !== this._lastDaylight) {
+      if (this._lastDaylight !== undefined) invalidateSceneMaterials(scene);
+      this._lastDaylight = daylight;
+    }
+    if (this._autoProbes && this._needsProbes() !== this._probeDemand) this._contentDirty = true;
+    this._flushContent();
     this._syncCamera(camera);
-    const backend = r.backend;
     if (this._focus) this._focus.setFromMatrixPosition(this.camera.matrixWorld);
     if (this.restir) {   // a window grown past the ReSTIR buffers hands the lights to the clustered road until it fits again
       const d = r.getDrawingBufferSize(_v2), [w, h] = renderSizeOf(this._upscale?.ratio ?? 1, d.width, d.height);
@@ -637,20 +641,31 @@ export class Quality {
         if (this.log) console.warn(`[quality] restir ${fits ? 'back on' : `off: render size ${w}x${h} exceeds its buffers (${this.restir.describe().bufferSize.join('x')}); local lights are clustered`}`);
       }
     }
-    // 光追场景在这一帧所有 onBeforeDraw 回调之后、场景 pass 之前同步一次（这里是唯一的帧内入口）
+    // Synchronize the raytracing scene once per frame after onBeforeDraw hooks and before the scene pass
     updateRaytracingScene(r, scene, { camera });
-    // The temporal caches hold the light of the lighting they were filled under. When that changes at once (the sun or a lamp is added, removed or jumps: a scene that is
-    // lit after its meshes went in, a light switch, a time skip) they start over instead of fading the old light out over many frames.
-    // shortcut: the sky's radiance without a sun is not watched (a sky swapped at once keeps the old light fading out); upgrade when a game switches skies without a sun
-    if (r.engineGI && this._lightingJumped()) this._onLightingJump();
-    // the radiance cache is filled and resolved after the ray scene went up and before the scene pass reads it
+    if (r.engineGI) syncQualityLightingHistory(this);
+    // the radiance cache / DDGI clipmap probes / custom GI passes are updated after the ray scene went up and before the scene pass reads them
     r.engineGI?.perPixel?.cache?.update(r, this.camera, this.levers.cache, CACHE_TABLE_DOWN);
+    r.engineGI?.ddgi?.update(r, this.camera);
+    r.engineGI?.custom?.update?.(r, this.camera);
     this._lv = this._readLevels();
     if (this._signature() !== this._sig) this._apply();
     this._syncAO();
     this._syncExposure();
-    this._pipeline.render();
-    if (this._warm > 0 && --this._warm === 0) this._apply();
+    // Commit any verified async post candidate strictly at the frame boundary before pipeline.render().
+    this._postTx.commitAtFrameBoundary();
+    // RenderPipeline restores these fields and runs its after callbacks only on success.
+    const tone = r.toneMapping, space = r.outputColorSpace, xr = r.xr.enabled;
+    try {
+      this._pipeline.render();
+    } catch (error) {
+      r.xr.enabled = xr;
+      r.toneMapping = tone;
+      r.outputColorSpace = space;
+      this._upscale?.clearViewOffset();
+      this._upscale?.resetHistory();
+      throw error;
+    }
   }
 
   /** The scene's content changed (assets loaded, a model hot-reloaded or its baked version swapped in) or the game swapped its scene: decide again what prepare() decided from
@@ -659,91 +674,256 @@ export class Quality {
    *  engine makes at load / reload time; the same decisions again compile nothing. Several calls before the next frame are one re-decision (see flushContent()); the promise resolves with the list of what changed once that frame's flush ran.
    *  @param {import('three').Scene} [scene] the scene to draw from now on (default: the same one) */
   contentChanged(scene = this.scene) {
-    if (!this.prepared) return Promise.resolve([]);   // prepare() has not run: it reads the content itself
+    if (this.prepared && this._owner?.quality === this && scene !== this.scene) {
+      this._owner.scene = scene;   // public compatibility path; the engine stages it below before publishing
+      return this._contentBatch();
+    }
+    return this._changeContent(scene);
+  }
+
+  /** Four-step transaction hook for `engine.scene = scene`: stages candidate pipeline/post without retiring outgoing passes or resetting history until commit/retire. */
+  prepareSceneSwap(scene) {
+    if (this._buildingStage && scene !== this.scene) throw codedError('native-post-conflict', 'Cannot swap scenes while building a scene stage');
+    if (!this.prepared || scene === this.scene) return null;
+    if (this.sceneColor && this._postHeld?.()) throw codedError('native-post-conflict', 'Release post.take() before swapping scenes with quality.sceneColor');
+    this.invalidatePostCandidates('scene-changed');
+
+    const previousScene = this.scene;
+    const post = this._owner?.gfx?.post ?? null;
+    const prevPostPipe = post ? post._pipe : null;
+    const prevEffects = post ? post._list.map(e => ({ e, impl: e._impl, read: e._read, bufKey: e._bufKey })) : [];
+    const prevBuilds = this._pipelineBuilds;
+    const prevHdr = this._hdrOutputNode;
+    const prevFinal = this._finalOutputNode;
+    const prevCT = this._finalColorTransform;
+    const prevPipeOut = this._pipeline?.outputNode;
+    const prevPipeCT = this._pipeline?.outputColorTransform;
+
+    const restoreEffects = () => {
+      restorePostEffects(prevEffects);
+      if (post) post._pipe = prevPostPipe;
+    };
+
+    let retiredPipeline = null;
+    let stagedPost = [];
+    if (post) post._stagingRetire = [];
     this.scene = scene;
-    this.scenePass.scene = scene;
-    this._aoPrePass.scene = scene;
+    try {
+      if (this.sceneColor) {
+        retiredPipeline = this._setupPipeline(scene, this.camera, { deferRetire: true });
+      } else {
+        this.scenePass.scene = this._aoPrePass.scene = scene;
+        this._postBuild?.();
+      }
+      stagedPost = post?._stagingRetire ?? [];
+    } catch (error) {
+      restoreEffects();
+      this.scene = previousScene;
+      if (!this.sceneColor) this.scenePass.scene = this._aoPrePass.scene = previousScene;
+      throw error;
+    } finally {
+      if (post) post._stagingRetire = null;
+    }
+
+    return {
+      rollback: () => {
+        restoreEffects();
+        if (retiredPipeline) {
+          this._releasePipeline(this);
+          Object.assign(this, retiredPipeline.previous);
+          this._pipelineBuilds = prevBuilds;
+          setFramePass(this.renderer, retiredPipeline.prevFramePass);
+          this._applyScale();
+        } else {
+          this.scenePass.scene = this._aoPrePass.scene = previousScene;
+          this._hdrOutputNode = prevHdr;
+          this._finalOutputNode = prevFinal;
+          this._finalColorTransform = prevCT;
+          if (this._pipeline && (this._pipeline.outputNode !== prevPipeOut || this._pipeline.outputColorTransform !== prevPipeCT)) {
+            this._pipeline.outputNode = prevPipeOut;
+            this._pipeline.outputColorTransform = prevPipeCT;
+            this._pipeline.needsUpdate = true;
+          }
+        }
+        this.scene = previousScene;
+      },
+      commit: () => {
+        this._lastDecidedScene = null;
+        this.resetHistory();
+        if (this.renderer.engineGI) this._onLightingJump();
+        this._contentDirty = true;
+      },
+      retire: () => {
+        for (const { impl, final } of stagedPost) impl?.dispose?.(final);
+        if (retiredPipeline?.previous?._pipeline) {
+          this._releasePipeline(retiredPipeline.previous);
+          this.renderer.releaseRenderObjectsOf(this.camera);
+          invalidateSceneMaterials(scene);
+        }
+      },
+    };
+  }
+
+  _changeContent(scene) {
+    if (this._buildingStage && scene !== this.scene) throw codedError('native-post-conflict', 'Cannot swap scenes while building a scene stage');
+    if (!this.prepared) return Promise.resolve([]);   // prepare() has not run: it reads the content itself
+    if (scene !== this.scene) {
+      if (this.sceneColor && this._postHeld?.()) throw codedError('native-post-conflict', 'Release post.take() before swapping scenes with quality.sceneColor');
+      this.invalidatePostCandidates('scene-changed');
+      const previous = this.scene;
+      // Validate scene-dependent effects at the assignment boundary. A rejected
+      // scene must not surface as an unobserved rejection on a later frame.
+      this.scene = scene;
+      try {
+        if (this.sceneColor) this._setupPipeline(scene, this.camera);
+        else {
+          this.scenePass.scene = this._aoPrePass.scene = scene;
+          this._postBuild?.();
+        }
+      } catch (error) {
+        this.scene = this.scenePass.scene = this._aoPrePass.scene = previous;
+        throw error;
+      }
+      this._lastDecidedScene = null;
+    }
     // Only marks: several changes before the next frame (a batch of models swapping in) are one re-decision, run by flushContent() at the start of render().
+    return this._contentBatch();
+  }
+
+  _contentBatch() {
     if (!this._pending) {
-      const p = this._pending = {};
-      p.promise = new Promise(res => { p.resolve = res; });
+      this._pending = Promise.withResolvers();
+      // Asset notifications need no return value. The frame also reports the
+      // failure synchronously. An awaiting author still gets the original error.
+      this._pending.promise.catch(() => {});
     }
     return this._pending.promise;
   }
 
-  /** 启动编译前（engine.js onPrepare，core startup 的 host.prepare）：prepare() 之后场景又进了灯或投影物（_contentDirty，常见于窗口模式下 prepare 在加载画面的
-   *  第一帧就跑了），现在就重新决定（CSM、灯路、GI 轮），不等编译之后第一帧的 render()：那时决定改了什么，启动编译编过的材质就再编一遍 */
+  /** Flush pending content re-decisions before startup compilation (engine.js onPrepare):
+   *  settles lighting/GI choices before the first compiled frame so materials are not recompiled twice. */
   async settle() {
     if (!this.prepared || this._disposed) return;
-    if (this._contentDirty) { this._contentDirty = false; this.contentChanged(); }
-    await this.flushContent();
+    this._flushContent();
   }
 
   /** Run the re-decision for every contentChanged() since the last flush, once. render() calls it at the start of each frame; call it yourself to apply a change without drawing.
    *  Resolves with what changed (also what the contentChanged() promises of that batch resolve with). */
   flushContent() {
+    if (!this._pending && !this._contentDirty) return Promise.resolve([]);
+    const batch = this._contentBatch();
+    this._flushContent(false);
+    return batch;
+  }
+
+  // Decide before drawing. A first compile without GI can otherwise stay cached.
+  _flushContent(throwOnError = true) {
     const p = this._pending;
-    if (!p) return Promise.resolve([]);
+    if (!p && !this._contentDirty) return;
     this._pending = null;
-    // decided now, not in a later microtask: render() calls this right before it draws. A mesh first drawn before the decision would compile without the GI
-    // wheel, and three caches that node builder state under a key the wheel is not part of: the mesh would keep no indirect light after the wheel came.
-    const run = new Promise(res => res(this._redecide(this.scene)));
-    p.resolve(run);
-    return run;
+    this._contentDirty = false;
+    try {
+      const changed = this._redecide(this.scene);
+      this._retryContent = false;
+      p?.resolve(changed);
+    } catch (error) {
+      // A prior step may already have installed GI. Retry downstream work
+      // even when the next decision merely keeps that same pass.
+      this._contentDirty = this._retryContent = true;
+      p?.reject(error);
+      if (throwOnError) throw error;
+    }
   }
 
   _redecide(scene) {
     if (this._disposed || !this.prepared) return [];
     const r = this.renderer, changed = [];
     const sceneSwapped = scene !== this._lastDecidedScene;
-    this._lastDecidedScene = scene;
-    if (sceneSwapped) this._watchScene(scene);
-    const sunSize = scene.userData.sunAngularSize;
-    if (r.raytracing && sunSize !== undefined && sunSize !== r.raytracing.sunAngularSize) { this._writeRaytracing(sunSize); changed.push('sunAngularSize'); }
+    if (sceneSwapped) {
+      this._watchScene(scene);
+      this.resetExposure();
+      this._onLightingJump();   // no old-scene reservoirs or irradiance, even under an identical sun
+      this._giLit = null;
+    }
+    const sunSize = scene.userData.sunAngularSize ?? DEFAULT_SUN_SIZE;
+    if ((this.caps.path === 'rays' || this.ddgiOn) && sunSize !== r.raytracing?.sunAngularSize) {
+      this._writeRaytracing(sunSize);
+      changed.push('sunAngularSize');
+    }
     const light = this._setupLighting(scene);
     if (light.lighting) changed.push('lighting');
     if (light.restirMissed) console.warn(`[quality] ${this.restirWhy}`);
     const gi = this._setupGI(scene);
     if (gi === 'built' || gi === 'dropped') changed.push('gi');
-    const recompile = changed.length > 0;
-    if (recompile) scene.traverse(o => { for (const m of [o.material].flat()) if (m) m.needsUpdate = true; });
+    const guideChanged = this._syncAOGuide(scene);
+    const recompile = guideChanged || this._retryContent || changed.length > 0;
+    if (recompile) invalidateSceneMaterials(scene);
     this._apply();
-    if (this.scenePass && (sceneSwapped || recompile)) this._postBuild?.();
+    if (this.scenePass && recompile && !sceneSwapped) this._postBuild?.();
+    this._lastDecidedScene = scene;
     this.content = { changes: this.content.changes + 1, last: { frame: r.info.frame, scene: scene.name || scene.uuid, changed, restirMissed: light.restirMissed } };
     return changed;
   }
 
+  _releaseAO(set) {
+    if (!set) return;
+    const r = this.renderer;
+    for (const n of [set.gtao, set.prePass, set.smooth]) if (n) release('frame', () => r.frame.release(n));
+    release('AO stand-in', () => r.frame.standIn(set.map.value, null));
+    release('AO render objects', () => r.releaseRenderObjectsOf(set.prePass.camera));
+    for (const n of set.nodes) release('AO node', () => n.dispose?.());
+  }
+
+  _releasePipeline(state) {
+    const r = this.renderer;
+    if (state.restir?.node) release('frame', () => r.frame.release(state.restir.node));
+    this._releaseAO(state._aoSet);
+    release('scene pass', () => state.scenePass?.dispose());
+    for (const key of ['restir', '_ae', '_composite', 'sampledSource', '_upscale', '_pipeline', '_lin']) {
+      if (state[key]) release(key, () => state[key].dispose?.());
+    }
+  }
+
+  _disposePipeline() {
+    const r = this.renderer;
+    const ownsFramePass = this.scenePass && framePassOf(r) === this.scenePass;
+    this._releasePipeline(this);
+    this._lin = this._linSrc = null;
+    if (this.camera) release('render objects', () => r.releaseRenderObjectsOf(this.camera));   // the game's meshes as this pipeline's passes drew them (three would keep them for the renderer's life)
+    this._pipeline = this._baseOutputNode = this._hdrOutputNode = this._finalOutputNode = this.scenePass = this._aoSet = this.sampledSource = this._composite = this._upscale = this._ae = this.restir = null;
+    this._finalColorTransform = true;
+    if (ownsFramePass) setFramePass(this.renderer, null);
+  }
+
   /** Put back everything this wrote on the renderer and on the game's objects, and free what it built. */
   dispose() {
+    if (this._disposed) return;
     this._disposed = true;
-    this._watch?.remove();
+    release('post candidates', () => this.invalidatePostCandidates('disposed'));
+    this._sourceCamera = null;
+    this._owner = null;
+    this._sceneLights?.clear();
+    this._probeMeshes?.clear();
+    release('scene watch', () => this._watch?.remove());
     const r = this.renderer;
-    for (const n of [this.restir?.node, this._gtao, this._aoPrePass, this._aoDenoised]) if (n) r.frame.release(n);
-    if (this._aoDenoised) r.frame.standIn(this._aoDenoised.renderTarget.texture, null);
-    const ownsFramePass = this.scenePass && framePassOf(this.renderer) === this.scenePass;   // read before the field is cleared below
-    if (this.scenePass) {
-      delete this.scenePass.contextNode;
-      this.scenePass.contextNode = null;
-      this.scenePass.dispose?.();
+    this._disposePipeline();
+    release('exposure', () => this._exposureS?.dispose()); this._exposureS = null;
+    release('lighting', () => this.lighting?.dispose());
+    this.lighting = null;
+    if (this.caps.path === 'rays' || this.ddgiOn) setRegirLevers(r, null);
+    releaseQualityGI(this);
+    if (this._was.rayQuality) {
+      const u = getRTUniforms();
+      u.sunShadowSamples.value = this._was.rayQuality.samples;
+      u.specRoughCutoff.value = this._was.rayQuality.cutoff;
     }
-    for (const n of this._aoNodes ?? []) n.dispose?.();
-    this.lighting?.dispose();
-    this.restir?.dispose(); this._ae?.dispose(); this._exposureS?.dispose(); this._composite?.dispose(); this._upscale?.dispose(); this._pipeline?.dispose();
-    this._lin?.dispose?.(); this._lin = null;   // the debug linear view target (linearView)
-    if (this.camera) r.releaseRenderObjectsOf(this.camera);   // the game's meshes as this pipeline's passes drew them (three would keep them for the renderer's life)
-    this._pipeline = this._baseOutputNode = this.scenePass = this._aoPrePass = this._gtao = this._aoDenoised = this._aoNodes = this._aoSet = this._composite = this._upscale = this._ae = this._exposureS = this.restir = this.lighting = null;
-    setRegirLevers(r, null);
-    // the GI wheel _setupGI built is this Quality's: freed here, not left to the renderer's caches (the renderer outlives it); one the game had set before is put back as it was
-    if (r.engineGI && r.engineGI !== this._was.engineGI) r.engineGI.perPixel?.dispose?.();
-    r.raytracing = this._was.raytracing; r.lighting = this._was.lighting; r.engineGI = this._was.engineGI; r.fogRayVisibility = this._was.fogRayVisibility;
+    if (this.caps.path === 'rays' || this.ddgiOn) r.raytracing = this._was.raytracing;
+    r.lighting = this._was.lighting; r.fogRayVisibility = this._was.fogRayVisibility;
     if (this._ownsShadowSwitch) r.shadowMap.enabled = this._was.shadowMap;
-    const u = getRTUniforms();   // the ray gates are process-wide uniforms: back to their initial 1
-    u.gateGI.value = 1;
-    for (const l of [...this._written.shadows.keys()]) this._thaw(l);
-    if (this._written.pool) { this._written.pool.pool.setRestir(this._written.pool.was); this._written.pool = null; }
+    for (const l of this._written.shadows.keys()) release('shadow', () => this._thaw(l));
+    release('light pool', () => syncRestirPool(this, null, false));
     this._pending?.resolve([]); this._pending = null;   // a change nobody applied before dispose is dropped
     this.prepared = false;
-    if (ownsFramePass) setFramePass(this.renderer, null);
   }
 
   /** The ReGIR grid as the last frame left it (raytracing.js owns it), plus its two passes' GPU time (regir.presample + regir.build) from the frame's pass table. */
@@ -754,56 +934,51 @@ export class Quality {
     return { ...d, buildMs: ms.length ? +ms.reduce((a, b) => a + b, 0).toFixed(3) : null };
   }
 
-  /** Has the game put engine GI volumes (GIPoolLight, mounted on the scene root by gi.js) in the scene? One answer for _path() and describe().levers.gi */
-  _hasGIPool() { return !!this.scene?.children.some(o => o.isGIPool); }
+  /** Find the GIPoolLight mounted on the scene root by gi.js, if any. */
+  _giPoolLight() { return this.scene?.children.find(o => o.isGIPool) ?? null; }
 
-  /** The indirect-light path that really runs, read from the state (not from the level tables): what the levels turn into on this GPU. Every lighting report prints it. */
-  _path() {
-    const rays = this.caps.path === 'rays', l = this.levers;
-    const gi = this.renderer.engineGI?.perPixel ? 'rtGI (per-pixel rays, 1 traced bounce; bounce 2+ from the surface-hashed radiance cache)'
-      : rays ? 'none (no mesh yet)'
-      // 光栅路径上 Quality 不建 GI，但游戏放了体积时引擎的探针池灯（GIPoolLight，gi.js 挂在场景根上）照样照亮材质：报告要照实说，不然看报告的人以为室内没有间接光
-      : this._hasGIPool() ? 'engine GI volumes (probe brick pool, GIPoolLight) + scene.environment + sun shadow + GTAO'
-      : 'three (scene.environment + sun shadow + GTAO, no engine GI)';
-    return { path: this.caps.path, gi, rayHardware: !!this.caps.rayQuery, gtao: !!l.ao, rtSpecular: rays && l.rtSpecular, rtShadow: rays && l.rtShadow, sunShadow: rays ? 'rays' : 'shadow maps' };
-  }
+  /** Has the game put engine GI volumes (GIPoolLight, mounted on the scene root by gi.js) in the scene? */
+  _hasGIPool() { return !!this._giPoolLight(); }
 
-  /** Debug only (examples/lighting-gate.mjs): on = the pipeline hands the frame, as it goes into tone mapping (exposed, linear), to a float target that readLinear() reads; off = the normal output.
-   *  The next frame drawn after the switch is the one to read. */
-  linearView(on) {
-    if (!this._pipeline) return;
-    this._lin ??= rtt(this._baseOutputNode, null, null, { type: FloatType, resolutionScale: 1 });
-    this._pipeline.outputNode = on ? this._lin : this._baseOutputNode;
-    this._pipeline.needsUpdate = true;
-  }
+  /** Six-state GI status (requested, actualPath, mounted, enabled, baked/coveredProbes, contributing) from live renderer/pool state. */
 
-  /** The float frame of linearView(true): { width, height, data } RGBA, row 0 = top (as the picture reads), at the drawing-buffer size. */
-  async readLinear() {
-    const target = this._lin.renderTarget, { width, height } = target;
-    return { width, height, data: new Float32Array(await this.renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height)) };
-  }
-
-  /** describe().gi: the engine's indirect-light set on this GPU ('none' on the raster path: three's own lighting). */
-  _giInfo() {
-    const egi = this.renderer.engineGI;
-    return egi ? { set: egi.set, perPixel: !!egi.perPixel, cache: egi.perPixel?.cache?.describe?.() ?? null } : { set: 'none' };
-  }
+  _giState() { return describeGiState(this); }
+  _path(gs) { return describeRenderPath(this, gs); }
+  linearView(on) { setLinearView(this, on); }
+  readLinear() { return readLinearView(this); }
+  _giInfo() { return describeGiInfo(this); }
 
   describe() {
+    const gs = this._giState();
+    const leverGi = gs.state === 'per-pixel' ? 'per-pixel' : gs.state === 'ddgi' ? 'ddgi' : gs.state === 'volumes' ? 'volumes' : gs.state === 'cold' ? 'volumes-cold' : gs.state === 'disabled' ? 'disabled' : 'none';
     return {
+      pipeline: this._pipeline ? {
+        builds: this._pipelineBuilds,
+        sceneColor: this.sceneColor ? 'custom' : 'default',
+        projection: this.camera.isOrthographicCamera ? 'orthographic' : 'perspective',
+        postBuffers: [...this._postBuffers],
+      } : null,
       levels: { ...this._readLevels(), resolutionNotches: this._resNotch },
       why: this.caps.why,
-      levers: { ...this.levers, localLights: !this.restirOn ? (this.lighting ? 'clustered' : 'per-light') : this.restirActive ? 'restir' : 'clustered', upscaleMode: this.upscaleMode, upscalePreset: this.res, gi: this.renderer.engineGI?.perPixel ? 'per-pixel' : this._hasGIPool() ? 'volumes' : 'none' },
+      levers: { ...this.levers, localLights: !this.restirOn ? (this.lighting ? 'clustered' : 'per-light') : this.restirActive ? 'restir' : 'clustered', upscaleMode: this.upscaleMode, upscalePreset: this.res, gi: leverGi },
       lighting: this.lighting?.describe() || null,
       lightPool: this.scene?.userData.lightPool?.describe() || null,
       regir: this._describeRegir(),
       emitters: describeEmitters(this.renderer.backend),
       rayIgnoredNodes: describeIgnoredNodes(this.renderer.backend),
+      rayDiagnostics: describeRayDiagnostics(this.renderer.backend),
       restir: { why: this.restirWhy, compiled: this.restirOn, active: !!this.restirActive, fits: this._restirFits, ...this.restir?.describe() },
       content: { preparedAtFrame: this._preparedAt ?? null, ...this.content },
-      exposure: this.exposureOpt.fixed !== null ? { mode: 'fixed', ev100: this.exposureOpt.ev100, value: this.exposureOpt.fixed } : { mode: this._expOn === false ? 'off (exposure 1)' : 'auto', key: this._expP?.key.value, range: this._expP ? [this._expP.min.value, this._expP.max.value] : null },
-      path: this._path(),
+      exposure: describeExposure(this),
+      path: this._path(gs),
       gi: this._giInfo(),
+      giState: gs,
+      postBuffers: {
+        enabled: this.postBuffersOn,
+        requested: [...this._postBuffers],
+        attachments: Object.keys(this.scenePass?.getMRT()?.outputNodes ?? {}),
+        packed: !!this._postBuffersPacked,
+      },
       caps: this.caps,
     };
   }

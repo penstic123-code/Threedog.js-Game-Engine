@@ -43,6 +43,11 @@ export async function run({ check }) {
   check('[guard] null with is: null holds; an undefined path is missing', st(ent('economy.flag', { is: null })) === 'holds' && st(ent('economy.nope', { min: 0 })) === 'missing');
   check('[guard] shot.* without a picture is unmeasured', st(ent('shot.dark', { max: 1, point: 'p' }), assemble({ describe: d })) === 'unmeasured');
   check('[guard] perf.fps on a halted page is unmeasured, on a live page it is read', st(ent('perf.fps', { is: null })) === 'unmeasured' && st(ent('perf.fps', { is: null }), assemble({ describe: d })) === 'holds');
+  for (const backend of [null, 'WebGPU · unknown', 'unknown backend · gpu']) {
+    const sample = assemble({ describe: {}, picture: { dark: 0.2 }, backend });
+    const bound = ent('shot.dark', { max: 1, point: 'p', backend: backend || 'WebGPU · gpu' });
+    check(`unidentified renderer ${backend} cannot confirm a bound expectation`, evaluate([bound], sample, { point: 'p' })[0].status === 'unmeasured');
+  }
   check('[guard] a different backend is unmeasured and the headline says so', st(ent('shot.dark', { max: 1, point: 'p', backend: 'webgpu' })) === 'unmeasured' && lines(evaluate([ent('shot.dark', { max: 1, point: 'p', backend: 'webgpu' })], facts, { point: 'p' }), { point: 'p' })[0].includes('cannot be checked here (written for webgpu, drawn by webgl2)'));
   check('entries of another point are not checked, entries without a point always are', evaluate([ent('economy.gold', { min: 0, point: 'q' }), ent('economy.n', { min: 0 })], facts, { point: 'p' }).length === 1);
 

@@ -108,16 +108,26 @@ export class LightmapPool {
     const src = layers.filter(l => Math.max(...l.k) > 0).map(l => {
       const t = new THREE.DataTexture(l.data, l.side, l.side, THREE.RGBFormat, THREE.UnsignedInt5999Type);
       t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; t.unpackAlignment = 1; t.needsUpdate = true;
-      this.sourceBytes += l.side * l.side * 4;
       return { t, k: l.k, bytes: l.side * l.side * 4 };
     });
     const rows = Math.max(1, Math.min(this.size, Math.floor(this.budget / (this.size * Math.max(1, src.length))))), layer = this.spare;
     // the band's sum, made for this page and freed with its source layers: rows x the page width, at most the budget's texels (4 MB at 2^19)
     const scratch = new THREE.RenderTarget(this.size, rows, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    const scratchBytes = this.size * rows * 8;
-    this.sourceBytes += scratchBytes;
+    // Construction is CPU-only until the first draw. Account for a job only once it exists in full.
+    const bytes = src.reduce((total, s) => total + s.bytes, this.size * rows * 8);
+    this.sourceBytes += bytes;
     let row = 0, freed = false;
-    const free = () => { if (freed) return; freed = true; for (const s of src) { s.t.dispose(); this.sourceBytes -= s.bytes; } src.length = 0; scratch.dispose(); this.sourceBytes -= scratchBytes; };
+    const free = () => {
+      if (freed) return;
+      freed = true;
+      // Disposing GPU storage does not release the texture nodes' CPU references.
+      if (this._scratchTex.value === scratch.texture) this._scratchTex.value = this._black;
+      for (const s of src) {
+        if (this._src.value === s.t) this._src.value = this._black;
+        s.t.dispose();
+      }
+      src.length = 0; scratch.dispose(); this.sourceBytes -= bytes;
+    };
     return {
       layer, rows,
       /** Draw the next band of rows; true when the whole page is in */

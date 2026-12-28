@@ -22,6 +22,49 @@ const inPage = body => new Function(`return (async () => { ${RIG} ${body} })()`)
 
 export const specs = [
   {
+    name: '[guard] net: step intervals, stationary resends, delayed snapshots and same-step turns',
+    url: '/tests/net/',
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { fakeNetwork, createEngine, net, world } = threedogCoop;
+        const wire = fakeNetwork({ manual: true, latency: 10 }), host = wire.host(), c = wire.connect();
+        const out = { up: [], down: [] };
+        out.refused = ['posEvery', 'syncEvery', 'keepAlive'].every(k => {
+          try { net({ role: 'host', transport: host, [k]: 1.1 }); return false; }
+          catch (e) { return e.code === 'net-option'; }
+        });
+        let positions = 0;
+        host.on('message', m => { if (m.t === 'p') positions++; else if (m.a) out.up.push(m.a.x); });
+        c.on('message', m => { if (m.a) out.down.push(m.a.x); });
+        wire.advance(10);
+        const msg = { a: { x: 1 } };
+        c.send(msg); msg.a.x++; host.send(msg, c.id); msg.a.x++;
+        c.send(msg); msg.a.x++; host.send(msg, c.id); msg.a.x++;
+        wire.advance(10);
+        c.close();
+        const client = wire.connect();
+        const E = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, urlState: false, saveKey: 'net-steps' });
+        try {
+          E.use(world(), net({ role: 'client', transport: client, posEvery: 7, interpolate: ['npc'], maxSpeed: 2.5 }));
+          await E.start(); E.dev.halt();
+          const step = () => { wire.advance(17); E.dev.step(1 / 60, { render: false }); };
+          wire.advance(10);   // complete the join before sending the first snapshot
+          const records = x => ({ npc: { id: 'npc', kind: 'npc', position: { x, y: 0, z: 0 } },
+            me: { id: 'me', kind: 'player', position: { x: 0, y: 0, z: 0 } } });
+          host.send({ t: 's', n: 0, you: 'me', every: 3, tick: 1, parts: { world: records(0) } }, client.id);
+          step();
+          for (const n of [1, 2]) host.send({ t: 'd', n, tick: n + 1, parts: { world: { set: records(n === 1 ? 10 : 0), del: [] } } }, client.id);
+          for (let i = 0; i < 190; i++) step();
+          return { ...out, positions, x: E.world.get('npc').position.x, diffs: E.net.stats.diffs };
+        } finally { E.dispose(); host.close(); }
+      });
+      check('only whole fixed step intervals are accepted', r.refused, JSON.stringify(r));
+      check('both directions deliver the value sent at that instant', r.up.join() === '1,3' && r.down.join() === '2,4', JSON.stringify(r));
+      check('a second diff can cancel a glide before it starts', r.diffs === 2 && r.x === 0, JSON.stringify(r));
+      check('a stationary player still resends at a seven-step cadence', r.positions === 3, JSON.stringify(r));
+    },
+  },
+  {
     name: '[guard] net: disposing the host engine closes its transport (clients see net:close)',
     url: '/tests/net/',
     async run({ check, ev }) {
@@ -194,8 +237,8 @@ export const specs = [
         const st = {};
         for (const [n, e] of [['H', H], ['A', A], ['B', B]]) {
           st[n] = { view: 0, story: 0 };
-          e.saves.define('view', { scope: 'local', notAtomic: 'test', save: () => ({ yaw: st[n].view }), load: d => { st[n].view = d.yaw; } });
-          e.saves.define('story', { notAtomic: 'test', save: () => ({ n: st[n].story }), load: d => { st[n].story = d.n; } });
+          e.saves.define('view', { scope: 'local', notAtomic: 'test', initial: { yaw: 0 }, save: () => ({ yaw: st[n].view }), load: d => { st[n].view = d.yaw; } });
+          e.saves.define('story', { notAtomic: 'test', initial: { n: 0 }, save: () => ({ n: st[n].story }), load: d => { st[n].story = d.n; } });
         }
         go(300);
         A.saves.providers.get('view'); st.A.view = 7;

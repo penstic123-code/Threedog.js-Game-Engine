@@ -1,19 +1,25 @@
 // Import report of a glb read statically: the same list engine.assets.report(name) prints at runtime (materials, textures with the color space
 // three will give them, normal maps, clips, node count, template / id nodes, col_ colliders), so the file and the loaded model can be compared.
-// A glb cannot carry a color-space flag: the slot decides (baseColor / emissive = srgb, the rest = linear data), which is what GLTFLoader applies.
+// A glb cannot carry a color-space flag: the slot decides (color slots = srgb, the rest = linear data), which is what GLTFLoader applies.
 
+import { materialTextures } from './materials.mjs';
 import { hintLine } from './names.mjs';
 
 /** @param {any} doc glTF Transform Document @param {any} manifest levelManifest(doc, file) */
 export function fileReport(doc, manifest) {
   const root = doc.getRoot(), tex = new Map();
-  const use = (t, slot) => { if (t) { const v = tex.get(t) ?? tex.set(t, { name: t.getName() || t.getURI() || '(unnamed)', slots: [] }).get(t); v.slots.push(slot); } };
   const materials = root.listMaterials().map(m => {
-    const slots = { baseColor: m.getBaseColorTexture(), emissive: m.getEmissiveTexture(), normal: m.getNormalTexture(), occlusion: m.getOcclusionTexture(), metallicRoughness: m.getMetallicRoughnessTexture() };
-    for (const [k, t] of Object.entries(slots)) use(t, k);
-    return { name: m.getName() || '(unnamed)', textures: Object.keys(slots).filter(k => slots[k]), normalMap: !!slots.normal, alphaMode: m.getAlphaMode() };
+    const uses = materialTextures(m);
+    for (const { texture: t, slot, color } of uses) {
+      const space = color ? 'srgb' : 'linear';
+      if (!tex.has(t)) tex.set(t, { name: t.getName() || t.getURI() || '(unnamed)', slots: [], colorSpace: space });
+      const entry = tex.get(t);
+      entry.slots.push(slot);
+      if (space !== entry.colorSpace) entry.colorSpace = 'mixed';
+    }
+    return { name: m.getName() || '(unnamed)', textures: uses.map(u => u.slot), normalMap: uses.some(u => u.normal), alphaMode: m.getAlphaMode() };
   });
-  const textures = [...tex.values()].map(t => ({ ...t, colorSpace: t.slots.every(s => s === 'baseColor' || s === 'emissive') ? 'srgb' : t.slots.some(s => s === 'baseColor' || s === 'emissive') ? 'mixed' : 'linear' }));
+  const textures = [...tex.values()];
   const clips = root.listAnimations().map(a => ({ name: a.getName(), channels: a.listChannels().length }));
   return {
     nodes: root.listNodes().length, hidden: root.listNodes().filter(n => n.getExtension('KHR_node_visibility')?.getVisible() === false).map(n => n.getName() || '(unnamed)'), materials, textures, normalMaps: materials.filter(m => m.normalMap).length, clips,

@@ -126,7 +126,7 @@ class CachedShadowNode extends Base {
   /** Switch off: the light gets three's own shadow node back */
   drop() {
     const light = /** @type {any} */ (this.light);
-    delete light.shadow.shadowNode;   // three tests `!== undefined`: null would count as a node
+    if (light.shadow.shadowNode === this) light.shadow.shadowNode = null;
     this.dispose();
     rebuildShadow(light);
   }

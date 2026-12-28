@@ -3,7 +3,10 @@
 // fallback, post=1 (through the post chain).
 import * as THREE from 'three';
 import { vignette } from '@threedog/post-effects';
-import { createEngine, photo, settings, followRig, fixedRig, characters, colliders, rigid, world, Character } from '../../index.js';
+import { createEngine, followRig, fixedRig, colliders, rigid, world } from '../../index.js';
+import { characters, Character } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
+import { photo } from '@threedog/kits/photo';
 import { pixelGrid, pixelSprite, spriteFrame } from 'threedog/pixel';
 
 const q = new URLSearchParams(location.search), k = +(q.get('k') ?? 3);

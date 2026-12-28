@@ -6,7 +6,7 @@ import { decals } from '../../modules/decals/index.js';
 function setup() {
   const scene = new THREE.Scene();
   const engine = {
-    scene, tier: 'high', time: { frozen: false }, session: { adopt: () => false, release() {} },
+    scene, tier: 'high', time: { frozen: false }, _runtime: { adopt: () => false, release() {} },
     i18n: { set() {} }, assets: { useTexture() {} }, rays: { statics: new Set(), cast: () => null },
     ground: { height: () => 0 },
     events: { on() { return { remove() {} }; } },
@@ -44,6 +44,13 @@ export const specs = [
       const w = api.add({ point: N(0, 0, 0.5), normal: N(0, 0, 1), object: wall }, { size: 1 });
       const wallErr = uvError(w.object, N(0, 0, 0.5), N(1, 0, 0), N(0, 1, 0), 1);
       check('decals: a decal on a wall is not mirrored (u along +x, v up seen from the normal side)', wallErr < 1e-4, String(wallErr));
+
+      const count = w.object.geometry.attributes.position.count;
+      w.object.name = 'renamed';
+      for (let i = 0; i < 3; i++) {
+        const next = api.add({ point: N(0, 0, 0.5), normal: N(0, 0, 1), object: wall }, { size: 1 });
+        check('overlapping marks project onto the wall alone ' + i, next.object.parent === wall && next.object.geometry.attributes.position.count === count);
+      }
 
       // 2. roll pi/2 on a floor mesh and on the ground grid turns the same way, the same sense as rotation.y: u -> -z, v (top) -> -x
       const floor = new THREE.Mesh(new THREE.BoxGeometry(10, 1, 10), mat());

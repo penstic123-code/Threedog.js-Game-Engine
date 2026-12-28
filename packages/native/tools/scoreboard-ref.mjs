@@ -67,8 +67,7 @@ const remoteCacheDir = fileURLToPath(new URL('../out/scoreboard/remote', import.
 const INSPECTOR_STUB = fileURLToPath(new URL('./scoreboard-inspector-stub.mjs', import.meta.url));
 
 function startStaticServer(examplesDir, threeDir) {
-  const tagFile = join(examplesDir, '.tag');
-  const tag = existsSync(tagFile) ? readFileSync(tagFile, 'utf8').trim() : 'r187';
+  const tag = exampleTag(examplesDir, threeDir);
   const inflight = new Map();
   const missing = new Set();
 
@@ -314,47 +313,58 @@ function makeInitScript(maxFrames) {
 })();`;
 }
 
+function exampleTag(examplesDir, threeDir) {
+  const file = join(examplesDir, '.tag');
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'r' + JSON.parse(readFileSync(join(threeDir, 'package.json'), 'utf8')).version.split('.')[1];
+}
+
 export async function ensureChromeReferences(names, { examplesDir, threeDir, refDir, frames = 5, width = 640, height = 360, timeoutMs = 15000, concurrency = 3, refresh = false }) {
   mkdirSync(refDir, { recursive: true });
   const results = new Map(); // name -> { ok: true, png } | { ok: false, reason }
   const todo = [];
 
-  for (const name of names) {
-    const png = join(refDir, `${name}.png`);
-    const skipFile = join(refDir, `${name}.skip.json`);
-    if (!refresh && existsSync(png)) {
-      results.set(name, { ok: true, png, cached: true });
-    } else if (!refresh && existsSync(skipFile)) {
+  const source = createHash('sha256').update(readFileSync(import.meta.filename))
+    .update(readFileSync(join(threeDir, 'package.json'))).update(exampleTag(examplesDir, threeDir))
+    .update(JSON.stringify({ frames, width, height, timeoutMs })).digest('hex');
+  for (const name of new Set(names)) {
+    const png = join(refDir, `${name}.png`), meta = join(refDir, `${name}.ref.json`), skipFile = join(refDir, `${name}.skip.json`);
+    const html = join(examplesDir, `${name}.html`);
+    const key = createHash('sha256').update(source).update(existsSync(html) ? readFileSync(html) : 'missing').digest('hex');
+    if (!refresh) {
       try {
-        const info = JSON.parse(readFileSync(skipFile, 'utf8'));
-        results.set(name, { ok: false, reason: info.reason || 'chrome failed (cached)', cached: true });
-      } catch {
-        todo.push(name);
-      }
-    } else {
-      todo.push(name);
+        const info = JSON.parse(readFileSync(meta, 'utf8'));
+        if (info.key === key && existsSync(png)) {
+          results.set(name, { ok: true, png, cached: true });
+          continue;
+        }
+      } catch { /* no completed reference for this input */ }
     }
+    // A failed refresh must not certify an older image. Retain it for inspection.
+    rmSync(meta, { force: true });
+    rmSync(skipFile, { force: true });
+    todo.push({ name, png, meta, skipFile, key });
   }
 
   if (todo.length === 0) return results;
 
   const { chromium } = loadPlaywright();
   const server = await startStaticServer(examplesDir, threeDir);
-  const port = server.address().port;
-  const browser = await chromium.launch({
-    channel: 'chrome',
-    headless: true,
-    args: ['--enable-unsafe-webgpu', '--force_high_performance_gpu', '--ignore-gpu-blocklist'],
-  });
-
+  let browser;
   try {
+    const port = server.address().port;
+    browser = await chromium.launch({
+      channel: 'chrome',
+      headless: true,
+      args: ['--enable-unsafe-webgpu', '--force_high_performance_gpu', '--ignore-gpu-blocklist'],
+    });
     let cursor = 0;
     let done = 0;
     async function refWorker() {
       while (cursor < todo.length) {
-        const name = todo[cursor++];
-        const png = join(refDir, `${name}.png`);
-        const skipFile = join(refDir, `${name}.skip.json`);
+        const { name, png, meta, skipFile, key } = todo[cursor++];
+        const skip = reason => {
+          writeFileSync(skipFile, JSON.stringify({ key, reason }, null, 2));
+        };
         const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
         const errors = [];
         page.on('pageerror', e => errors.push(String(e?.message || e)));
@@ -420,7 +430,7 @@ export async function ensureChromeReferences(names, { examplesDir, threeDir, ref
 
           if (!ready) {
             const reason = errors[0] ? `chrome: ${errors[0].split('\n')[0]}` : 'chrome: timed out waiting for canvas/frames';
-            writeFileSync(skipFile, JSON.stringify({ reason }, null, 2));
+            skip(reason);
             results.set(name, { ok: false, reason });
             done++;
             process.stderr.write(`[ref ${done}/${todo.length}] ${name}: SKIP (${reason.slice(0, 70)})\n`);
@@ -454,6 +464,7 @@ export async function ensureChromeReferences(names, { examplesDir, threeDir, ref
               process.stderr.write(`[ref ${done}/${todo.length}] ${name}: SKIP (${reason})\n`);
             } else {
               writeFileSync(resolve(png), shot);
+              writeFileSync(meta, JSON.stringify({ key }));
               results.set(name, { ok: true, png });
               done++;
               process.stderr.write(`[ref ${done}/${todo.length}] ${name}: ok\n`);
@@ -461,7 +472,7 @@ export async function ensureChromeReferences(names, { examplesDir, threeDir, ref
           }
         } catch (err) {
           const reason = `chrome: ${String(err?.message || err).split('\n')[0]}`;
-          writeFileSync(skipFile, JSON.stringify({ reason }, null, 2));
+          skip(reason);
           results.set(name, { ok: false, reason });
           done++;
           process.stderr.write(`[ref ${done}/${todo.length}] ${name}: SKIP (${reason.slice(0, 70)})\n`);
@@ -472,7 +483,7 @@ export async function ensureChromeReferences(names, { examplesDir, threeDir, ref
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, () => refWorker()));
   } finally {
-    await browser.close().catch(() => {});
+    await browser?.close().catch(() => {});
     server.close();
   }
 

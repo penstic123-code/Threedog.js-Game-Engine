@@ -2,7 +2,7 @@
 // open the home page in a browser, and check the engine is ready, the console has no errors and no resource request returns 4xx/5xx (Workers, wasm, decoders and models/ paths are what most easily break after a build).
 // Built with --base and served under that sub-path (SUB below). Called by run.mjs; the name contains "pack", so `npm test -- pack` runs it alone.
 import { npm } from './lib/proc.mjs';
-import { newGamePage } from './browser.mjs';
+import { newGamePage, withTimeout } from './browser.mjs';
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, extname, normalize, basename } from 'node:path';
@@ -49,19 +49,43 @@ export async function packTest(dir, browser) {
   check('production build succeeds', b.status === 0, (b.stdout + b.stderr).split('\n').filter(l => /error/i.test(l)).slice(0, 3).join(' | '));
   if (b.status !== 0) return { name, results };
   const { server, base } = await serve(join(dir, 'dist'));
-  const errors = [], badRes = [];
-  const page = await newGamePage(browser, { errors });
-  page.on('response', r => { if (r.status() >= 400) badRes.push(`${r.status()} ${r.url().replace(base, '')}`); });
-  page.on('requestfailed', r => badRes.push(`failed ${r.url().replace(base, '')}`));
   try {
-    await page.goto(base + SUB);
-    await waitEngine(page, { field: 'ready', errors });
-    check('page opens, engine.ready is true', true);
-    // Run a few more frames: Worker / physics / navmesh errors often only show up after startup
-    await page.evaluate(() => new Promise(r => { let k = 0; const h = engine.onFrame(() => { if (++k >= 5) { h.remove(); r(); } }); }));
-  } catch (e) { check('page opens, engine.ready is true', false, String(e).split('\n')[0]); }
-  check('no failed resource loads (4xx/5xx)', badRes.length === 0, badRes.slice(0, 3).join(' | '));
-  check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
-  await page.close(); server.close();
+    await checkPackedPage(browser, base, SUB, check);
+  } finally {
+    server.close();
+  }
   return { name, results };
+}
+
+// Both production servers must observe real frames after startup and close the page even on a stalled loop.
+export async function checkPackedPage(browser, base, path, check, look) {
+  const errors = [], badRes = [];
+  let page, stage = 'page opens, engine.ready is true';
+  try {
+    page = await newGamePage(browser, { errors });
+    page.on('response', r => { if (r.status() >= 400) badRes.push(`${r.status()} ${r.url().replace(base, '')}`); });
+    page.on('requestfailed', r => badRes.push(`failed ${r.url().replace(base, '')}`));
+    await page.goto(base + path);
+    await waitEngine(page, { field: 'ready', errors });
+    check(stage, true);
+    stage = 'five frames run after startup';
+    await withTimeout(page.evaluate(() => new Promise(resolve => {
+      let frames = 0;
+      const h = window.engine.onFrame(() => { if (++frames === 5) { h.remove(); resolve(); } });
+    })), 30000, stage);
+    check(stage, true);
+    stage = 'additional page checks';
+    await look?.(page);
+  } catch (e) {
+    check(stage, false, String(e).split('\n')[0]);
+  } finally {
+    if (page) {
+      try {
+        check('no failed resource loads (4xx/5xx)', badRes.length === 0, badRes.slice(0, 3).join(' | '));
+        check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+      } finally {
+        await page.close();
+      }
+    }
+  }
 }

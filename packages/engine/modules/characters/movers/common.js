@@ -91,9 +91,17 @@ const WATER_KEY = new WeakMap();   // the water mode the character is in now (nu
 export function water(c, ox, oz) {
   const e = c.engine, p = c.root.position;
   let ground = groundAt(c, p.x, p.z, p.y);   // pass the current height: walk the ground under a bridge, the deck on top
-  const surface = e.ground.water(p.x, p.z, p.y), swimY = surface - c.swimDepth;
-  const mode = ground < swimY ? waterMode(c, surface - ground, p) : null;
-  if (mode === 'block') { p.x = ox; p.z = oz; c.velocity.set(0, 0); ground = groundAt(c, ox, oz, p.y); }
+  let surface = e.ground.water(p.x, p.z, p.y), swimY = surface - c.swimDepth;
+  let mode = ground < swimY ? waterMode(c, surface - ground, p) : null;
+  if (mode === 'block') {
+    c.velocity.set(0, 0);
+    if (p.x !== ox || p.z !== oz) {
+      p.x = ox; p.z = oz;
+      ground = groundAt(c, ox, oz, p.y);
+      surface = e.ground.water(ox, oz, p.y); swimY = surface - c.swimDepth;
+      mode = ground < swimY ? waterMode(c, surface - ground, p) : null;
+    }
+  }
   c.swimming = mode === 'swim' && p.y <= swimY + 0.3;
   const was = WATER_KEY.get(c) ?? null;
   if (mode !== was) {
@@ -134,7 +142,7 @@ export function tryJump(c) {
   if (j.buffer <= 0 || !(stat(c, 'canJump') > 0)) return;
   let air;
   if (c.grounded || j.coyote > 0) { air = false; c.vy = stat(c, 'jumpSpeed'); j.used = 1; }
-  else if (j.air && j.used < c.maxJumps) { air = true; c.vy = stat(c, 'jumpSpeed', c.airJumpSpeed ?? c.jumpSpeed); j.used = Math.max(1, j.used) + 1; }
+  else if (j.air && j.used < c.maxJumps) { air = true; c.vy = stat(c, 'jumpSpeed', c.airJumpSpeed ?? c.jumpSpeed); j.used++; }
   else return;
   c.grounded = false; j.buffer = 0; j.coyote = 0; j.cut = true;   // cut: releaseJump() may still shorten this rise
   c.engine.events.emit('character:jump', { character: c, air, index: j.used });
@@ -152,7 +160,11 @@ export function inherited(c) { return stateOf(c).inherit; }
 /** Angle the character wants to face by its faceMode; null = keep the current facing. While pushed it never turns (a knockback must not spin it round) */
 function faceAngle(c, sp) {
   if (c._push > 0 || c.faceMode === 'manual') return null;
-  if (c.faceMode === 'camera') { const f = c.engine.cameras.forward(); return Math.atan2(f.x, f.z); }
+  if (c.faceMode === 'camera') {
+    const id = c.engine.players.list().find(p => p.character === c)?.id;
+    const f = c.engine.cameras.forward(id);
+    return Math.atan2(f.x, f.z);
+  }
   else if (c.faceMode === 'target' && c.faceTarget) { const [x, z] = xzOf(c.faceTarget), p = c.root.position; return Math.atan2(x - p.x, z - p.z); }
   return sp > 0.3 ? Math.atan2(c.velocity.x, c.velocity.y) : null;
 }

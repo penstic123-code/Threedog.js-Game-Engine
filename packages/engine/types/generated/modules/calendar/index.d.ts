@@ -5,6 +5,6 @@
  * @returns {ModuleDef<Calendar>}
  */
 export function calendar(opts?: CalendarOptions): ModuleDef<Calendar>;
-import type { CalendarOptions } from '../../../world';
+import type { CalendarOptions } from '../../../world.js';
 import { Calendar } from './Calendar.js';
-import type { ModuleDef } from '../../../core';
+import type { ModuleDef } from '../../../core.js';

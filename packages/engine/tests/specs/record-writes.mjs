@@ -237,10 +237,21 @@ export const specs = [
         P.exit();
         // a refused undo did nothing: the revision says so
         const rev = E.ops.revision, keep = undo('player', w6); out.quiet = E.ops.revision === rev && !keep.ok;
+        const car7 = car(); car7.id = 'rw-rebuild';
+        a.enter(car7); b.enter(car7);
+        let exits = 0;
+        const listener = E.events.on('vehicle:exit', () => exits++);
+        E.world.rebuild(A.id); E.world.rebuild(B.id);
+        out.released = !car7.driver && !car7.passengers.length && !exits && A.data.vehicle === car7.id && B.data.seat === 1;
+        steps(2);
+        out.seated = car7.driver === A.character && car7.passengers[0] === B.character && B.character.seat === 1;
+        B.character.exit(); A.character.exit(); listener.remove();
+        out.exited = exits === 2 && A.data.vehicle === null && B.data.vehicle === null;
         out.json = (() => { try { return JSON.stringify(w1.res.value).length > 0; } catch { return false; } })();
         E.dispose();
         return out;
       });
+      check('NPC view rebuild releases the seats without changing the saved ride', r.released && r.seated && r.exited, J(r));
       check('undo seats the driver again at once: seat, driver, record and its vehicle field', r.back.ok && r.back.off && r.back.in && r.back.seat === 0 && r.back.driver && r.back.rec.join() === '20,20' && r.back.car === 'rw-car', J(r.back));
       check('and it stays on the seat', r.backLater.in && r.backLater.root === 20, J(r.backLater));
       check('a passenger goes back to its own seat, not the free driver seat', r.seats.join() === '1,2' && r.passenger.ok && r.passenger.seat === 2 && r.passenger.driver && r.passenger.rec.join() === '22,20', J([r.seats, r.passenger]));

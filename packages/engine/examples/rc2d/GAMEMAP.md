@@ -5,6 +5,18 @@
 
 Content: none (no content/ folder)
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: (none detected)
+- Unconfirmed statically: manifest packages: none declared for threedog; static engine.use calls: none detected (runtime mounts unknown)
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -41,7 +53,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | picture/materials.js | 19 | @ts-check Materials by name. An emitter is a black surface with an emissive: rc2d.js reads emissive… |
 | picture/palette.js | 16 | @ts-check Every value of the rc2d demo's picture. A street at night: one dim ambient, and the emiss… |
 | picture/post.js | 12 | @ts-check The cascades and the one pass that adds their light to the frame. 'hdr' slot: the light i… |
-| rc2d.js | 208 | @ts-check 2D radiance cascades: screen-space global illumination for top-down and side-view games (… |
+| rc2d.js | 219 | @ts-check 2D radiance cascades: screen-space global illumination for top-down and side-view games (… |
 | shaders.js | 147 | @ts-check TSL shaders for rc2d.js (2D radiance cascades). |
 
 ## NPCs (content/npcs.js)
@@ -70,7 +82,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 

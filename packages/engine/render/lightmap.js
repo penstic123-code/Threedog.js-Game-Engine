@@ -22,10 +22,11 @@ import { codedError, coded } from '../core/base/errorHints.js';
 import { warnOnce, fmt } from '../core/base/validate.js';
 import { hold } from '../core/assets/assetLoad.js';
 import { litTwice } from './probes.js';
+import { receiverSurfaces } from './surfaceRanges.js';
 import { mats, raysOwnIndirect } from './lit.js';
 import { ChunkStream, ringsFor } from '../core/stream/chunkStream.js';
 import { readManifest, parseUv1, geometryHash, sameMatrix, registerHash, lightKey } from './lightmapFormat.js';
-import { sceneMeshes, staleReasons, groupLights, lightLevels, sunLights } from './lightmapSign.js';
+import { sceneMeshes, staleReasons, groupLights, lightLevels, sunLights, visibleInScene } from './lightmapSign.js';
 import { LightmapPool, poolFormat } from './lightmapComposite.js';
 import { place, unplace } from './lightmapPlace.js';
 import { timeOfDayOf } from './daylight.js';
@@ -43,7 +44,7 @@ const STRINGS = {
   fetch: 'engine.gfx.lightmap.load({file}): the file could not be read ({why}). Check the directory',
   json: 'engine.gfx.lightmap.load({file}): the file is not JSON (it starts with "{head}")',
   arg: 'engine.gfx.lightmap.load(dir): dir must be a string path; got {got}',
-  page: 'lightmap: page {file} could not be read ({why}); its {n} mesh(es) stay lit by the probes',
+  page: 'lightmap: page {file} could not be prepared ({why}). Its {n} mesh(es) keep the last complete page or use probes',
   missing: 'lightmap: {n} baked mesh(es) not in the scene or changed since the bake ({names}): they keep their old look. Load after the level is built, or bake again',
   moved: 'lightmap: {n} baked mesh(es) moved since the bake ({names}): baked light stays where it was, so they are lit by the probes. Moving things use a probe grid, not a lightmap',
   movedLive: 'lightmap: "{name}" moved after the bake was mounted: baked light stays where it was, so it is lit by the probes now (and gets its page back if it returns). Moving things use a probe grid, not a lightmap',
@@ -77,11 +78,17 @@ function relayout(src, from, index, uv1) {
   for (const [name, a] of Object.entries(src.attributes)) {
     if (name === 'uv1') continue;
     const n = a.itemSize, out = new /** @type {any} */ (a.array.constructor)(from.length * n);
-    for (let i = 0; i < from.length; i++) for (let c = 0; c < n; c++) out[i * n + c] = a.getComponent(from[i], c);
-    g.setAttribute(name, new THREE.BufferAttribute(out, n, a.normalized));
+    // Copy encoded components directly. Reading through getComponent would normalize them twice.
+    const stride = a.data?.stride ?? n, offset = a.offset ?? 0, raw = a.array;
+    for (let i = 0; i < from.length; i++) for (let c = 0; c < n; c++) out[i * n + c] = raw[from[i] * stride + offset + c];
+    const Attribute = a.isFloat16BufferAttribute ? THREE.Float16BufferAttribute : THREE.BufferAttribute;
+    const copy = new Attribute(out, n, a.normalized);
+    if (a.gpuType !== undefined) copy.gpuType = a.gpuType;
+    g.setAttribute(name, copy);
   }
   g.setIndex(new THREE.BufferAttribute(index, 1));
   g.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
+  g.setDrawRange(src.drawRange.start, src.drawRange.count);
   for (const x of src.groups) g.addGroup(x.start, x.count, x.materialIndex);
   g.name = src.name;
   return g;
@@ -92,16 +99,18 @@ function relayout(src, from, index, uv1) {
 
 /** Decode one KTX2 layer (RGB9E5 + zstd) through the engine's own KTX2 decoder (the Assets one: same thread budget, same worker rules). `mip` 1 is the half-size level every
  * layer carries (the low quality level reads it); a file without it gives its base level, which the pool's draw samples down. Returns { data, side } @param {any} e @param {ArrayBuffer} buf @param {number} size @param {number} mip */
-async function decodeLayer(e, buf, size, mip) {
+async function decodeLayer(e, buf, size, mip, signal) {
+  signal.throwIfAborted();
   const d = await hold(e.assets, 'ktx2');
+  let tex;
   try {
-    const tex = await new Promise((ok, no) => d.loader.parse(buf.slice(0), ok, no));   // a copy: the decoder may take the buffer, and the compressed bytes stay in the CPU cache
+    signal.throwIfAborted();
+    tex = await new Promise((ok, no) => d.loader.parse(buf.slice(0), ok, no));   // a copy: the decoder may take the buffer, and the compressed bytes stay in the CPU cache
     const levels = tex.mipmaps?.length ? tex.mipmaps : [{ data: tex.image?.data, width: tex.image?.width, height: tex.image?.height }];
     const base = levels[Math.min(mip, levels.length - 1)];
     if (!(base.data instanceof Uint32Array) || base.width !== base.height || levels[0].width !== size) throw codedError('lightmap-data', `engine.gfx.lightmap.load(): a page layer is ${levels[0].width}x${levels[0].height}, the manifest says pages are ${size}x${size} RGB9E5`);
-    tex.dispose();
     return { data: /** @type {Uint32Array} */ (base.data), side: base.width };
-  } finally { d.release(); }
+  } finally { try { tex?.dispose(); } finally { d.release(); } }
 }
 
 /** Precision of the pool by the quality point gfx.lightmap: low reads mip 1 (half the texels each way) and holds 9 pages; high reads the base level and holds 16. Both store
@@ -173,20 +182,24 @@ class LightmapSet {
     manifest.pages.forEach((/** @type {any} */ p, /** @type {number} */ i) => { const k = p.chunk.join(','); this._blocks.set(k, [...(this._blocks.get(k) ?? []), i]); });
     this.chunks = new Map(); this._want = []; this.chunkMeters = manifest.settings.chunk;
     this._stream = new ChunkStream(this, { inArea: (/** @type {number} */ cx, /** @type {number} */ cz) => this._blocks.has(cx + ',' + cz) });
-    /** page -> { slot (pool layer, -1 before its first draw), ready, coef and tint (what it was drawn with) } for the pages that hold a place @type {Map<number, { slot: number, ready: boolean, coef: number[] | null, tint?: number[][] }>} */ this._resident = new Map();
+    /** page -> { slot (pool layer, -1 before its first draw), ready, coef and tint (what it was drawn with) } for the pages that hold a place @type {Map<number, { slot: number, ready: boolean, stop: AbortController, coef: number[] | null, tint?: number[][] }>} */ this._resident = new Map();
     /** compressed layer files of the resident pages, "page|layer" -> bytes: the layers the current coefficients use (two keys + the groups) and the next key's @type {Map<string, ArrayBuffer>} */ this._bytes = new Map();
     /** reads in flight, "page|layer" -> promise of the bytes (a draw and a read-ahead of the same file share one fetch) @type {Map<string, Promise<ArrayBuffer>>} */ this._reading = new Map();
     /** the page being drawn { p, r, coef, job }, and the preparation in flight @type {any} */ this._job = null; /** @type {Promise<void> | null} */ this._preparing = null;
     this.degraded = []; this._rays = false; this._coef = manifest.layers.map(() => 1); this._tint = manifest.layers.map(() => [1, 1, 1]); this._top = 1; this._blend = []; this._layerAt = new Map(manifest.layers.map((/** @type {string} */ n, /** @type {number} */ i) => [n, i])); this._groupWarned = false;
+    this._refreshLights();
+    this._tick = 0;
+    this._makePool();
+    this.whenReady = Promise.resolve();
+  }
+  _refreshLights() {
+    const e = this.engine, manifest = this.manifest;
     /** the static lights of each group as they are now, matched to the bake by key (a directional light is the sun: its layers, not a group's) */
-    const byKey = new Map(groupLights(e.scene).map(l => [lightKey(l, e.scene), l]));
+    const segments = new Map(), byKey = new Map(groupLights(e.scene).map(l => [lightKey(l, e.scene, segments), l]));
     // the baked colour is the light's hex (sRGB, as the baker wrote it), read into the working space as three reads light.color
     this._groups = manifest.lightGroups.map((/** @type {any} */ g) => ({ name: g.name, lights: g.lights.map((/** @type {any} */ r) => ({ light: byKey.get(r.key), baked: r.intensity, color: new THREE.Color().setHex(r.color ?? 0xffffff) })).filter((/** @type {any} */ x) => x.light && !x.light.isDirectionalLight) }));
     /** the static directional lights the weather coefficient reads, kept so a frame does not walk the scene; refreshed every SLOW_TURN frames */
-    this._suns = sunLights(e.scene); this._tick = 0;
-    this._makePool();
-    /** Resolves when the pages wanted at mount have been drawn (or failed): tests and tools wait on it; the picture never needs to */
-    this.whenReady = Promise.resolve();
+    this._suns = sunLights(e.scene);
   }
   /** The quality level's precision: mip, pool side, slots, format */
   _precision() {
@@ -198,6 +211,9 @@ class LightmapSet {
     const lv = this._precision();
     this.pool = new LightmapPool(this.engine.renderer, this.size, this.slots, lv.compact);
     this.texture = this.pool.texture;
+    // A material can outlive its slot or mesh. Do not pin detached materials until pool teardown.
+    /** @type {WeakRef<any>[]} */ this._bound = [];
+    this._previous = new WeakMap();
   }
   /** The quality level moved: every page leaves, the pool takes the new precision (same texture object, so no material changes), the pages come back over the next frames */
   _rebuild() {
@@ -219,15 +235,14 @@ class LightmapSet {
 
   /** Mapped materials drawn by meshes that are not baked. Runs at mount and on describe(), never per frame */
   _unbaked() {
-    const onMapped = new Set(), out = [];
-    for (const [o] of this._entries) for (const m of mats(o)) onMapped.add(m);
-    this.engine.scene.traverse((/** @type {any} */ o) => { if (o.isMesh && !this._entries.has(o) && !o.instanceLightmapST && mats(o).some((/** @type {any} */ m) => onMapped.has(m))) out.push(o); });
+    const out = [];
+    this.engine.scene.traverse((/** @type {any} */ o) => { if (o.isMesh && !this._entries.has(o) && !o.instanceLightmapST && mats(o).some((/** @type {any} */ m) => m?.lightMap === this.texture)) out.push(o); });
     return out;
   }
   /** A mesh that draws the pool but has no uv1 (not baked: a baked one has its own) gets an all-zero uv1; true when it was given one @param {any} o */
   _fillUv1(o) {
     const g = o.geometry;
-    if (!o.isMesh || !g?.attributes?.position || g.attributes.uv1 || !mats(o).some((/** @type {any} */ m) => m.lightMap === this.texture)) return false;
+    if (!o.isMesh || !g?.attributes?.position || g.attributes.uv1 || !mats(o).some((/** @type {any} */ m) => m?.lightMap === this.texture)) return false;
     g.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     return true;
   }
@@ -260,7 +275,15 @@ class LightmapSet {
     if (this.removed) return;
     this.removed = true; this._hook?.remove(); this._watch?.remove(); this._fill?.remove(); this._fillDraw?.remove();
     this._job?.job.cancel(); this._job = null; this._bytes.clear(); this._reading.clear();
-    for (const [o] of this._entries) { for (const m of mats(o)) if (m.lightMap === this.texture) { m.lightMap = null; m.needsUpdate = true; } unplace(o); this.engine.gfx.batching?.refreshLightmap?.(o); }
+    for (const ref of this._bound) {
+      const m = ref.deref();
+      if (m?.lightMap === this.texture) { m.lightMap = this._previous.get(m); m.needsUpdate = true; }
+    }
+    this._bound.length = 0; this._previous = new WeakMap();
+    for (const [o] of this._entries) this._unplace(o);
+    this._entries.clear(); this._ring.length = 0; this._onPage.length = 0;
+    for (const r of this._resident.values()) r.stop.abort();
+    this._resident.clear(); this._groups.length = 0; this._suns.length = 0;
     this.pool.dispose();
     if (this.engine._lightmap === this) this.engine._lightmap = null;
   }
@@ -283,7 +306,7 @@ class LightmapSet {
       let now = 0, then = 0, apart = false;
       cNow.fill(0); cThen.fill(0); lo.fill(Infinity); hi.fill(0);
       for (const x of g.lights) {
-        const on = x.light.visible ? x.light.intensity : 0, c = x.light.color, b = x.color;   // a hidden lamp is a lamp at 0
+        const on = visibleInScene(x.light, this.engine.scene) ? x.light.intensity : 0, c = x.light.color, b = x.color;   // a hidden lamp is a lamp at 0
         now += on; then += x.baked;
         for (let ch = 0; ch < 3; ch++) {
           const v = ch === 0 ? c.r : ch === 1 ? c.g : c.b, was = x.baked * (ch === 0 ? b.r : ch === 1 ? b.g : b.b);
@@ -309,16 +332,16 @@ class LightmapSet {
   /** Per frame: follow the sources (blocks come and go), keep the pages of the blocks near them, draw a band of the page in hand, and walk a few meshes for the move check */
   _frame() {
     if (this.removed) return;
-    const e = this.engine, sources = e.stream.sources({ detail: 'full' }), rays = raysOwnIndirect(e.renderer);
+    const e = this.engine, sources = e.stream?.sources({ detail: 'full' }), rays = raysOwnIndirect(e.renderer);
     let planned;
-    if (sources.length) planned = this._stream.follow(sources, this.chunkMeters, ringsFor(e.stream.activeRadius, this.chunkMeters));
-    else {   // nothing to be near (a scene with no player or camera source): every block counts, up to the pool
+    if (sources?.length) planned = this._stream.follow(sources, this.chunkMeters, ringsFor(e.stream.activeRadius, this.chunkMeters));
+    else {   // no streaming service or no player or camera source: every block counts, up to the pool
       planned = false;
       for (const [key, pages] of this._blocks) if (!this.chunks.has(key)) { const [cx, cz] = this.manifest.pages[pages[0]].chunk; this._queue(cx, cz, key); planned = true; }
       if (this._stream.centers.length) { this._stream.centers.length = 0; planned = true; }
     }
     if (planned || rays !== this._rays) { this._rays = rays; this._plan(); }
-    if (++this._tick % SLOW_TURN === 0) this._suns = sunLights(e.scene);
+    if (++this._tick % SLOW_TURN === 0) this._refreshLights();
     this._coefficients();
     this._pump();
     this._checkMoved();
@@ -335,7 +358,7 @@ class LightmapSet {
     // only a page of a load radius left out is a loss worth naming; a lag block's page without a slot is just not kept
     this.degraded = this._rays ? [] : wanted.slice(this.slots).filter(i => needed.has(i)).map(i => this.manifest.pages[i].file);
     for (const p of [...this._resident.keys()]) if (!set.has(p)) this._evict(p);
-    for (const p of keep) if (!this._resident.has(p)) this._resident.set(p, { slot: -1, ready: false, coef: null });
+    for (const p of keep) if (!this._resident.has(p)) this._resident.set(p, { slot: -1, ready: false, stop: new AbortController(), coef: null });
     this._order = keep;
     if (this.degraded.length) warnOnce(coded('lightmap-check', fmt(STRINGS.slotsFull, { n: this.degraded.length, slots: this.slots })));
   }
@@ -343,7 +366,7 @@ class LightmapSet {
   _evict(p) {
     const r = this._resident.get(p);
     if (!r) return;
-    this._resident.delete(p); this.pool.release(r.slot);
+    this._resident.delete(p); r.stop.abort(); this.pool.release(r.slot);
     if (this._job?.p === p) { this._job.job.cancel(); this._job = null; }
     for (const k of [...this._bytes.keys()]) if (k.startsWith(`${p}|`)) this._bytes.delete(k);
     for (const k of [...this._reading.keys()]) if (k.startsWith(`${p}|`)) this._reading.delete(k);   // a read still in flight keeps nothing for a page that left
@@ -360,30 +383,60 @@ class LightmapSet {
     }
     return false;
   }
-  /** One page at a time: the page in hand gets its next band; else the next one behind (pages never drawn first, nearest first) is prepared (files read, layers decoded and uploaded) */
+  /** One page at a time: the page in hand gets its next band; else the next one behind (nearest undrawn first, then oldest completed) is prepared (files read, layers decoded and uploaded) */
   _pump() {
-    if (this._job) { if (this._job.job.step()) this._finish(); return; }
+    if (this._job) { this._step(); return; }
     if (!this._preparing) this._startNext();
   }
-  /** The page in hand is whole in the spare layer: it takes that layer, and only now do its meshes point at it (no frame shows half a page) */
+  _step() {
+    const current = this._job;
+    let complete;
+    try { complete = current.job.step(); }
+    catch (err) {
+      if (this._job !== current) return;
+      this._job = null;
+      current.job.cancel();
+      this._fail(current.p, current.r, err);
+      return;
+    }
+    if (complete && this._job === current) this._finish();
+  }
+  /** Publish a complete page only. A partial redraw never replaces the previous layer. */
   _finish() {
     const { p, r, coef, tint } = this._job;
     this._job = null;
     r.slot = this.pool.swap(r.slot); r.ready = true; r.coef = coef; r.tint = tint;
+    // Refresh in completion order even if the distance order changes every frame.
+    this._resident.delete(p);
+    this._resident.set(p, r);
     for (const o of this._onPage[p]) { const x = this._entries.get(o); if (!x.moved) { x.st[1] = r.slot; this.engine.gfx.batching?.refreshLightmap?.(o); } }
   }
   /** Start preparing the next page that is behind; false when none is */
   _startNext() {
     const order = this._order ?? [], failed = (/** @type {number} */ p) => this.failed.includes(this.manifest.pages[p].file);
-    const next = order.find(p => !this._resident.get(p)?.coef && !failed(p)) ?? order.find(p => this._resident.get(p)?.ready && !failed(p) && this._behind(/** @type {any} */ (this._resident.get(p))));
+    let next = order.find(p => !this._resident.get(p)?.coef && !failed(p));
+    if (next === undefined) {
+      for (const [p, page] of this._resident) {
+        if (page.ready && !failed(p) && this._behind(page)) { next = p; break; }
+      }
+    }
     if (next === undefined) return false;
-    this._preparing = this._prepare(next, this._resident.get(next), this._coef.slice(), this._tint.map(t => t.slice())).finally(() => { this._preparing = null; });
+    // A host may ignore abort. Release the queue while outstanding decoders finish under their own leases.
+    const r = this._resident.get(next);
+    const signal = r.stop.signal;
+    let wake;
+    const cancelled = new Promise(resolve => { wake = () => resolve(undefined); signal.addEventListener('abort', wake, { once: true }); });
+    const work = this._prepare(next, r, this._coef.slice(), this._tint.map(t => t.slice()));
+    this._preparing = Promise.race([work, cancelled]).finally(() => {
+      signal.removeEventListener('abort', wake);
+      this._preparing = null;
+    });
     return true;
   }
   /** Every page the plan holds now, drawn whole without waiting for frames: what load() resolves `ready` with (at mount, before the first draw; later the frames draw a band at a time) */
   async _drain() {
     for (let guard = 0; guard < 4096 && !this.removed; guard++) {
-      if (this._job) { while (this._job && !this._job.job.step()); if (this._job) this._finish(); continue; }
+      if (this._job) { while (this._job) this._step(); continue; }
       if (this._preparing) { await this._preparing; continue; }
       if (!this._startNext()) return;
     }
@@ -399,7 +452,9 @@ class LightmapSet {
     const key = `${p}|${name}`, have = this._bytes.get(key) ?? this._reading.get(key);
     if (have) return Promise.resolve(have);
     const file = `${this.manifest.pages[p].file}.${name}.ktx2`;
-    const reading = this.engine.host.fetch(this.dir + file).then(async (/** @type {any} */ res) => {
+    const signal = r.stop.signal;
+    const reading = this.engine.host.fetch(this.dir + file, { signal }).then(async (/** @type {any} */ res) => {
+      signal.throwIfAborted();
       if (!res.ok) throw codedError('lightmap-data', `${file}: ${res.statusText || res.status}`);
       const buf = await res.arrayBuffer();
       if (this._resident.get(p) === r && !this.removed) this._bytes.set(key, buf);
@@ -411,22 +466,29 @@ class LightmapSet {
   /** Read the layers the coefficients use, decode them and start the draw; the files of layers no longer used are dropped, those of the next key read ahead and kept
    *  @param {number} p @param {any} r @param {number[]} coef @param {number[][]} tint */
   async _prepare(p, r, coef, tint) {
-    const m = this.manifest, page = m.pages[p], e = this.engine, ahead = this._ahead();
+    const m = this.manifest, e = this.engine, ahead = this._ahead();
     try {
       const layers = await Promise.all(m.layers.map(async (/** @type {string} */ name, /** @type {number} */ i) => {
         if (!(coef[i] > 0)) { if (!ahead.has(name)) this._bytes.delete(`${p}|${name}`); return null; }
-        return { ...(await decodeLayer(e, await this._read(p, r, name), this.pageSize, this.mip)), k: tint[i].map(t => t * coef[i]) };
+        return { ...(await decodeLayer(e, await this._read(p, r, name), this.pageSize, this.mip, r.stop.signal)), k: tint[i].map(t => t * coef[i]) };
       }));
       if (this.removed || this._resident.get(p) !== r) return;   // the page left (or the set went) while it was being read
       this._job = { p, r, coef, tint, job: this.pool.begin(/** @type {any[]} */ (layers.filter(Boolean))) };
       // read-ahead: not waited on, the draw goes on meanwhile; a failure is reported by the draw that needs the file
       for (const name of ahead) if (m.layers.includes(name)) this._read(p, r, name).catch(() => {});   // silent-ok: read-ahead, the draw that needs the file reports a failed read
-    } catch (err) {
-      if (this.removed || this._resident.get(p) !== r) return;   // as above: a read that fails after the page or the set went is nobody's problem
-      this.failed.push(page.file); r.coef = coef;
-      warnOnce(coded('lightmap-check', fmt(STRINGS.page, { file: page.file, why: /** @type {any} */ (err)?.message ?? String(err), n: this._onPage[p].length })));
-    }
+    } catch (err) { this._fail(p, r, err); }
   }
+  _fail(p, r, err) {
+    if (this.removed || this._resident.get(p) !== r) return;
+    const file = this.manifest.pages[p].file;
+    this.failed.push(file);
+    warnOnce(coded('lightmap-check', fmt(STRINGS.page, { file, why: err?.message ?? String(err), n: this._onPage[p].length })));
+  }
+  _unplace(o) {
+    unplace(o);
+    this.engine.gfx.batching?.refreshLightmap?.(o);
+  }
+
   // ---- the move check (design 5.6) ----
   /** A few meshes per frame, in turns: one that left its baked matrix goes to the probes, one that came back gets its page again. Not every mesh every frame.
    *  A mesh taken out of the scene is let go (the set held it in three lists, so it would never be freed): its page index goes to -1, so put back it is lit by the probes */
@@ -450,7 +512,7 @@ class LightmapSet {
     }
     for (const o of new Set(gone)) {
       const x = /** @type {any} */ (this._entries.get(o));
-      x.st[1] = -1; this._entries.delete(o);
+      x.st[1] = -1; this._entries.delete(o); this._unplace(o);
       this._ring.splice(this._ring.indexOf(o), 1);
       this._onPage[x.page] = this._onPage[x.page].filter(m => m !== o);
     }
@@ -472,21 +534,27 @@ async function read(e, file, how) {
  * material.lightMap and its ST (page -1), then the page files are read in the background (`handle.whenReady`).
  * @param {any} e the engine @param {string} dir @param {{ owner?: string, slots?: number }} [opts] @param {any} [level] the gfx.lightmap point
  */
-export async function load(e, dir, opts, level) {
+export async function load(e, dir, opts, level, assertCurrent) {
   const o = readParams('engine.gfx.lightmap.load()', LOAD, opts);
   if (typeof dir !== 'string' || !dir) throw codedError('lightmap-data', fmt(STRINGS.arg, { got: String(dir) }));
   const base = dir.endsWith('/') ? dir : dir + '/';
-  const manifest = readManifest(await read(e, base + 'manifest.json', 'json'));
+  const data = await read(e, base + 'manifest.json', 'json');
+  assertCurrent();
+  const manifest = readManifest(data);
   // every uv1 file first: a bad one refuses the whole load before the scene is touched
   const files = new Map();
-  for (const hash of new Set(manifest.meshes.map((/** @type {any} */ x) => x.uv1).filter((/** @type {string} */ h) => h !== 'asset'))) files.set(hash, parseUv1(await read(e, `${base}uv1/${hash}.bin`, 'buffer')));
+  for (const hash of new Set(manifest.meshes.map((/** @type {any} */ x) => x.uv1).filter((/** @type {string} */ h) => h !== 'asset'))) {
+    const bytes = await read(e, `${base}uv1/${hash}.bin`, 'buffer');
+    assertCurrent();
+    files.set(hash, parseUv1(bytes));
+  }
   const set = new LightmapSet(e, manifest, base, o.owner, o.slots, level), byKey = sceneMeshes(e.scene);
   // two steps, so a failure leaves the scene as it was: every new geometry is made first, nothing in the scene touched; only then the old map goes and all swap at once
   const made = new Map(), swaps = [];
   try {
     for (const m of manifest.meshes) {
       const mesh = byKey.get(m.key);
-      if (!mesh) { set.missing.push(m.key); continue; }
+      if (!mesh || (m.slots && (!Array.isArray(mesh.material) || m.slots.some((/** @type {number} */ i) => !mesh.material[i])))) { set.missing.push(m.key); continue; }
       mesh.updateWorldMatrix(true, false);
       if (!sameMatrix(mesh.matrixWorld.elements, m.matrix)) { set.skipped.push({ name: m.key, why: 'moved' }); continue; }
       if (m.uv1 === 'asset') {
@@ -512,7 +580,15 @@ export async function load(e, dir, opts, level) {
   for (const g of made.values()) { registerHash(g.geometry, g.hash); noteLayout(g.geometry, g.vertices, g.from); }
   for (const { mesh, m, geometry } of swaps) {
     if (geometry) mesh.geometry = geometry.geometry;
-    for (const x of mats(mesh)) { x.lightMap = set.texture; x.needsUpdate = true; }
+    const materials = mats(mesh);
+    // Older manifests lack a receiver list. Use the same selection as the baker.
+    for (const slot of m.slots ?? receiverSurfaces(mesh).slots) {
+      const x = materials[slot];
+      if (!x || x.lightMap === set.texture) continue;
+      set._bound.push(new WeakRef(x));
+      set._previous.set(x, x.lightMap);
+      x.lightMap = set.texture; x.needsUpdate = true;
+    }
     set._entries.set(mesh, { st: place(mesh, m.st[0], m.st[1], m.st[2]), page: m.page, key: m.key, matrix: m.matrix, moved: false });
     set._onPage[m.page].push(mesh); set._ring.push(mesh);
   }
@@ -527,6 +603,7 @@ export async function load(e, dir, opts, level) {
   set._fill = sceneVisitor(e.scene, { enter: (/** @type {any} */ o) => { if (set._fillUv1(o)) shared.push(o); } });
   set._fill.sync();
   set._fillDraw = e.onBeforeDraw(() => {
+    if (set.removed) return;
     set._fill.sync();
     if (shared.length) warnOnce(coded('lightmap-check', fmt(STRINGS.shared, { n: shared.length, names: names(shared.splice(0).map(o => o.name || `${o.type} ${o.id}`)) })));
   });

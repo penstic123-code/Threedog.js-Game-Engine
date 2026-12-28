@@ -53,10 +53,9 @@ screen and add it up with falling weight. The sun's screen point is `engine.gfx.
 behind the camera, fade the effect out. The color at other pixels needs the input as a texture: `ctx.display.texture(input)`.
 
 ## Post effect chain: your own pass, extra render passes
-Post-processing is an ordered list of named effects, and **`engine.gfx.post.add(x, { name, slot, order })` is the one way an effect gets
-in**: game code and a style pack go through it, so every
-effect has a name, a handle and a row in `describe().slots` and `describe().render.post`. It returns `{ name, enabled, set(params), remove() }`, and
-`engine.gfx.post.get(name)` returns the same handle. A wrong shape throws with nothing added.
+For the engine-managed post chain, **`engine.gfx.post.add(x, { name, slot, order })`** registers an effect from game code or a style pack, so every
+registered effect has a name, a handle and a row in `describe().slots` and `describe().render.post`. It returns `{ name, enabled, set(params), remove() }`, and
+`engine.gfx.post.get(name)` returns the same handle. A wrong shape throws with nothing added. Native `createEngine({ draw })` instead hands the entire pipeline to the project; managed effects report held and do not draw. Use the managed chain for a local addition, or supply and maintain your own pipeline when taking full control.
 
 `x` is a TSL node function `(input, ctx) => node`, or an effect `{ name, node, slot, order, params, needsBuffers, backend, levels, facts }`: `node(input, ctx)` returns the effect's color node (recipe 22). A three.js `Pass` object throws `[post-effect]` (WebGPURenderer does not draw it): write a node, or take the matching one from `three/addons/tsl/display`. Optional: `needsBuffers` (extra scene outputs), `backend: 'webgpu'` (the WebGL2 backend cannot run it), `levels: { low: { <param>: lower value } }` (its precision point `gfx.<name>`: the low preset, the settings menu and auto quality run it at lower params; never drops it), `facts: () => object` (a function; what it returns is shown in `describe().render.post`).
 

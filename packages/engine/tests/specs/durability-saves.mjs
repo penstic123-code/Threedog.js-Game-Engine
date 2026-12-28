@@ -1,7 +1,6 @@
 // Durability guards from the 2026-11-02 durability audit (docs/plans/done/2026-11-02-durability-fixes.md items 1, 2, 6, 7): each reproduces an audit case
 // through the public calls (saves / session) and the stored text, so a fix that only patches one path fails here.
 // Same format as the other files here.
-import { readFileSync } from 'node:fs';
 
 /** In the page: store a hand-edited copy of slot `from` as slot `to` (as a player editing the save text would), returns nothing */
 const EDIT = `async (from, to, src) => { const s = JSON.parse(await engine.saves._text(from)); (0, eval)('(' + src + ')')(s); await engine.saves._put(to, JSON.stringify(s), Date.now()); }`;
@@ -16,8 +15,8 @@ export const specs = [
         const S = engine.saves, out = {}, gate = () => { let open; const p = new Promise(res => { open = res; }); return { p, open }; };
         const state = { x: 0, y: 0 };
         let wait = null;   // the gate part X stops at, for the save whose x equals wait.at
-        S.define('rpX', { save: () => ({ x: state.x }), load: d => { state.x = d.x; if (wait?.at === d.x) return wait.p; } });
-        S.define('rpY', { save: () => ({ y: state.y }), load: d => { if (d.y < 0) throw new Error('replace boom'); state.y = d.y; } });
+        S.define('rpX', { initial: { x: 0 }, save: () => ({ x: state.x }), load: d => { state.x = d.x; if (wait?.at === d.x) return wait.p; } });
+        S.define('rpY', { initial: { y: 0 }, save: () => ({ y: state.y }), load: d => { if (d.y < 0) throw new Error('replace boom'); state.y = d.y; } });
         const save = (x, y) => ({ format: 1, versions: { rpX: 1, rpY: 1 }, parts: { rpX: { x }, rpY: { y } } });
         const tick = () => new Promise(res => setTimeout(res, 0));
         // the review's repro: A (1,1) stops after part X, B (2,2) is asked for, A resumes. B waits its turn, so A is released before B is awaited
@@ -40,24 +39,29 @@ export const specs = [
         const c = S.apply(save(3, 3), 'C');
         out.sync = { ...state };
         await c;
-        // apply, apply on the next line (a replay in one stretch of code), with afterLoad hooks installed: both apply at once and the hooks rebuild for the last
-        let rebuilt = 0;
-        engine.use({ name: 'rp-count', type: 'rules', afterLoad() { rebuilt++; } });   // a real install: reset steps run in moduleOrder
+        // No frame in between. Each turn must finish its own hooks before the next write.
+        const rebuilt = [];
+        engine.use({ name: 'rp-count', type: 'rules', afterLoad() { rebuilt.push(state.x); } });
         const c1 = S.apply(save(4, 4), 'C1'), first = state.x, c2 = S.apply(save(5, 5), 'C2');
-        out.twice = { first, second: state.x, ok: [await c1, await c2], rebuilt };
+        out.twice = { first, second: state.x, ok: [await c1, await c2], rebuilt, end: state.x };
         engine.unuse('rp-count');
         // session.newGame asked during a direct apply starts after it, on the same rule
         const log = [], h = engine.events.on('session:end', () => log.push('end'));
         wait = { ...gate(), at: 7 };
+        const probe = engine.ops.define('rp.probe', { run() {} });
         const d = S.apply(save(7, 7), 'D'), n = engine.session.newGame();
         await tick();
+        out.active = !!S._replace.job?.turn && S.replacing;
+        out.queued = S._replace.waiting.filter(j => j.key === 'new').length;
+        out.refused = engine.ops.run('rp.probe').code;
+        probe.remove();
         out.sessionWaited = log.length === 0;
         wait.open();
         out.session = { d: await d, n: await n, log };
         h.remove();
         // a load() that asks for another replacement: it waits for this one
         let inner = null;
-        S.define('rpNest', { save: () => ({}), load: () => { inner ??= S.apply(save(8, 8), 'inner'); } });
+        S.define('rpNest', { initial: {}, save: () => ({}), load: () => { inner ??= S.apply(save(8, 8), 'inner'); } });
         out.nestOuter = await S.apply({ format: 1, versions: { rpNest: 1 }, parts: { rpNest: {} } }, 'outer');
         out.nestInner = await inner;
         out.nest = { x: state.x };
@@ -66,7 +70,7 @@ export const specs = [
         let v = 0;
         const held = gate();
         await S.apply({ format: 1, versions: { rpLate: 1 }, parts: { rpLate: { v: 1 } } }, 'old');
-        S.define('rpLate', { save: () => ({ v }), load: async dd => { if (dd.v === 1) await held.p; v = dd.v; } });
+        S.define('rpLate', { initial: { v: 0 }, save: () => ({ v }), load: async dd => { if (dd.v === 1) await held.p; v = dd.v; } });
         const e2 = S.apply({ format: 1, versions: { rpLate: 1 }, parts: { rpLate: { v: 2 } } }, 'new');
         await tick();
         held.open();
@@ -80,16 +84,13 @@ export const specs = [
       check('the end state is one whole save, never (2,1)', r.overlap.a === true && r.overlap.b === true && r.overlap.end.x === 2 && r.overlap.end.y === 2, JSON.stringify(r));
       check('a queued load that fails rolls back to the whole previous save', r.rollback.a === true && r.rollback.b === false && r.rollback.end.x === 1 && r.rollback.end.y === 1, JSON.stringify(r));
       check('[guard] idle: a synchronous save applies before apply returns', r.sync.x === 3 && r.sync.y === 3, JSON.stringify(r));
-      check('[guard] apply, apply on the next line: both at once, afterLoad runs once for the last', r.twice.first === 4 && r.twice.second === 5 && r.twice.ok.join() === 'true,true' && r.twice.rebuilt === 1, JSON.stringify(r));
+      check('[guard] back-to-back applies each publish after rebuilding their own state', r.twice.first === 4 && r.twice.second === 4 && r.twice.ok.join() === 'true,true' && r.twice.rebuilt.join() === '4,5' && r.twice.end === 5, JSON.stringify(r));
       check('session.newGame waits for a running apply', r.sessionWaited === true && r.session.d === true && r.session.n === true && r.session.log.join() === 'end', JSON.stringify(r));
       check('a late adopted async part cannot land on top of a newer load', r.late === 2, JSON.stringify(r));
       check('a replacement asked from inside a load() runs after it', r.nestOuter === true && r.nestInner === true && r.nest.x === 8, JSON.stringify(r));
-      // the rule cannot be walked around: code that replaces state enters through the one turn, and ops know no load's freeze name
-      const src = f => readFileSync(new URL('../../core/' + f, import.meta.url), 'utf8').replace(/^\s*(\/\/|\/?\*).*$/gm, '');
-      const saves = src('saves/Saves.js'), session = src('saves/session.js'), ops = src('ops/opsFail.js');
-      check('[guard] Saves applies and loads only inside a turn', [...saves.matchAll(/^.*(applyAnnounced\(this|this\._load\().*$/gm)].every(m => m[0].includes('_replace.run(')), 'a line in Saves.js calls applyAnnounced / _load outside _replace.run');
-      check('[guard] Session keeps no queue of its own and does not re-enter the public calls', !/_running|\.then\(run|saves\.(apply|load)\(|\bS\.load\(/.test(session) && session.includes('_replace.run('), 'session.js');
-      check('[guard] ops read the marker, not a load freeze name', ops.includes('saves.replacing') && !/\.has\('(?!error')/.test(ops), 'opsFail.js');
+      check('[guard] the direct apply owns the replacement turn', r.active, JSON.stringify(r));
+      check('[guard] newGame is on that same queue once', r.queued === 1, JSON.stringify(r));
+      check('[guard] an operation cannot modify a partly loaded world', r.refused === 'loading', JSON.stringify(r));
     },
   },
   {
@@ -102,7 +103,7 @@ export const specs = [
         let value = 0, release, entered, fail = false, slow = null;
         E.use({ name: 'rpRebuild', type: 'rules', afterLoad() { entered?.(); return new Promise((res, rej) => { release = () => (fail ? rej(new Error('replace hook boom')) : res()); }); } });
         E.ops.define('rp.change', { run() { value++; }, undo() {} });
-        S.define('rpSlow', { save: () => ({}), load: () => slow?.() });
+        S.define('rpSlow', { initial: {}, save: () => ({}), load: () => slow?.() });
         const started = () => new Promise(res => { entered = res; });
         // 1. a pending afterLoad
         let on = started(), loading = S.apply(S.collect(), 'rp');
@@ -167,6 +168,10 @@ export const specs = [
         try { engine.dev.step(0.3, { describe: false }); out.pos.steps = true; } catch (e) { out.pos.steps = e.message; }
         out.pos.finite = P().every(Number.isFinite);
         out.pos.error = !!engine.dev.error;
+        // A record must stay under its key. A pending edit may not erase fields required by the index.
+        await edit('dur-good', 'dur-id', (s => { s.parts.world.records.player.id = 'someone-else'; }).toString());
+        await edit('dur-good', 'dur-key', (s => { s.parts.world.changed.later = { del: ['kind'] }; }).toString());
+        out.identity = [await S.load('dur-id'), await S.load('dur-key'), engine.world.get('player')?.id, !!engine.dev.error];
         // 2. a world:load listener that throws: the load fails and rolls back (the flag set after the save stays set). A throwing listener is a code
         // bug, so it goes through the error tiers (frozen in dev); the load's own freeze is released either way
         const loadHeld = () => S.replacing || engine.mod.get('freeze').names().includes('threedog:state-replace');
@@ -177,7 +182,8 @@ export const specs = [
         h.remove(); clear();
         // 3. a module's afterLoad that throws: same rollback
         engine.use({ name: 'dur-after-load', type: 'rules', afterLoad() { throw new Error('dur afterLoad boom'); } });   // a real install: reset steps run in moduleOrder
-        out.hook = { ok: await S.load('dur-good'), flag: engine.vars.get('dur-after'), loadHeld: loadHeld(), error: /dur afterLoad boom/.test(engine.dev.error?.message ?? '') };
+        out.hook = { ok: await S.load('dur-good'), flag: engine.vars.get('dur-after'), loadHeld: loadHeld(), frozen: engine.time.frozen,
+          error: engine.describe().softErrors?.some(x => /dur afterLoad boom/.test(x.message)) && !engine.dev.error };
         engine.unuse('dur-after-load'); clear();
         out.clean = await S.load('dur-good');   // the same save loads once nothing throws
         out.flagAfterClean = engine.vars.get('dur-after');
@@ -187,17 +193,18 @@ export const specs = [
         const recs = engine.world.records.size;
         out.nul = { check: await S.check('dur-null'), ok: await S.load('dur-null'), recs: engine.world.records.size === recs, flag: engine.vars.get('dur-after') };
         // a part with nothing to save is left out, never written as null
-        S.define('dur-empty', { save: () => null, load: () => {} });
+        const empty = S.define('dur-empty', { initial: {}, save: () => null, load: () => {} });
         out.nullWritten = 'dur-empty' in S.collect().parts;
-        S.providers.delete('dur-empty');
+        empty.remove({ keep: false });
         errH.remove();
         out.errs = errs.length;
         return out;
       }, EDIT);
       check('a malformed record position is refused like a corrupt save: load false, the player did not move, no gameplay error, stepping works',
         r.pos.ok === false && r.pos.same && !r.pos.frozen && !r.pos.error && r.pos.steps === true && r.pos.finite, JSON.stringify(r.pos));
+      check('conflicting record ids and edits that remove a required field are refused without losing the player', JSON.stringify(r.identity) === '[false,false,"player",false]', JSON.stringify(r.identity));
       check('a world:load listener that throws fails the load and rolls it back (reported as the error)', r.listener.ok === false && r.listener.flag === true && r.listener.error, JSON.stringify(r.listener));
-      check('an afterLoad hook that throws fails the load and rolls it back, and the load freeze is released', r.hook.ok === false && r.hook.flag === true && !r.hook.loadHeld && r.hook.error, JSON.stringify(r.hook));
+      check('an afterLoad failure is reported, rolls back and leaves the restored state playable', r.hook.ok === false && r.hook.flag === true && !r.hook.loadHeld && !r.hook.frozen && r.hook.error, JSON.stringify(r.hook));
       check('the same save loads once nothing throws', r.clean === true && !r.flagAfterClean, JSON.stringify(r));
       check("a null part is 'corrupt': refused before anything changes", r.nul.check === 'corrupt' && r.nul.ok === false && r.nul.recs && r.nul.flag === true, JSON.stringify(r.nul));
       check('a part whose save() returns null is left out of the save', r.nullWritten === false);
@@ -370,8 +377,8 @@ export const specs = [
         const S = engine.saves, out = {}, held = () => S.replacing && engine.mod.get('freeze').has('threedog:state-replace');
         const clear = () => { engine.dev.error = null; engine.mod.get('freeze').release('error'); };
         let seen = [];
-        S.define('durBoom', { first: true, save: () => ({}), load: d => { if (d.bad) throw new Error('dur rollback boom'); } });
-        S.define('durSlow', { save: () => ({}), load: async () => { await new Promise(res => setTimeout(res, 0)); seen.push(held()); } });
+        S.define('durBoom', { initial: {}, first: true, save: () => ({}), load: d => { if (d.bad) throw new Error('dur rollback boom'); } });
+        S.define('durSlow', { initial: {}, save: () => ({}), load: async () => { await new Promise(res => setTimeout(res, 0)); seen.push(held()); } });
         const good = S.collect(), bad = JSON.parse(JSON.stringify(good));
         bad.parts.durBoom = { bad: true };
         out.sync = { ok: await S.apply(bad, 'dur'), seen }; clear();   // threw before any hold was taken

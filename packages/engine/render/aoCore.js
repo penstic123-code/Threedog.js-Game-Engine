@@ -7,29 +7,20 @@
 // so each caller hands in its own TSL functions and classes (as exposureCore.js does).
 
 import { RESERVED_LAYERS } from './layers.js';
+import { followCutouts } from './passCompile.js';
+
+// Flat art has no indirect term to occlude; baked lighting owns its occlusion.
+/** @internal */
+export const bypassesScreenAO = material => material.transparent === true ||
+  !!((material.isMeshBasicMaterial || material.isMeshBasicNodeMaterial) && !material.lightMap);
 
 /**
- * three's builtinAOContext rule (the occlusion multiplies the material's own AO; a transparent material has none), plus one: an unlit MeshBasic material (three hands the lighting model the plain or the node class) is left alone.
- * three's basic lighting model has no direct light, its whole colour is "baked indirect light times AO times the diffuse colour", so the occlusion would darken every
- * flat-coloured or pixel-art surface by whatever GTAO measured there (a plane facing the camera still lost a level of 255). A basic material with a lightMap is baked
- * indirect light and keeps the occlusion here; on the raster path the indirect-owner patch (render/fx/patchNodes.tsl.js) then takes it off every lightmapped material,
- * since the bake already holds the occlusion.
- * @param {any} occlusion the screen-space occlusion node
+ * Probe lighting also needs the direction of the open hemisphere. Only that path
+ * writes a packed bent normal alongside visibility. Three r188 handles phase
+ * jitter and near-field sampling itself on the ordinary single-channel path.
+ * @param {any} gtao @param {any} tsl @param {boolean} contact
  */
-const aoOf = occlusion => (inputNode, { material }) => {
-  if (material.transparent === true || ((material.isMeshBasicMaterial || material.isMeshBasicNodeMaterial) && !material.lightMap)) return inputNode;
-  return inputNode !== null ? inputNode.mul(occlusion) : occlusion;
-};
-
-/**
- * Replaces a GTAONode instance's horizon march with a [0, 1) phase jitter and a 2-pixel near-field floor.
- * Why: three 0.187's GTAONode sums two [0, 1] noises plus 1.0 (`t = (j + 1 + IGN + rand) / STEPS`), so at radius = 1 m step 0 jumps
- * straight to 11..25 cm (skipping contact crevices under chair legs, vases, books and wall-mounted panels) while steps 4..5 overshoot
- * radius where distFacSq = 1 turns them into no-ops. Wrapping this instance's setup keeps both copies of three (browser and native)
- * on one implementation without touching GTAONode's prototype.
- * @param {any} gtao @param {any} tsl
- */
-function tuneGTAO(gtao, tsl) {
+function addBentNormals(gtao, tsl, contact) {
   const { Fn, float, uv, Loop, vec2, vec3, vec4, int, dot, max, min, pow, abs, If, textureSize, sin, cos, PI, mat3,
     normalize, cross, mix, acos, clamp, fract, interleavedGradientNoise, screenCoordinate, rand, context,
     isBackgroundDepth, projectionDepth, getNormalFromDepth, getViewPosition, getScreenPositionFromClip } = tsl;
@@ -78,6 +69,21 @@ function tuneGTAO(gtao, tsl) {
       const bitangent = vec3(tangent.y.mul(-1.0), tangent.x, 0.0);
       const kernelMatrix = mat3(tangent, bitangent, vec3(0.0, 0.0, 1.0));
 
+      // A thin upright close to a grazing receiver can rise above its tangent
+      // plane while barely moving the view-space horizon. Reuse the same tap
+      // within the inner quarter of the AO radius. Take the stronger horizon
+      // once so the visibility and bent normal describe the same opening.
+      const horizon = (current, tangentCos, delta, len) => {
+        const distance = max(len, float(0.0001));
+        const viewCos = dot(viewDir, delta).sub(horizonBias).div(distance);
+        const fraction = min(len.mul(invRadius), 1).toConst();
+        const visible = mix(max(current, viewCos), current, fraction.mul(fraction));
+        if (!contact) return visible;
+        const elevation = max(dot(viewNormal, delta).sub(horizonBias), 0).div(distance);
+        const range = min(fraction.mul(4), 1);
+        return max(visible, mix(tangentCos, float(1), elevation.mul(range.mul(range).oneMinus())));
+      };
+
       const SAMPLES = this.samples.value;
       const DIRECTIONS = SAMPLES < 30 ? 3 : 5;
       const STEPS = Math.ceil(SAMPLES / DIRECTIONS);
@@ -116,19 +122,15 @@ function tuneGTAO(gtao, tsl) {
           const posX = getScreenPositionFromClip(clipPosition.add(clipOffset)).toConst();
           const viewX = getViewPosition(posX, sampleDepth(posX), this._cameraProjectionMatrixInverse).sub(viewPosition).toConst();
           const lenX = viewX.length().toConst();
-          const sHX = dot(viewDir, viewX).sub(horizonBias).div(max(lenX, float(0.0001)));
-          const facX = min(lenX.mul(invRadius), 1);
           If(isValidSample(posX, centerTexel, depthSize).and(abs(viewX.z).lessThan(maxThick)), () => {
-            cosHorizons.x.assign(mix(max(cosHorizons.x, sHX), cosHorizons.x, facX.mul(facX)));
+            cosHorizons.x.assign(horizon(cosHorizons.x, cosHorizon, viewX, lenX));
           });
 
           const posY = getScreenPositionFromClip(clipPosition.sub(clipOffset)).toConst();
           const viewY = getViewPosition(posY, sampleDepth(posY), this._cameraProjectionMatrixInverse).sub(viewPosition).toConst();
           const lenY = viewY.length().toConst();
-          const sHY = dot(viewDir, viewY).sub(horizonBias).div(max(lenY, float(0.0001)));
-          const facY = min(lenY.mul(invRadius), 1);
           If(isValidSample(posY, centerTexel, depthSize).and(abs(viewY.z).lessThan(maxThick)), () => {
-            cosHorizons.y.assign(mix(max(cosHorizons.y, sHY), cosHorizons.y, facY.mul(facY)));
+            cosHorizons.y.assign(horizon(cosHorizons.y, cosHorizon.negate(), viewY, lenY));
           });
         });
 
@@ -185,7 +187,7 @@ export function extraPass(pass, scene, camera, opts) {
  * @param {any} camera
  * @param {{ tsl: any,
  *   three: { NodeMaterial: any, DoubleSide: any }, pass: (scene: any, camera: any) => any, gtao: (depth: any, normal: any, camera: any) => any,
- *   denoise: ((color: any, depth: any, normal: any, camera: any) => any) | null, strength?: any }} o
+ *   denoise: ((color: any, options: any) => any) | null, strength?: any, bentNormals?: boolean, contact?: boolean }} o
  *   pass: three's own pass(); the prepass is made through extraPass, which hides the engine's occlusion boxes from it (both backends); gtao / denoise: three's ao() and denoise() from
  *   three/addons/tsl/display (denoise null = the raw GTAO, for an adapter that cannot build it); strength: optional uniform, 0 = no occlusion, 1 = as measured.
  * @returns {{ prePass: any, depth: any, normal: any, gtao: any, map: any, context: any, nodes: any[], scale: number, setScale(s: number, aoRes?: number): void }}
@@ -193,49 +195,51 @@ export function extraPass(pass, scene, camera, opts) {
  *   with GPU resources (the prepass's stand-in material too: PassNode.dispose frees only its target), for the caller to dispose; setScale: the one place the AO follows the render scale (3.x: post.setSceneScale's followers; native:
  *   its upscaler's ratio); scale: the s last set.
  */
-export function indirectAO(scene, camera, { tsl, three, pass, gtao: makeGTAO, denoise, strength = null }) {
+export function indirectAO(scene, camera, { tsl, three, pass, gtao: makeGTAO, denoise, strength = null, bentNormals = false, contact = false }) {
   const prePass = extraPass(pass, scene, camera);
   prePass.setMRT(tsl.mrt({ output: tsl.normalView }));
   // An unlit stand-in material: with the scene's own materials the prepass ran their lighting (and native's ray-query shadows, +1.8 ms GPU on medium)
-  // only to write a normal. three forwards alphaTest / alphaMap / positionNode to it; not side, so both sides are drawn (a double-sided curtain must occlude);
-  // normal maps are not applied (GTAO wants the geometric normal anyway).
+  // only to write a normal. Keep the geometric normal and both sides, but only where the original surface survives its cutout.
   // Transparent objects stay out: builtinAOContext does not occlude them, and a window pane must not occlude the sill behind it.
   prePass.overrideMaterial = Object.assign(new three.NodeMaterial(), { side: three.DoubleSide });
+  followCutouts(prePass, tsl.materialOpacity);
   prePass.transparent = false;
   const depth = prePass.getTextureNode('depth'), normal = prePass.getTextureNode();
   const gtao = makeGTAO(depth, normal, camera);
-  tuneGTAO(gtao, tsl);
-  // GTAO's 4x4 noise pattern shows as grain: three's DenoiseNode, tuned so coplanar floors and walls smooth out while 2-8 cm depth steps
-  // and 90-degree creases keep their contact shadows instead of smearing across three's 5-meter depthPhi default.
-  const smooth = denoise ? denoise(gtao.getTextureNode(), depth, normal, camera) : null;
+  if (bentNormals) addBentNormals(gtao, tsl, contact);
+  // DenoiseNode owns the output texture. Sampling it directly avoids a second fullscreen copy.
+  const smooth = denoise ? denoise(gtao.getTextureNode(), { depth, normal, camera }) : null;
   if (smooth) {
-    smooth.depthPhi.value = 0.05;
+    smooth.planePhi.value = 0.05;
     smooth.normalPhi.value = 16;
-    smooth.lumaPhi.value = 0.55;
-    smooth.radius.value = 4;
+    // r188 measures differences in local standard deviations. Use its variance-aware default.
   }
-  const map = tsl.rtt(smooth ?? gtao.getTextureNode(), null, null, { resolutionScale: 1 });
+  const map = (smooth ?? gtao).getTextureNode();
   const aoSample = map.sample(tsl.screenUV);
   let occlusion = aoSample.r;
   if (strength) occlusion = tsl.mix(tsl.float(1), occlusion, strength);
-  const bentWorld = tsl.Fn(() => {
+  const bentWorld = bentNormals && tsl.Fn ? tsl.Fn(() => {
     const e = map.sample(tsl.screenUV).gb.mul(2).sub(1);
     const z = tsl.float(1).sub(tsl.abs(e.x)).sub(tsl.abs(e.y));
     const fold = tsl.vec2(tsl.abs(e.y).oneMinus(), tsl.abs(e.x).oneMinus())
       .mul(tsl.vec2(e.x.greaterThanEqual(0).select(tsl.float(1), tsl.float(-1)), e.y.greaterThanEqual(0).select(tsl.float(1), tsl.float(-1))));
     const bv = tsl.normalize(tsl.vec3(z.lessThan(0).select(fold, e), z));
     const bw = tsl.cameraWorldMatrix.mul(tsl.vec4(bv, 0.0)).xyz.normalize();
-    return strength ? tsl.normalize(tsl.mix(tsl.normalWorld, bw, strength)) : bw;
-  })();
+    // A white stand-in means full visibility in R, but its GB decodes to -Z.
+    // No occlusion has no preferred direction. Reject samples from the
+    // opposite hemisphere at geometry edges before any interpolation.
+    const valid = occlusion.lessThan(1).and(tsl.dot(bw, tsl.normalWorld).greaterThan(0));
+    const bent = valid.select(bw, tsl.normalWorld);
+    return strength ? tsl.normalize(tsl.mix(tsl.normalWorld, bent, strength)) : bent;
+  })() : null;
   // The render scale s (the scene pass draws the buffer times s): the prepass must have the scene pass's pixels (GTAO compares its depth with what the
   // scene pass shades), the denoised map is sampled by the scene pass at its uv, and GTAO runs at s times the effect's own precision aoRes.
   // aoRes left out: the caller's GTAO reads its precision live (the browser's 'ao' effect: a uniform the player moves, gtao.resolutionScale a getter on it times `scale`)
-  const out = { prePass, depth, normal, gtao, map, context: tsl.context(null, { getAO: aoOf(occlusion), aoBentNormalWorld: bentWorld, aoScalarNode: occlusion }), nodes: [prePass, prePass.overrideMaterial, gtao, smooth, map].filter(Boolean), scale: 1,
+  const out = { prePass, depth, normal, gtao, smooth, map, context: tsl.context(null, { ao: tsl.Fn((_, builder) => bypassesScreenAO(builder.material) ? tsl.float(1) : occlusion)(), aoBentNormalWorld: bentWorld, aoScalarNode: occlusion }), nodes: [prePass, prePass.overrideMaterial, gtao, smooth].filter(Boolean), scale: 1,
     /** @param {number} s @param {number} [aoRes] */
     setScale(s, aoRes) {
       out.scale = s;
       prePass.setResolutionScale(s);
-      map.setResolutionScale(s);
       if (aoRes != null) gtao.resolutionScale = s * aoRes;
     } };
   return out;

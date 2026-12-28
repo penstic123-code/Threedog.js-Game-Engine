@@ -38,9 +38,9 @@ export class TimerQueue {
     return (a !== undefined && a.due <= at) || (b !== undefined && b.due <= at);
   }
   /** Take out every timer of view ch due at `at`, in due order, into out (a function every is taken out too: the caller puts it back with its next due) */
-  takeDue(ch, at, out) {
+  takeDue(ch, at, out, includeCounts = true) {
     const mark = out.length;
-    for (const key of [ch, ch + '\0count']) {
+    for (const key of includeCounts ? [ch, ch + '\0count'] : [ch]) {
       const h = this._h.get(key);
       while (h?.size && h.top().due <= at) { out.push(h.pop()); this._n--; }
     }

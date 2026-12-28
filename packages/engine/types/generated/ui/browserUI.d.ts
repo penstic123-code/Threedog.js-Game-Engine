@@ -19,9 +19,7 @@ export function fadeScreen(engine: Engine, to: number, opts?: {
     seconds?: number;
     owner?: string;
 }): Promise<void>;
-export { injectUICSS };
 export function iconHTML(def: any): string;
-import type { Engine } from '../../core';
-import type { WindowOptions } from '../../gameplay';
-import type { UIWindow } from '../../gameplay';
-import { injectUICSS } from '../../../ui/theme';
+import type { Engine } from '../../core.js';
+import type { WindowOptions } from '../../gameplay.js';
+import type { UIWindow } from '../../gameplay.js';

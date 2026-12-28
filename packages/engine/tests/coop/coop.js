@@ -1,6 +1,7 @@
 // Co-op example game code, shared by the host and every client (the same file runs on all machines; only net({ role }) differs).
 // Two players share a chest and a shop. Everything that changes shared state is an op; the ones friends may request say net: 'peer'.
-import { createEngine, world, inventory, pickups, net } from '../../index.js';
+import { createEngine, world, net } from '../../index.js';
+import { inventory, pickups } from '@threedog/kits/rpg';
 
 const PRICE = { apple: 3, bread: 5 };
 const SELL = { apple: 2, bread: 3 };

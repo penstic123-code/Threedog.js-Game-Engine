@@ -17,7 +17,7 @@ import { readParams, keysSchema } from '../base/params.js';
 import { warnOnce } from '../base/validate.js';
 
 /** The id a player gets by default, and the id readers fall back to while no player was added */
-export const DEFAULT_PLAYER_ID = 'player';
+import { DEFAULT_PLAYER_ID } from '../scene/viewDefaults.js';
 
 const ADD_PARAMS = keysSchema(['id', 'input', 'body', 'drive']);
 const POSSESS_PARAMS = keysSchema(['drive']);
@@ -32,8 +32,9 @@ export class Player {
     /** The body this player started in (what a new game returns to; to leave a boat: possess(me.home)) @readonly @type {string | null} */ this.home = null;
     /** @internal */ this._body = null;
     /** @internal (body, input, dt) => intent; null = the characters module's walk */ this._drive = drive ?? null;
+    /** @internal identity of the current possession. Another ride can return to the same id. */ this._possession = null;
     /** @internal the body's hold: { remove() } while a character body is driven by the keys */ this._hold = null;
-    /** @internal body ids this player made (add with an object body): removed with the player */ this._made = null;
+    /** @internal body entry this player made: only its owner may dispose it */ this._made = null;
     /** @internal body id -> the drive it had, so a load that returns to a body drives it with that drive */ this._drives = new Map();
     /** @internal the vehicle a non-character body is, driven from the fixed step */ this._ride = null;
     /** @internal the stream source at the body (loads and simulates around it); null while there is no body */ this._src = null;
@@ -89,25 +90,39 @@ export class Players {
     if (input !== e.input && !e.input.seats.includes(input)) throw codedError('input-seat', 'players.add(): input is engine.input or a seat from engine.input.addSeat({ pad, keys })');
     if (drive !== undefined && typeof drive !== 'function') throw codedError('player-add', `players.add({ drive }): drive is (body, input, dt) => intent, got ${typeof drive}`);
     for (const [other, q] of this._by) if (other !== id && q.input === input && input !== e.input) throw codedError('input-seat', `players.add(): this seat already drives player '${other}'`);
-    if (body !== null && typeof body === 'object') this._maker?.check(body);   // refused before the old player is touched
-    this._by.get(id)?.remove();   // the same id again: the old player goes first, else two bodies answer the same keys
+    const old = this._by.get(id), make = body !== null && typeof body === 'object';
+    if (make) {
+      if (!this._maker) throw codedError('module-needs', "players.add({ body: { ... } }) makes a character: install characters() (openWorld() does), or pass the id of a world record");
+      this._maker.check(body);
+    } else if (body != null && !this._exists(body)) {
+      throw codedError('player-body', `players.add({ body: '${body}' }): no world record or character has that id. Add it first (engine.world.add), or pass an object to make a character`);
+    }
     const p = new Player(this, id, input, drive);
+    p.home = p._body = make ? body.id ?? id : body;
+    const same = old?._made && old._made.id === p._body;
+    // Replace in place so local input does not jump to the next seat. Body placement already needs the new lookup.
+    if (old) this._unbind(old);
     this._by.set(id, p);
     try {
-      if (body !== null && typeof body === 'object') {
-        if (!this._maker) throw codedError('module-needs', "players.add({ body: { ... } }) makes a character: install characters() (openWorld() does), or pass the id of a world record");
-        const id2 = body.id ?? id;
-        p._made = id2;
-        p._body = id2;   // before make: the body's first placement (a record in a car sits it down) already asks which player it belongs to
-        this._maker.make(p, body, id2);
-      } else {
-        p._body = body;
-        if (typeof body === 'string' && !this._exists(body)) throw codedError('player-body', `players.add({ body: '${body}' }): no world record or character has that id. Add it first (engine.world.add), or pass an object to make a character`);
+      if (make) p._made = this._maker.make(p, body, p._body, same ? old._made : null);
+      this._defineSave();
+      this._bind(p);
+    } catch (err) {
+      try {
+        this._unbind(p); p._src?.remove();
+        p._made?.dispose(p._made.existing, same ? old._made : null);
+      } finally {
+        if (old) { this._by.set(id, old); this._bind(old); }
+        else this._by.delete(id);
       }
-    } catch (err) { this._by.delete(id); throw err; }
-    p.home = p._body;
-    this._defineSave();
-    this._bind(p);
+      throw err;
+    }
+    if (old) {
+      old._src?.remove(); old._src = null;
+      if (same && !make) { p._made = old._made; p._made.owner = p; }
+      else old._made?.dispose(!!same);
+      old._made = old._body = null;
+    }
     return p;
   }
   /** The first player: the one whose input is the local user's; null when there is none @type {Player | null} */
@@ -119,9 +134,9 @@ export class Players {
   /** Every player, in the order they were added @returns {Player[]} */
   list() { return [...this._by.values()]; }
 
-  /** @internal The characters module says how a character body is made, held and driven; null when it goes (the keys let go of every body) @param {{ check: Function, make: Function, hold: Function, follow: (p, vehicle) => ({ remove(): void } | null), vehicle: Function, drive: Function, dispose: Function } | null} maker */
+  /** @internal The characters module says how a character body is made, held and driven; null when it goes (the keys let go of every body) @param {{ check: Function, make: Function, hold: Function, follow: (p, vehicle) => ({ remove(): void } | null), vehicle: Function, drive: Function } | null} maker */
   makeWith(maker) {
-    if (!maker) for (const p of this._by.values()) this._unbind(p);
+    if (!maker) for (const p of this._by.values()) { this._unbind(p); p._made = null; }
     this._maker = maker;
     if (maker) for (const p of this._by.values()) if (!p._hold && p._body != null) this._bind(p);   // a player made before the module came up
   }
@@ -144,7 +159,7 @@ export class Players {
   /** The body is a stream source: the world loads (models, colliders) and simulates around it, whatever it is (character, boat). No body, no source: the player's camera stands in (core/scene/cameras.js) */
   _source(p) {
     if (p._body == null) { p._src?.remove(); p._src = null; return; }
-    p._src ??= this.engine.stream._addSource(() => this.engine.control.position(p.id) ?? this.engine.view.focus, { name: `player:${p.id}`, simulate: true });
+    p._src ??= this.engine.stream?._addSource(() => this.engine.control.position(p.id) ?? this.engine.view.focus, { name: `player:${p.id}`, simulate: true });
   }
   _unbind(p) {
     p._hold?.remove(); p._hold = null; p._ride = null;
@@ -170,41 +185,52 @@ export class Players {
     if (body !== null && typeof body !== 'string') throw codedError('player-body', `player.possess(body): body is a world record id or null, got ${typeof body}`);
     if (typeof body === 'string' && !this._exists(body)) throw codedError('player-body', `player.possess('${body}'): no world record or character has that id`);
     if (o.drive !== undefined && typeof o.drive !== 'function') throw codedError('player-add', `player.possess(body, { drive }): drive is (body, input, dt) => intent, got ${typeof o.drive}`);
-    const before = p._body, beforeDrive = p._drive;
-    this._switch(p, body, o.drive);
-    const to = p._body;
-    return { remove: () => { if (this._by.get(p.id) === p && p._body === to && before !== to) this._switch(p, this._exists(before) ? before : p.home, beforeDrive); } };
+    const before = p._body, beforeDrive = p._drive, previous = p._possession, identity = {};
+    this._switch(p, body, o.drive, identity);
+    return { remove: () => {
+      if (this._by.get(p.id) !== p || p._possession !== identity) return;
+      if (before === null || this._exists(before)) this._switch(p, before, beforeDrive, previous);
+      else this._switch(p, p.home != null && this._exists(p.home) ? p.home : null);
+    } };
   }
-  /** Move player p to body, with the drive (undefined: the one it had for that body, else the one it has) */
-  _switch(p, body, drive) {
-    if (p._body != null) p._drives.set(p._body, p._drive);
-    p._drive = drive !== undefined ? drive : p._drives.get(body) ?? p._drive;
-    if (p._body === body) { this._bind(p); return; }   // same body, maybe another drive: the hold reads it live, the vehicle step too
-    p._body = body;
-    this._bind(p);
+  /** A remembered null drive is the normal walk, including after a ride with custom controls. */
+  _switch(p, body, drive, identity = null) {
+    const before = p._body, previous = p._drive;
+    p._drive = drive !== undefined ? drive : p._drives.has(body) ? p._drives.get(body) : previous;
+    if (before !== body) {
+      p._body = body;
+      try { this._bind(p); }
+      catch (err) { p._body = before; p._drive = previous; this._bind(p); throw err; }
+      if (before != null) p._drives.set(before, previous);
+    }
+    p._possession = identity;
   }
   _remove(p) {
     if (this._by.get(p.id) !== p) return;
     this._unbind(p);
     p._src?.remove(); p._src = null;
     this._by.delete(p.id);
-    if (p._made) this._maker?.dispose(p._made);
+    if (this._by.size === 0 && this._ridesHook) { this._ridesHook.remove(); this._ridesHook = null; }
+    p._made?.dispose(); p._made = null;
     p._body = null;
   }
 
   /** The part 'players': the local players' body and home. Defined by the first player, so it loads after the world records the bodies are in */
   _defineSave() {
-    if (this._part) return;
+    if (this._part || !this.engine.saves) return;
     this._part = this.engine.saves.define('players', {
       scope: 'local', atomic: true, version: 1,
+      initial: () => Object.fromEntries(this.list().map(p => [p.id, { body: p.home, home: p.home }])),
       save: () => Object.fromEntries(this.list().map(p => [p.id, { body: p._body, home: p.home }])),
       load: d => {
         for (const p of this._by.values()) {
           const s = d?.[p.id];
-          if (!s || s.body === p._body) continue;
+          if (!s) continue;
           const gone = s.body != null && !this._exists(s.body);
           if (gone) warnOnce(coded('possess-gone', `player '${p.id}' was saved in '${s.body}', which does not exist now: back in its home '${p.home}'`));
-          this._switch(p, gone ? p.home : s.body);
+          const next = gone ? (p.home != null && this._exists(p.home) ? p.home : null) : s.body;
+          if (next === p._body) { this._bind(p); p._possession = null; }
+          else this._switch(p, next);
         }
       },
     });

@@ -3,7 +3,10 @@
 // Wired: start screen (Continue / Start), autosave, Esc = pause + settings. Keep, replace (engine.ui.set) or delete each.
 // Look at: game/platformer.js (the feel), picture/tileArt.mjs (the gray placeholder art: restyle or replace it), public/levels/level1.tmj (open it in Tiled).
 // Recipes: npx threedog how "2d tile map" (recipe 01 section 14); tile maps and Tiled: recipe 16 section 13.
-import { createEngine, presets, world, grids, characters, followRig, settings } from 'threedog';
+import { createEngine, world, grids, followRig } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { THREE } from 'threedog';
 import { paintTiles } from './picture/tiles.js';
 import { createHero } from './picture/hero.js';

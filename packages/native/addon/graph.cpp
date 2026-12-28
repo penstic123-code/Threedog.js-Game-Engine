@@ -158,8 +158,8 @@ Node& cur() {
     return *g_stack.back();
 }
 
-RgOp& push(Op op) {
-    auto& ops = cur().ops;
+RgOp& push(Op op, Node& node = cur()) {
+    auto& ops = node.ops;
     ops.push_back(RgOp{op});
     return ops.back();
 }
@@ -400,7 +400,7 @@ std::vector<uint64_t> chunkAccSorted(Node& n) {
     return std::vector<uint64_t>(n.acc.begin() + (ptrdiff_t)n.chunkAcc, n.acc.end());
 }
 
-void useFramebuffer(IFramebuffer* fb);
+void useFramebuffer(IFramebuffer* fb, Node& node = cur());
 
 // 把第 l 层节点未交出的那一段交出去（切开它），节点之后录的从新的一段开始。
 // render pass 的新段重新声明附件：中间插进来的活可能把附件转到了别的状态，新段的第一批屏障要把它们转回 RT / DS
@@ -413,7 +413,7 @@ void emitPart(int l) {
     appendRoot(n.ops, acc, clears);
     n.chunkAcc = n.acc.size();
     for (uint32_t id : n.attach) n.acc.push_back((uint64_t)id << 3 | 2);
-    if (n.fb) useFramebuffer(n.fb);
+    if (n.fb) useFramebuffer(n.fb, n);
 }
 
 // 编译、回放全部已交出的段，段还回池子。回放中出的错由 guarded 记下，这里不会抛（只剩内存不足这类）
@@ -494,8 +494,9 @@ void rgEnd() {
     giveChunk(std::move(done->ops));
     g_nodePool.push_back(std::move(done));
     if (g_pendingBytes > g_earlyReplayBytes) {
-        // 一次加载大量贴图：上传数据在录制时拷了一份，攒太多先回放掉已交出的段（顺序不变，只是早点翻译成 NVRHI 调用）
-        // 这里在 RgScope 的析构里，不能抛：回放出的错留到下一次 rgFlush 再抛
+        // Early replay runs inside RgScope's destructor: validate placed alias layout without throwing,
+        // and leave any replay error to the next rgFlush().
+        aliasPreReplayCheck();
         replayEmitted();
         g_pendingBytes = 0;
     }
@@ -505,7 +506,7 @@ void rgAbandon() {
     if (g_stack.empty()) return;
     std::unique_ptr<Node> done = std::move(g_stack.back());
     g_stack.pop_back();
-    if (done->named) fsPassEnd(done->acc, false);
+    if (done->named) fsPassAbandon();
     giveChunk(std::move(done->ops));
     g_nodePool.push_back(std::move(done));
 }
@@ -515,6 +516,35 @@ void rgWrite(uint32_t id) { note(id, 2); }
 void rgGeometry(uint32_t id) { note(id, 4); }
 
 namespace {
+
+IFramebuffer* g_activeDrawFb = nullptr;
+
+static bool subresourcesOverlap(const TextureDesc& td, TextureSubresourceSet a, TextureSubresourceSet b) {
+    a = a.resolve(td, false);
+    b = b.resolve(td, false);
+    bool mipOverlap = a.baseMipLevel < b.baseMipLevel + b.numMipLevels && b.baseMipLevel < a.baseMipLevel + a.numMipLevels;
+    bool sliceOverlap = a.baseArraySlice < b.baseArraySlice + b.numArraySlices && b.baseArraySlice < a.baseArraySlice + a.numArraySlices;
+    return mipOverlap && sliceOverlap;
+}
+
+static bool fbWritesSubresource(IFramebuffer* fb, ITexture* tex, const TextureDesc& td, const TextureSubresourceSet& sub) {
+    if (!fb || !tex) return false;
+    const auto& fbd = fb->getDesc();
+    for (const auto& a : fbd.colorAttachments) {
+        if (a.texture == tex && subresourcesOverlap(td, a.subresources, sub)) return true;
+    }
+    if (fbd.depthAttachment.texture == tex && !fbd.depthAttachment.isReadOnly &&
+        subresourcesOverlap(td, fbd.depthAttachment.subresources, sub)) {
+        return true;
+    }
+    return false;
+}
+
+static IFramebuffer* currentNodeWriteFb() {
+    if (g_activeDrawFb) return g_activeDrawFb;
+    if (!g_passes.empty() && g_passes.back().node == rgDepth()) return g_passes.back().fb.Get();
+    return nullptr;
+}
 
 // 本次 draw / dispatch 里被 UAV 绑定的资源本体（视图已换成本体）：rgCompute / rgGfx 开头清空，rgBinding 记入，
 // rgIndirectRefs 用它跳过同一资源的间接 id 并在写后置脏。通常只有几块，线性查找比哈希集合快
@@ -533,18 +563,18 @@ uint32_t accessOf(ResourceStates st) {
     return 1;
 }
 
-void pushUse(uint8_t type, void* p, ResourceStates st, const TextureSubresourceSet& s = AllSubresources, bool uavRead = false) {
-    auto& o = push(Op::Use);
+void pushUse(uint8_t type, void* p, ResourceStates st, const TextureSubresourceSet& s = AllSubresources, bool uavRead = false, Node& node = cur()) {
+    auto& o = push(Op::Use, node);
     o.flag = type; o.p = p; o.u = (uint32_t)st; o.uavRead = uavRead;
     o.a = s.baseMipLevel; o.b = s.numMipLevels; o.c = s.baseArraySlice; o.d = s.numArraySlices;
 }
 
-void useFramebuffer(IFramebuffer* fb) {
+void useFramebuffer(IFramebuffer* fb, Node& node) {
     const auto& d = fb->getDesc();
-    for (const auto& a : d.colorAttachments) if (a.texture) pushUse(0, a.texture, ResourceStates::RenderTarget, a.subresources);
+    for (const auto& a : d.colorAttachments) if (a.texture) pushUse(0, a.texture, ResourceStates::RenderTarget, a.subresources, false, node);
     if (d.depthAttachment.texture)
         pushUse(0, d.depthAttachment.texture, d.depthAttachment.isReadOnly ? ResourceStates::DepthRead : ResourceStates::DepthWrite,
-                d.depthAttachment.subresources);
+                d.depthAttachment.subresources, false, node);
 }
 
 // 句柄要的状态，跟 rgBinding 的读写是同一张表
@@ -598,6 +628,7 @@ void rgPassFramebuffer(IFramebuffer* fb) {
 void rgUseFramebuffer(IFramebuffer* fb) { useFramebuffer(fb); }
 
 void rgSync() { push(Op::Sync); }
+void rgSetActiveDrawFb(IFramebuffer* fb) { g_activeDrawFb = fb; }
 
 // 绑定表里的句柄：读写推导和要的状态一次给出。SRV 是读，UAV 读写都可能（不知道着色器怎么用，两边都记）。
 // 视图（存储缓冲的 SRV / UAV 视图、贴图的 UAV 视图）的读写记在资源本体上，同一资源的不同视图在图里是同一个资源
@@ -607,6 +638,18 @@ void rgBinding(uint32_t id) {
     if (k == g_handleKind.end()) return;
     auto vp = g_viewParent.find(id);
     uint32_t res = vp != g_viewParent.end() ? vp->second : id;
+    if (g_activeDrawFb && (k->second == HandleKind::TextureSrv || k->second == HandleKind::TextureUav)) {
+        ITexture* tex = get<ITexture>(id);
+        const auto& td = tex->getDesc();
+        TextureSubresourceSet sub = AllSubresources;
+        if (k->second == HandleKind::TextureUav) {
+            uint32_t slices = td.dimension == TextureDimension::Texture3D ? 1 : td.arraySize;
+            sub = TextureSubresourceSet(g_uavMip[id], 1, 0, slices);
+        }
+        if (fbWritesSubresource(g_activeDrawFb, tex, td, sub)) {
+            fail("simultaneous read/write binding of active render-pass attachment subresource (handle " + std::to_string(id) + ")");
+        }
+    }
     switch (k->second) {
         case HandleKind::TextureSrv: case HandleKind::StructuredBuffer: case HandleKind::RawBuffer: case HandleKind::AccelStruct:
         case HandleKind::StorageSrv:
@@ -628,19 +671,51 @@ void rgBinding(uint32_t id) {
 //   - 本次 UAV 写到的资源只要有间接视图就置脏：下一次使用前补上 UAV -> SRV 屏障，否则下一个 pass 读到的是没挡住的写。
 // 其他置脏时刻（新登记、writeBuffer、嵌套节点开始、提交换命令列表）都只会把标记设为真，这里是唯一清掉它的地方，
 // 所以「跳过就保持为真」和它们不冲突
+static bool handleActiveAttachmentIndirect(uint32_t id, uint32_t resId, HandleKind kind, bool dirty) {
+    IFramebuffer* fb = currentNodeWriteFb();
+    if (!fb) return false;
+    if (kind != HandleKind::TextureSrv && kind != HandleKind::TextureUav) return false;
+    auto it = g_res.find(resId);
+    if (it == g_res.end()) return false;
+    ITexture* tex = static_cast<ITexture*>(it->second.Get());
+    const auto& td = tex->getDesc();
+    if (kind == HandleKind::TextureUav) {
+        uint32_t slices = td.dimension == TextureDimension::Texture3D ? 1 : td.arraySize;
+        TextureSubresourceSet sub(g_uavMip[id], 1, 0, slices);
+        return fbWritesSubresource(fb, tex, td, sub);
+    }
+    if (!fbWritesSubresource(fb, tex, td, AllSubresources)) return false;
+    if (dirty && (td.mipLevels > 1 || td.arraySize > 1)) {
+        uint32_t slices = td.dimension == TextureDimension::Texture3D ? 1 : td.arraySize;
+        for (uint32_t m = 0; m < td.mipLevels; m++) {
+            for (uint32_t s = 0; s < slices; s++) {
+                TextureSubresourceSet one(m, 1, s, 1);
+                if (!fbWritesSubresource(fb, tex, td, one)) {
+                    pushUse(0, tex, ResourceStates::ShaderResource, one);
+                }
+            }
+        }
+    }
+    return true;
+}
+
 void rgIndirectRefs() {
     if (!g_indirectDirty && g_uavThisCall.empty()) return;
     bool dirty = g_indirectDirty;
-    bool writtenIndirect = false;
+    bool deferredIndirect = false;
     for (uint32_t id : g_indirectIds) {
         auto vp = g_viewParent.find(id);
         uint32_t res = vp != g_viewParent.end() ? vp->second : id;
-        if (uavThisCall(res)) { writtenIndirect = true; continue; }
-        if (!dirty) continue;
         auto k = g_handleKind.find(id);
-        if (k != g_handleKind.end()) useHandle(id, k->second);
+        if (k == g_handleKind.end()) continue;
+        if (uavThisCall(res) || handleActiveAttachmentIndirect(id, res, k->second, dirty)) {
+            deferredIndirect = true;
+            continue;
+        }
+        if (!dirty) continue;
+        useHandle(id, k->second);
     }
-    g_indirectDirty = writtenIndirect;
+    g_indirectDirty = deferredIndirect;
     g_uavThisCall.clear();
 }
 
@@ -748,7 +823,8 @@ void rgFlush() {
         }
         for (int l = (int)g_stack.size() - 1; l >= 0; l--) emitPart(l);
         if (!g_emitted.empty()) {
-            // 执行顺序在交出时已经定好；编译按用途范围合成屏障批。生命周期在交出时已经报给别名，布局帧末才换
+            // Check placed alias layout safety before replaying commands (ADR-003 / F-011).
+            aliasPreReplayCheck();
             replayEmitted();
             aliasSegmentEnd();
         }

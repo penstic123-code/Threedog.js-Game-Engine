@@ -25,7 +25,7 @@ export const dof = /* @__PURE__ */ effect(function dof({ focus = 10, range = 2, 
 function dofNode(input, { tsl: T, display, scenePass, camera, p }) {
   const depth = scenePass.getTextureNode('depth'), color = display.texture(input), uv = T.screenUV, texel = T.vec2(1).div(T.screenSize);
   const { lin: linOf } = depthNodes(T, camera), lin = q => linOf(depth, q);
-  const coc = d => T.clamp(d.sub(p.focus).abs().sub(p.range).div(p.falloff), 0, 1).mul(p.maxBlur);
+  const coc = d => T.clamp(d.sub(p.focus).abs().sub(p.range).div(p.falloff.max(1e-6)), 0, 1).mul(p.maxBlur);
   return T.Fn(() => {
     const r = coc(lin(uv)).toVar();
     const out = color.sample(uv).toVar();

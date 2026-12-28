@@ -2,7 +2,7 @@
 
 > **Covers:** virtual cameras with priority (follow, first person, top-down, fixed shots, a still shot), switching, framing, limits, taking the view over.
 > **Use when:** choosing or tuning how the player sees the game.
-> **Shortest:** `openWorld({ camera: 'firstPerson' })`.
+> **Shortest:** place your existing Three.js camera directly, or add a rig with `engine.cameras.add(firstPersonRig())` (import `firstPersonRig` from `threedog`). If already using the optional world preset, `openWorld({ camera: 'firstPerson' })` installs it for you.
 > **Sections:** 1 Press V to switch between first and third person · 2 What the engine does for you · 3 Other common things · 4 Over the shoulder, lock-on framing, mouse · 5 Looking up, ground and walls, driving the view · 6 Chase camera behind a car · 7 Take over the player · 8 Orthographic view, and placing the camera yourself · 9 Screen shake and other camera offsets · 10 Your own camera · Parts you can use alone
 
 A camera is a **rig on a stack**: `const h = engine.cameras.add(followRig({ distance: 10 }), { priority })` puts one on, `h.remove()` takes it off, and the highest priority is the live one
@@ -67,7 +67,8 @@ cam.rig.frame(enemy.root);  // lock-on: turn to "behind the player, looking at t
 
 ## 5. Looking up, ground and walls, driving the view yourself (follow rig)
 ```js
-import { followRig, presets } from 'threedog';
+import { followRig } from 'threedog';
+import { presets } from '@threedog/kits/presets';
 engine.cameras.add(followRig(presets.camera.thirdPersonAction));  // locked mouse, look up ~60° and down, ground shortens the arm, walls pull in
 engine.cameras.add(followRig({ minPitch: -0.9, ground: 'shorten' }), { priority: 5 });  // or the same idea on your own options
 ```

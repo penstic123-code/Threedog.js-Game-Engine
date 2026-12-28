@@ -7,7 +7,7 @@ export class Areas {
     constructor(engine: any);
     /**
      * Add an area. box: { min, max } corners in world units; blend: metres inside the edge over which it fades in (default 1; 0 = a hard edge);
-     * exposure.compensation: stops added to the picture's target (+ brighter); exposure.min / max: the exposure multiplier range inside (omitted = unchanged);
+     * exposure.compensation: stops added to the picture's target (+ brighter); exposure.min / max: hard multiplier bounds. Omitted bounds inherit unless they conflict with a later explicit bound.
      * ambient: factor on the sky light (scene.environmentIntensity and the lights handed to scale()), 1 = unchanged. set(patch) changes it in place.
      * @param {AreaSpec} spec
      * @returns {{ name: string, remove(): void, set(patch: Partial<AreaSpec>): void, readonly weight: number }}

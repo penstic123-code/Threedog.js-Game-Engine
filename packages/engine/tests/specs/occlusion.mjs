@@ -22,7 +22,7 @@ const run = async ({ page, check, ev }) => {
   const s = await ev(() => window.occlusionCascades());
   check(`cascades built while culling hides: every fresh shadow camera sees hidden casters within 2 frames (took ${s.frames})`, s.hidden === 21 && s.lights >= 2 && s.frames >= 1 && s.frames <= 2, JSON.stringify(s));
   check(`cascades with culling on render ${s.ran} frames in a row: ${s.run.frames} drawn, no render error, no render of the scene camera nested in its own render`, s.run.frames >= s.ran && s.run.renderErrors.length === 0 && s.run.nestedSame === 0, JSON.stringify(s.run));
-  check(`the AO map's quad renders once per drawn frame (${s.run.mapRenders} renders in ${s.run.frames} frames)`, s.run.mapRenders === s.run.frames, JSON.stringify(s.run));
+  check(`the final AO map renders once per drawn frame (${s.run.mapRenders} renders in ${s.run.frames} frames)`, s.run.mapRenders === s.run.frames, JSON.stringify(s.run));
 };
 export const specs = [
   { name: '[guard] occlusion culling on WebGPURenderer: hidden skipped, picture and shadows unchanged, no gap coming into view', url: '/tests/occlusion/index.html?r=gpu', run },

@@ -22,6 +22,12 @@ export const FLOOR_SHARE = 0.15;  // floor level = the lowest 0.1 m height band 
 export const NO_ROOF = 1e4;       // m: "up" of a cell with nothing above it (any value >= COVERED means open sky)
 export const REGION_MASKS = ['window', 'interior', 'ceiling', 'floor', 'floorIn', 'under', 'open', 'sunFloor', 'sky', 'shadowed'];
 
+// Both the glass buffer and the colour averages have exactly one entry per complete cell.
+export function checkRegionSize(W, H) {
+  if (![W, H].every(n => Number.isSafeInteger(n) && n > 0 && n % GRID === 0))
+    throw new RangeError(`lighting regions: --size ${W}x${H} must be a positive multiple of ${GRID} on both axes`);
+}
+
 /** The per-cell geometry a source fills. hit/glass/sun are 0 or 1; p* is the hit position, ny its normal's y (nx, nz the rest: only the ray source fills them, the regions use ny), up the distance straight up; label indexes `labels` (-1 = none, only the ray source knows names).
  *  @param {number} N @returns {Cells} */
 export function newCells(N) {
@@ -29,19 +35,22 @@ export function newCells(N) {
 }
 
 /**
- * Geometry source 1: the native path tracer's AOV buffer (lucent-view --aov): 12 floats per pixel (position xyz, hit, normal xyz, ..., sun visibility at [7], distance up at [8]),
+ * Geometry source 1: the native path tracer's AOV buffer (room-view --aov): 12 floats per pixel (position xyz, hit, normal xyz, ..., sun visibility at [7], distance up at [8]),
  * then one glass-hit distance per GRID-sized cell at the end. Reads the pixel at each cell's centre.
  * @param {{ camPos: number[] }} meta @param {Float32Array} f the whole buffer @param {number} W @param {number} H @returns {Cells}
  */
 export function cellsFromAov(meta, f, W, H) {
+  checkRegionSize(W, H);
   const gw = W / GRID, gh = H / GRID, cell = newCells(gw * gh), glassT = f.subarray(W * H * 12), cp = meta.camPos;
   for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
     const k = gy * gw + gx, p = ((gy * GRID + GRID / 2) * W + gx * GRID + GRID / 2) * 12;   // the pixel at the cell's centre
     const hit = f[p + 3] > 0.5;
     cell.hit[k] = hit ? 1 : 0;
+    // The Native AOV stores 1e4 for a missed pane. Glass can have only sky behind it.
+    const solidT = hit ? Math.hypot(f[p] - cp[0], f[p + 1] - cp[1], f[p + 2] - cp[2]) : Infinity;
+    cell.glass[k] = glassT[k] !== 1e4 && glassT[k] < solidT ? 1 : 0;
     if (hit) {
       cell.px[k] = f[p]; cell.py[k] = f[p + 1]; cell.pz[k] = f[p + 2]; cell.ny[k] = f[p + 5]; cell.sun[k] = f[p + 7] > 0.5 ? 1 : 0; cell.up[k] = f[p + 8];
-      cell.glass[k] = glassT[k] < Math.hypot(f[p] - cp[0], f[p + 1] - cp[1], f[p + 2] - cp[2]) ? 1 : 0;
     }
   }
   return cell;
@@ -54,6 +63,7 @@ export function cellsFromAov(meta, f, W, H) {
  * @param {{ pos: number[], target: number[], fov: number }} cam fov = vertical, degrees @param {number} W @param {number} H @returns {Cells}
  */
 export function cellsFromRays(scene, cam, W, H) {
+  checkRegionSize(W, H);
   const gw = W / GRID, gh = H / GRID, cell = newCells(gw * gh), eps = 1e-3;
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const norm = a => { const l = Math.hypot(...a); return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -63,13 +73,13 @@ export function cellsFromRays(scene, cam, W, H) {
     const k = gy * gw + gx, sx = ((gx + 0.5) * GRID / W * 2 - 1) * tanH * W / H, sy = (1 - (gy + 0.5) * GRID / H * 2) * tanH;
     const d = norm([fwd[0] + right[0] * sx + upv[0] * sy, fwd[1] + right[1] * sx + upv[1] * sy, fwd[2] + right[2] * sx + upv[2] * sy]);
     const h = scene.cast(cam.pos, d);
+    if (scene.castGlass) cell.glass[k] = scene.castGlass(cam.pos, d) < (h?.t ?? Infinity) ? 1 : 0;
     if (!h) continue;
     const [x, y, z] = h.point, n = h.normal, o = [x + n[0] * eps, y + n[1] * eps, z + n[2] * eps];
     cell.hit[k] = 1; cell.px[k] = x; cell.py[k] = y; cell.pz[k] = z; cell.nx[k] = n[0]; cell.ny[k] = n[1]; cell.nz[k] = n[2];
     cell.sun[k] = scene.cast(o, scene.sunDir) ? 0 : 1;
     const roof = scene.cast(o, [0, 1, 0]);
     cell.up[k] = roof ? roof.t : NO_ROOF;
-    if (scene.castGlass) cell.glass[k] = scene.castGlass(cam.pos, d) < h.t ? 1 : 0;
     if (h.label) { let i = cell.labels.indexOf(h.label); if (i < 0) i = cell.labels.push(h.label) - 1; cell.label[k] = i; }
   }
   return cell;
@@ -116,7 +126,9 @@ export function classifyRegions(cell, panes) {
 /** The floor level: heights of the up-facing surfaces in 0.1 m bands; the lowest band (with its upper neighbour) holding FLOOR_SHARE of them. null with nothing up-facing. @param {number[]} ys */
 export function floorLevel(ys) {
   if (!ys.length) return null;
-  const lo = Math.min(...ys), c = []; for (const y of ys) { const b = Math.floor((y - lo) / 0.1); c[b] = (c[b] ?? 0) + 1; }
+  let lo = Infinity;
+  for (const y of ys) lo = Math.min(lo, y);
+  const c = []; for (const y of ys) { const b = Math.floor((y - lo) / 0.1); c[b] = (c[b] ?? 0) + 1; }
   for (let b = 0; b < c.length; b++) if ((c[b] ?? 0) + (c[b + 1] ?? 0) >= FLOOR_SHARE * ys.length) return lo + (b + 1) * 0.1;
   return lo;
 }

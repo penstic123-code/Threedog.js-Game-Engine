@@ -9,6 +9,7 @@
 // This file never changes chunk data; it only reads it.
 import { engineOwned } from '../../core/scene/things.js';
 import { needMaterial } from '../../core/base/validate.js';
+import { cloneMaterial } from '../../render/patches.js';
 import * as THREE from 'three/webgpu';
 import { terrainMaterial } from '../../render/materials.js';
 import { patchesOf, unpatchMaterial } from '../../render/patches.js';
@@ -67,7 +68,12 @@ export class TerrainDraw {
     /** @internal shading null in recolor goes back to this */ this._shading = config.get().shading;
     /** @internal effects: false means the material given at the start stays as given, so detail never reaches it */ this._effects = effects;
     /** @internal the material the engine dressed: the neutral one, or terrain({ material }) */
-    this._own = terrainMaterial(typeof material === 'function' ? material(e) : material, e, { effects, detail });
+    const factory = typeof material === 'function';
+    const supplied = factory ? material(e) : material;
+    // Borrow bare materials. Patches belong to this terrain and must never reach other meshes.
+    this._ownsBase = factory || !supplied || effects;
+    const base = !factory && supplied && effects ? cloneMaterial(supplied) : supplied;
+    this._own = terrainMaterial(base, e, { effects, detail });
     /** @internal the material the chunks draw with */ this._material = this._own;
     /** shape.side.material: island sides and bottoms (null: the ground material) */
     this._ownSideMat = typeof sideMat === 'function';
@@ -95,7 +101,7 @@ export class TerrainDraw {
     rec.group.visible = c.inView !== false;
     this.meshes.set(c, rec);
     this.engine.scene.add(engineOwned('terrain', rec.group));
-    this.engine.dev.budget.cost.end('build', t0);
+    this.engine.dev?.budget.cost.end('build', t0);
   }
   /** @internal view hook: an edit rebuilt the chunk's arrays */
   change(c) {
@@ -123,17 +129,17 @@ export class TerrainDraw {
 
   /**
    * The ground material every chunk draws with (a texture-shaded chunk draws a clone carrying its color map). Setting swaps it on every loaded chunk at once, draws it as
-   * given (no engine patch) and regenerates nothing
+   * given (no engine patch) and regenerates nothing. Set null to restore the initial material.
    * @type {any}
    */
   get material() { return this._material; }
   set material(m) {
+    if (m === null) m = this._own;
     needMaterial('terrain-option', 'engine.gfx.terrain.material', m, '; e.g. engine.gfx.terrain.material = applyEffects(new THREE.MeshStandardMaterial({ vertexColors: true }), { patches: engine.gfx.terrain.patches })');
     const was = this._material;
     if (m === was) return;
     this._material = m;
     this._remount();
-    if (was === this._own) was.dispose();   // only its GPU program: setting it back compiles it again
   }
   /** The patches on the engine's material (world, clouds, season, detail), so a game material keeps them through applyEffects(m, { patches }) */
   get patches() { return patchesOf(this._own); }
@@ -175,7 +181,9 @@ export class TerrainDraw {
 
   dispose() {
     this._view.remove();
-    this._own.dispose();
+    // A streamed-out chunk has already left the table, but its release job can still be waiting for a frame.
+    for (const c of this.meshes.keys()) this.remove(c);
+    if (this._ownsBase) this._own.dispose();
     if (this._ownSideMat) this.sideMat?.dispose();
   }
 }

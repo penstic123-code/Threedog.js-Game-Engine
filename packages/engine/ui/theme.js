@@ -106,7 +106,7 @@ export function injectUICSS(css = '') {
  * (ui.fonts: ['pixel'], registered with engine.assets.manifest({ fonts: { pixel: '/fonts/pixel.woff2' } }) and loaded at start()),
  * then used in ui.theme.font, e.g. '"pixel", system-ui'. The returned handle removes what it added (engine.dispose).
  * @internal
- * @param {{ uiRoot: HTMLElement }} engine
+ * @param {{ ui: { root: HTMLElement } }} engine
  * @param {UIOptions} [ui]
  * @returns {{ remove(): void }}
  */

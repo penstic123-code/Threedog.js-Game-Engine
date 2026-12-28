@@ -34,6 +34,7 @@ import { compileCapture } from './probeCapture.js';
 import { warmVisibility } from './probeVisibility.js';
 import { POINT_LEVELS } from './graphics.js';
 import { codedError } from '../core/base/errorHints.js';
+import { reportError } from '../core/base/errors.js';
 import { raysOwnIndirect } from './lit.js';
 import { seeThrough, fitBox, Brick, Volume, STRINGS, fmt } from './giBricks.js';
 import { captureScene, frameBudget, Pace } from './giBake.js';
@@ -42,6 +43,7 @@ import { giFrameMethods } from './giFrame.js';
 import { giInfoMethods } from './giInfo.js';
 
 /** @typedef {import('./giBricks.js').GiVolume} GiVolume */
+/** @typedef {{ name: string, readonly box: { min: number[], max: number[] }, remove(): void }} GiExclusion */
 
 // 'gfx.gi' tiers (precision only, one algorithm): level-0 probe spacing (meters), pool capacity (bricks, fewer when the device limits it), index window (level-0 cells), capture milliseconds per frame after play starts,
 // refine = total captures K per probe after refining (each with a different rotation, averaged with equal weight; error falls as 1/√K)
@@ -66,7 +68,7 @@ export class Gi {
     /** @internal */ this.dirty = false;
     /** @internal the two index textures need writing */ this.indexDirty = false;
     this._sun = null; /** one capture output per in-batch index (atlas + projection partial sums); readback is async, the next brick must not overwrite one that is not read yet */ this._targets = []; this._vis = []; this._last = null; /** @type {Promise<void> | null} the running visibility loop (one at a time, see _start) */ this._visLoop = null;
-    /** @internal the two layering height maps (giCover.js coverHeights), drawn by io.draw of CoverRing */ this.heights = null;
+    /** @internal the two layering height maps (giCoverDraw.js coverHeights), drawn by io.draw of CoverRing */ this.heights = null;
     /** @internal why the pool does not fit (offset pool exceeds the device texture size): GI is off and falls back to L0, reported once */ this.off = null;
     /** @internal for measurement (gi-room-check --gi-pass, convergence tests): a brick stops opening new passes after this many passes, the fade-in still runs. Comparing pass by pass against a reference needs to stop at pass N, otherwise the hundreds of frames waiting for the picture to settle keep baking to convergence;
      *  decided when opening a new pass (never stops midway): a pass's readback is async, so when pass N ends from outside, pass N + 1 may already be captured and being read back */
@@ -94,6 +96,7 @@ export class Gi {
     /** @internal the cover's queue number at ready (giFrame.js _resolveReady): the auto-brick wait covers the cover work queued up to it, none queued later */ this._coverMark = null;
     /** @internal whether the buried counts are drawn (= autoLive of the last frame): not drawn while auto placement is off (each costs a dozen more static geometry passes), redrawn for the whole window once when it turns on (CoverRing.recount) */ this._counting = false;
     /** @internal frustum of the bricks loading waits for (recomputed per frame by _seenTest) */ this._frustum = new THREE.Frustum();
+    this._cameraWorld = new THREE.Vector3();
     /** @internal the game's exclude boxes: no auto placement inside @type {{ box: THREE.Box3 }[]} */ this.excludes = [];
     /** @internal per level-0 cell column, the number of covered probes per cell (giCover.js coveredProbeCounts) and the number of buried probes not counted; a column touched by a landed layering map or buried count is invalidated; a change of the vertical window clears all
      *  @type {Map<number, { x: number, z: number, counts: Map<number, number>, buried: number }>} */ this.colCache = new Map(); this._colY = NaN;
@@ -136,8 +139,9 @@ export class Gi {
    * The box is laid on the world grid of probe bricks (tier spacing; spacing picks the nearest level, s or 2 s); where volumes overlap the higher priority (then the later one) owns a cell.
    * Outside it (and where it cannot vouch for a pixel) the plain sky light stays. fit: the room's Object3D (the box is fitted to its inner walls) or box: { min, max }.
    * kind 'exclude': no automatic bricks in the box (plain sky light there); returns { name, box, remove() }.
-   * @param {{ kind: 'volume' | 'exclude', name?: string, fit?: THREE.Object3D, box?: { min: number[], max: number[] }, spacing?: number, bounce?: number, priority?: number }} spec
-   * @returns {GiVolume}
+   * @template {'volume' | 'exclude'} K
+   * @param {{ kind: K, name?: string, fit?: THREE.Object3D, box?: { min: number[], max: number[] }, spacing?: number, bounce?: number, priority?: number }} spec
+   * @returns {K extends 'exclude' ? GiExclusion : GiVolume}
    */
   add(spec) {
     const s = spec ?? /** @type {any} */ ({});
@@ -167,7 +171,7 @@ export class Gi {
     return {
       name: v.name,
       /** the fitted or given box, world units */ get box() { return { min: v.box.min.toArray(), max: v.box.max.toArray() }; },
-      /** resolves once every brick of the volume has its first pass drawn (or failed, or the volume was removed) */ whenReady: v.whenReady,
+      /** resolves once every brick of the volume has its first pass drawn (or failed, GI was disabled, or the volume was removed) */ whenReady: v.whenReady,
       set: patch => v.set(patch), refresh: () => v.refresh(), info: () => v.info(), remove: () => v.remove(),
     };
   }
@@ -195,7 +199,7 @@ export class Gi {
     const e = this.e, on = e.mod.define('gi.enabled', { kind: 'value', base: true, save: false }), level = e.mod.define('gfx.gi', { levels: POINT_LEVELS.gi, switch: 'gi.enabled' });
     // the switch zeroes the bounce in the display index (data, no material recompiles) and stops the baking (_frame)
     const lit = on.point.watch(() => { this.dirty = true; });
-    const step = e.gfx.quality.autoStep('gfx.gi', { name: 'gi.bake', at: 'lighting' });
+    const step = e.gfx.quality.addAutoStep('gfx.gi', { name: 'gi.bake', at: 'lighting' });
     return { on: on.point, remove() { step.remove(); lit.remove(); on.remove(); level.remove(); } };
   }
 
@@ -223,7 +227,7 @@ export class Gi {
     this._compiling = true;
     const done = () => { this._compiling = false; };
     try { return compileCapture(this.e, { resolution: this.shFace, ...captureScene(this, new THREE.Box3()) })
-      .then(() => { if (this.e.phase !== 'disposed') { warmVisibility(this.e.renderer, this.e.scene, this.e.camera.position, seeThrough); this._warmCover(); } }).then(done, err => { done(); reportError(this.e, err, 'gi capture compile', { soft: true }); }); } catch (err) { done(); return Promise.reject(err); }
+      .then(() => { if (this.e.phase !== 'disposed') { warmVisibility(this.e.renderer, this.e.scene, this._cameraPosition(), seeThrough); this._warmCover(); } }).then(done, err => { done(); reportError(this.e, err, 'gi capture compile', { soft: true }); }); } catch (err) { done(); return Promise.reject(err); }
   }
 
   /** @internal engine.dispose() */
@@ -238,3 +242,6 @@ export class Gi {
 
 // The rest of the Gi, one file per job, mixed in by property descriptor (as Engine does)
 for (const part of [giLayoutMethods, giFrameMethods, giInfoMethods]) Object.defineProperties(Gi.prototype, Object.getOwnPropertyDescriptors(part));
+
+/** Construct a legacy raster brick GI instance (used by browserHost and opt-in Native brickGi). @param {any} engine */
+export function createGi(engine) { return new Gi(engine); }

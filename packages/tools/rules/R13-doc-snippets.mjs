@@ -60,7 +60,12 @@ export default {
         if (inBlock && /^\s*```\s*$/.test(line)) {
           inBlock = false;
           if (ALLOW.some(([d, k, frag]) => d === doc && k === n && frag == null)) return;
-          const code = buf.join('\n').replace(/(from\s+|import\s*\(\s*)(['"])(?:[^'"]*engine\/index\.js|@threedog\/engine|threedog)\2/g, (m, a, q) => `${a}${q}${INDEX}${q}`);
+          const code = buf.join('\n')
+            .replace(/(from\s+|import\s*\(\s*)(['"])(?:[^'"]*engine\/index\.js|@threedog\/engine|threedog(?:\/core)?)\2/g, (m, a, q) => `${a}${q}${INDEX}${q}`)
+            .replace(/(from\s+|import\s*\(\s*)(['"])(@threedog\/[\w-]+(?:\/[\w-]+)?)\2/g, (m, a, q, spec) => {
+              const resolved = P.optionalEntry(spec);
+              return resolved ? `${a}${q}${resolved.replaceAll('\\', '/')}${q}` : m;
+            });
           for (const m of code.matchAll(/\bfrom\s+['"]\.\/([\w-]+)\/[^'"]+['"]/g)) if (!TEMPLATE_DIRS.has(m[1])) bad.push({ level: 'error', file: doc, line: start + code.slice(0, m.index).split('\n').length - 1, msg: `js code block #${n}: imports ./${m[1]}/, a folder new games do not have`, fix: `use a folder of the game template (${[...TEMPLATE_DIRS].join(', ')})` });
           for (const m of code.matchAll(/\bslot:\s*'([^']+)'/g)) if (!slots.has(m[1])) bad.push({ level: 'error', file: doc, line: start + code.slice(0, m.index).split('\n').length - 1, msg: `js code block #${n}: '${m[1]}' is not a slot name`, fix: `use one of: ${[...slots].join(', ')}` });
           const file = `/__r13__/block_${blockIdx++}.js`;

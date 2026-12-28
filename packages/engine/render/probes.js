@@ -16,46 +16,78 @@ import { codedError, coded } from '../core/base/errorHints.js';
 import { warnOnce, fmt } from '../core/base/validate.js';
 import { vec3 } from '../core/base/math.js';
 import { bytesToBase64 } from '../core/base/util.js';
-import { readLayer } from './backend.js';
+import { readLayer, sceneLights } from './backend.js';
 import { captureSteps, captureRotation, makeCaptureTarget } from './probeCapture.js';
-import { mats, lit, noteFillLight, noteEnvironment, raysOwnIndirect } from './lit.js';
-import { isPool } from './lightmapPlace.js';
+import { mats, lit, isFill, raysOwnIndirect, visibleMaterials } from './lit.js';
+import { isPool, placeOf, ST_ATTRIBUTE } from './lightmapPlace.js';
 
-/**
- * The one place that says "this light counts twice" (lightmap baker design 7.1): probes.js and lightmap.js at load time, the picture check and describe all take its words.
- * Only what the shader cannot sort out itself is said. A material with a lightMap takes its diffuse indirect light from the map alone (the indirect-owner patch,
- * render/fx/patchNodes.tsl.js drops the hemisphere / ambient lights, the environment, LightProbe, probe grids and GI there), so a fill light is never doubled on it.
- * What is left:
- * - a probe set plus a fill light or the environment: the probes light every other material and saw that light in their bake;
- * - a lightMap beside a realtime direct light: the engine keeps direct light realtime and cannot tell from a map whether it holds direct light too
- *   (Blender's "Combined" bake does), so that light may count twice on it;
- * - a lightmap file plus a three probe grid: the grid lights the other meshes from another bake, so the two may not match where they meet.
- * @param {any} e @returns {string | null}
- */
-export function litTwice(e) {
-  const probes = !!e._probeSets?.size, file = !!e._lightmap;
-  const doubled = [], direct = [], grids = [];
-  let mapped = 0;
-  e.scene.traverseVisible(o => {
-    if (noteFillLight(o, probes ? doubled : [])) return;
-    if (o.isLightProbeGrid) grids.push(`probe grid ${o.name || o.id}`);
-    else if ((o.isDirectionalLight || o.isPointLight || o.isSpotLight || o.isRectAreaLight) && o.intensity > 0) direct.push(`${o.type} ${o.name || o.id}`);
-    else if (o.isMesh && mats(o).some(m => m?.lightMap && !isPool(m.lightMap))) mapped++;   // an engine bake holds only indirect light (its manifest says so); a map the game brought may hold direct light too
-  });
-  if (probes) noteEnvironment(e.scene, doubled);
-  const list = (/** @type {string[]} */ l) => l.slice(0, 2).join(', ') + (l.length > 2 ? ` and ${l.length - 2} more` : '');
-  const said = [];
-  if (doubled.length) said.push(bakeSeenScene(e)
-    ? `probe light is added on top of ${list(doubled)}, which the bake already saw, so it counts twice. Fix: lower it where the bake takes over, or bake without it.`
-    : `probe light is added on top of ${list(doubled)}. If the bake saw it, it counts twice (a loaded file does not say which lights it saw). Fix: lower it where the bake takes over, or bake without it.`);
-  // on the ray path the maps are not read at all, so nothing in them can count twice
-  if (mapped && direct.length && !raysOwnIndirect(e.renderer)) said.push(`material.lightMap on ${mapped} mesh(es) beside realtime ${list(direct)}: direct light stays realtime, so a map baked with direct light in it (Blender "Combined") counts that light twice. Fix: bake indirect light only.`);
-  if (file && grids.length) said.push(`the lightmap and ${list(grids)} come from different bakes: lightmapped meshes ignore the grid, the others take it, so the light may not match where they meet.`);
-  return said.length ? said.join(' ') : null;
+// A probe file stores irradiance, not source identities. Keep only weak references for
+// in-session bakes and discard them when the grid is replaced with arbitrary data.
+const captured = new WeakMap();
+const label = o => o.type + ' ' + (o.name || o.id);
+const list = names => names.slice(0, 2).join(', ') + (names.length > 2 ? ' and ' + (names.length - 2) + ' more' : '');
+
+/** @internal Share the caller's visible-scene walk. Inputs describe possible contributions, not pixel coverage. */
+export function indirectInputs(e) {
+  const fills = new Map(), direct = [], grids = new Set();
+  const rays = raysOwnIndirect(e.renderer);
+  let lightmapped = 0, unmapped = 0, external = 0, volumePools = 0;
+  function visit(o, onMaterial = null) {
+    if (o.isGIPool) { volumePools++; return; }
+    if (o.isLightProbeGrid) { if (o.intensity !== 0) grids.add(o); return; }
+    if (isFill(o)) fills.set(o, label(o));
+    if ((o.isDirectionalLight || o.isPointLight || o.isSpotLight || o.isRectAreaLight) && o.intensity > 0) direct.push(label(o));
+    if (!o.isMesh) return;
+    let mapped = false, fallback = false, custom = false;
+    for (const m of visibleMaterials(o, e.scene.overrideMaterial)) {
+      onMaterial?.(m);
+      if (!lit(m)) continue;
+      if (!m.lightMap) fallback = true;
+      else if (!isPool(m.lightMap)) { mapped = true; custom = true; }
+      else {
+        const attr = o.isInstancedMesh && o[ST_ATTRIBUTE];
+        if (attr) {
+          for (let i = 0; i < o.count && !(mapped && fallback); i++) {
+            if (attr.getY(i) >= 0) mapped = true; else fallback = true;
+          }
+        } else if (placeOf(o)[1] >= 0) mapped = true;
+        else fallback = true;
+      }
+    }
+    if (mapped) lightmapped++;
+    if (fallback) unmapped++;
+    if (custom) external++;
+  }
+  function finish() {
+    if (e.scene.environment && e.scene.environmentIntensity > 0) fills.set(e.scene.environment, 'scene.environment');
+    const known = [...grids].map(grid => captured.get(grid)).filter(Boolean);
+    const unknown = grids.size > known.length;
+    const conflicts = [], possible = [], said = [];
+    if (!rays && unmapped) for (const [source, name] of fills) {
+      if (known.some(sources => sources.has(source))) conflicts.push(name);
+      else if (unknown) possible.push(name);
+    }
+    if (conflicts.length) said.push('probe light is added on top of ' + list(conflicts) +
+      '. The bake also used this input, so it can count twice inside the grid. Fix: lower the overlapping fill or bake without it.');
+    if (possible.length) said.push('probe light is added on top of ' + list(possible) +
+      '. If the bake saw it, it can count twice (grid has no source record). Fix: check the bake inputs before reducing fill.');
+    if (!rays && external && direct.length) said.push(`material.lightMap on ${external} mesh(es) beside realtime ${list(direct)}: a map containing direct light can count it twice. Fix: bake indirect light only.`);
+    if (!rays && e._lightmap && grids.size && unmapped) said.push('The lightmap and probe grid may not match where they meet.');
+    return { fills: [...fills.values()], grids: grids.size, volumePools, lightmapped, unmapped, rays,
+      warning: said.length ? said.join(' ') : null, capturedOverlap: !!conflicts.length };
+  }
+  return { visit, finish };
 }
 
-/** True only when every baked light came from a bake made in this session (engine.gfx.probes.bake): it saw this scene's lights. A loaded file or a lightmap carries no record of them */
-export const bakeSeenScene = e => !!e._probeSets?.size && !e._lightmap && [...e._probeSets].every(s => s.source === 'bake');
+/** @internal Shared by the picture checks and the bake/load warnings. */
+export function inspectIndirect(e) {
+  const inputs = indirectInputs(e);
+  e.scene.traverseVisible(o => { if (!e.camera || e.camera.layers.test(o.layers)) inputs.visit(o); });
+  return inputs.finish();
+}
+
+/** @param {any} e @returns {string | null} */
+export function litTwice(e) { return inspectIndirect(e).warning; }
 
 const FORMAT = 'threedog-probes', VERSION = 2, MAX_PROBES = 4096, SH = 27;
 /** SH capture: cube face size in px per probe, every tier and every bake (engine.gfx.probes.bake's default and gi.js's capture; visibility keeps its own FACE = 16,
@@ -220,6 +252,7 @@ class ProbeSet {
    * @param {{ origin: number[], step: number[], sh: Float32Array, bakeMs?: number }} d same counts as this set
    */
   update(d) {
+    captured.delete(this.grid);
     Object.assign(this, { origin: d.origin, step: d.step, sh: d.sh, bakeMs: d.bakeMs ?? this.bakeMs });
     this.box = boxOf(this);
     atlasData(d.sh, this.counts, /** @type {any} */ (this._tex.image.data)); this._tex.needsUpdate = true;
@@ -288,7 +321,9 @@ function drawProbes(e, scene) {
 /** @param {any} e @param {any} data @param {any} o @returns {any} */
 function addSet(e, data, o) {
   e._probeView ??= e.dev?.defineViewMode('probes', { what: 'each light probe as a dot colored by its average light', apply: scene => drawProbes(e, scene) });
-  const set = new ProbeSet(e, data, o), { outside } = probeChecks(e), twice = litTwice(e);
+  const set = new ProbeSet(e, data, o);
+  if (o.sources) captured.set(set.grid, o.sources);
+  const { outside } = probeChecks(e), twice = litTwice(e);
   if (outside.length) warnOnce(coded('probes-check', fmt(STRINGS.outside, { n: outside.length, names: outside.slice(0, 3).join(', ') })));
   if (twice) warnOnce(coded('probes-check', twice));
   return set;
@@ -335,14 +370,39 @@ export const probeMethods = {
     const d = layout(o.bounds, o.spacing), n = d.counts[0] * d.counts[1] * d.counts[2];
     if (n > MAX_PROBES) throw codedError('probes-option', fmt(STRINGS.tooMany, { n, dims: d.counts.join(' x '), max: MAX_PROBES }));
     const t0 = performance.now();   // measure
+    const sources = new WeakSet();
+    const engine = /** @type {any} */ (this), scene = engine.scene;
+    const checkOwner = () => {
+      if (engine.phase === 'disposed' || engine.signal?.aborted || engine.scene !== scene) throw new DOMException('Probe bake cancelled', 'AbortError');
+    };
+    checkOwner();
+    const around = () => {
+      const restore = engine.gfx.areas?.suspendAmbient();
+      try {
+        // Capture cameras use layer zero. captureState has already hidden existing probes.
+        for (const light of sceneLights(scene)) {
+          if (!isFill(light) || !light.layers.isEnabled(0)) continue;
+          let parent = light;
+          while (parent && parent.visible) parent = parent.parent;
+          if (!parent) sources.add(light);
+        }
+        if (scene.environment && scene.environmentIntensity > 0) sources.add(scene.environment);
+        return restore ?? undefined;
+      } catch (err) { restore?.(); throw err; }
+    };
     const target = makeCaptureTarget(d.counts), [ox, oy, oz] = d.origin, [sx, sy, sz] = d.step;
     try {
       // refine captures, each with a different rotation per probe (key = integer grid coordinates + pass index, so a re-bake gets the same sequence), averaged with equal weights: independent samples of the same expectation
       for (let k = 0; k < o.refine; k++) {
-        for (const _ of captureSteps(this, { counts: d.counts, target, resolution: o.resolution, include: o.include, far: /** @type {any} */ (this).camera.far,
+        for (const _ of captureSteps(this, { counts: d.counts, target, resolution: o.resolution, include: o.include,
+          around, far: /** @type {any} */ (this).camera.far,
           position: (ix, iy, iz, out) => out.set(ox + ix * sx, oy + iy * sy, oz + iz * sz),
-          rotation: (ix, iy, iz, out) => captureRotation(ix, iy, iz, 0, k, 0, out) })) await new Promise(go => setTimeout(go));
+          rotation: (ix, iy, iz, out) => captureRotation(ix, iy, iz, 0, k, 0, out) })) {
+          await new Promise(go => setTimeout(go));
+          checkOwner();
+        }
         const sh = await readGrid(r, target.atlas, d.counts);
+        checkOwner();
         if (!k) d.sh = sh; else for (let i = 0; i < sh.length; i++) d.sh[i] += (sh[i] - d.sh[i]) / (k + 1);
       }
       // the mean rounded to half again, so the bake and its file are the same light (each capture already was)
@@ -350,8 +410,9 @@ export const probeMethods = {
       for (let i = 0; i < d.sh.length; i++) d.sh[i] = fromHalfFloat(toHalfFloat(d.sh[i]));
       fillBroken(d);
     } finally { target.dispose(); }
+    checkOwner();
     d.bakeMs = performance.now() - t0;   // measure
-    return addSet(this, d, { owner: o.owner, source: 'bake' });
+    return addSet(this, d, { owner: o.owner, source: 'bake', sources });
   },
   /**
    * A probe set from a file made by `handle.toJSON()` (no baking), on either renderer whichever one baked it. A wrong shape is refused with code `probes-data` and nothing is added.

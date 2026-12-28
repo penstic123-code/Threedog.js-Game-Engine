@@ -146,7 +146,7 @@ Rules that keep ops replayable and network-ready:
   actor stands is `engine.control.position(ctx.actor)`. `ctx` also has `source`, `tick` and `frozen`; a nested op inherits source and actor.
 - **Args are plain data and self-contained**: no three.js objects (pass `[x, y, z]`), and anything not in world data (aim direction, a clicked build
   position) goes in the args. Pass a fresh object each call; in dev the args are frozen because the history keeps them.
-- **All "may I" checks live in `can`**, so `run` never stops halfway. A failure always has a reason (camelCase English). Show it to the player through
+- **Put eligibility checks in `can`.** `run` can still fail; use `atomic` for rollback of registered state and `after` for committed side effects (§12). A failure always has a reason (camelCase English). Show it to the player through
   i18n (`e.i18n.t('op.shop.buy.' + r.code)`); the engine shows nothing itself.
 - An op may call another op inside `run` (logged with `depth`); `can` must not call `run` or change state.
 - Name ops `noun.verb`. A dot means "asking to do"; events (`noun:action`) mean "already happened". `run` emits your own domain events itself.
@@ -276,9 +276,12 @@ Tests that halt the loop name themselves (default `'game'`) and end their own ha
 engine.ops.define('craft.bread', {
   atomic: true,  // every save part declared atomic is undone if run fails or throws
   run(e, { oven }, ctx) {
-    e.inventory.of(ctx.actor).change('flour', -2);
+    const bag = e.inventory.of(ctx.actor);
+    if (!bag.has('flour', 2)) return { ok: false, code: 'missingFlour' };
+    const spent = bag.change('flour', -2);
+    if (!spent.ok) return spent;
     if (e.world.get(oven).heat < 3) return { ok: false, code: 'ovenCold', facts: [{ id: oven, field: 'heat', actual: e.world.get(oven).heat, expected: 3 }], nextActions: [{ op: 'oven.light', args: { oven } }] };
-    e.inventory.of().change('bread', 1);
+    return bag.change('bread', 1);  // failure rolls back the flour too
   },
   after: (e) => e.audio.playSfx('ding'),  // sound / animation: runs only after the op committed
 });

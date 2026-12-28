@@ -1,7 +1,7 @@
 // Part of content validation (called by content-check.mjs): quests. ctx holds the helper functions of the main file.
 
 /** ctx: { c, items, npcs, code, err, warn, checkRefs, checkPos, isObj, known, CONDITIONS, EFFECTS } */
-export function checkQuests({ c, items, npcs, code, err, warn, checkRefs, checkPos, isObj, known, CONDITIONS, EFFECTS }) {
+export function checkQuests({ c, started, items, npcs, code, err, warn, checkRefs, checkPos, isObj, known, CONDITIONS, EFFECTS }) {
   const quests = c.quests || {};
   // one goal: a plain step, or a part of a parallel step
   const goal = (g, w, part) => {
@@ -28,7 +28,7 @@ export function checkQuests({ c, items, npcs, code, err, warn, checkRefs, checkP
     checkRefs('quests', `fail of ${where}`, q.fail, CONDITIONS, 'fail condition');
     checkRefs('quests', `onFail of ${where}`, q.onFail, EFFECTS, 'onFail');
     if (q.onFail && !q.fail) warn('quests', `${where} has onFail but no fail condition, so it never runs`);
-    if (!q.startOn && !code.includes(`'${id}'`) && !JSON.stringify(c).includes(`"startQuest":"${id}"`)) warn('quests',
+    if (!q.startOn && !code.includes(`'${id}'`) && !started.has(id)) warn('quests',
       `${where} has no startOn and nothing starts it (startQuest or quests.start in code), so the player can never get it`);
   }
 }

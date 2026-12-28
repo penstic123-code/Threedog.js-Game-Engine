@@ -5,10 +5,10 @@
 //   上次这条 RenderObject 走 three 原路径时 backend.draw 编出的 DRAW 字（原样重放：pso、顶点 / 索引缓冲、各 bind group 句柄、绘制参数）。
 // 命令在流里的位置就是 three 本来发 draw 的位置，所以嵌套渲染（阴影图）、视口贴图拷贝、共享组（相机）的写入顺序与 three 完全相同，不需要快照或切段。
 //
-// 为什么能拷代表的字节：同一个 NodeBuilderState、同一个材质的 RenderObject，非共享 uniform 组的布局相同；白名单里的节点（见 classify）
-// 只有矩阵 / 位置随物体变，其余值只取决于材质（MaterialReferenceNode）、材质与场景（MATERIAL_SCENE_UNIFORMS：环境图强度 / 旋转、折射率）、
-// 固定对象（ReferenceNode / Object3DNode 指定了对象）或是常量。
-// 「代表」= 本次 render（three nodeFrame.renderId）里这个（NodeBuilderState, 材质）第一个出现的记录，它照常走 three 原路径把值算好写进自己的组。
+// Render objects with the same NodeBuilderState, material and original source share a uniform layout.
+// For the node types allowed by classify, only transforms and positions vary per object. Other inputs come
+// from the material, the scene, a fixed reference or a constant. The first record for each group and
+// nodeFrame.renderId takes the Three path and supplies that render's representative uniform values.
 // 材质不是每帧 FULL 刷新（没有 TSL 节点）时，three 对没变的物体不重写 uniform 组：RENDER / FRAME 级的值在非共享组里会停在旧值，拷代表会不同，
 // 所以这种组合不走捷径（classify 的 timedInObject）。
 //
@@ -58,7 +58,10 @@ function classify(ro) {
   for (const bg of ro.getBindings()) {
     for (const b of bg.bindings) {
       if (b.isNodeUniformsGroup) {
-        if (b.groupNode.shared) continue;
+        if (b.groupNode.shared) {
+          if (b.uniforms.some(u => u.nodeUniform?.node === modelNormalMatrix)) return no('shared modelNormalMatrix');
+          continue;
+        }
         const gi = groups.length;
         groups.push(b);
         for (const u of b.uniforms) { const w = where.get(u.nodeUniform.node); if (w) w.push(gi, u); else where.set(u.nodeUniform.node, [gi, u]); }
@@ -103,7 +106,10 @@ function classify(ro) {
       } else if (MATERIAL_SCENE_UNIFORMS.has(n) || textureUniforms.has(n)) {
         // 只取决于材质与场景 / 只取决于贴图：拷代表的（见 MATERIAL_SCENE_UNIFORMS、上面的 textureUniforms）
       } else if (n === modelNormalMatrix) {
-        if (!patch(n, PATCH_NORMAL)) return no('modelNormalMatrix not in an object group');
+        // r188 can keep this pure matrix updater after eliminating the last shader
+        // read (e.g. a standard material with no lights). Only live bindings need a patch.
+        // All shared groups have been checked above. Unknown update nodes still fall back.
+        if (where.has(n)) patch(n, PATCH_NORMAL);
       } else if (n.isMaterialReferenceNode === true || n instanceof Object3DNode) {
         // 值只取决于材质 / 固定对象：代表算的就是本物体的
       } else if (typeof n.updateReference === 'function' && 'property' in n && n.object !== null && n.object !== undefined) {
@@ -147,7 +153,8 @@ export class RecordTable {
     // (the output quad, whose pass nodes render the scene inside its own draw) then overflows the stack when three finally disposes it
     this._hooked = new WeakSet();
     this._classes = new WeakMap();    // NodeBuilderState -> classify 结果
-    this._keys = new WeakMap();       // NodeBuilderState -> Map(material -> 代表槽 { renderId, ids })
+    this._keys = new WeakMap();           // state -> material -> representative
+    this._overrideKeys = new WeakMap();   // override -> state -> source material -> representative
     this._mat = new Float64Array(32);   // matrixWorld，有 velocity 时后面跟上一帧矩阵
     this._mat32 = new Uint32Array(this._mat.buffer);
     // 本帧计数：fast 走了捷径；js 走 three 原路径，按原因分
@@ -186,6 +193,8 @@ export class RecordTable {
     const source = r._currentSourceMaterial;
     const rec = this._find(object, material, r._currentRenderContext, lightsNode, source, passId);
     this._pending = rec;
+    // Even with replay disabled, beforeSlow needs the matching record to undo native uniform patches.
+    if (!this.enabled) return false;
     if (rec === undefined) { this._count('new'); return false; }
     if (rec.cls.ok !== true) { this._count(rec.cls.reason); return false; }
     const ro = rec.ro;
@@ -201,6 +210,11 @@ export class RecordTable {
     // 记录里的 DRAW 字还指着已释放的顶点 / 索引缓冲句柄，所以 null 了就退回 three 原路径重登记
     if (ro.attributes === null) { this._count('geometry disposed'); return false; }
     if (ro.geometry !== geometry || ro.needsGeometryUpdate || ro.needsUpdate) { this._count('render object update'); return false; }
+    // A captured direct draw owns its index binding and instance count.
+    if (geometry.index !== rec.index || ro.getIndirect() != null ||
+        (geometry.isInstancedBufferGeometry && !object.isInstancedMesh && geometry.instanceCount !== rec.instanceCount)) {
+      this._count('draw parameters'); return false;
+    }
     const dr = geometry.drawRange;
     if (rec.group !== group || dr.start !== rec.drStart || dr.count !== rec.drCount || object.count !== rec.count || (group !== null && (group.start !== rec.gStart || group.count !== rec.gCount))) { this._count('draw parameters'); return false; }
     const av = rec.attrs;
@@ -377,6 +391,7 @@ export class RecordTable {
     const params = ro.getDrawParameters();
     rec.vertexCount = params.vertexCount; rec.instanceCount = params.instanceCount;
     const geometry = object.geometry, dr = geometry.drawRange;
+    rec.index = geometry.index;
     rec.group = group; rec.drStart = dr.start; rec.drCount = dr.count; rec.count = object.count;
     rec.gStart = group !== null ? group.start : 0; rec.gCount = group !== null ? group.count : 0;
     rec.clipping = clippingContext; rec.clippingVersion = clippingContext !== null ? clippingContext.version : -1;
@@ -385,11 +400,17 @@ export class RecordTable {
     for (const a of ro.getAttributes()) attrs.push(a, a.isInterleavedBufferAttribute ? a.data.version : a.version);
     const index = ro.getIndex();
     if (index !== null) attrs.push(index, index.version);
-    // 这一类（state, 材质）本次 render 的代表：内容是 three 刚算好的
-    let mats = this._keys.get(state);
-    if (mats === undefined) { mats = new Map(); this._keys.set(state, mats); }
-    let slot = mats.get(ro.material);
-    if (slot === undefined) { slot = { renderId: -1, ids: null, groups: null, repPso: 0, repCw: false, repCtx: null }; mats.set(ro.material, slot); }
+    // A shared pass material borrows uniforms such as opacity from its current source.
+    let keys = this._keys, owner = ro.material;
+    if (rec.source != null) {
+      keys = this._overrideKeys.get(ro.material);
+      if (keys === undefined) { keys = new WeakMap(); this._overrideKeys.set(ro.material, keys); }
+      owner = rec.source;
+    }
+    let mats = keys.get(state);
+    if (mats === undefined) { mats = new WeakMap(); keys.set(state, mats); }
+    let slot = mats.get(owner);
+    if (slot === undefined) { slot = { renderId: -1, ids: null, groups: null, repPso: 0, repCw: false, repCtx: null }; mats.set(owner, slot); }
     if (slot.renderId !== r._nodes.nodeFrame.renderId) {
       slot.renderId = r._nodes.nodeFrame.renderId;
       slot.ids = ids;

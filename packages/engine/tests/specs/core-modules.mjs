@@ -233,7 +233,7 @@ export const specs = [
         const S = mk(createEngine, 'cm-own-save');
         await S.start();
         let seen = null, v = 5;
-        S.use({ name: 'cmPart', type: 'rules', install(e, ctx) { (ctx.saves ?? e.saves).define('cmPart', { version: 2, save: () => ({ v }), load: d => { v = d.v; } }); } });
+        S.use({ name: 'cmPart', type: 'rules', install(e, ctx) { (ctx.saves ?? e.saves).define('cmPart', { version: 2, initial: { v }, save: () => ({ v }), load: d => { v = d.v; } }); } });
         S.unuse('cmPart');
         const saved = JSON.parse(JSON.stringify(S.saves.collect()));
         out.rides = saved.parts.cmPart?.v === 5 && saved.versions.cmPart === 2;
@@ -244,7 +244,7 @@ export const specs = [
         const R = mk(createEngine, 'cm-own-swap');
         await R.start();
         const box = (name, o = {}) => { const m = { name, type: 'rules', provides: ['cmBox'], v: o.v ?? 0,
-          install(e, ctx) { (ctx.saves ?? e.saves).define('cmBox', { save: () => ({ v: m.v }), load: d => { m.v = d.v; } }); if (o.boom) throw new Error('swap boom'); } }; return m; };
+          install(e, ctx) { (ctx.saves ?? e.saves).define('cmBox', { initial: { v: m.v }, save: () => ({ v: m.v }), load: d => { m.v = d.v; } }); if (o.boom) throw new Error('swap boom'); } }; return m; };
         const a = box('cmBoxA', { v: 9 });
         R.use(a);
         a.v = 10;

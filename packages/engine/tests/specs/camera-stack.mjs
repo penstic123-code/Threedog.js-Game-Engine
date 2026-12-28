@@ -13,15 +13,20 @@ export const specs = [
         const rig = () => ({ camera: new THREE.PerspectiveCamera(), update() {} });
         const lo = E.cameras.add(rig()), hi = E.cameras.add(rig(), { priority: 100 }), later = E.cameras.add(rig());   // later: priority 0, newer, but below the cutscene
         const out = { first: E.cameras.live() === hi };
-        hi.remove(); out.afterHi = E.cameras.live() === later;
+        const row = E.mod.get('camera').row(hi.player);
+        out.owner = row.writer === hi.id && row.also.some(h => h.owner === later.id && h.hidden);
+        try { later.set({ blend: 9, priority: NaN }); } catch (x) { out.edit = x.code; }
+        out.kept = later.priority === 0 && later.blend == null;
+        hi.remove(); hi.set({ priority: 200 }); out.afterHi = E.cameras.live() === later;
         later.remove(); lo.remove(); out.none = E.cameras.live();
         const bad = (() => { try { E.cameras.add(rig(), { priority: 'high' }); return null; } catch (x) { return x.code; } })();
-        return { ...out, bad, holds: !!E.describe().holds?.camera };
+        return { ...out, bad, left: E.cameras.list().length, holds: !!E.describe().holds?.camera };
       });
+      check('the named writer controls the output, failed edits leave both fields intact', r.owner && r.edit === 'mod-owner' && r.kept, JSON.stringify(r));
       check('highest priority live', r.first === true, JSON.stringify(r));
       check('leaving falls back to the latest of the rest', r.afterHi === true, JSON.stringify(r));
       check('empty stack: no live camera', r.none === null, JSON.stringify(r));
-      check('a priority that is not a number is refused', r.bad === 'mod-owner', JSON.stringify(r));
+      check('a priority that is not a number is refused', r.bad === 'mod-owner' && !r.left && !r.holds, JSON.stringify(r));
     },
   },
   {
@@ -34,9 +39,15 @@ export const specs = [
         const a = E.cameras.add(rig(), { priority: 5 }), b = E.cameras.add(rig(), { priority: 5 });
         const out = { two: E.cameras.live() === b };
         a.set({ priority: 5 }); out.again = E.cameras.live() === a;
+        const point = E.mod.get('camera');
+        const observer = point.watch(() => { if (point.value(a.player)?.priority === 7) throw new Error('cannot apply shot'); });
+        try { b.set({ priority: 7 }); } catch (x) { out.rejected = x.message; }
+        observer.remove();
+        out.kept = b.priority === 5 && E.cameras.live() === a;
         E.cameras.add(rig(), { priority: 4 }); out.below = E.cameras.live() === a;
         return out;
       });
+      check('a failed takeover preserves the previous order of equal priorities', r.rejected === 'cannot apply shot' && r.kept, JSON.stringify(r));
       check('newest of equals', r.two === true, JSON.stringify(r));
       check('a set() is the newest', r.again === true, JSON.stringify(r));
       check('a lower priority never takes over', r.below === true, JSON.stringify(r));
@@ -55,11 +66,17 @@ export const specs = [
         out.kept = E.mod.get('camera').size('p2');
         const holds = E.describe().holds;
         out.shown = [holds?.camera?.length, holds?.['camera[p2]']?.[0]?.priority];
+        E.cameras._frame(0);
+        const next = E.cameras.add(rig(), { player: 'p2', priority: 80, blend: 1 });
+        E.cameras._frame(0.1);
+        out.cut = E.cameras.live('p2') === next && !E.cameras.list().some(c => c.blending);
+        next.remove();
         mine.remove(); out.afterMine = E.cameras.live(); out.otherLive = E.cameras.live('p2') === other;
         return out;
       });
       check('live() is the local player stack, not the higher priority of another player', r.local === true, JSON.stringify(r));
       check('the other player has its own live camera', r.p2 === true, JSON.stringify(r));
+      check('the second view cuts directly to its rig without a stranded blend', r.cut, JSON.stringify(r));
       check('world:remove leaves a player stack', r.kept === 1, JSON.stringify(r));
       check('describe().holds lists both', r.shown[0] === 1 && r.shown[1] === 50, JSON.stringify(r));
       check('leaving the local stack does not touch the other', r.afterMine === null && r.otherLive === true, JSON.stringify(r));

@@ -103,7 +103,20 @@ export function entryProblems(where, entry, shape, { required = false, also = nu
 }
 
 /** content.fields: the table of a template, an engine entry shape, a game kind, or the shape a world record came from */
-export function fieldsOf(e, api, st, name) {
+export function fieldsOf(e, st, name) {
+  const direct = fieldTable(st, name);
+  if (direct) return direct;
+  // A record points to a kind, never to a second record.
+  const rec = e.world?.get(name);
+  if (rec) {
+    const table = fieldTable(st, rec.kind === 'prop' ? 'props' : rec.kind === 'pickup' ? 'pickups' : rec.kind);
+    if (table) return table;
+  }
+  const known = [...st.templates.keys(), ...Object.keys(PLACEMENT_FIELDS), ...Object.keys(st.kinds).filter(k => st.kinds[k]?.fields)];
+  throw codedError('unknown-name', `content.fields: ${missingText('field table', name, known)} (a template name, ${Object.keys(PLACEMENT_FIELDS).join(' / ')}, a game kind with fields, or a world record id)`);
+}
+
+function fieldTable(st, name) {
   if (st.templates.has(name)) {
     const state = st.templates.get(name).state ?? {}, own = schemaInfo(st.templateFields.get(name));
     for (const k in own) own[k].default = structuredClone(state[k]);   // the default is the state value: written once, in state
@@ -116,8 +129,4 @@ export function fieldsOf(e, api, st, name) {
     if (problems.length) throw codedError('content-misuse', problems.join('; '));
     return schemaInfo(shape);
   }
-  const rec = e.world?.get(name);
-  if (rec) return api.fields(rec.kind === 'prop' ? 'props' : rec.kind === 'pickup' ? 'pickups' : rec.kind);
-  const known = [...st.templates.keys(), ...Object.keys(PLACEMENT_FIELDS), ...Object.keys(st.kinds).filter(k => st.kinds[k]?.fields)];
-  throw codedError('unknown-name', `content.fields: ${missingText('field table', name, known)} (a template name, ${Object.keys(PLACEMENT_FIELDS).join(' / ')}, a game kind with fields, or a world record id)`);
 }

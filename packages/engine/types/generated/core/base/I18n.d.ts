@@ -7,7 +7,7 @@ export class I18n {
      * Merge string tables (a later table overrides an earlier one; never overrides text the game gave)
      * @param {StringTables} tables
      * @returns {this}
-     * @example engine.i18n.set({ 'zh-CN': { 'shop.buy': '购买 {name}' }, en: { 'shop.buy': 'Buy {name}' } });
+     * @example engine.i18n.set({ fr: { 'shop.buy': 'Acheter {name}' }, en: { 'shop.buy': 'Buy {name}' } });
      */
     set(tables: StringTables): this;
     /** Switch language ('auto' picks from the browser like createEngine) @param {string} l @experimental */
@@ -19,8 +19,8 @@ export class I18n {
      * @param {string} key
      * @param {Record<string, any>} [params]
      * @returns {string}
-     * @example engine.i18n.t('shop.buy', { name: '鱼' });
+     * @example engine.i18n.t('shop.buy', { name: 'Fish' });
      */
     t(key: string, params?: Record<string, any>): string;
 }
-import type { StringTables } from '../../../core';
+import type { StringTables } from '../../../core.js';

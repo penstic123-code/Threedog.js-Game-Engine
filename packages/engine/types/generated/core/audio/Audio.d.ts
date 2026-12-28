@@ -38,6 +38,16 @@ export class Audio {
         remove(): void;
     };
     /**
+     * Lightweight declarative Web Audio DSP insert on a bus (`lowpass`, `highpass`, `bandpass`, `lowshelf`, `highshelf`, `peaking`, `compressor`, `gain`).
+     * Native nodes are lazily created after audio unlocks; supports smoothed `set()`, clean `bypass()`, and idempotent `remove()`.
+     * @param {string} bus
+     * @param {DspOptions} spec
+     * @returns {DspHandle}
+     * @example const hp = engine.audio.addDsp('sfx', { kind: 'highpass', frequency: 400 }); hp.set({ frequency: 900 }, { fade: 0.1 }); hp.remove();
+     * @experimental
+     */
+    addDsp(bus: string, spec: DspOptions): DspHandle;
+    /**
      * Set a bus volume 0-1 ('master' for the total)
      * @param {string} bus
      * @param {number} v
@@ -228,4 +238,6 @@ export class Audio {
         at?: any;
     }): Promise<SoundHandle | null>;
 }
+import type { DspOptions } from '../../../core.js';
+import type { DspHandle } from '../../../core.js';
 import { SoundHandle } from './audioVoice.js';

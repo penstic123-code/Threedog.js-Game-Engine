@@ -1,6 +1,7 @@
 // Browser side: the quest log window as the UI part 'questLog'. Quests keeps the behavior through engine.ui (the J key toggles it; open = UI focus stack, input lock,
 // Esc closes, ui:open / ui:close 'questLog'); the part only draws { title, key, quests, close() }. Replace it or turn it off with engine.ui.set('questLog', ...).
 // Default picture: a .threedog-win window; its body can be replaced by ui.templates.quests({ quests }, { esc, t }) or restyled via .threedog-quest*.
+import { toggleOnKey } from '../../ui/UI.js';
 import { injectUICSS, esc } from '../../ui/browserUI.js';
 /** @import { Engine, UIPart } from '../../types/core' */
 /** @import { QuestLogView } from '../../types/gameplay' */
@@ -9,10 +10,11 @@ const NAME = 'questLog';
 
 /**
  * Default 'questLog' part: show(view) / update(view) draw the list, hide() hides it
+ * @internal
  * @param {Engine} engine
  * @returns {UIPart}
  */
-function questLogPart(engine) {
+export function questLogPart(engine) {
   injectUICSS();
   let w = null;
   const tools = { esc, t: (k, p) => engine.i18n.t(k, p) };
@@ -36,7 +38,7 @@ function questLogPart(engine) {
  * Declare the 'questLog' part and return the handle Quests uses: { open, toggle(on?), refresh() } (same shape toggleOnKey expects)
  * @param {Engine} e
  * @param {import('./Quests.js').Quests} q
- * @returns {{ readonly open: boolean, toggle(on?: boolean): void, refresh(): void }}
+ * @returns {{ readonly open: boolean, toggle(on?: boolean): void, refresh(): void, poll(): void }}
  * @internal
  */
 export function questLogWindow(e, q, ctx) {
@@ -45,6 +47,7 @@ export function questLogWindow(e, q, ctx) {
   const view = () => ({ title: e.i18n.t('quests.title'), key: e.input.label(q.action), quests: q.list(), close: () => e.ui.close(NAME) });
   ctx.ui.define(NAME, questLogPart, { modal: { cancel: eng => eng.ui.close(NAME), data: view } });
   const win = {
+    poll() { toggleOnKey(e, win, q.action); },
     get open() { return e.ui.isOpen(NAME); },
     toggle(on = !win.open) { if (on) e.ui.open(NAME); else e.ui.close(NAME); },   // session-scope: the player's log window ends with the playthrough
     refresh() { if (win.open) e.ui.get(NAME).update(view()); },

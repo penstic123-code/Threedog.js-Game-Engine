@@ -2,6 +2,7 @@
 // Reference render: the shared scene on real WebGPU (system Chrome) with three's own WebGPURenderer.
 //   node bin/reference.mjs <scene> <out.png>      e.g. basic out/ref-basic.png
 // Reuses the repo's real-WebGPU launcher (tools/browser.mjs); a page that did not get a real WebGPU backend fails, it never passes on the WebGL2 fallback.
+import { NATIVE_TONE } from '../src/picturePolicy.js';
 import { createServer } from 'node:http';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve, extname } from 'node:path';
@@ -24,13 +25,13 @@ import * as THREE from 'three/webgpu';
 import { build, SIZE } from '/scene/${name}.js';
 const renderer = new THREE.WebGPURenderer();
 renderer.shadowMap.enabled = true;
-renderer.toneMapping = THREE.NeutralToneMapping;   // the same default curve as NativeRenderer (src/NativeRenderer.js), so the two backends are compared on equal settings
+renderer.toneMapping = THREE.${NATIVE_TONE};
 renderer.setPixelRatio(1);
 renderer.setSize(SIZE.width, SIZE.height);
 document.body.appendChild(renderer.domElement);
 console.log('init...');await renderer.init();console.log('init ok', renderer.backend.isWebGPUBackend);
 if (!renderer.backend.isWebGPUBackend) throw new Error('not on real WebGPU');
-const { scene, camera, beforeRender, createPipeline } = build({ gi: ${!noGi} });
+const { scene, camera, beforeRender, createPipeline } = build({ gi: ${!noGi}, glb: ${process.env.THREEDOG_BEDROOM ? "'/assets/bedroom.glb'" : 'null'} });
 if (beforeRender) await beforeRender(renderer);
 let renderFrame = () => renderer.render(scene, camera);
 if (createPipeline) {
@@ -46,12 +47,12 @@ renderFrame();
 window.__done = 'webgpu'; console.log('done');
 </script>`;
 const MIME = { '.js': 'text/javascript', '.html': 'text/html', '.glb': 'model/gltf-binary' };
-const bedroomGlb = process.env.THREEDOG_BEDROOM || 'Z:/Lucent/scenes/imported/nc_bedroom_day/nc_bedroom_day.glb';
+const bedroomGlb = process.env.THREEDOG_BEDROOM;
 const server = createServer((req, res) => {
   const url = req.url.split('?')[0];
   try {
     const file = url === '/' ? null
-      : url === '/assets/nc_bedroom_day.glb' ? bedroomGlb
+      : url === '/assets/bedroom.glb' ? bedroomGlb
       : url.startsWith('/three/') ? join(threeDir, url.slice(7))
       : url.startsWith('/scene/') ? join(root, 'scene', url.slice(7))
       : url.startsWith('/src/') ? join(root, 'src', url.slice(5))

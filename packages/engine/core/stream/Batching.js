@@ -12,11 +12,11 @@
 //   return it, never an instance index (engine.rays tests layer 31 too). Your own THREE.Raycaster: batching.item(hit.object, hit.instanceId).
 //   Moving / hiding / removing the object updates its instance next frame (checked each frame on the object's own transform); recolor with tint().
 //   Ownership with BundleGroup: a mesh under a three BundleGroup is the bundle's. Batching leaves it alone, so each mesh has one owner; userData.batch = true on such a root warns once.
-//   Never batched: skinned / instanced / morphing meshes, the parts a model's clips move (root.animations: the rest of the model still batches), multi-material, transparent, ShaderMaterial, custom renderOrder /
+//   Never batched: skinned / instanced / morphing meshes, the parts a model's clips move (root.animations: the rest of the model still batches), multi-material, transparent, ShaderMaterial, NodeMaterial, custom renderOrder /
 //   layers / onBeforeRender, meshes with children, anything hlod registered (userData.hlod), and anything marked userData.batch = false (itself or a
 //   parent; a world record says batch: false).
-//   Safety net: a batched object whose meshes are changed afterwards (material swapped, shown, re-parented, a child part animated) goes back to plain meshes
-//   and its geometry is not batched again (dev warns once: mark such models userData.batch = false).
+//   Roots are checked each frame. A bounded sweep checks nested parts (256 meshes/frame): an edited part draws independently, siblings keep batching.
+//   Call refresh(root) after editing a static model for the next update. Keep continuously animated branches out with userData.static = false.
 //   Ownership with hlod: batching owns repeated things that are near enough to be built (props, views, stream entries) while they are near; in a far cell, where
 //   hlod draws their stand-ins, hlod holds them away (render/occlusion.js holdFar) and batching reads that hold as hidden (isHeldFar: the root's instances leave the
 //   batch, and come back when the hold ends), so a far cell never draws a stand-in and an instance of the same thing. hlod owns the level geometry it was given
@@ -25,10 +25,11 @@
 /** @import { BatchingOptions, BatchingStats } from '../../types/core' */
 import * as THREE from 'three/webgpu';
 import { warnOnce, DEV, note, fmt } from '../base/validate.js';
-import { BATCH_LAYER, build, join, leave, dissolve, color, localTint, bounds, snap, same, stored, inBundle, writeST } from './batchGroups.js';
+import { BATCH_LAYER, instancePose, build, join, leave, dissolve, color, localTint, baseMaterial, bounds, snap, same, stored, inBundle, writeST } from './batchGroups.js';
 import { ST_ATTRIBUTE, isPlaced } from '../../render/lightmapPlace.js';
 import { isUnder, isShown } from '../base/util.js';
 import { codedError, coded } from '../base/errorHints.js';
+import { FROZEN, drawRoots } from '../../render/staticGeometry.js';
 import { isHeldFar } from '../../render/occlusion.js';
 import { notePatch, patchOn } from '../scene/threePatches.js';
 import { engineOwned } from '../scene/things.js';
@@ -50,10 +51,10 @@ const CELL_SPAN = 4;
 const PART_CELL_DIV = 16;
 const VERIFY_MESHES = 256;   // entries the round robin looks at per frame; a root with more entries is checked in slices (info.vcur remembers where), so one huge model costs the same per frame as many small ones
 const PATCH = 'batching-draw-walk';
-notePatch(PATCH, "children of a parent holding batched meshes: those meshes are out of the array during the engine's own draw, back right after (core/stream/Batching.js)", () => {},
+notePatch(PATCH, "batching draw walk (core/stream/Batching.js): filter batched originals during the host draw without changing children. Restore on exit", () => {},
   { scope: 'objects in the scene', lost: 'three walks every batched original twice a frame again; a district of blocks pays about a third of its frame for meshes that do not draw' });
 const STRINGS = {
-  evicted: '[batching] a batched copy of "{name}" changed after batching ({why}); it is drawn on its own from now on. Mark models that animate parts or swap materials with batch: false on the record (userData.batch = false on the object)',
+  evicted: '[batching] "{name}" now draws independently ({why}). Use userData.static = false for dynamic parts. After a static edit, refresh the root with engine.gfx.batching.refresh(root).',
   noST: '[batching] "{name}" has a baked lightmap but sits in a batch built before it was loaded, which carries no placements: it is lit by the probes. Call engine.gfx.lightmap.load() before the first frame (or build the level after it)',
   opts: 'createEngine({ batching }) takes false or { minCount, cell }; unknown key "{key}"',
   // Batching is silent by design, but it moves the engine's content meshes to layer 31 and draws an InstancedMesh instead: code that walks the scene
@@ -66,7 +67,63 @@ const STRINGS = {
   hint: '{n} copies of "{name}" added by the game draw one by one (engine.gfx.batching only batches what the engine places). If they stay static, set ' +
     'obj.userData.batch = true on each before adding it to batch them as one InstancedMesh per cell',
 };
-const PROTO_BEFORE = THREE.Object3D.prototype.onBeforeRender;
+const proto = THREE.Object3D.prototype;
+
+// Three owns the transform calculation. Keep children intact even inside
+// render hooks. Only the matrix walk and Native collection use the shorter list.
+function updateDrawnWorld(force) {
+  const s = drawRoots.get(this);
+  if (!s) return proto.updateMatrixWorld.call(this, force);
+  const dirty = this.updateWorldMatrix(false, false, force);
+  const moved = !s.world.equals(this.matrixWorld);
+  if (moved) s.world.copy(this.matrixWorld);
+  const children = moved || (force && !this.parent) ? this.children : s.drawn;
+  for (let i = 0, n = children.length; i < n; i++) children[i].updateMatrixWorld(dirty);
+}
+
+function useDrawRoots(s) {
+  const o = s.parent;
+  drawRoots.set(o, s);
+  if (o.updateMatrixWorld === proto.updateMatrixWorld && o.updateWorldMatrix === proto.updateWorldMatrix
+      && o.updateMatrix === proto.updateMatrix && !Object.hasOwn(o, 'updateMatrixWorld') && Object.isExtensible(o))
+    o.updateMatrixWorld = updateDrawnWorld;
+}
+
+function restoreDrawRoots(o) {
+  if (o.updateMatrixWorld === updateDrawnWorld) delete o.updateMatrixWorld;
+  drawRoots.delete(o);
+}
+function perObjectDraw(m) {
+  return m.onBeforeRender !== proto.onBeforeRender || m.onAfterRender !== proto.onAfterRender
+    || m.onBeforeShadow !== proto.onBeforeShadow || m.onAfterShadow !== proto.onAfterShadow
+    || m.customDepthMaterial || m.customDistanceMaterial || m.occlusionTest === true;
+}
+function sharedDraw(mat) {
+  return mat && !mat.transparent && !mat.isShaderMaterial && !mat.isNodeMaterial
+    && !mat.clippingPlanes?.length && mat.onBeforeRender === THREE.Material.prototype.onBeforeRender
+    && mat.onBeforeCompile === THREE.Material.prototype.onBeforeCompile;
+}
+function drawKey(m, mat) {
+  return `${m.geometry.id}|${mat.id}|${+m.castShadow}${+m.receiveShadow}`;
+}
+// Also used when returning from a hidden branch and when a waiting cell first batches.
+function staticBranch(m, root) {
+  for (let p = m; p; p = p.parent) {
+    if (p.userData.batch === false || p.userData.static === false || p.isClippingGroup || p.isBundleGroup) return false;
+    if (p === root) return true;
+  }
+  return false;
+}
+function entryChange(m, g, skipSharedMat = false) {
+  if (m.layers.mask !== HIDDEN) return 'layers';
+  if (m.material !== g.material || (!skipSharedMat && !sharedDraw(m.material))) return 'material';
+  if (m.geometry !== g.geometry) return 'geometry';
+  if (m.children.length) return 'children';
+  if (m.castShadow !== g.cast || m.receiveShadow !== g.receive) return 'shadow flags';
+  if (m.userData.batch === false || m.userData.static === false || perObjectDraw(m)
+      || m.renderOrder !== 0 || !m.frustumCulled || !m.matrixWorldAutoUpdate) return 'per-object drawing';
+  return '';
+}
 const PART_AT = new THREE.Vector3();
 /** A root that draws nothing for now: the game hid it, or something holds it away (a far cell draws its stand-in; render/occlusion.js isHeldFar) */
 const away = r => !r.visible || isHeldFar(r);
@@ -101,25 +158,31 @@ export class Batching {
     /** @internal key -> group */ this.groups = new Map();
     /** @internal root -> info */ this.roots = new Map();
     /** @internal roots with at least one batched mesh (checked every frame) */ this.live = new Set();
+    /** @internal frozen static roots with batched meshes (fast visibility/thaw check; mutations swept in bounded _verify) */ this.frozenLive = new Set();
     /** @internal */ this.list = [];
     /** @internal */ this.cursor = 0;
     /** @internal roots added since the last update */ this.incoming = new Set();
-    /** @internal mesh -> its original material while a local tint clone is on it (weak: a tinted mesh that left for good must not stay here) */ this.orig = new WeakMap();
+    /** @internal mesh -> base material and owned tint clone */ this.local = new WeakMap();
     /** @internal mesh -> tint color */ this.tints = new WeakMap();
     /** @internal loaded scene -> how often its most repeated geometry + material pair occurs (markRepeats) */ this.repeats = new WeakMap();
-    /** @internal geometries evicted once (never batched again) */ this.banned = new WeakSet();
+    /** @internal individual meshes evicted after local edits */ this.banned = new WeakSet();
     /** @internal batch InstancedMesh -> group */ this.byMesh = new WeakMap();
     /** Geometries and materials a live batch draws (engine.remove does not dispose these) @type {Map<any, number>} @experimental */ this.held = new Map();
+    /** @internal Listeners for 0->1 and 1->0 aggregate hold edges (e.g. native asset lease registry). */ this._holdListeners = new Set();
     /** Parent of every batch InstancedMesh (in the scene) @type {THREE.Group} */
     this.root = engineOwned('batching', new THREE.Group());   // the registry is up by now: unmarked, scene.add would adopt it as a game object
     this.root.name = 'batching'; this.root.matrixAutoUpdate = false; this.root.userData.batch = false;
     /** @internal dev: 'geometry.id|material.id' -> how many unbatched game meshes draw it (the opt-in hint) */ this.plain = new Map();
     /** @internal dev: game root -> the plain keys it counted (taken back when it leaves the scene) */ this.counted = new Map();
     /** @internal dev: the key the hint is about (null until some key reached minCount) */ this._hintKey = null; /** @internal the hint console line was printed */ this._hinted = false;
-    /** @internal parent -> { parent, all, count, last, drawn }: parents whose batched children skip the draw walk */ this.skips = new Map();
+    /** @internal parent -> { parent, world, drawn }: parents whose batched children skip the draw walk */ this.skips = new Map();
     /** @internal parents with a join, leave or child change since skips was listed */ this.skipsStale = new Set();
-    /** @internal the children are swapped right now */ this.skipping = false;
+    /** @internal the filtered draw lists are active */ this.skipping = false;
     /** @internal */ this._on = false;
+    /** @internal */ this._childrenChanged = ev => {
+      if (this.skipping) restoreDrawRoots(ev.target);
+      this.skipsStale.add(ev.target);
+    };
     /** @internal */ this._add = ev => { if (ev.child !== this.root) this.incoming.add(ev.child); };
     /** @internal */ this._rem = ev => { this.incoming.delete(ev.child); this._untrack(ev.child); this._uncount(ev.child); };
     if (opts !== false) this.enabled = true;
@@ -135,15 +198,17 @@ export class Batching {
       s.addEventListener('childadded', this._add); s.addEventListener('childremoved', this._rem);
       for (const c of s.children) if (c !== this.root) this.incoming.add(c);
     } else {
+      this.unskip();
       s.removeEventListener('childadded', this._add); s.removeEventListener('childremoved', this._rem);
       for (const r of [...this.roots.keys()]) this._untrack(r);
-      this._listSkips();   // lets go of the parents
+      for (const parent of this.skips.keys()) this._dropSkip(parent);
+      this.skipsStale.clear();
       this.incoming.clear(); this.root.removeFromParent();
       this.plain.clear(); this.counted.clear(); this._hintKey = null;   // switching on again recounts every root
     }
   }
   /** Cell edge in meters (default four engine.stream cells, 256 m) @type {number} @internal */
-  get cell() { return this._cell ?? this.engine.stream.cellSize * CELL_SPAN; }
+  get cell() { return this._cell ?? (this.engine.stream?.cellSize ?? 32) * CELL_SPAN; }
   /** @internal */
   set cell(v) { this._cell = v; this._rescan(); }
 
@@ -193,6 +258,8 @@ export class Batching {
    * @internal
    */
   item(mesh, index) { return this.byMesh.get(mesh)?.items[index]?.info.root ?? null; }
+  /** @internal A draw hit needs the exact source part, even when the placed root is a large group. */
+  sourcePart(mesh, index) { return this.byMesh.get(mesh)?.items[index]?.mesh ?? mesh; }
   /**
    * Recolor one placed object: its color is multiplied by `color` (instance color when batched, a cloned material otherwise); null restores it.
    * @param {THREE.Object3D} obj
@@ -227,12 +294,32 @@ export class Batching {
     if (most >= this.minCount && root.userData.batchParts === undefined) root.userData.batchParts = true;
   }
   /** Re-check one object now (after you changed its parts by hand, or set userData.batch on a root already in the scene); normally automatic @param {THREE.Object3D} obj */
-  refresh(obj) {
+  refresh(obj) { this._refresh(obj, true); }
+  /** @internal Rebind only the affected placements after a temporary visibility or material edit.
+   * Root edits and changes to batch eligibility need the normal tracking pass, preserving prior evictions. */
+  _refreshOverride(obj) {
+    if (!this._on || obj === this.engine.scene) return;
+    const info = this._infoOf(obj);
+    if (!info || info.root === obj) { this._refresh(obj, false); return; }
+    if (away(info.root) || info.moving) return;
+    for (const entry of info.entries) {
+      const m = entry.mesh;
+      if (!isUnder(m, obj) || (!entry.group && !info.hidden?.has(entry))) continue;
+      this._detachEntry(entry);
+      info.hidden?.delete(entry);
+      m.updateWorldMatrix(true, false);
+      if (!staticBranch(m, info.root) || !this._eligible(m)) { this._refresh(obj, false); return; }
+      this._attachEntry(entry);
+    }
+  }
+  /** @internal */
+  _refresh(obj, reconsider) {
     // a part of a placed object: the object is what goes round again. Untracked (none of its meshes qualified, all hlod's, say): the scene child holding the part
     const info = this._infoOf(obj);
     let root = info?.root ?? obj;
     while (!info && root.parent && root.parent !== this.engine.scene) root = root.parent;
     if (info) this._untrack(root);
+    if (reconsider) obj.traverse(o => this.banned.delete(o));
     this._uncount(root);
     if (root.parent === this.engine.scene) this.incoming.add(root);
   }
@@ -241,7 +328,22 @@ export class Batching {
   update() {
     if (!this._on) return;
     if (this.incoming.size) { for (const r of this.incoming) if (r.parent === this.engine.scene) this._track(r); this.incoming.clear(); }
+    this._tickSeq = (this._tickSeq ?? 0) + 1;
     for (const info of this.live) this._check(info);
+    // Fast path for frozen static content (FROZEN.has(r) && !r.matrixAutoUpdate): thawContent restores matrixAutoUpdate = true,
+    // so checking !r.visible || r.matrixAutoUpdate || isHeldFar(r) catches hide/thaw/far-hold on frame 1 with zero Map/WeakMap lookups.
+    if (this.frozenLive.size) {
+      for (const info of this.frozenLive) {
+        const r = info.root;
+        if (!r.visible || isHeldFar(r)) { this._detach(info); continue; }
+        if (r.matrixAutoUpdate) {
+          info.frozen = false;
+          this.frozenLive.delete(info);
+          this.live.add(info);
+          this._check(info);
+        }
+      }
+    }
     // round robin: look for parts changed behind our back. Bounded in meshes, not roots: a streamed city block is one root with hundreds of meshes,
     // and 256 roots a frame checked every mesh of a district every frame (a quarter of the frame in the city stress run)
     const L = this.list;
@@ -253,67 +355,92 @@ export class Batching {
     }
     for (const g of this.groups.values()) if (g.dirty) { g.dirty = false; bounds(g); }
   }
-  /**
-   * @internal Called right before the frame's draw: batched originals leave their parent's children until unskip(), so three's two whole-scene walks
-   * (updateMatrixWorld, the draw list) do not visit meshes that never draw. They cost more than the draws themselves in a district of blocks. Only this
-   * window: game code, raycasts and scene.traverse always see the scene as it was built. Scene changes made during a render are lost here (three itself
-   * walks these arrays then, so that was never safe). A root that is itself the batched mesh stays: it sits in the scene's own children.
-   */
+  /** @internal Limit filtering to the host draw. Keep the public scene intact. */
   skip() {
-    if (!this._on || !patchOn(PATCH)) return;
-    // three appends on add, so count and last child together see every add and remove, also a swap that keeps the count
-    for (const s of this.skips.values()) { const c = s.parent.children; if (c.length !== s.count || c[c.length - 1] !== s.last) this.skipsStale.add(s.parent); }
+    if (!this._on || this.skipping || !patchOn(PATCH)) return;
     if (this.skipsStale.size) this._listSkips();
-    for (const s of this.skips.values()) { s.all = s.parent.children; s.parent.children = s.drawn; }
+    for (const s of this.skips.values()) useDrawRoots(s);
     this.skipping = true;
   }
-  /** @internal Right after the draw: every parent gets its real children back */
+
+  /** @internal Restore the project hierarchy when the draw returns, including on failure. */
   unskip() {
     if (!this.skipping) return;
     this.skipping = false;
-    for (const s of this.skips.values()) s.parent.children = s.all;
+    for (const parent of this.skips.keys()) restoreDrawRoots(parent);
   }
-  /** @internal A mesh joined or left a batch: its parent is listed again before the next draw. A root that is itself the mesh sits in the scene's children, which are never skipped */
-  _skipChanged(e) { if (e.mesh !== e.info.root && e.mesh.parent) this.skipsStale.add(e.mesh.parent); }
-  /**
-   * @internal What is left of the changed parents' children without their batched meshes. Only those parents: listing every parent went through every batched mesh of the district
-   * each time a block came or went. A child hung on a batched mesh still draws until the round robin evicts it, so a mesh with children is not skipped.
-   */
+
+  _skipChanged(e) {
+    // A mesh can be reparented before the verification lap reaches it.
+    const parent = e.slot < 0 ? e.filteredParent : e.mesh.parent;
+    e.filteredParent = e.slot < 0 ? null : parent;
+    if (!parent) return;
+    if (this.skipping) restoreDrawRoots(parent);
+    this.skipsStale.add(parent);
+  }
+
+  _dropSkip(parent) {
+    if (!this.skips.delete(parent)) return;
+    parent.removeEventListener('childadded', this._childrenChanged);
+    parent.removeEventListener('childremoved', this._childrenChanged);
+  }
+
   _listSkips() {
     for (const parent of this.skipsStale) {
+      if (!isUnder(parent, this.engine.scene)) { this._dropSkip(parent); continue; }
       const drawn = parent.children.filter(c => !c.userData.batched || c.children.length);
-      if (drawn.length === parent.children.length) this.skips.delete(parent);
-      else this.skips.set(parent, { parent, all: null, count: parent.children.length, last: parent.children.at(-1), drawn });
+      if (drawn.length === parent.children.length) { this._dropSkip(parent); continue; }
+      if (!this.skips.has(parent)) {
+        parent.addEventListener('childadded', this._childrenChanged);
+        parent.addEventListener('childremoved', this._childrenChanged);
+      }
+      this.skips.set(parent, { parent, world: parent.matrixWorld.clone(), drawn });
     }
     this.skipsStale.clear();
   }
+
+  /** @internal Subscribe to aggregate hold edges (0->1 held=true, 1->0 held=false) for batched geometries/materials. */
+  onHoldEdge(fn) {
+    this._holdListeners.add(fn);
+    return { remove: () => { this._holdListeners.delete(fn); } };
+  }
   /** @internal */
-  dispose() { this.enabled = false; this.groups.clear(); }
+  _emitHoldEdge(resource, held) {
+    for (const fn of [...this._holdListeners]) {
+      try { fn(resource, held); } catch { /* listener failure must not break batching */ }
+    }
+  }
+  /** @internal Unwrap any temporary per-mesh tint clone to its underlying authored material. */
+  baseMaterialOf(m) { return baseMaterial(this, m); }
+
+  /** @internal Release the draw groups when the owner shuts down. */
+  dispose() { this.enabled = false; this.groups.clear(); this._holdListeners.clear(); }
 
   // ---------- tracking ----------
   /** @internal */
   _track(root) {
     if (this.roots.has(root)) return;
     // Engine content (CONTENT owners) or a game root that opted in; everything else stays exactly as the game made it
-    const u = root.userData, owner = this.engine._things?.byObj.get(root)?.owner, mine = u.batch === true || CONTENT.has(owner);
+    const u = root.userData, owner = this.engine._things?.byObj.get(root)?.owner, mine = u.batch === true || FROZEN.has(root) || CONTENT.has(owner);
     // the opt-in hint counts only the game's own roots: an engine module's helpers ('engine:grid' tiles, 'engine:rigid' bodies) are not the game's to mark
     // a refused root is never counted either: the hint told the game to mark skinned / instanced / animated copies, which then stayed unbatched
     const refused = this._refused(root);
-    if (!mine || u.batch === false || refused) { this._plain(root, !refused && !mine && u.batch !== false && (owner == null || owner === 'game')); return; }
+    if (!mine || u.batch === false || u.static === false || refused) { this._plain(root, !refused && !mine && u.batch !== false && (owner == null || owner === 'game')); return; }
     if (u.batch === true && root.isBundleGroup) warnOnce(fmt(STRINGS.bundled, { name: root.name || 'a group' }));
     const meshes = [], animated = animatedParts(root);
     root.updateMatrixWorld(true);   // _eligible reads the world matrix
     const walk = (o, top) => {
       const u = o.userData;
-      if (u.batched) { o.layers.set(0); delete u.batched; }   // a clone of a batched mesh: draw it again
+      if (u.batched) { if (o.layers.mask === HIDDEN) o.layers.set(0); delete u.batched; }   // a clone of a batched mesh: draw it again
       if (animated.has(o)) return;   // a part a clip moves (and everything under it) draws on its own; the model's still parts batch
-      if (!top && (u.batch === false || !o.visible)) return;   // a hidden root is tracked anyway (it joins when shown)
+      if (o.isClippingGroup) return;   // clipped subtrees change clippingContext and must stay plain (siblings in the same root can still batch)
+      if (!top && (u.batch === false || u.static === false || !o.visible)) return;   // a hidden root is tracked anyway (it joins when shown)
       if (o.isMesh && this._eligible(o)) meshes.push(o);
       for (const c of o.children) walk(c, false);
     };
     walk(root, true);
     if (!meshes.length) return;
-    const info = { root, entries: [], snap: [], cell: null, parts: u.batchParts === true, idx: this.list.length, moves: 0, moving: false };
+    const info = { root, instances: 0, entries: [], snap: [], cell: null, parts: u.batchParts === true, idx: this.list.length, moves: 0, moving: false, frozen: FROZEN.has(root) && !root.matrixAutoUpdate };
     for (const mesh of meshes) info.entries.push({ mesh, info, group: null, slot: -1 });
     this.roots.set(root, info); this.list.push(info);
     snap(root, info.snap);
@@ -322,17 +449,50 @@ export class Batching {
   /** @internal A root batching never takes, whatever it is marked (header "Never batched"): a clip that moves the root itself or names a part it cannot find, or a skinned / instanced / batched mesh where _track walks */
   _refused(root) {
     const animated = animatedParts(root);
-    const walk = (o, top) => o.isSkinnedMesh || o.isInstancedMesh || o.isBatchedMesh
+    const walk = (o, top) => o.isSkinnedMesh || o.isInstancedMesh || o.isBatchedMesh || o.isScene || o.isLOD
       || ((top || (o.userData.batch !== false && o.visible)) && !animated.has(o) && o.children.some(c => walk(c, false)));
     return animated === WHOLE || walk(root, true);
   }
+  /** @internal Compile the draw forms of a detached static placement, before it enters the scene.
+   * Decline the entire tree if an author hook, animation, pass or per-instance input could change it. */
+  warmup(root) {
+    if (!this._on || root.parent || !root.children.length || root.userData.batchParts || this.engine.scene.overrideMaterial) return null;
+    const groups = new Map();
+    let repeated = false;
+    const collect = o => {
+      if (!o.visible || o.animations.length || o.userData.static === false || o.userData.batch === false ||
+          o.layers.mask !== 1 || perObjectDraw(o) || o.isClippingGroup || o.isBundleGroup) return false;
+      if (o.constructor === THREE.Group || o.constructor === THREE.Object3D) return o.children.every(collect);
+      if (o.constructor !== THREE.Mesh || !this._eligible(o) || this.local.has(o) || this.tints.has(o) || o.material.lightMap ||
+          o.material.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey) return false;
+      const key = drawKey(o, o.material);
+      let g = groups.get(key);
+      if (!g) groups.set(key, g = { mesh: o, count: 0 });
+      if (++g.count >= this.minCount) repeated = true;
+      return true;
+    };
+    if (!collect(root) || !repeated) return null;
+    const shapes = new THREE.Group();
+    for (const { mesh: m, count } of groups.values()) {
+      const add = shape => {
+        shape.castShadow = m.castShadow;
+        shape.receiveShadow = m.receiveShadow;
+        shapes.add(shape);
+      };
+      // Keep the ordinary variant ready too. The source can leave its batch on the next edit.
+      add(new THREE.Mesh(m.geometry, m.material));
+      if (count >= this.minCount) add(new THREE.InstancedMesh(m.geometry, m.material, 1));
+    }
+    return shapes;
+  }
+
   /** @internal */
   _eligible(m) {
-    const mat = this.orig.get(m) ?? m.material;
-    return !m.children.length && !Array.isArray(mat) && mat && !mat.transparent && !mat.isShaderMaterial && m.geometry?.attributes.position
-      && !m.morphTargetInfluences && !Object.keys(m.geometry.morphAttributes).length && !m.userData.hlod && !this.banned.has(m.geometry)
-      && m.renderOrder === 0 && m.layers.mask === 1 && m.frustumCulled && m.onBeforeRender === PROTO_BEFORE && !inBundle(m)
-      && m.matrixWorld.determinant() >= 0;   // mirrored: three picks the winding from the object's matrix, and a batch's is identity, so it would draw inside out
+    const mat = baseMaterial(this, m);
+    return !m.children.length && !Array.isArray(mat) && sharedDraw(mat) && m.geometry?.attributes.position   // active per-material clipping planes must stay unbatched
+      && !m.morphTargetInfluences && !Object.keys(m.geometry.morphAttributes).length && !m.userData.hlod && !this.banned.has(m)
+      && m.renderOrder === 0 && m.layers.mask === 1 && m.frustumCulled && !perObjectDraw(m) && !inBundle(m)
+      && m.matrixWorldAutoUpdate && instancePose(m).determinant() >= 0;   // mirrored: three picks the winding from the object's matrix, and a batch's is identity, so it would draw inside out
   }
   /** @internal */
   _untrack(root) {
@@ -349,7 +509,7 @@ export class Batching {
     const keys = count && DEV ? [] : null;
     root.traverse(o => {
       const u = o.userData;
-      if (u.batched) { o.layers.set(0); delete u.batched; }
+      if (u.batched) { if (o.layers.mask === HIDDEN) o.layers.set(0); delete u.batched; }
       if (keys && o.isMesh && u.batch !== false && this._eligible(o)) keys.push([`${o.geometry.id}|${o.material.id}`, o.geometry.name || o.name || root.name || 'a mesh']);
     });
     if (!keys?.length || this.counted.has(root)) return;
@@ -393,14 +553,35 @@ export class Batching {
   _attach(info) {
     info.root.updateMatrixWorld(true);
     info.cell = this._cellOf(info);
-    for (const e of info.entries) {
-      const m = e.mesh, mat = this.orig.get(m) ?? m.material, cell = info.parts ? e.cell : info.cell;
-      const key = `${cell}|${m.geometry.id}|${mat.id}|${+m.castShadow}${+m.receiveShadow}`;
-      let g = this.groups.get(key);
-      if (!g) this.groups.set(key, g = { key, cell, geometry: m.geometry, material: mat, cast: m.castShadow, receive: m.receiveShadow, members: new Set(), items: [], mesh: null, dirty: false, colored: false });
-      e.group = g; g.members.add(e);
-      if (g.mesh) join(this, e);
-      else if (g.members.size >= this.minCount) { build(this, g); this._notice(g); }
+    for (const e of info.entries) this._attachEntry(e);
+  }
+  /** @internal A hidden branch keeps its place in the verification lap, outside the live groups. */
+  _attachEntry(e) {
+    const info = e.info;
+    if (!isShown(e.mesh)) { (info.hidden ??= new Set()).add(e); return; }
+    const m = e.mesh, mat = baseMaterial(this, m), cell = info.parts ? e.cell : info.cell;
+    const key = `${cell}|${drawKey(m, mat)}`;
+    let g = this.groups.get(key);
+    if (!g) this.groups.set(key, g = { key, cell, geometry: m.geometry, material: mat, cast: m.castShadow, receive: m.receiveShadow, members: new Set(), items: [], mesh: null, dirty: false, colored: false });
+    e.group = g; g.members.add(e);
+    if (g.mesh) join(this, e);
+    else if (g.members.size >= this.minCount) {
+      // Pending originals are freely editable. Revalidate once at promotion, before writing any layers.
+      for (const part of g.members) {
+        const o = part.mesh, owner = part.info;
+        if (!isShown(o) && staticBranch(o, owner.root)) {
+          this._detachEntry(part);
+          (owner.hidden ??= new Set()).add(part);
+          continue;
+        }
+        o.updateWorldMatrix(true, false);
+        if (!staticBranch(o, owner.root) || !this._eligible(o) ||
+            o.geometry !== g.geometry || baseMaterial(this, o) !== g.material ||
+            o.castShadow !== g.cast || o.receiveShadow !== g.receive) {
+          this._evict(owner, 'changed before batching', owner.entries.indexOf(part));
+        }
+      }
+      if (g.members.size >= this.minCount) { build(this, g); this._notice(g); }
     }
   }
   /**
@@ -418,28 +599,37 @@ export class Batching {
   }
   /** @internal take a root's meshes out of their groups (they draw on their own again) */
   _detach(info) {
-    for (const e of info.entries) {
-      const g = e.group; if (!g) continue;
-      e.group = null; g.members.delete(e);
-      if (e.slot >= 0) leave(this, g, e);
-      if (g.mesh && g.members.size < Math.ceil(this.minCount / 2)) dissolve(this, g);
-      if (!g.members.size) this.groups.delete(g.key);
-    }
+    for (const e of info.entries) this._detachEntry(e);
+    info.hidden?.clear();
     this.live.delete(info);
+    this.frozenLive.delete(info);
+  }
+  /** @internal Retire exactly this placement. Swap removal also repairs the replacement's draw ID. */
+  _detachEntry(e) {
+    const g = e.group;
+    if (!g) return;
+    e.group = null; g.members.delete(e);
+    if (e.slot >= 0) leave(this, g, e);
+    if (g.mesh && g.members.size < Math.ceil(this.minCount / 2)) dissolve(this, g);
+    if (!g.members.size) this.groups.delete(g.key);
   }
 
   // ---------- per-frame checks ----------
   /** @internal the object's own transform / visibility changed: move its instances (or regroup when it changed cell) */
   _check(info) {
     const r = info.root;
+    if (info.entries.length === 1 && info.entries[0].mesh === r && !away(r)) {
+      const why = entryChange(r, info.entries[0].group);
+      if (why) { this._evict(info, why); return; }
+    }
     if (same(r, info.snap)) return;
     snap(r, info.snap);
     if (away(r)) { this._detach(info); return; }
     r.updateMatrixWorld(true);
     if (this._cellOf(info) !== info.cell) { this._detach(info); this._rejoin(info); return; }   // the same judgment as any rejoin: a root that is mirrored as it crosses a cell must not upload
     // mirrored now (a scale went negative): _eligible refuses that at tracking, so a live root that turns that way leaves its batch (only itself), not uploaded
-    if (info.entries.some(e => e.slot >= 0 && e.mesh.matrixWorld.determinant() < 0)) { this._release(info, 'mirrored'); return; }
-    for (const e of info.entries) if (e.slot >= 0) { e.group.mesh.setMatrixAt(e.slot, e.mesh.matrixWorld); e.group.mesh.instanceMatrix.needsUpdate = true; e.group.dirty = true; }
+    if (info.entries.some(e => e.slot >= 0 && instancePose(e.mesh).determinant() < 0)) { this._release(info, 'mirrored'); return; }
+    for (const e of info.entries) if (e.slot >= 0) { e.group.mesh.setMatrixAt(e.slot, instancePose(e.mesh)); e.group.mesh.instanceMatrix.needsUpdate = true; e.group.dirty = true; }
   }
   /**
    * @internal slow round robin: hidden roots coming back, pending roots that moved cell, batched parts changed behind our back.
@@ -448,15 +638,9 @@ export class Batching {
   _verify(info, budget = Infinity) {
     const r = info.root;
     const cost = info.entries.length;
-    if (info.hidden || !this.live.has(info)) info.vcur = 0;   // a slice left half way is void once the root is out of its batch: the cursor must move on
-    // A part (or a group above it inside the root) hid itself: same as a hidden root, the model left its batch and rejoins once everything shows again
-    if (info.hidden) {
-      if (!info.entries.every(e => isShown(e.mesh))) return cost;
-      // what changed while it was out (a transparent material, a child) is judged as at first tracking: _eligible, else the usual eviction
-      if (!info.entries.every(e => this._eligible(e.mesh))) { this._release(info, 'changed while hidden'); return cost; }
-      info.hidden = false; snap(r, info.snap); if (!away(r)) this._rejoin(info); return cost;
-    }
-    if (!this.live.has(info)) {   // not batched: only keep its cell right (so counting stays honest)
+    const isLive = this.live.has(info) || this.frozenLive.has(info);
+    if (!isLive && (!info.hidden?.size || !same(r, info.snap))) {
+      info.vcur = 0;
       // A root that moves on every visit (a floating pickup, a patrolling prop) is not static: regrouping it each visit cost a detach / attach
       // (and a batch build / dissolve at the minCount edge) forever. After MOVING visits in a row it leaves its group; it rejoins once a visit finds it still
       if (same(r, info.snap)) { info.moves = 0; if (info.moving) { info.moving = false; if (!away(r)) this._rejoin(info); } return cost; }
@@ -469,41 +653,81 @@ export class Batching {
     }
     // The skipped originals are not walked by three, so their matrixWorld is stale: rebuild it from the parent's. Entries of one model mostly share a parent, so
     // the chain above it is brought up to date once per run of equal parents, not once per entry (that walk was most of this function's cost).
-    const from = info.vcur ?? 0, to = Math.min(info.entries.length, from + budget);
-    let up = null;
-    for (let i = from; i < to; i++) {
-      const e = info.entries[i];
+    let i = info.vcur ?? 0, checked = 0, up = null;
+    while (i < info.entries.length && checked < budget) {
+      const e = info.entries[i++], m = e.mesh, g = e.group;
+      checked++;
+      if (!g && info.hidden?.has(e)) {
+        if (!staticBranch(m, r)) { this._evict(info, 'changed while hidden', --i); continue; }
+        if (!isShown(m)) continue;
+        info.hidden.delete(e);
+        m.updateWorldMatrix(true, false);
+        if (this._eligible(m)) this._attachEntry(e);
+        else this._evict(info, 'changed while hidden', --i);
+        continue;
+      }
       if (e.slot < 0) continue;
-      const m = e.mesh, g = e.group;
-      if (m.layers.mask === HIDDEN && !isShown(m)) { this._detach(info); info.hidden = true; info.vcur = 0; return cost; }   // hidden is not a change of the model: no eviction, no ban
-      let why = m.layers.mask !== HIDDEN ? 'layers' : m.material !== g.material ? 'material' : m.geometry !== g.geometry ? 'geometry' : m.children.length ? 'children'
-        : m.castShadow !== g.cast || m.receiveShadow !== g.receive ? 'shadow flags' : !isUnder(m, r) ? 're-parented' : '';
+      if (m.layers.mask === HIDDEN && !isShown(m) && staticBranch(m, r)) {
+        this._detachEntry(e);
+        (info.hidden ??= new Set()).add(e);
+        continue;
+      }
+      if (m === r) {
+        // Non-frozen direct roots were checked in _check(); frozen direct roots verify here in bounded slices.
+        if (!info.frozen) continue;
+        if (!FROZEN.has(r)) {
+          info.frozen = false;
+          this.frozenLive.delete(info);
+          this.live.add(info);
+        }
+        const matOk = g._matCheckedTick === this._tickSeq;
+        const why = entryChange(m, g, matOk);
+        if (!matOk && !why) g._matCheckedTick = this._tickSeq;
+        if (why) { this._evict(info, why, --i); continue; }
+        if (!same(r, info.snap)) { this._check(info); break; }
+        continue;
+      }
+      let why = entryChange(m, g) || (!staticBranch(m, r) ? 're-parented or opted out' : '');
       if (!why) {
+        // The root's transform was checked above. Only child-local edits need a second look.
         const p = m.parent;
         if (p !== up) { p.updateWorldMatrix(true, false); up = p; }
         if (m.matrixAutoUpdate) m.updateMatrix();
         m.matrixWorld.multiplyMatrices(p.matrixWorld, m.matrix);
-        if (!stored(g.mesh.instanceMatrix.array, e.slot, m.matrixWorld) && same(r, info.snap)) why = 'a part moved';
+        if (!stored(g.mesh.instanceMatrix.array, e.slot, instancePose(m)) && same(r, info.snap)) why = 'a part moved';
       }
-      if (why) { info.vcur = 0; this._evict(info, why); return cost; }
+      if (why) this._evict(info, why, --i);
     }
-    info.vcur = to >= info.entries.length ? 0 : to;
-    return to - from;
+    info.vcur = i >= info.entries.length ? 0 : i;
+    return checked;
   }
   /** @internal a root coming back to a batch (shown again, stopped moving, back in a cell) is judged as at first tracking: _eligible, else the usual eviction */
   _rejoin(info) {
     info.root.updateMatrixWorld(true);
-    if (info.entries.every(e => this._eligible(e.mesh))) this._attach(info); else this._release(info, 'changed while out of its batch');
+    for (let i = info.entries.length - 1; i >= 0; i--) {
+      const m = info.entries[i].mesh;
+      if (!staticBranch(m, info.root) || !this._eligible(m)) this._evict(info, 'changed while out of its batch', i);
+    }
+    if (info.entries.length) this._attach(info);
   }
-  /** @internal only this root is ineligible (mirrored, a material swapped while it was out): it draws on its own and its geometry is not banned, other copies keep batching */
+  /** @internal An ineligible root draws on its own. Other copies keep batching. */
   _release(info, why) {
     warnOnce(fmt(STRINGS.evicted, { name: info.root.name || info.entries[0].mesh.name || 'model', why }));
     this._untrack(info.root);
   }
-  /** @internal a batched part changed behind our back: the geometry is banned too, nothing can tell which copies would do it again */
-  _evict(info, why) {
-    warnOnce(fmt(STRINGS.evicted, { name: info.root.name || info.entries[0].mesh.name || 'model', why }));
-    for (const e of info.entries) this.banned.add(e.mesh.geometry);
-    this._untrack(info.root);
+  /** @internal An edited object is now independent. Its shared geometry remains eligible elsewhere. */
+  _evict(info, why, i = 0) {
+    const entries = info.entries, e = entries[i];
+    info.hidden?.delete(e);
+    this.banned.add(e.mesh);
+    if (entries.length === 1) {
+      this._release(info, why);
+      entries.pop();
+      return;
+    }
+    this._detachEntry(e);
+    entries[i] = entries[entries.length - 1];
+    entries.pop();
+    warnOnce(fmt(STRINGS.evicted, { name: e.mesh.name || info.root.name || 'part', why }));
   }
 }

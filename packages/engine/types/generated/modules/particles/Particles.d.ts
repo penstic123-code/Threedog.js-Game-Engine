@@ -7,9 +7,9 @@
  * @example engine.use(particles({ default: { color: 0xc8b89a }, effects: { dust: { max: 300, size: [0.3, 0.8] } } }));
  */
 export function particles(opts?: ParticlesOptions): ModuleDef<Particles>;
-/** @import { ModuleDef } from '../../../core' */
-/** @import { Object3D, PositionLike } from '../../../common' */
-/** @import { ParticleEffect, ParticleEmitter, ParticleOptions, ParticlesOptions } from '../../../gameplay' */
+/** @import { ModuleDef } from '../../../core.js' */
+/** @import { Object3D, PositionLike } from '../../../common.js' */
+/** @import { ParticleEffect, ParticleEmitter, ParticleOptions, ParticlesOptions, TrailHandle, TrailOptions } from '../../../gameplay.js' */
 /** engine.gfx.particles */
 export class Particles {
     /**
@@ -48,6 +48,15 @@ export class Particles {
         overrides?: ParticleOptions | null;
     }): ParticleEmitter;
     /**
+     * Attach a ribbon trail (camera-facing billboard or two-point blade slash via offsetA + offsetB) to an Object3D.
+     * Zero per-frame allocations; follows particles.enabled, gfx.particles quality budget, time.still freeze, and session scope.
+     * @param {Object3D} object3d
+     * @param {TrailOptions} [opts]
+     * @returns {TrailHandle}
+     * @experimental
+     */
+    addTrail(object3d: THREE.Object3D, opts?: TrailOptions): TrailHandle;
+    /**
      * Live particle count (no name = all)
      * @param {string} [name]
      * @returns {number}
@@ -60,10 +69,12 @@ export class Particles {
      */
     clear(name?: string): void;
 }
-import type { ParticlesOptions } from '../../../gameplay';
-import type { ModuleDef } from '../../../core';
-import type { ParticleOptions } from '../../../gameplay';
-import type { ParticleEffect } from '../../../gameplay';
+import type { ParticlesOptions } from '../../../gameplay.js';
+import type { ModuleDef } from '../../../core.js';
+import type { ParticleOptions } from '../../../gameplay.js';
+import type { ParticleEffect } from '../../../gameplay.js';
 import * as THREE from 'three/webgpu';
-import type { PositionLike } from '../../../common';
-import type { ParticleEmitter } from '../../../gameplay';
+import type { PositionLike } from '../../../common.js';
+import type { ParticleEmitter } from '../../../gameplay.js';
+import type { TrailOptions } from '../../../gameplay.js';
+import type { TrailHandle } from '../../../gameplay.js';

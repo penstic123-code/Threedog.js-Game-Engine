@@ -370,7 +370,7 @@ export const specs = [
       const r = await ev(async () => {
         const S = engine.saves, C = engine._commits; let boom = false; const landed = [];
         const ask = what => C.request({ lag: 1, fallback: () => what, apply: w => landed.push(w) });
-        const h = S.define('r2rb', { save: () => ({ boom }), load: d => { ask(d.boom ? 'failed load' : 'rollback'); if (d.boom) throw new Error('r2rb'); } });
+        const h = S.define('r2rb', { initial: { boom: false }, save: () => ({ boom }), load: d => { ask(d.boom ? 'failed load' : 'rollback'); if (d.boom) throw new Error('r2rb'); } });
         boom = true; await S.save('r2-rb'); boom = false;
         const epoch = C.epoch, ok = await engine.session.load('r2-rb');
         engine.dev.error = null; engine.mod.get('freeze').release('error');

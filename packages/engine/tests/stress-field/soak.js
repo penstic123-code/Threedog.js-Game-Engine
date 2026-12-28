@@ -7,7 +7,9 @@
 import * as THREE from 'three';
 import { MeshStandardNodeMaterial, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { float, pass, vec3 } from 'three/tsl';
-import { world, terrain, vegetation, sky, particles, weather, calendar, quests, dialogue, level } from '../../index.js';
+import { world, particles, level } from '../../index.js';
+import { quests, dialogue } from '@threedog/kits/rpg';
+import { terrain, vegetation, sky, weather, calendar } from '@threedog/kits/open-world';
 import { terrainPreset } from '@threedog/terrain-noise';
 import { kit, makeBlock } from './city.js';
 

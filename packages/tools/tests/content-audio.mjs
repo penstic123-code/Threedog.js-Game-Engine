@@ -54,5 +54,9 @@ export async function run({ check }) {
     writeFileSync(join(dir, 'content/audio.js'), 'export default { music: { rules: [{ track: 5 }] } };\n');
     const a3 = await checkGame(dir).catch(e => ({ errors: ['THREW ' + e.message] }));
     check('[guard] music.rules that is not a list, or a track that is not a name, is an error and not a crash', a2.errors.some(e => /music.rules must be a list/.test(e)) && a3.errors.some(e => /track must be a track name/.test(e)), a2.errors.concat(a3.errors).join('\n'));
+    writeFileSync(join(dir, 'content/audio.js'), "export default { sounds: 'bad', music: { tracks: { a: { stems: {} } } } };");
+    writeFileSync(join(dir, 'content/dialogues.js'), "export default { chat: { nodes: { start: { text: 'hi', choices: {} }, other: {} } } };");
+    const bad = (await checkGame(dir)).errors.join('\n');
+    check('bad containers do not hide the next invalid field', ['audio.sounds', 'a.stems', 'choices of node start', 'node other'].every(s => bad.includes(s)), bad);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

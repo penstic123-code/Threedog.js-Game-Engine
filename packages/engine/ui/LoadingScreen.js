@@ -4,7 +4,7 @@
 // Picture: CSS classes .threedog-loading* (override in ui.css), or the inner HTML with ui.templates.loading({ title }).
 // text names the item being waited for (engine.loading.text()); when a critical item fails, update gets failed (engine.loading tasks) and the
 // screen stays up with class .threedog-loading-failed, so the player sees why instead of a frozen bar.
-import { injectUICSS, esc } from './browserUI.js';
+import { injectUICSS, esc, templateTools } from './browserUI.js';
 /** @import { Engine, UIPart } from '../types/core' */
 
 /**
@@ -31,7 +31,7 @@ export function loadingScreen(engine, { title } = {}) {
       el.className = 'threedog-loading';
       const t = d.title ?? title ?? engine.i18n.t('common.loading');
       const tpl = engine.ui.templates.loading;
-      el.innerHTML = tpl ? tpl({ title: t }, { esc }) :
+      el.innerHTML = tpl ? tpl({ title: t }, templateTools(engine)) :
         `<div class="threedog-loading-box"><div class="threedog-loading-title">${esc(t)}</div><div class="threedog-loading-track"><div class="threedog-loading-bar"></div></div><div class="threedog-loading-msg"></div></div>`;
       engine.ui.root.appendChild(el);
       bar = el.querySelector('.threedog-loading-bar'); msg = el.querySelector('.threedog-loading-msg');

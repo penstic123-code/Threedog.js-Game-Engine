@@ -27,8 +27,10 @@ export async function paletteText(image, { n = 8, average, ignoreUi, region, cro
  * strict parser (an unknown option throws naming the closest one). Everything after a bare `--` is positional, so a file name that starts
  * with '-' still works: picture compare -- -ref.png -shot.png
  */
-export function pictureArgs(args) {
-  const { opt, rest } = parseOptions(args, { positional: true, flags: ['json', 'average', 'ignore-ui'], values: ['n', 'region', 'ref-region', 'shot-region', 'crop', 'out'] });
+export function pictureArgs(args, sub = 'palette') {
+  const { opt, rest } = parseOptions(args, sub === 'compare'
+    ? { positional: true, flags: ['json'], values: ['region', 'ref-region', 'shot-region', 'out'] }
+    : { positional: true, flags: ['json', 'average', 'ignore-ui'], values: ['n', 'region', 'crop'] });
   return { flag: n => opt[n.slice(2)] === true, val: n => opt[n.slice(2)], pos: rest };
 }
 
@@ -42,7 +44,7 @@ export async function compareText(reference, screenshot, { region, refRegion, sh
 
 export async function main([sub, ...rest]) {
   let flag, val, pos;
-  try { ({ flag, val, pos } = pictureArgs(rest)); } catch (e) { console.error(`✗ ${e.message}`); return 1; }
+  try { ({ flag, val, pos } = pictureArgs(rest, sub)); } catch (e) { console.error(`✗ ${e.message}`); return 1; }
   const arg = pos[0];
   try {
     if (sub === 'palette') {

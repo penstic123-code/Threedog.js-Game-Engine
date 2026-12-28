@@ -35,7 +35,7 @@ export function syncTerrain(r, src, all = false) {
     const colliders = [r.world.createCollider(ground)];
     r._behind = true;
     r.terrain.set(key, { ready: true, token: data.token, colliders });
-    e.dev.budget.cost.end('collider', t0);
+    e.dev?.budget.cost.end('collider', t0);
   }
   for (const key of [...r.terrain.keys()]) if (!want.has(key)) { dropTerrain(r, key); dropTrees(r, key); }
   return pending;
@@ -45,7 +45,7 @@ export function syncTerrain(r, src, all = false) {
 // every resident static costs world.step time (measured: linear in the count). Anchors = every physics stream source (one per local player's body, a teleport
 // target; a camera source has physics: false), and every non-fixed body (a walking NPC outside the region is on the grid mover and is no anchor). Each anchor
 // covers REGION metres; a copy is dropped only beyond REGION + REGION_KEEP, so something on the border does not thrash. Two players = two regions, no
-// "the player" in the code. REGION is 40 m, measured (docs/plans/2026-12-08-collision-nav-design.md, "M1 实测"): not a game option.
+// "the player" in the code. REGION is 40 m, measured (docs/plans/2026-12-08-collision-nav-design.md, "M1 measurements"): not a game option.
 // The copies serve contact only: engine.colliders queries skip them (QUERY_FILTER) and read the grid, which has the whole map.
 const REGION = 40, REGION_KEEP = 8;
 // Trunk colliders built per fixed step across all chunks: a count, never wall-clock, so replays agree. 32 is about 0.3 ms (0.01 ms per collider, M1).
@@ -184,12 +184,15 @@ export function syncGroundTrees(r, src, CH) {
   }
 }
 const dropTerrain = (r, key) => dropColliderEntry(r, r.terrain, key);
-// Chunk copies of a ground source that left: terrain and trunks are copies of the ground too, and nothing else asks for them once chunkCollision is gone. Answers whether any went.
-export function dropChunks(r) {
-  if (r.engine.ground.chunkCollision || !(r.terrain.size || r.trees.size)) return false;
-  for (const key of [...r.terrain.keys()]) dropTerrain(r, key);
-  for (const key of [...r.trees.keys()]) dropTrees(r, key);
-  return true;
+// Tokens and tree positions belong to one ground. A new owner may reuse the same keys at another height.
+export function resetGroundCopies(r) {
+  for (const key of r.terrain.keys()) dropTerrain(r, key);
+  for (const key of r.trees.keys()) dropTrees(r, key);
+  for (const col of r.groundTrees.values()) r.world.removeCollider(col, false);
+  if (r.groundTrees.size) r._behind = true;
+  r.groundTrees.clear();
+  restandStatics(r);
+  r._srcPending = true;
 }
 // Houses and pillars from the collision module, as physics colliders, only those inside the physics region (a city of 3000 wall segments is not resident far from
 // everything that could touch it): engine.colliders.mirror does the add / remove diff (shared with nav), `where` is the region test, and the stamp tells it the region
@@ -236,7 +239,6 @@ export function restandStatics(r, { x0 = -Infinity, z0 = -Infinity, x1 = Infinit
 // (engine.ground itself is a fresh object whenever a collider source joins, and that alone must not rebuild it). A new ground of any kind stands the world boxes on it again:
 // a level at another height sends no ground:change. Answers whether the triangles changed.
 export function syncLevel(r) {
-  r._standOn.sync(() => restandStatics(r));
   return !!r._level.sync(() => {
     const G = r.engine.ground, old = r._levelColliders || [];
     r._levelColliders = [];   // before anything can throw: the retry must not remove these twice

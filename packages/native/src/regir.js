@@ -19,15 +19,11 @@ import { nodeObject, Fn, If } from 'three/src/nodes/tsl/TSLCore.js';
 import { uniform } from 'three/src/nodes/core/UniformNode.js';
 import { instancedArray } from 'three/src/nodes/accessors/Arrays.js';
 import { instanceIndex } from 'three/src/nodes/core/IndexNode.js';
-import { emitRTCall, rtSceneArg, getRTUniforms, REGIR_DIMS } from './rtNodes.js';
+import { emitRTCall, rtSceneArg, getRTUniforms, REGIR_DIMS, REGIR_CELLS } from './rtNodes.js';
+export { REGIR_CELLS, REGIR_MIN_LIGHTS } from './rtNodes.js';
 
-export const REGIR_CELLS = REGIR_DIMS[0] * REGIR_DIMS[1] * REGIR_DIMS[2];
-// Quality's 'auto' turns the grid on above this many local lights. Hit shading adds up to exactMax (8) local lights one by one and only past that draws
-// candidates (the grid's readers), so with 8 or fewer nothing would read the grid. Above it the grid paid at every count measured (17 .. 16384 lights,
-// manylights, high): single-frame relative MSE 2 to 6 times lower for about +0.45 ms of GPU, so the threshold is that boundary, not a cost / benefit crossing.
-export const REGIR_MIN_LIGHTS = 8;
 // light draws per slot when the grid is built (the paper's default)
-export const REGIR_BUILD_CAND = 8;
+const REGIR_BUILD_CAND = 8;
 // presampled tiles: count x size alias draws per frame (RTXDI's defaults); slots per cell must be a multiple of the build's 64-thread groups (128 / 256 / 512 are)
 const TILES = 128, TILE_SIZE = 1024;
 const SLOT_BYTES = 8;   // uint2: light index + 1 (0 = empty), asuint(W)
@@ -146,11 +142,11 @@ export function createRegirGrid(maxSlots) {
     /** The bindless heap index readers load the slots through: an SRV view of the buffer the build writes through its UAV binding (the render graph puts
      *  the UAV -> SRV barrier in, addon graph.cpp rgIndirectRefs); the tiles get the same for the build. The buffers are made here on first use, so the views
      *  exist before the first pass ran. */
-    heapIndex(backend, native) {
+    heapIndex(backend) {
       if (!this.heapIdx) {
-        const view = (attr, stride) => { backend.createStorageAttribute(attr); return native.getHeapIndex(backend._storageView(attr, { readOnly: true, elemStride: stride })); };
-        this.heapIdx = view(grid.value, SLOT_BYTES);
-        u.tilesIdx.value = view(tiles.value, 16);
+        const index = backend._storageReadIndex(grid.value, SLOT_BYTES);
+        u.tilesIdx.value = backend._storageReadIndex(tiles.value, 16);
+        this.heapIdx = index;
       }
       return this.heapIdx;
     },

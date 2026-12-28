@@ -10,7 +10,7 @@ export function probeBudget({ e, scene, out }) {
     }
     if (over.length) {
       const cast = [];
-      scene.traverse(o => { if (o.isLight && o.castShadow && o.visible && o.shadow) cast.push({ name: o.name || o.uuid.slice(0, 8), type: o.type, size: o.shadow.mapSize.x }); });
+      scene.traverseVisible(o => { if (o.isLight && o.castShadow && o.shadow) cast.push({ name: o.name || o.uuid.slice(0, 8), type: o.type, size: o.shadow.mapSize.x }); });
       out.budget = { preset: e.gfx.quality.preset, pool: e.has('lightPool'), triangles: v.triangles, over, casters: cast.sort((a, b) => b.size - a.size).slice(0, 3) };
     }
   }
@@ -26,7 +26,7 @@ export function probeBlack(c) {
   const { R, e, scene, base, mean, grab, out } = c;
   if (mean(base) < 0.02 && darkShare(c) >= 0.95) {
     const byMat = new Map();
-    scene.traverse(o => { if (o.isMesh && o.visible) for (const m of [].concat(o.material)) if (m) (byMat.get(m) ?? byMat.set(m, []).get(m)).push(o); });
+    scene.traverseVisible(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (m) (byMat.get(m) ?? byMat.set(m, []).get(m)).push(o); });
     // the shader compile state: a program that failed to link draws nothing and logs once, long before anyone looks at a black picture
     const broken = (R.info?.programs ?? []).filter(p => p.diagnostics && p.diagnostics.runnable === false).map(p => p.name || p.cacheKey?.slice(0, 40));
     const black = { post: !!e.gfx.post?.active, tried: 0, culprit: null, broken };
@@ -85,7 +85,7 @@ export function probeKey({ scene, sun, hemi, base, mean, grab, out }) {
     const B = mean(base), kw = sun.intensity;
     sun.intensity = 0;
     let noKey; try { noKey = mean(grab()); } finally { sun.intensity = kw; }
-    const fill = []; scene.traverse(o => { if (o.isLight && (o === hemi || o.isAmbientLight || o.isHemisphereLight)) fill.push([o, o.intensity]); });
+    const fill = []; scene.traverseVisible(o => { if (o.isLight && (o === hemi || o.isAmbientLight || o.isHemisphereLight)) fill.push([o, o.intensity]); });
     const envWas = scene.environmentIntensity;
     fill.forEach(([o]) => { o.intensity = 0; }); scene.environmentIntensity = 0;
     let noFill; try { noFill = mean(grab()); } finally { fill.forEach(([o, v]) => { o.intensity = v; }); scene.environmentIntensity = envWas; }
@@ -160,8 +160,8 @@ export function probeCameraInside({ T, scene, cam, out }) {
   const cp = cam.getWorldPosition(new T.Vector3()), box = new T.Box3(), rc = new T.Raycaster(), n = new T.Vector3();
   const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map(d => new T.Vector3(...d));
   const cands = [];
-  scene.traverse(o => {
-    if (!o.isMesh || !o.visible || !o.geometry || o.isInstancedMesh || o.isSkinnedMesh) return;
+  scene.traverseVisible(o => {
+    if (!o.isMesh || !o.geometry || o.isInstancedMesh || o.isSkinnedMesh) return;
     const mats = [].concat(o.material);
     if (mats.some(m => m?.side === T.BackSide)) return;
     if (box.setFromObject(o).containsPoint(cp)) cands.push(o);

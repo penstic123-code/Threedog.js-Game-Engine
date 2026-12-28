@@ -20,27 +20,28 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { ENGINE, TOOLS, addonDir } from './paths.mjs';
-import { waitEngine } from './wait-engine.mjs';
+import { checkPackedPage } from './pack-test.mjs';
 import { npm as npmRun, killTree } from './lib/proc.mjs';
 import { parseOptions, isEntry } from './lib/cli-args.mjs';
-import { newGamePage } from './browser.mjs';
 import { buildFailure, copyTemplate, engineAlone, vendored, packageContents } from './lib/pack-cases.mjs';
 
 // The engine alone (step 6): no style given, so neutral placeholders and flat ground
 const SOLO_MAIN = `// @ts-check
-import { createEngine, openWorld, presets, THREE } from 'threedog';
+import { createEngine, world, followRig, THREE } from 'threedog';
 
 const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('view'));
 const engine = createEngine({ canvas });
-engine.use(openWorld({ camera: 'follow', seed: 7 }));
-engine.players.add({ body: { ...presets.player.thirdPerson } });
+engine.use(world());
+engine.cameras.add(followRig({ distance: 6 }));
 const up = new THREE.Vector3(0, 1, 0).normalize();
 engine.camera.lookAt(up);
 /** @type {any} */ (window).engine = engine;
 await engine.start();
 `;
-// Generated ground from the packed @threedog/terrain-noise, on WebGPU: the terrain generator and its worker must load outside the repo
-const TERRAIN_MAIN = `import { createEngine, openWorld, presets } from 'threedog';
+// Generated ground from the packed @threedog/terrain-noise + @threedog/kits, on WebGPU: the terrain generator and its worker must load outside the repo
+const TERRAIN_MAIN = `import { createEngine } from 'threedog';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { terrainPreset } from '@threedog/terrain-noise';
 
 const engine = createEngine({ canvas: /** @type {HTMLCanvasElement} */ (document.getElementById('view')), renderer: 'webgpu' });
@@ -116,21 +117,7 @@ async function buildAndOpen(dir, app, label, { check, browser, look }) {
   if (b.status !== 0 || !browser) return;
   const { proc, base } = await preview(dir, app, await freePort());
   try {
-    const errors = [], badRes = [];
-    const page = await newGamePage(browser, { errors });
-    page.on('response', r => { if (r.status() >= 400) badRes.push(`${r.status()} ${r.url().replace(base, '')}`); });
-    page.on('requestfailed', r => badRes.push(`failed ${r.url().replace(base, '')}`));
-    try {
-      await page.goto(base + '/');
-      await waitEngine(page, { field: 'ready', errors });
-      // a few more frames: Worker / physics / navmesh errors often only show up after startup
-      await page.evaluate(() => new Promise(r => { let k = 0; const h = window['engine'].onFrame(() => { if (++k >= 5) { h.remove(); r(); } }); }));
-      check(`${label}: page opens, engine.ready is true`, true);
-      await look?.(page);
-    } catch (e) { check(`${label}: page opens, engine.ready is true`, false, String(e).split('\n')[0]); }
-    check(`${label}: no failed resource loads (Workers, wasm, decoders, assets)`, badRes.length === 0, badRes.slice(0, 3).join(' | '));
-    check(`${label}: no console errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
-    await page.close();
+    await checkPackedPage(browser, base, '/', (name, ok, detail) => check(`${label}: ${name}`, ok, detail), look);
   } finally {
     // wait for preview to exit: on Windows its open handles keep the temp folder locked (EBUSY) for a moment
     if (proc.exitCode === null) await new Promise(r => { proc.once('exit', r); killTree(proc.pid); });   // the whole tree: on Windows the dev server runs under a shell
@@ -144,21 +131,21 @@ export async function packExternal({ check, browser, keep = false }) {
   const home = process.env.THREEDOG_HOME; process.env.THREEDOG_HOME = join(tmp, 'home');
   try {
     // 1. pack and look at the contents
-    const eng = pack(ENGINE, tmp), tools = pack(TOOLS, tmp), terrainPkg = pack(addonDir('terrain-noise'), tmp), postPkg = pack(addonDir('post-effects'), tmp);
+    const eng = pack(ENGINE, tmp), kits = pack(addonDir('kits'), tmp), tools = pack(TOOLS, tmp), terrainPkg = pack(addonDir('terrain-noise'), tmp), postPkg = pack(addonDir('post-effects'), tmp);
     packageContents(check, { eng, tools, terrainPkg, engPkg: JSON.parse(readFileSync(join(ENGINE, 'package.json'), 'utf8')) });
 
     // 2. a fresh project that installs the tarballs like a user would
     mkdirSync(app);
     // The dependencies are the template's own (as init writes them), each threedog / @threedog/* range swapped for its tarball.
-    // Why not a hand-written list: a package the template's code or docs use but its package.json forgot (post-effects once) would then
-    // install here by accident and only fail for a real standalone game. The template has no post-effects dependency (optional package): the
-    // template picture/post.js imports it, so the project adds the package as a game would (npm install @threedog/post-effects).
-    const tarballs = { threedog: eng, '@threedog/tools': tools, '@threedog/terrain-noise': terrainPkg, '@threedog/post-effects': postPkg };
-    const tplDeps = JSON.parse(readFileSync(join(TOOLS, 'templates', 'game', 'package.json'), 'utf8')).dependencies;
-    const deps = Object.fromEntries(Object.entries(tplDeps).map(([n, r]) => [n, tarballs[n] ? `file:../${tarballs[n].filename}` : r]));
+    // Keep runtime and development dependencies in their template sections.
+    // Only the generated terrain case needs an additional package.
+    const tarballs = { threedog: eng, '@threedog/kits': kits, '@threedog/tools': tools, '@threedog/terrain-noise': terrainPkg, '@threedog/post-effects': postPkg };
+    const template = JSON.parse(readFileSync(join(TOOLS, 'templates', 'game', 'package.json'), 'utf8'));
+    const localize = deps => Object.fromEntries(Object.entries(deps ?? {}).map(([n, r]) => [n, tarballs[n] ? `file:../${tarballs[n].filename}` : r]));
     writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'threedog-external-check', private: true, type: 'module',
       scripts: { test: 'threedog test', check: 'threedog check', map: 'threedog map' },
-      dependencies: { ...deps, '@threedog/terrain-noise': `file:../${terrainPkg.filename}`, '@threedog/post-effects': `file:../${postPkg.filename}` } }, null, 2));
+      dependencies: { ...localize(template.dependencies), '@threedog/terrain-noise': `file:../${terrainPkg.filename}` },
+      devDependencies: localize(template.devDependencies) }, null, 2));
     copyTemplate(app);   // index.html, main.js, content/, vite.config.js and the docs of a new game
     // the type-error fixture lives in tests/, which every game check leaves out (template tsconfig exclude, threedog check / types since 1.1.0 read every
     // other .js of a game): at the project root it would be a game source, and check / types below would rightly fail on it
@@ -190,7 +177,7 @@ export async function packExternal({ check, browser, keep = false }) {
     check('cli: threedog map writes GAMEMAP.md with game-relative and node_modules/threedog/docs paths', map.code === 0 && gm.includes('node_modules/threedog/docs/') && !gm.includes('packages/'), map.out.slice(-300));
     const chk = await cli(app, 'check');
     check('cli: threedog check passes (game checks only)', chk.code === 0 && /GAMEMAP\.md is up to date/.test(chk.out), chk.out.split('\n').filter(l => /✗|error/i.test(l)).slice(0, 4).join(' | ') || chk.out.slice(-300));
-    check('template: AGENTS.md is written beside CLAUDE.md with the same text, and threedog check still passes with it there', existsSync(join(app, 'AGENTS.md')) && readFileSync(join(app, 'AGENTS.md'), 'utf8') === readFileSync(join(app, 'CLAUDE.md'), 'utf8'));
+    check('template: one usable AGENTS.md guide', readFileSync(join(app, 'AGENTS.md'), 'utf8').includes('npx threedog how') && !existsSync(join(app, 'CLAUDE.md')));
     // hints and how reach a project with no games/ folder: the patterns come from the installed package's metadata, the words from its docs
     check('cli: the new game itself gets no bypass hint', !/bypass/.test(chk.out), chk.out.slice(-200));
     mkdirSync(join(app, 'systems'));

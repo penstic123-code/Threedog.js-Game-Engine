@@ -2,7 +2,9 @@
 //   (none)   the engine's own dialogue / quests / inventory / follow camera; navigator.getGamepads is replaced by window.__pad so a test plays gamepad-only
 //   fakes=1  dialogue, quests and the camera are the fakes of tests/contract/ (no engine module of those names): NPC talk, timeline say, the content
 //            loader, the hud, control: 'camera' and character.enter (with a fake vehicle) must work on them through the contract surface only
-import { createEngine, presets, createWindow, world, colliders, followRig, characters, interactions, dialogue, quests, inventory, hud, content, timeline, THREE } from '../../index.js';
+import { createEngine, createWindow, world, colliders, followRig, timeline, THREE } from '../../index.js';
+import { characters, interactions, dialogue, quests, inventory, hud, content } from '@threedog/kits/rpg';
+import { presets } from '@threedog/kits/presets';
 import { fakeDialogue } from '../contract/fakeDialogue.js';
 import { fakeQuests } from '../contract/fakeQuests.js';
 import { fakeVehicle } from '../contract/fakeVehicle.js';

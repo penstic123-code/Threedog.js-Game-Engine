@@ -1,6 +1,6 @@
 import '../src/register.js';
 import assert from 'node:assert/strict';
-const { Vector3, Scene, Mesh } = await import('three/webgpu');
+const { Vector3, Scene, Mesh, Group, PerspectiveCamera } = await import('three/webgpu');
 const { giLayoutMethods } = await import('../../engine/render/giLayout.js');
 // The host may swap its empty startup scene for a loaded level before
 // the first caster appears. Never watch the retired scene after that.
@@ -28,15 +28,30 @@ assert.equal(active._casterWait, null);
 const { Pace, frameBudget, pickBatch } = await import('../../engine/render/giBake.js');
 const { keepBricks } = await import('../../engine/render/giClassify.js');
 
+const { createGi } = await import('../../engine/render/gi.js');
+const camera = new PerspectiveCamera(60, 1, 0.1, 150), rig = new Group();
+camera.position.set(1, 1, 1);
+const gi = createGi({ camera, scene: new Scene(), renderer: {}, gfx: { quality: {} } });
+const windowPool = { brickSize: 8, shift: 1, window: { size: new Vector3(4, 4, 4) } };
+assert.deepEqual(gi._windowOrigin(windowPool).toArray(), [-2, -2, -2]);
+rig.add(camera);
+rig.position.x = 80;
+assert.deepEqual(gi._windowOrigin(windowPool).toArray(), [8, -2, -2]);
+assert.ok(gi._seenTest()({ origin: [80, 0, -7], s: 1 }));
+rig.rotation.y = Math.PI / 2;
+rig.position.x = -80;
+assert.ok(gi._seenTest()({ origin: [-87, 0, -3], s: 1 }));
+assert.deepEqual(gi._windowOrigin(windowPool).toArray(), [-12, -2, -3]);
+
 // ready can be true while the loading task is still waiting for the first view.
-const g = { e: { ready: true, jobs: { stepping: false } }, tierInfo: { budgetMs: 2 },
+const g = { e: { ready: true, time: { stepping: false } }, tierInfo: { budgetMs: 2 },
   autoLive: true, _autoReady: () => {}, _batches: 0, passLimit: Infinity, bricks: new Map() };
 assert.equal(frameBudget(g), 40);
 g._autoReady = null;
 assert.equal(frameBudget(g), 2);
-g.e.jobs.stepping = true;
+g.e.time.stepping = true;
 assert.equal(frameBudget(g), Infinity);
-g.e.jobs.stepping = false;
+g.e.time.stepping = false;
 
 // Two simultaneous readbacks must not both draw after a single frame repays the debt.
 const pace = new Pace();
@@ -74,6 +89,6 @@ assert.deepEqual(next(), [g.bricks.get(2)]);
 g.bricks.get(2).onGpu = true;
 assert.equal(next().length, 8);
 g.bricks.get(2).onGpu = false;
-g.e.jobs.stepping = true;
+g.e.time.stepping = true;
 assert.equal(next().length, 8);
 console.log('GI scheduling, cancellation, capacity and first-view selection passed');

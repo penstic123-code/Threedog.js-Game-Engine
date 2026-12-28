@@ -17,23 +17,30 @@ export async function run({ check }) {
   check('--webgl is refused with migration message', /WebGPURenderer/.test(parseArgs(['g', '--webgl'], {}).error ?? ''));
   check('npm swallowing --webgl is also refused', /WebGPURenderer/.test(parseArgs(['g'], { npm_config_webgl: 'true' }).error ?? ''));
 
+  function scaffold(dir, opts) {
+    copyTemplates(dir, opts);
+    const guide = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+    check(opts.name + ' has one project guide', !existsSync(join(dir, 'CLAUDE.md')));
+    check(opts.name + ' requires task discovery and leaves implementation open',
+      /must look up[\s\S]*npx threedog how "<task>"[\s\S]*how --browse[\s\S]*Custom code/.test(guide));
+  }
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-route-'));
   try {
     {
       const label = 'blank default';
       const dir = join(tmp, 'blank');
-      copyTemplates(dir, { name: 'routecheck' });
+      scaffold(dir, { name: 'routecheck' });
       const left = textFiles(dir).filter(f => /__[A-Z_]+__/.test(readFileSync(f, 'utf8')));
       check(`${label}: every placeholder filled`, left.length === 0, left.join(', '));
       const main = readFileSync(join(dir, 'main.js'), 'utf8'), pic = readFileSync(join(dir, 'picture', 'index.js'), 'utf8');
       const picFiles = readdirSync(join(dir, 'picture')).sort();
       check(`${label}: no content/, no assets.js, single picture/index.js`,
         !existsSync(join(dir, 'content')) && !existsSync(join(dir, 'assets.js')) && picFiles.length === 1 && picFiles[0] === 'index.js', picFiles.join(', '));
-      check(`${label}: starter picture sets the radius of the engine's own AO (on by default) and adds bloom from @threedog/post-effects (the low preset runs them at their lower levels, it does not drop them), NeutralToneMapping, and package.json depends on it`,
+      check(`${label}: starter picture sets the radius of the engine's own AO (on by default) and adds bloom from @threedog/post-effects (the low preset runs them at their lower levels, it does not drop them), AgXToneMapping, and package.json depends on it`,
         /engine\.gfx\.post\.get\('ao'\)/.test(pic) && /engine\.gfx\.post\.add\(bloom\(/.test(pic)
-        && /NeutralToneMapping/.test(pic) && !!JSON.parse(readFileSync(join(TOOLS, 'templates/game/package.json'), 'utf8')).dependencies['@threedog/post-effects']);
+        && /AgXToneMapping/.test(pic) && !!JSON.parse(readFileSync(join(TOOLS, 'templates/game/package.json'), 'utf8')).dependencies['@threedog/post-effects']);
       const imports = main.split('\n').filter(l => l.startsWith('import '));
-      const notes = readFileSync(join(dir, 'CLAUDE.md'), 'utf8') + readFileSync(join(dir, 'DESIGN.md'), 'utf8');
+      const notes = readFileSync(join(dir, 'AGENTS.md'), 'utf8') + readFileSync(join(dir, 'DESIGN.md'), 'utf8');
       check(`${label}: no bare import 'threedog/tsl' (the main entry brings everything)`, !imports.some(l => l.startsWith("import 'threedog/tsl'")), imports.join(' '));
       check(`${label}: main.js leaves the renderer at its WebGPU default and omits lights: false`, /createEngine\(\{ bindings/.test(main) && !/renderer:/.test(main) && !/lights:\s*false/.test(main));
       check(`${label}: node materials from three/webgpu`, /new MeshStandardNodeMaterial/.test(pic) && /three\/webgpu/.test(pic));
@@ -46,7 +53,7 @@ export async function run({ check }) {
       && !!parseArgs(['g', '--2d', 'side'], {}).error && !!parseArgs(['g', '--2d', '--example', 'side2d'], {}).error);
     {
       const dir = join(tmp, 'twod'), label = '2D blank';
-      copyTemplates(dir, { name: 'twod', twoD: true });
+      scaffold(dir, { name: 'twod', twoD: true });
       const files = readdirSync(dir, { withFileTypes: true, recursive: true }).filter(e => e.isFile()).map(e => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).sort();
       const must = ['main.js', 'shots.json', 'picture/tiles.js', 'picture/tileArt.mjs', 'public/levels/tiles.tsj', 'public/levels/tiles.png', 'public/art/hero.png'];
       check(`${label}: blank 2D files are written`, must.every(f => files.includes(f)), must.filter(f => !files.includes(f)).join(', '));
@@ -66,7 +73,7 @@ export async function run({ check }) {
       && !!parseArgs(['g', '--example'], {}).error);
     for (const kind of ['side2d', 'oblique2d']) {
       const dir = join(tmp, kind), label = '--example ' + kind;
-      copyTemplates(dir, { name: 'ex' + kind, example: kind });
+      scaffold(dir, { name: 'ex' + kind, example: kind });
       const files = readdirSync(dir, { withFileTypes: true, recursive: true }).filter(e => e.isFile()).map(e => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).sort();
       const must = ['main.js', 'shots.json', 'picture/hero.js', 'picture/tiles.js', 'picture/tileArt.mjs', 'public/levels/tiles.tsj', 'public/levels/tiles.png', 'public/art/hero.png',
         ...(kind === 'side2d' ? ['game/platformer.js', 'public/levels/level1.tmj', 'tests/scenarios/platformer.json'] : ['game/style.js', 'public/levels/town.tmj', 'public/levels/street.tmj', 'tests/scenarios/rpg-house.json', 'tests/scenarios/brawler-band.json'])];
@@ -85,9 +92,9 @@ export async function run({ check }) {
     }
     const tpl = f => readFileSync(join(TOOLS, 'templates/game', f), 'utf8');
     // [guard] a project-local install (the README's) puts no threedog on the PATH: every command the entry names runs as npx threedog, one form
-    const bare = [...tpl('CLAUDE.md').matchAll(/`(?!npx )(threedog [a-z]|npm run )[^`]*`/g)].map(m => m[0]);
+    const bare = [...tpl('AGENTS.md').matchAll(/`(?!npx )(threedog [a-z]|npm run )[^`]*`/g)].map(m => m[0]);
     check('[guard] the entry names every command as npx threedog (none bare, no npm run)', !bare.length, bare.join(' '));
     check('[guard] the game\'s own notes name threedog play, and STATUS.md does not contradict "build it, no confirmation round"',
-      tpl('CLAUDE.md').includes('`npx threedog play`') && !/three minimal versions/i.test(tpl('STATUS.md')) && /build it, no confirmation round/.test(tpl('CLAUDE.md')));
+      tpl('AGENTS.md').includes('`npx threedog play`') && !/three minimal versions/i.test(tpl('STATUS.md')) && /build it, no confirmation round/.test(tpl('AGENTS.md')));
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

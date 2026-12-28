@@ -6,6 +6,6 @@ import { bakeAsset } from './bake.mjs';
 parentPort.on('message', async ({ id, file, outDir, root, force }) => {
   try {
     const r = await bakeAsset(file, { outDir, root, force });
-    parentPort.postMessage({ id, ok: true, hit: r.hit, dir: r.dir, hash: r.hash, key: r.key, report: r.report, ms: r.ms });
+    parentPort.postMessage({ id, ok: true, ...r });
   } catch (e) { parentPort.postMessage({ id, ok: false, error: e.message, code: e.code }); }
 });

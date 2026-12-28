@@ -6,6 +6,7 @@ export const FALLBACKS = ['webgl2', 'error'];
 // names them all ('bool|object'). Object / array defaults stay in the destructuring in Engine.js (in the schema all engines would share one object).
 /** @internal */
 export const ENGINE_PARAMS = {
+  scene: 'object?', camera: 'object?',
   canvas: 'object?', renderer: { type: 'string|object', optional: true, desc: "'webgpu' (default), or a WebGPURenderer the game built" },
   host: { type: 'object', optional: true, desc: 'what the engine runs on (renderer, frames, window, page, devices, audio, storage, fetch, UI root); default: the browser (core/engine/browserHost.js)' },
   fallback: { type: 'string', optional: true, values: FALLBACKS }, antialias: 'bool?',
@@ -20,7 +21,9 @@ export const ENGINE_PARAMS = {
   budget: 'object?', urlState: 'bool?', seed: 'number?', movement: 'object?', threads: { type: 'string|number|bool', default: 'auto' },
   pauseOnBlur: { type: 'bool', default: true }, autoFullscreen: { type: 'bool', default: false, desc: 'the first click or key press enters fullscreen (engine.page)' }, batching: 'bool|object?', lights: { type: 'bool', default: true, desc: 'false: no placeholder lights and no placeholder environment (the subset of picture: false that is about light)' },
   picture: { type: 'bool', default: true, desc: "false: the game draws the whole picture. The engine writes no default lights, no default environment, no scene.background, no auto exposure and no FXAA; the loop, input and saves stay (describe().render.picture: 'game')" },
+  renderProfile: { type: 'string|object', optional: true, desc: "declarative render pipeline preset ('pbr-daylight' | 'unlit-flat' | 'stylized-toon') or custom object { lighting, sun, ambient, fog, exposure, compensation, ao, toneMapping, shadows, antialias, background }; conflicts with picture: false" },
+  quality: { type: 'string|object', optional: true, desc: "graphics quality preset ('auto' | 'low' | 'medium' | 'high' | 'ultra') or options object { preset, rt, ddgi, upscaler, ... } (native-only keys are accepted and ignored on Web)" },
 };
 
-/** Whether the engine's placeholder light and environment exist: not under lights: false, nor under picture: false @param {{ lights?: boolean, picture?: boolean }} o createEngine options */
-export const placeholderLights = o => o.lights !== false && o.picture !== false;
+/** Whether the engine's placeholder light and environment exist (resolved by resolveRenderProfile) @param {{ lights?: boolean }} o createEngine options */
+export const placeholderLights = o => o.lights !== false;

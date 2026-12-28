@@ -3,11 +3,11 @@
 > **Covers:** terrain: generators, digging and raising, soil and ground types, height, roads, islands; ground colors by height and slope, plants and their wind; the ground up close: approaches, crisp borders, lighting normals, diagnosis.
 > **Use when:** a ground of your own, generated or shaped by play. Or: coloring terrain or covering it with plants. Or: the ground looks wrong at short range.
 > **Shortest:** `openWorld({ terrain: terrainPreset() })`. Or: `terrain({ colors: { grass: 0x6a8a3a } })`. Or: `terrain({ shading: 'texture' })` is one of the approaches.
-> **Sections:** 1 A ready-made generator: the noise preset · 2 Your own generator · 3 Changing the ground: `engine.terrain.edit` · 4 Farming soil and ground types · 5 Height and snapping · 6 A road laid on the ground · 7 Where the ground ends: `shape` · 8 Drawing the ground and plants your · 9 A chunk that fails · 10 Triangle cut and bounds margin · 11 Height from a grid or image · 12 Ground color and plants · Ground color: `terrain({ colors, biomeColors, steep, · Plants and wind · Parts you can use alone · 13 The ground up close: options, crisp · Approaches (pick by the picture you · Crisp borders: `shading: 'texture'` · Lighting normals: `normals` and `normalFn` · Symptom, causes, options
+> **Sections:** 1 A ready-made generator: the noise preset · 2 Your own generator · 3 Changing the ground: `engine.terrain.edit` · 4 Farming soil and ground types · 5 Height and snapping · 6 A road laid on the ground · 7 Where the ground ends: `shape` · 8 Drawing the ground and plants your · 9 A chunk that fails · 10 Triangle cut and bounds margin · 11 Height from a grid or image · 12 Ground color and plants · Ground color: `terrain({ colors, biomeColors, steep, · Plants and wind · Parts you can use alone · 13 The ground up close: options, crisp · Approaches (pick by the picture you · Crisp borders: `shading: 'texture'` · Lighting normals: `normals` and `normalFn` · Symptom, causes, options · 14 Procedural flora (@threedog/flora)
 
 Requires module `terrain()` (in the `openWorld()` preset). The API list is in `../api/terrain.md`.
 
-The engine always does the chunks, streaming, workers, collision and vegetation. It has **no built-in landform**: `terrain()` without a generator is
+The terrain module manages chunk data and drawing through the streaming service. Collision and vegetation integrate when their optional modules are installed. In Native enable `streaming: true` before installing terrain. It has **no built-in landform**: `terrain()` without a generator is
 flat gray ground at y = 0, with a dev warning. The height and ground type come from your own two functions or a preset, and the player can change the
 ground during play. How the ground looks: recipes 17 and 17.
 
@@ -15,7 +15,7 @@ Flat island (no noise): `terrain({ height: () => 2, shape: { mask: (x, z) => 25 
 
 ## 1. A ready-made generator: the noise preset
 ```js
-import { openWorld, createTerrain } from 'threedog';
+import { openWorld, createTerrain } from '@threedog/kits/open-world';
 import { terrainPreset, riverAt } from '@threedog/terrain-noise';  // optional package: noise hills, rivers, biomes
 engine.use(openWorld({ camera: 'follow', seed: 7, terrain: terrainPreset({ shape: 'island' }) }));  // 'hills' (default) | 'island' | 'canyon' | 'flat'
 const preview = createTerrain({ seed: 7, ...terrainPreset() });  // same heights before the engine starts
@@ -27,7 +27,7 @@ and `terrainStrings` names them for `describe()`. Other options:
 
 ## 2. Your own generator
 ```js
-import { terrain } from 'threedog';
+import { terrain } from '@threedog/kits/open-world';
 terrain({
   // meters at (x, z); n = { fbm(x, z, octaves), noise(x, z), hash(x, z, salt), seed, waterLevel, params }; fbm, noise and hash all give 0 to 1, not -1 to 1
   // (fbm gathers around 0.5 and seldom reaches either end: subtract 0.5 to center it, and sample the map before choosing a cut for a ground type)
@@ -72,7 +72,7 @@ engine.ops.run('ground.dig', { at });
 
 ## 4. Farming soil and ground types
 Gameplay soil state (tilled, watered, crops) is **not** terrain paint: keep it in a grid layer (`grids()`, `farm.layer('soil')`), which is per cell,
-saved, works on levels and indoors, and draws its own tiles. See `recipes/16-world.md` section 3.
+saved, works on levels and indoors, and draws its own tiles. See `recipes/16-world.md` sections 12–15.
 `terrain.edit({ paint })` is for landscape ground types: roads, sand, a coarse visual layer (a painted type with no color is gray; the game names its
 types and gives them colors in its own style object: `terrain.colors` + `terrain.biomeColors`). `engine.ground.type(pos)` reads the painted type
 (footsteps, `can` checks):
@@ -117,7 +117,8 @@ Build the road's mesh from `points`, a little above the ground, and keep `flat` 
 `terrain({ shape })` decides where there is ground at all (an island, a floating rock, a world that ends); without it the ground is endless. Ground exists only where `mask > 0`; the rim is cut through the cells in straight lines, walls hang down from it, an optional underside closes it. Keys and defaults: `TerrainShape` in `types/world.d.ts`.
 
 ```js
-import { createEngine, openWorld } from 'threedog';
+import { createEngine } from 'threedog';
+import { openWorld } from '@threedog/kits/open-world';
 
 const engine = createEngine({ canvas: document.querySelector('canvas') });
 engine.use(openWorld({ camera: 'follow', water: false, terrain: {  // water: false -- a floating island has no sea under it
@@ -260,10 +261,10 @@ Each value is given whole, not merged, and `null` takes it out (`shading: null` 
 
 ### Your own ground material
 `engine.gfx.terrain.material` is what every chunk draws with: a plain three.js material, neutral gray with vertex colors until you change it. Write to it, or
-set your own at any time; `terrain({ material })` (a Material or `(engine) => Material`) does the same from the start. Setting it swaps the material on
-every loaded chunk, regenerates nothing and adds nothing: a material of yours is drawn as given. To keep the cloud shadow, the season tint and the
-detail layer, hand it `engine.gfx.terrain.patches`. `terrain({ material })` adds them for you unless `effects: false`. After a later `recolor({ detail })`
-patch your material again; the engine only rebuilds its own.
+assign your own to draw it directly on all loaded chunks. Set `engine.gfx.terrain.material = null` to restore the initial material without regenerating terrain.
+With `terrain({ material })`, cloud shadows, season tint and detail go on a private clone. Edit the active material through the getter.
+With `terrain({ material, effects: false })`, chunks borrow your original unmodified. A factory `(engine) => Material` transfers its result to terrain.
+To keep these effects on a later replacement use `engine.gfx.terrain.patches` and reapply after `recolor({ detail })`.
 
 Chunk geometry has `position`, `normal`, `color` and `uv = world xz / chunk size`, continuous across chunk borders, so a repeating texture is seamless whatever chunk it lands in. `texture.repeat.set(8, 8)` = 8 tiles per chunk. Without
 UVs (steep sides stretch a top-down map), project from the world position in a patch instead (TSL `positionWorld`):
@@ -322,6 +323,24 @@ Known limits: the shadow passes and the AO prepass draw with their own materials
 
 ### Near-only plants fade out by distance
 Any `nearOnly` species (grass, flowers, pebbles, debris ...) is placed per chunk ring (`maxRing`), whose edge would show as a line. Instances shrink toward their base over a band ending at `maxRing x chunk size` from the player (start at 65%), so nothing pops. Tune with `fade: { start: 20, end: 45 }` (metres), or `fade: false` for a hard edge (e.g. hidden in fog anyway). It is part of the species' own material (no extra draw call), keeps sway and shadows in step, and is skipped when `effects: false`. A larger `maxRing`, fog, or a ground color near the base color also hide the edge.
+
+## 14. Procedural flora: trees, shrubs, foliage and boulders (@threedog/flora)
+`@threedog/flora` (in-repo workspace; external install: `npm i @threedog/flora`) wraps `@dgreenheck/ez-tree` and pure-code foliage/boulder generators with optional `bakeVertexAO` and wind vertex weights, ready for `engine.assets.manifest`, `engine.vegetation.define`, and `bake.js`.
+
+- Exports: `createTree`, `listTreePresets`, `createBush`, `createGrassClump`, `createFlower`, `createRock`, `disposeFlora`.
+```js fragment
+import { createTree, createBush, createGrassClump, createFlower, createRock } from '@threedog/flora';
+
+engine.assets.manifest({ name: 'flora', models: {
+  oak: () => createTree({ preset: 'Oak Medium', seed: 42, procedural: true, ao: true }),
+  bush: () => createBush({ seed: 7, radius: 0.9, ao: true }),
+  grass: () => createGrassClump({ seed: 11, blades: 14, height: 0.55 }),
+  flower: () => createFlower({ seed: 19, petalColor: 0xf4c842 }),
+  rock: () => createRock({ seed: 3, radius: 1.1, mossAmount: 0.35, ao: true }),
+} });
+engine.vegetation.define('oak', { model: 'oak', wind: 0.02, impostor: true, rule: { perChunk: 6, collider: 0.4 } });
+engine.vegetation.define('grass', { model: 'grass', nearOnly: true, wind: 0.08, rule: { perChunk: 450 } });
+```
 
 ## Parts you can use alone
 **When it does not fit:** the ground is one height per (x, z) with Y up and there is no built-in round planet or spherical ground; vegetation plants on that ground. On other ground (a round planet) place your own `InstancedMesh` and reuse these; none reads the ground.

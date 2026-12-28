@@ -12,7 +12,7 @@ import { bloom } from '@threedog/post-effects';
 const W = 320, H = 240;
 const renderer = new TG.WebGPURenderer({ canvas: document.getElementById('view'), antialias: false, forceWebGL: true });
 renderer.shadowMap.enabled = true;
-const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, lights: false, ui: { loading: false }, saveKey: 'test-light-webgpu', urlState: false });
+const engine = window.engine = createEngine({ renderer, autoExposure: false, pixelRatio: 1, adaptiveResolution: false, lights: false, ui: { loading: false }, saveKey: 'test-light-webgpu', urlState: false });
 
 const wall = (color, w, h) => new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ color, roughness: 1, side: THREE.DoubleSide }));
 const red = wall(0xff0000, 8, 6), white = wall(0xffffff, 8, 6), floor = wall(0x808080, 8, 8);
@@ -118,10 +118,16 @@ function mirror(metalness = 1) {
   const x = (at.x + 1) / 2, y = (at.y + 1) / 2;
   // the rows of a read come bottom first on one backend and top first on the other: the larger of the two places is the image (the box does not move with the effect)
   const win = (on, off, v) => delta(on, off, x - 0.04, x + 0.04, v - 0.04, v + 0.04);
-  return { g, plane, under: (on, off) => Math.max(win(on, off, y), win(on, off, 1 - y)) };
+  return { g, plane, box, under: (on, off) => Math.max(win(on, off, y), win(on, off, 1 - y)) };
 }
 const textures = () => renderer.info.memory.textures;
 window.lightMirror = async () => {
+  // Ambient lights now produce specular radiance. Isolate the mirror against black
+  // as in the original test; environment replacement is checked separately.
+  const fill = engine.scene.children.find(o => o.isAmbientLight);
+  fill.visible = false;
+  const strength = sun.intensity;
+  sun.intensity = 0;  // emissive target only, no diffuse saturation in the partial-metal control
   const backend = backendName(renderer), m = mirror();
   engine.gfx.quality.rebase({ preset: 'high' });   // the page's own setting: the headless GPU reads as the low preset, whose reflections run at a quarter-size target
   await bright(); const tex0 = textures();
@@ -139,17 +145,17 @@ window.lightMirror = async () => {
   const row = () => engine.describe().render.post.find(x => x.name === 'reflections');
   const out = { backend, leak, under: m.under(on, off), buffers: Object.keys(passOf().scenePass.getMRT()?.outputNodes ?? {}), facts: row().facts };
   // a number changes in place (no rebuild: the same pipeline output node), and it really reaches the shader
-  const built = passOf().output;
+  const built = passOf().scenePass.contextNode.value.indirectSpecular;
   fx.set({ intensity: 0 });
-  out.live = { same: passOf().output === built, under: m.under(await bright(), off) };
+  out.live = { same: passOf().scenePass.contextNode.value.indirectSpecular === built, under: m.under(await bright(), off) };
   fx.set({ intensity: 1, binaryRefine: true });   // built into the shader: rebuilds
-  out.refine = { rebuilt: passOf().output !== built, under: m.under(await bright(), off) };
+  out.refine = { rebuilt: passOf().scenePass.contextNode.value.indirectSpecular !== built, under: m.under(await bright(), off) };
   // order with the rest of the chain: before bloom and temporalAA
   const glow = engine.gfx.post.add(bloom({ strength: 0.3 })), taa = engine.gfx.post.add(temporalAA());
   await bright();
   out.order = passOf().order.filter(n => ['reflections', 'bloom', 'temporalAA'].includes(n));
   glow.remove();
-  // reflections + temporalAA: metalRough rides in velocity's target, three targets in all
+  // reflections + temporalAA: velocity is the only extra beauty attachment
   out.combo = { under: m.under(await bright(), off), buffers: Object.keys(passOf().scenePass.getMRT()?.outputNodes ?? {}) };
   taa.remove();
   out.ms = { on: await cost() };
@@ -157,6 +163,30 @@ window.lightMirror = async () => {
   // a surface reflects in proportion to its metalness: none at 0, some at 0.3
   const at = async metalness => { m.plane.material.metalness = metalness; const a = await bright(); fx.enabled = false; const b = await bright(); fx.enabled = true; return m.under(a, b); };
   out.stone = await at(0); out.partial = await at(0.3);
+  // A black hit has to replace incident light, even when it adds no radiance.
+  const ambient = fill.intensity;
+  fill.intensity = Math.PI / 8;  // unsaturated reference radiance against black
+  const original = m.box.material;
+  m.box.material = new THREE.MeshBasicMaterial({ color: 0 });
+  fx.set({ binaryRefine: false });
+  fill.visible = true;
+  m.plane.material.metalness = 1;
+  const occluded = await bright();
+  fx.set({ intensity: 0 });
+  const muted = await bright();
+  fx.set({ intensity: 1 });
+  fx.enabled = false;
+  const uncovered = await bright();
+  out.covered = m.under(uncovered, occluded);
+  out.muted = Math.max(m.under(uncovered, muted), m.under(muted, uncovered));
+  m.plane.geometry.deleteAttribute('uv');
+  m.plane.material.needsUpdate = true;
+  fx.enabled = true;
+  out.noUV = m.under(uncovered, await bright());
+  m.box.material.dispose();
+  m.box.material = original;
+  fill.intensity = ambient;
+  fill.visible = false;
   // the low level lowers its quality and target size in place: the effect stays in the chain, nothing is held
   engine.mod('gfx.reflections', { owner: 'test', layer: 'settings', set: 'low' }); engine.dev.step(0.05);
   out.lowLevel = { order: passOf().order.includes('reflections'), held: row().held ?? null, quality: fx.params.quality, scale: fx.params.resolutionScale };
@@ -165,6 +195,7 @@ window.lightMirror = async () => {
   out.after = { mrt: !!passOf().scenePass.getMRT() };
   m.g.removeFromParent();
   for (const o of [red, white, floor]) o.visible = true;
+  fill.visible = true; sun.intensity = strength;
   cam.lookAt(-2, 2.5, -4); cam.updateMatrixWorld();
   return out;
 };

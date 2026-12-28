@@ -1,7 +1,8 @@
 // Page for the picture parts guard (packages/tools/tests/picture-parts.mjs). ?case=together: three parts in three styles, one game. ?case=plain: engine sky() plus a part
 // holding fog, for the built-in module's slot. Every collision is installed by the guard from window.clash once the page runs, so its console sees them.
 import * as THREE from 'three';
-import { createEngine, calendar, weather, sky, fog, PICTURE_SLOTS } from 'threedog';
+import { createEngine, PICTURE_SLOTS } from 'threedog';
+import { calendar, weather, sky, fog } from '@threedog/kits/open-world';
 import { GradientSky } from './parts/sky.js';
 import { rain } from './parts/rain.js';
 import { sea } from './parts/sea.js';

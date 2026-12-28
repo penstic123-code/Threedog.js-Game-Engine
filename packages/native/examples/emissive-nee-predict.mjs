@@ -141,7 +141,7 @@ function leLum(p, prim, b1, b2) {
     const ids = p.world.ids, w0 = 1 - b1 - b2;
     const u = uv.getX(ids[prim * 3]) * w0 + uv.getX(ids[prim * 3 + 1]) * b1 + uv.getX(ids[prim * 3 + 2]) * b2;
     const v = uv.getY(ids[prim * 3]) * w0 + uv.getY(ids[prim * 3 + 1]) * b1 + uv.getY(ids[prim * 3 + 2]) * b2;
-    if (m.alphaTest > 0 && m.map && texel(m.map, u, v, _tx)[3] < m.alphaTest) return 0;   // cut out: rays pass, NEE gets Le = 0
+    if (m.alphaTest > 0 && m.map && texel(m.map, u, v, _tx)[3] <= m.alphaTest) return 0;   // cut out: rays pass, NEE gets Le = 0
     if (m.emissiveMap) { texel(m.emissiveMap, u, v, _tx); r *= _tx[0]; g *= _tx[1]; b *= _tx[2]; }
   }
   return lum(r, g, b);
@@ -180,7 +180,7 @@ function leLumCut(p, prim, b1, b2) {
   if (!uv) return false;
   const u = uv.getX(ids[prim * 3]) * w0 + uv.getX(ids[prim * 3 + 1]) * b1 + uv.getX(ids[prim * 3 + 2]) * b2;
   const v = uv.getY(ids[prim * 3]) * w0 + uv.getY(ids[prim * 3 + 1]) * b1 + uv.getY(ids[prim * 3 + 2]) * b2;
-  return texel(p.m.map, u, v, _tx)[3] < p.m.alphaTest;
+  return texel(p.m.map, u, v, _tx)[3] <= p.m.alphaTest;
 }
 
 // _rtBasis + _rtCosineDir: cosine-weighted direction around N
@@ -267,8 +267,8 @@ async function countScenes() {
     console.log(`${name}: ${T.meshes.length} emitter meshes, ${T.tris} triangles${T.dropped.length ? `, dropped ${T.dropped.length} (${[...new Set(T.dropped.map(d => d.why))].join(', ')})` : ''}`);
   }
   // Bedroom: walk the glb's JSON (nodes -> meshes -> primitives -> materials); emissive = emissiveFactor not black, blend / transmission are not in the ray scene
-  const glb = process.env.THREEDOG_BEDROOM || 'Z:/Lucent/scenes/imported/nc_bedroom_day/nc_bedroom_day.glb';
-  if (!existsSync(glb)) { console.log(`bedroom: glb not found (${glb}), not counted`); return; }
+  const glb = process.env.THREEDOG_BEDROOM;
+  if (!glb || !existsSync(glb)) { console.log(`bedroom: glb not found (${glb}), not counted`); return; }
   const buf = readFileSync(glb), len = buf.readUInt32LE(12), J = JSON.parse(buf.toString('utf8', 20, 20 + len));
   const emissiveMat = (i) => {
     const m = J.materials?.[i]; if (!m) return false;

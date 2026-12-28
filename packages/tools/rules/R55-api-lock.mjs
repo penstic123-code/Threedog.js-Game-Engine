@@ -44,7 +44,7 @@ export function breaks(base, now) {
 /** The text under "## Unreleased" in the changelog ('' when there is none) */
 export function unreleased(text) {
   const m = /^## Unreleased[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(text);
-  return m ? m[1] : '';
+  return m ? m[1].trim() : '';
 }
 /**
  * The notes of a release being prepared: the text of the newest "## <version>" section when its v<version> tag does not exist yet ('' otherwise).

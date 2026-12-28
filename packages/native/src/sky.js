@@ -21,14 +21,28 @@ function stateOf(renderer) {
   let s = _byRenderer.get(renderer);
   if (!s) {
     const rt = new THREE.CubeRenderTarget(FACE, { type: THREE.HalfFloatType, generateMipmaps: false });
-    const hemiSky = uniform(new THREE.Color()), hemiGround = uniform(new THREE.Color()), hemiUp = uniform(new THREE.Vector3(0, 1, 0));
-    s = { rt, cam: new THREE.CubeCamera(0.1, 10, rt), proxy: new THREE.Scene(), color: new THREE.Color(), envIntensity: uniform(1), hemiSky, hemiGround, hemiUp,
-      hemiField: select(positionWorldDirection.dot(hemiUp).greaterThanEqual(0), vec3(hemiSky), vec3(hemiGround)),
-      withEnv: new WeakMap(),   // environment (texture or node) -> its radiance node plus the hemisphere / ambient field, made once per source
-      source: null, key: new Float64Array(KEY), drawn: new Float64Array(KEY) };
+    s = { rt, cam: new THREE.CubeCamera(0.1, 10, rt), proxy: new THREE.Scene(), color: new THREE.Color(), envIntensity: uniform(1),
+      hemispheres: [], source: null, inputs: {} };
+    reserveHemispheres(s, 1);
     _byRenderer.set(renderer, s);
   }
   return s;
+}
+
+// Grow only on a new high-water mark. Hidden lights zero their slot, so
+// toggling visibility changes uniforms without rebuilding the node graph.
+function reserveHemispheres(s, count) {
+  if (s.hemispheres.length >= count) return;
+  while (s.hemispheres.length < count) {
+    const sky = uniform(new THREE.Color()), ground = uniform(new THREE.Color()), up = uniform(new THREE.Vector3(0, 1, 0));
+    const field = select(positionWorldDirection.dot(up).greaterThanEqual(0), vec3(sky), vec3(ground));
+    s.hemiField = s.hemiField ? s.hemiField.add(field) : field;
+    s.hemispheres.push({ sky, ground, up });
+  }
+  s.withEnv = new WeakMap();
+  s.valid = false;
+  s.key = new Float64Array(KEY + 9 * (count - 1));
+  s.drawn = new Float64Array(s.key.length);
 }
 
 function same(a, b) {
@@ -44,63 +58,106 @@ function lightNode(s, env) {
   return n;
 }
 
+// Both sources overwrite the same six faces. A failed update invalidates even the previous key.
+function captureSky(s, renderer, scene, ray) {
+  s.valid = false;
+  const mrt = renderer.getMRT(), target = renderer.getRenderTarget();
+  const face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+  const xr = renderer.xr.enabled, mipmaps = s.rt.texture.mipmapsAutoUpdate;
+  renderer.setMRT(null);
+  try {
+    ray?.capture(true);
+    try {
+      s.cam.update(renderer, scene);
+    } catch (err) {
+      // CubeCamera restores these only on its normal return.
+      renderer.xr.enabled = xr;
+      s.rt.texture.mipmapsAutoUpdate = mipmaps;
+      renderer.setRenderTarget(target, face, level);
+      throw err;
+    }
+  } finally {
+    try { ray?.capture(false); } finally { renderer.setMRT(mrt); }
+  }
+  s.valid = true;
+}
+
+// Probe invalidation and cube capture must agree on which sky is actually lighting the world.
+// The camera can scale ambient lights, so each caller supplies its own field-presence flag.
+export function skyInputs(scene, field, out) {
+  out.raySky = scene.userData.raySky?.scene ?? null;
+  out.env = out.raySky ? null : scene.environmentNode ?? scene.environment;
+  out.bg = out.raySky || out.env || field ? null : scene.backgroundNode ?? scene.background;
+  return out;
+}
+
 /** Redraws the sky cube if its source changed and returns the cube texture (rays read it by direction; its backend handle gives the heap index).
- *  hemi: the scene's hemisphere light or null; ambient: the sum of its ambient lights' color * intensity (black without one).
+ *  hemi: all visible hemisphere lights; ambient: the sum of its ambient lights' color * intensity (black without one).
  *  Allocation-free in the steady state (rt-sync-check counts bytes per frame): the source is compared number by number with what was drawn last. */
 export function updateSkyMap(renderer, scene, hemi, ambient) {
   const s = stateOf(renderer);
-  const ray = scene.userData.raySky, raySky = ray?.scene;
-  if (raySky) {   // the sky module's dome: redrawn every frame (the sun, the table and the overrides move it without the scene noticing), a 32 px cube
-    const mrt = renderer.getMRT();
-    renderer.setMRT(null);
-    ray.capture(true);
-    try { s.cam.update(renderer, raySky); } finally { ray.capture(false); renderer.setMRT(mrt); }
+  const field = hemi.length > 0 || ambient.r + ambient.g + ambient.b > 0;
+  const { raySky, env, bg } = skyInputs(scene, field, s.inputs);
+  if (raySky) {   // the sky module's dome: cached by sky key (0 CubeCamera passes/frame in steady state; refreshes on >=0.25 deg sun move, lighting jump, or 0.25 s cloud drift)
+    const ray = scene.userData.raySky;
+    const rk = typeof ray.key === 'function' ? ray.key() : null;
+    if (s.valid && rk !== null && s.raySkyScene === raySky && s.raySkyKey === rk) return s.rt.texture;
+    captureSky(s, renderer, raySky, ray);
+    s.raySkyScene = raySky;
+    s.raySkyKey = rk;
     s.source = null;   // the cache below describes the proxy scene, not this
     return s.rt.texture;
   }
-  const env = scene.environmentNode ?? scene.environment, k = s.key;
+  reserveHemispheres(s, hemi.length);
+  const k = s.key;
   k.fill(0);
   let source, rot, tex = null;
-  const field = !!hemi || ambient.r + ambient.g + ambient.b > 0;
   if (env || field) {
-    const sky = s.hemiSky.value, ground = s.hemiGround.value;
-    if (hemi) {
-      const i = hemi.intensity / Math.PI;
-      sky.copy(hemi.color).multiplyScalar(i); ground.copy(hemi.groundColor).multiplyScalar(i);
-      s.hemiUp.value.setFromMatrixPosition(hemi.matrixWorld).normalize();
-    } else {
-      sky.setRGB(0, 0, 0); ground.setRGB(0, 0, 0);
+    for (let j = 0; j < s.hemispheres.length; j++) {
+      const slot = s.hemispheres[j], light = hemi[j];
+      const sky = slot.sky.value, ground = slot.ground.value, up = slot.up.value;
+      if (light) {
+        const i = light.intensity / Math.PI;
+        sky.copy(light.color).multiplyScalar(i);
+        ground.copy(light.groundColor).multiplyScalar(i);
+        up.setFromMatrixPosition(light.matrixWorld).normalize();
+      } else {
+        sky.setRGB(0, 0, 0); ground.setRGB(0, 0, 0);
+      }
+      if (!j) {
+        const a = 1 / Math.PI;
+        sky.setRGB(sky.r + ambient.r * a, sky.g + ambient.g * a, sky.b + ambient.b * a);
+        ground.setRGB(ground.r + ambient.r * a, ground.g + ambient.g * a, ground.b + ambient.b * a);
+      }
+      const offset = j === 0 ? 1 : KEY + 9 * (j - 1);
+      sky.toArray(k, offset); ground.toArray(k, offset + 3); up.toArray(k, offset + 6);
     }
-    const a = 1 / Math.PI;
-    sky.setRGB(sky.r + ambient.r * a, sky.g + ambient.g * a, sky.b + ambient.b * a);
-    ground.setRGB(ground.r + ambient.r * a, ground.g + ambient.g * a, ground.b + ambient.b * a);
     s.envIntensity.value = scene.environmentIntensity ?? 1;
     source = lightNode(s, env);
     rot = env ? scene.environmentRotation : null;
     tex = env?.isTexture ? env : null;
     k[0] = s.envIntensity.value;
-    s.hemiSky.value.toArray(k, 1); s.hemiGround.value.toArray(k, 4); s.hemiUp.value.toArray(k, 7);
   } else {   // no ambient light at all: the background is the sky
-    source = scene.backgroundNode ?? scene.background;
+    source = bg;
     rot = scene.backgroundRotation;
     if (source?.isColor) { source.toArray(k, 1); source = s.color; }
     else tex = source?.isTexture ? source : null;
     k[0] = scene.backgroundIntensity ?? 1;
   }
   if (rot) { k[10] = rot.x; k[11] = rot.y; k[12] = rot.z; }
-  k[13] = tex?.version ?? 0;
+  k[13] = tex?.userData?.daylightRevision ?? tex?.version ?? 0;
   // a node or a render-target map (the sky module's PMREM, refilled in place: its version never moves) can change unseen
-  const live = env || field ? !!env?.isNode || !!env?.isRenderTargetTexture : !!source?.isNode || !!tex?.isRenderTargetTexture;
-  if (!live && s.source === source && same(s.drawn, k)) return s.rt.texture;
-  s.source = source; s.drawn.set(k);
+  const live = env || field ? !!env?.isNode || (!!env?.isRenderTargetTexture && !env.userData?.managedDaylight) : !!source?.isNode || !!tex?.isRenderTargetTexture;
+  if (s.valid && !s.raySkyScene && !live && s.source === source && same(s.drawn, k)) return s.rt.texture;
   const proxy = s.proxy;
   proxy.backgroundNode = source?.isNode ? source : null;
   proxy.background = source === s.color ? s.color.fromArray(k, 1) : source?.isNode ? null : source ?? s.color.setRGB(0, 0, 0);
   proxy.backgroundIntensity = env || field ? 1 : k[0];   // the environment's intensity is in its node, the hemisphere / ambient field is not scaled by it
   if (rot) proxy.backgroundRotation.copy(rot); else proxy.backgroundRotation.set(0, 0, 0);
-  const mrt = renderer.getMRT();
-  renderer.setMRT(null);
-  try { s.cam.update(renderer, proxy); } finally { renderer.setMRT(mrt); }
+  captureSky(s, renderer, proxy);
+  s.raySkyScene = null;
+  s.raySkyKey = null;
+  s.source = source; s.drawn.set(k);
   return s.rt.texture;
 }
 

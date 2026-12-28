@@ -52,9 +52,13 @@
 //                  spot say in one line when they are slower (every shot also says when it is over the game's engine.dev.budget or the resolution was lowered)
 //   --no-build     do not rebuild, use the last successful plain tool build in .threedog/tool-build/ (saves a few seconds when code did not change; fails if there is none)
 //   --gpu / --software  force the renderer (default: the hardware GPU when headless can reach it, else SwiftShader; also THREEDOG_RENDER=gpu|software)
+//   --native        render headless on the Windows D3D12 native runtime (packages/native/bin/run.mjs) instead of a browser; accepts a workspace name or an external game folder path
+//   --frames N      (--native) number of 60 Hz frames to step before capturing (default 12, or wait * 60 when --wait is given)
+//   --no-rt         (--native) disable ray tracing and render on the raster path
+//   --warp          (--native) use the Windows WARP software D3D12 adapter
 //   -w name         which workspace (engine, my-game…); default the one containing the current directory, then the engine package
 process.env.THREEDOG_TEST = '1';
-import { withBrowser, newGamePage, buildAndPreview } from './browser.mjs';
+import { withBrowser, newGamePage, buildAndPreview, rendererKind } from './browser.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { cli, rel } from './paths.mjs';
@@ -73,17 +77,21 @@ import { PICTURE, TITLE_COVERS } from './threedog/pageFns.mjs';
 import { drawnBy, presetRunning } from './lib/page-url.mjs';
 import { loadBaseline, perfNotice } from './lib/perf-baseline.mjs';
 import { writeHdr } from './lib/hdrFile.mjs';
+import { isNativeInvocation, runNativeShotCli } from './lib/native-runner.mjs';
 
 const t0 = Date.now();
+if (isNativeInvocation(process.argv.slice(2))) process.exit(await runNativeShotCli(process.argv.slice(2)));
 
 // switches never take a value (so `--keep /page` keeps /page as the page); an unknown option fails naming the closest one
-let { dir, page: url, pageArg, opt } = cli(process.argv.slice(2), { page: '/', flags: ['keep', 'no-picture', 'json', 'describe-only', 'no-build', 'keep-cutscene', 'gpu', 'software', 'allow-blank', 'play', 'save-baseline', 'hdr'],
-  values: ['time', 'weather', 'pos', 'at', 'cam', 'wait', 'load-timeout', 'size', 'compare', 'out', 'ref', 'preset', 'image', 'point'],
+let { dir, page: url, pageArg, opt } = cli(process.argv.slice(2), { page: '/', flags: ['keep', 'no-picture', 'json', 'describe-only', 'no-build', 'keep-cutscene', 'gpu', 'software', 'allow-blank', 'play', 'save-baseline', 'hdr', 'native', 'no-rt', 'warp'],
+  values: ['time', 'weather', 'pos', 'at', 'cam', 'wait', 'load-timeout', 'size', 'compare', 'out', 'ref', 'preset', 'image', 'point', 'frames'],
   // an option the other switches off used to be dropped without a word (--ref under --no-picture compared nothing)
   conflicts: [['ref', 'no-picture', 'the reference is compared inside the picture check'],
     ...['time', 'weather', 'pos', 'cam', 'at', 'play', 'wait'].map(k => [k, 'point', 'the point sets the view: edit shots.json to change it']),
     ...['ref', 'compare', 'out', 'keep', 'hdr'].map(k => [k, 'describe-only', 'describe-only takes no screenshot']),
     ...['time', 'weather', 'pos', 'cam', 'wait', 'size', 'out', 'keep', 'compare', 'no-picture', 'describe-only', 'preset', 'play', 'save-baseline', 'point', 'hdr'].map(k => [k, 'image', '--image reads a saved picture, there is no page to set up'])] });
+const nativeOnly = ['frames', 'no-rt', 'warp'].find(k => opt[k] !== undefined);
+if (nativeOnly) { console.error(`✗ --${nativeOnly} is only supported with --native`); process.exit(1); }
 const json = !!opt.json;
 if (opt.image !== undefined) process.exit(await imageOnly(opt));
 
@@ -163,11 +171,12 @@ try {
     mkdirSync(dirname(file), { recursive: true });
     const pictured = await sceneCounts(page);
     await page.screenshot({ path: file, timeout: loadTimeout * 1000 });
-    const backend = drawnBy(await ev(() => engine.describe().renderer));
+    const info = await ev(() => engine.describe().renderer);
+    const backend = drawnBy(info), renderer = rendererKind(info?.gpu);
     // the preset the page runs at, not the one asked for: a page may pick its own above it (settings.applyPreset)
     const running = presetRunning(await ev(() => ({ device: engine.gfx.quality.preset, picked: engine.settings?.get('quality') })));
-    Object.assign(result, { file, size: [W, H], renderer: browser.render.kind, backend, preset: running });
-    say(`Screenshot: ${rel(file)} (${W}×${H}, ${browser.render.kind} rendering, ${running} preset, drawn by ${backend})`);
+    Object.assign(result, { file, size: [W, H], renderer, backend, preset: running });
+    say(`Screenshot: ${rel(file)} (${W}×${H}, ${renderer} rendering, ${running} preset, drawn by ${backend})`);
     if (opt.hdr) {   // the same view as linear radiance (core/inspect/InspectHdr.js); the floats cross as base64
       const r = await ev(async ([w, h]) => {
         const { width, height, data } = await engine.dev.inspect.hdr({ width: w, height: h }), bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);

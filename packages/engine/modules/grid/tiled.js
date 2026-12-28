@@ -11,7 +11,7 @@
 import { codedError } from '../../core/base/errorHints.js';
 import { inflate } from '../../core/base/inflate.js';
 
-const FLAGS = 0xF0000000, HEX_ROTATE = 0x10000000;
+const HEX_ROTATE = 0x10000000;
 const FIX_XML = "Tiled: File > Export As… and pick the JSON format (.tmj / .tsj), or in the map's Tileset panel use Embed Tileset; the engine reads JSON only (no XML parser is shipped, so there is one loader, not two)";
 
 /** Tiled custom properties ([{ name, type, value }], or the pre-1.5 { name: value } object) -> a plain object */
@@ -135,19 +135,21 @@ export async function parseTiledMap(map, { url, cell, depth = cell, plane = 'xy'
 
   // first pass: flatten groups, decode tile layer data to (col, row, gid) in Tiled's own counting
   const flat = [];
-  const walk = (layers, prefix, [gx, gy]) => {
+  const walk = (layers, prefix, [gx, gy], parentHidden = false) => {
     for (const l of layers) {
       const name = prefix + l.name, f = [gx * (l.parallaxx ?? 1), gy * (l.parallaxy ?? 1)];
-      if (l.type === 'group') walk(l.layers ?? [], name + '/', f);
-      else flat.push({ l, name, parallax: f[0] === 1 && f[1] === 1 ? null : f });
+      const hidden = parentHidden || l.visible === false;
+      if (l.type === 'group') walk(l.layers ?? [], name + '/', f, hidden);
+      else flat.push({ l, name, hidden, parallax: f[0] === 1 && f[1] === 1 ? null : f });
     }
   };
   walk(map.layers, '', [1, 1]);
   const decoded = [];
   let minCol = Infinity, maxCol = -Infinity, minRow = Infinity, maxRow = -Infinity;
   const grow = (c0, r0, w, h) => { minCol = Math.min(minCol, c0); maxCol = Math.max(maxCol, c0 + w - 1); minRow = Math.min(minRow, r0); maxRow = Math.max(maxRow, r0 + h - 1); };
-  for (const { l, name, parallax } of flat) {
-    if (l.type === 'imagelayer' || l.type === 'objectgroup') { decoded.push({ l, name, parallax }); continue; }
+  for (const entry of flat) {
+    const { l, name } = entry;
+    if (l.type === 'imagelayer' || l.type === 'objectgroup') { decoded.push(entry); continue; }
     if (l.type !== 'tilelayer') continue;
     if (l.offsetx || l.offsety) warn(`layer '${name}' has an offset: ignored, its tiles are placed on the map grid`);
     const parts = map.infinite ? l.chunks ?? [] : [{ x: l.x ?? 0, y: l.y ?? 0, width: l.width, height: l.height, data: l.data }], cells = [];
@@ -161,7 +163,7 @@ export async function parseTiledMap(map, { url, cell, depth = cell, plane = 'xy'
         cells.push([p.x + (k % p.width), p.y + Math.floor(k / p.width), gid]);
       }
     }
-    decoded.push({ l, name, cells, parallax });
+    decoded.push({ ...entry, cells });
   }
   // finite maps are exactly width x height; an infinite map is the box around its chunks
   let W, H;
@@ -176,20 +178,20 @@ export async function parseTiledMap(map, { url, cell, depth = cell, plane = 'xy'
   const place = { cell, depth, sx: tw, sy: th, u, v, xy };
   const layers = [], images = [], objects = [];
   let order = 0;
-  for (const { l, name, cells, parallax } of decoded) {
+  for (const { l, name, cells, parallax, hidden } of decoded) {
     if (l.type === 'objectgroup') { for (const o of l.objects ?? []) objects.push(objectOf(o, name, place)); continue; }
     const props = tiledProps(l.properties);
     if (l.type === 'imagelayer') {
       if (!l.image) { warn(`image layer '${name}' has no image: skipped`); continue; }
       images.push({ name, order: order++, image: new URL(l.image, url).href, at: [u(l.offsetx ?? 0), v(l.offsety ?? 0)], width: l.imagewidth ?? 0, height: l.imageheight ?? 0,
-        repeatX: !!l.repeatx, repeatY: !!l.repeaty, hidden: l.visible === false, parallax, props });
+        repeatX: !!l.repeatx, repeatY: !!l.repeaty, hidden, parallax, props });
       continue;
     }
     const upright = props.upright ?? null;
     if (upright !== null && upright !== 'edge' && upright !== 'center') throw badMap(url, `layer '${name}' has upright ${JSON.stringify(upright)}; it is 'edge' (walls, fronts: standing on the cell's near edge) or 'center' (trees, posts), or left out for ground`);
     layers.push({
       name, order: order++, rows: cells.map(([c, r, gid]) => [c - minCol, rowOf(r), { tile: gid }]),
-      solid: props.solid === true, hidden: l.visible === false, upright, parallax, props,
+      solid: props.solid === true, hidden, upright, parallax, props,
     });
   }
   const parallaxOrigin = [u(map.parallaxoriginx ?? 0), v(map.parallaxoriginy ?? 0)];

@@ -46,7 +46,7 @@ std::vector<int> g_stack;
 std::deque<FsRecord> g_pending;
 std::vector<TimerQueryHandle> g_pool;     // 空闲的
 uint32_t g_poolMade = 0;
-uint64_t g_serial = 1;
+uint64_t g_serial = 1, g_cpuSerial = 0;
 uint64_t g_flushTotal = 0;
 uint32_t g_dynPeakEver = 0;               // 启动以来单个节点占动态描述符的最大值（和那个节点的名字），describe 的当前帧读数看不到偶发的峰
 std::string g_dynPeakEverName;
@@ -162,7 +162,7 @@ void fsAfterSubmit() {
 }
 
 void fsNextFrame() {
-    g_serial++;
+    g_cpuSerial = g_serial++;  // rgNextFrame publishes CPU/graph counters for this serial
     fsPoll();
 }
 
@@ -184,6 +184,7 @@ void fsShutdown() {
     g_pool.clear();
     g_poolMade = 0;
     g_havePub = false;
+    g_cpuSerial = 0;
     g_pub = FsRecord{};
     g_pubSegments = 0;
     g_pubGpuMs = -1.f;
@@ -226,6 +227,14 @@ std::string fsOpenPassInfo() {
     return "node '" + p.name + "': " + std::to_string(p.draws) + " draws, " + std::to_string(g_dynResAllocTotal - p.dyn0) + " descriptors since it began";
 }
 
+// Keep parent indices and the timer alive for chunks already submitted.
+// The discarded tail supplies neither a timer end nor access information.
+void fsPassAbandon() {
+    if (g_stack.empty()) return;
+    g_cur.passes[g_stack.back()].cut = true;
+    g_stack.pop_back();
+}
+
 void fsDraw() { if (!g_stack.empty()) g_cur.passes[g_stack.back()].draws++; }
 void fsDispatch() { if (!g_stack.empty()) g_cur.passes[g_stack.back()].dispatches++; }
 
@@ -250,7 +259,30 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     auto out = Napi::Object::New(env);
     auto round = [&](double v) { return Napi::Number::New(env, std::round(v * 1000.0) / 1000.0); };
     out["flushAndWait"] = Napi::Number::New(env, (double)g_flushTotal);
-    out["dynResTotal"] = Napi::Number::New(env, (double)g_dynResAllocTotal);   // 开机以来分配的动态描述符总数（只增）：两次读数之差 = 中间分配了多少，跨换帧也对；还没有发布的帧时也有
+    out["dynResTotal"] = Napi::Number::New(env, (double)g_dynResAllocTotal);
+
+    double rtB = 0, texB = 0, bufB = 0;
+    for (const auto& [id, kind] : g_handleKind) {
+        auto it = g_res.find(id);
+        if (it == g_res.end()) continue;
+        if (kind == HandleKind::TextureSrv) {
+            const auto& d = static_cast<ITexture*>(it->second.Get())->getDesc();
+            (d.isRenderTarget ? rtB : texB) += texBytes(d);
+        } else if (kind == HandleKind::StructuredBuffer || kind == HandleKind::RawBuffer || kind == HandleKind::StorageBuffer) {
+            bufB += (double)static_cast<IBuffer*>(it->second.Get())->getDesc().byteSize;
+        }
+    }
+    auto mem = Napi::Object::New(env);
+    mem["renderTargetMB"] = round(rtB / 1048576.0);
+    mem["textureMB"] = round(texB / 1048576.0);
+    mem["bufferMB"] = round(bufB / 1048576.0);
+    mem["handles"] = Napi::Number::New(env, (double)g_res.size());
+    mem["dlssViewports"] = Napi::Number::New(env, dlssViewportCount());
+    mem["fsr3Contexts"] = Napi::Number::New(env, fsr3ContextCount());
+    mem["scratch2d"] = Napi::Number::New(env, scratch2DCount());
+    aliasStats(env, mem);
+    out["memory"] = mem;
+
     if (!g_havePub) { out["passes"] = Napi::Array::New(env); return out; }
     const FsRecord& r = g_pub;
     out["frame"] = Napi::Number::New(env, (double)r.serial);
@@ -294,28 +326,7 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     // 没被任何节点包住的 GPU 时间（拷贝、清除、resolve、回读、屏障空泡）；各节点 selfMs 之和 + otherMs = gpuMs
     if (r.totalMs >= 0.f) out["otherMs"] = round(std::max(0.0, r.totalMs - covered));
 
-    double rtB = 0, texB = 0, bufB = 0;
-    for (const auto& [id, kind] : g_handleKind) {
-        auto it = g_res.find(id);
-        if (it == g_res.end()) continue;
-        if (kind == HandleKind::TextureSrv) {
-            const auto& d = static_cast<ITexture*>(it->second.Get())->getDesc();
-            (d.isRenderTarget ? rtB : texB) += texBytes(d);
-        } else if (kind == HandleKind::StructuredBuffer || kind == HandleKind::RawBuffer || kind == HandleKind::StorageBuffer) {
-            bufB += (double)static_cast<IBuffer*>(it->second.Get())->getDesc().byteSize;
-        }
-    }
-    auto mem = Napi::Object::New(env);
-    mem["renderTargetMB"] = round(rtB / 1048576.0);
-    mem["textureMB"] = round(texB / 1048576.0);
-    mem["bufferMB"] = round(bufB / 1048576.0);
-    // 活着的原生句柄总数（缓冲、贴图、视图、BLAS、采样器…）：反复加载 / 删除同一内容时它不该涨，涨了就是有人没 release
-    mem["handles"] = Napi::Number::New(env, (double)g_res.size());
-    mem["dlssViewports"] = Napi::Number::New(env, dlssViewportCount());   // 超分节点按 owner 持有的原生状态：dispose 之后应回到 0
-    mem["fsr3Contexts"] = Napi::Number::New(env, fsr3ContextCount());
-    mem["scratch2d"] = Napi::Number::New(env, scratch2DCount());
-    aliasStats(env, mem);   // 临时贴图别名：transientMB / peakMB / savedMB
-    out["memory"] = mem;
+    out["cpuFrame"] = Napi::Number::New(env, (double)g_cpuSerial);
     rgStats(env, out);
     out["barriers"] = out.Get("graph").As<Napi::Object>().Get("barrierBatches");   // 图放的屏障批数
     cullStats(env, out);

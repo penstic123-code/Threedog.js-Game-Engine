@@ -39,7 +39,8 @@ const ALLOW_PARAMS = [];
 export function typeTools() {
   const program = dtsProgram(), checker = program.getTypeChecker();
   const exportsOf = f => { const sf = program.getSourceFile(abs(f)); const m = sf && checker.getSymbolAtLocation(sf); return m ? checker.getExportsOfModule(m) : []; };
-  const indexFns = new Map(exportsOf(P.INDEX_DTS_REL).map(s => [s.name, s]));
+  const kitDts = ['kits-rpg-internal.d.ts', 'kits-open-world-internal.d.ts', 'kits-photo-internal.d.ts', 'kits-presets-internal.d.ts'].map(f => `${P.TYPES_REL}/${f}`);
+  const indexFns = new Map([P.INDEX_DTS_REL, ...kitDts].flatMap(f => exportsOf(f)).map(s => [s.name, s]));
   const engineSym = exportsOf(P.CORE_DTS_REL).find(s => s.name === 'Engine');
   const engineType = engineSym && checker.getDeclaredTypeOfSymbol(engineSym);
   const nn = t => checker.getNonNullableType(t);
@@ -126,7 +127,7 @@ function restSiblings(call, arg) {
     if (!ts.isObjectBindingPattern(p.name)) continue;
     const els = p.name.elements;
     if (!els.some(el => el.dotDotDotToken && ts.isIdentifier(el.name) && el.name.text === arg.text)) continue;
-    return els.filter(el => !el.dotDotDotToken).map(el => (el.propertyName ?? el.name).getText());
+    return els.filter(el => !el.dotDotDotToken).map(el => el.propertyName?.text ?? (el.propertyName ?? el.name).getText());
   }
   return [];
 }
@@ -139,31 +140,35 @@ function defaultedKeys(sf, node, depth = 0) {
   return node.properties.filter(p => ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)
     && p.initializer.properties.some(q => q.name?.getText() === 'default')).map(p => p.name.getText());
 }
-function partE(out) {
-  for (const f of engineFiles()) {
-    const sf = parse(f);
-    visit(sf, n => {
-      if (!ts.isCallExpression(n) || n.expression.getText() !== 'readParams' || n.arguments.length < 3) return;
-      const keys = new Set(defaultedKeys(sf, n.arguments[1])); if (!keys.size) return;
-      const fn = enclosingFn(n); if (!fn) return;
-      const names = new Set([n.arguments[2].getText()]);
-      if (ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) names.add(n.parent.name.text);
-      visit(fn, d => {
-        const init = ts.isVariableDeclaration(d) ? d.initializer : null;
-        const fromSame = init && (init === n || names.has(init.getText()));
-        if (!fromSame || !ts.isObjectBindingPattern(d.name)) return;
-        for (const el of d.name.elements) {
-          const k = (el.propertyName ?? el.name).getText();
-          if (el.initializer && keys.has(k)) out.push({ level: 'error', file: f, line: lineOf(el),
-            msg: `'${k}' has a default in the readParams schema and again here (= ${el.initializer.getText()})`, fix: 'drop the "= value": readParams already filled the schema default in' });
-        }
-      });
+export function repeatedDefaults(sf) {
+  const out = [], f = sf.fileName;
+  visit(sf, n => {
+    if (!ts.isCallExpression(n) || n.expression.getText() !== 'readParams' || n.arguments.length < 3) return;
+    const keys = new Set(defaultedKeys(sf, n.arguments[1])); if (!keys.size) return;
+    const fn = enclosingFn(n); if (!fn) return;
+    const names = new Set([n.arguments[2].getText()]);
+    if (ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) names.add(n.parent.name.text);
+    visit(fn, d => {
+      const init = ts.isVariableDeclaration(d) ? d.initializer : null;
+      const fromSame = init && (init === n || names.has(init.getText()));
+      if (!fromSame || !ts.isObjectBindingPattern(d.name) || enclosingFn(d) !== fn) return;
+      for (const el of d.name.elements) {
+        const k = (el.propertyName ?? el.name).getText();
+        if (el.initializer && keys.has(k)) out.push({ level: 'error', file: f, line: lineOf(el),
+          msg: `'${k}' has a default in the readParams schema and again here (= ${el.initializer.getText()})`, fix: 'drop the "= value": readParams already filled the schema default in' });
+      }
     });
-  }
+  });
+  return out;
 }
 
-function partA(out, stats) {
-  const T = typeTools();
+export function optionKeys(sf, n, isParams) {
+  const known = isParams ? schemaKeys(sf, n.arguments[1]) : stringArray(sf, n.arguments[2]);
+  const js = new Set([...known.vals, ...restSiblings(n, n.arguments[isParams ? 2 : 1])]);
+  return { js, complete: known.complete };
+}
+
+function partA(out, stats, T) {
   for (const f of engineFiles()) {
     const sf = parse(f);
     visit(sf, n => {
@@ -172,19 +177,18 @@ function partA(out, stats) {
       const isParams = fnName === 'readParams';   // readParams('sky', SCHEMA, opts): the label is the factory call 'sky()'
       const raw = n.arguments[0].getText().slice(1, -1);   // a public API entry already names its call (grids.add(name)); a module factory is only its name
       const label = isParams && !raw.includes('(') && !raw.includes('.') ? raw + '()' : raw;
-      const known = isParams ? schemaKeys(sf, n.arguments[1]) : stringArray(sf, n.arguments[2]);
+      const { js, complete } = optionKeys(sf, n, isParams);
       // D
-      if (/[\\/]modules[\\/]/.test(f)) for (const k of known.vals) if (KEY_OPTION.test(k)) out.push({ level: 'error', file: f, line: lineOf(n),
+      if (/[\\/]modules[\\/]/.test(f)) for (const k of js) if (KEY_OPTION.test(k)) out.push({ level: 'error', file: f, line: lineOf(n),
         msg: `${label}: option '${k}' takes keys; modules take no keys`, fix: `declare the action (ctx.input.define) and let the game bind it: a presets.bindings map or createEngine({ bindings })` });
       const t = resolveParamType(T, label, paramIndexOf(n, isParams ? 2 : 1));
       const dts = t && T.fields(t);
       if (!dts) { stats.skipped.push(`${f}:${lineOf(n)} ${label}`); return; }
       stats.matched++;
-      const js = new Set([...known.vals, ...restSiblings(n, n.arguments[isParams ? 2 : 1])]);
       const allow = k => ALLOW_KEYS.some(([l, kk]) => l === label && kk === k);
       const onlyDts = [...dts].filter(k => !js.has(k) && !allow(k));
       const onlyJs = [...js].filter(k => !dts.has(k) && !allow(k));
-      if (onlyDts.length && known.complete) out.push({ level: 'error', file: f, line: lineOf(n), msg: `${label}: in d.ts but unknown to ${fnName}: ${onlyDts.join(', ')}`,
+      if (onlyDts.length && complete) out.push({ level: 'error', file: f, line: lineOf(n), msg: `${label}: in d.ts but unknown to ${fnName}: ${onlyDts.join(', ')}`,
         fix: 'add these keys to the known keys of checkOptions (if they are really supported), otherwise delete them from the d.ts' });
       if (onlyJs.length) out.push({ level: 'error', file: f, line: lineOf(n), msg: `${label}: known to ${fnName} but missing from d.ts: ${onlyJs.join(', ')}`,
         fix: 'add these fields (with JSDoc) to the matching options interface in the d.ts, otherwise delete them from the known keys' });
@@ -288,11 +292,12 @@ export default {
   id: 'R6', title: 'd.ts vs checkOptions / readParams tables, dead parameters',
   run() {
     const out = [], stats = { matched: 0, skipped: [] };
-    partA(out, stats);
+    const T = typeTools();
+    partA(out, stats, T);
     partB(out);
     partC(out);
-    partE(out);
-    for (const p of typeGaps(typeTools(), metadata)) out.push({ level: 'error', line: 1, ...p });
+    for (const f of engineFiles()) out.push(...repeatedDefaults(parse(f)));
+    for (const p of typeGaps(T, metadata)) out.push({ level: 'error', line: 1, ...p });
     out.note = `${stats.matched} checkOptions calls (checkOptions + readParams) matched, ${stats.skipped.length} skipped because the label cannot be resolved to a d.ts type (add --verbose for the list)`;
     out.verbose = stats.skipped;
     return out;

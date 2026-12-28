@@ -40,7 +40,7 @@ import { join, resolve, basename, relative } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { copyArt, exportsOf, gameRoot, listArt, artListText } from './art.mjs';
+import { copyArt, importedPackages, exportsOf, gameRoot, listArt, artListText } from './art.mjs';
 import { listExamples, pullExample } from './examples.mjs';
 import { changeWords, contentFiles, pullStatus, readRecords, recordPull } from './lib/lib-records.mjs';
 import { backendsOf, cardLines, cardOf, sizeNotes } from './lib/lib-card.mjs';
@@ -122,17 +122,17 @@ export async function listText(o, cwd) {
 
 /** The game folder named by -w (a path, or a workspace name of this monorepo), else the game around cwd */
 export async function gameOf(w, cwd) {
-  if (w === undefined) {
-    const game = gameRoot(cwd) ?? resolve(cwd), pkg = join(game, 'package.json');
-    // a repository root is not a game: art board wrote its page into the root's .threedog, outside every game
-    if (existsSync(pkg) && JSON.parse(readFileSync(pkg, 'utf8')).workspaces) throw new Error(`${game} is a repository root, not a game: run this in the game's folder or name it with -w <game>`);
-    return game;
+  const path = resolve(cwd, w ?? '.');
+  let game;
+  if (w === undefined || (existsSync(path) && statSync(path).isDirectory())) game = gameRoot(path) ?? path;
+  else {
+    const { findWorkspace } = await import('./paths.mjs');
+    game = findWorkspace(w);
+    if (!game) throw new Error('lib: game "' + w + '" not found (a folder path or a workspace name)');
   }
-  const p = resolve(cwd, w);
-  if (existsSync(p) && statSync(p).isDirectory()) return gameRoot(p) ?? p;
-  const { findWorkspace } = await import('./paths.mjs'), d = findWorkspace(w);
-  if (!d) throw new Error(`lib: game "${w}" not found (a folder path or a workspace name)`);
-  return d;
+  const pkg = join(game, 'package.json');
+  if (existsSync(pkg) && JSON.parse(readFileSync(pkg, 'utf8')).workspaces) throw new Error(game + " is a repository root, not a game: run this in the game's folder or name it with -w <game>");
+  return game;
 }
 
 /** Parameter names from the JSDoc above each exported function: { fn: ['a', 'b'] } */
@@ -259,9 +259,13 @@ async function storeEntry(target, { game: w, cwd = process.cwd(), lib, name, sum
   const k = kind ?? got.kind, line = plug || PLUGGABLE.includes(k) ? plugOf(dir, { call: plug, fn: names[0], who: 'lib add' }) : null;
   // the use line is what pull prints: the import line a pull into art/ would give (named function only when one was asked for), else the manifest line
   const home = k === 'picture' || k === 'material' ? 'picture' : 'art';   // picture and material entries land in picture/, everything else in art/
-  const probe = copyArt(dir, namesIn(dir), { to: home, game: join(tmpdir(), 'threedog-lib-probe'), dry: true });
+  // Keep the original public files separate from transitive imports. Helpers
+  // travel with the factory but are not themselves model registrations.
+  const entryFiles = k === 'model' && r.entryFiles.some(f => CODE.test(f)) ? r.entryFiles : undefined;
+  const modelExport = entryFiles && names[0] && r.picked.some(f => CODE.test(f) && exportsName(readFileSync(f, 'utf8'), names[0])) ? names[0] : undefined;
+  const probe = copyArt(dir, entryFiles ?? namesIn(dir), { modelExport, to: home, game: join(tmpdir(), 'threedog-lib-probe'), dry: true });
   const imports = probe.register.filter(l => l.startsWith('import')).map(l => names[0] && /\.m?js'/.test(l) ? l.replace(/\{[^}]*\}/, `{ ${names[0]} }`) : l);
-  const entry = { name: key, kind: k, summary: summary ?? got.summary, use: use ?? (imports.length ? imports.join(' ') + (names[0] ? ` // ${names[0]}(...)` : '') : probe.register.join(' ')),
+  const entry = { name: key, kind: k, entryFiles, modelExport, summary: summary ?? got.summary, use: use ?? (imports.length ? imports.join(' ') + (names[0] ? ` // ${names[0]}(...)` : '') : probe.register.join(' ')),
     backends: backends ?? got.backends, ...(got.params.length ? { params: got.params } : {}), ...(line ? { plug: line } : {}), from: `${basename(gameRoot(game) ?? game)} ${new Date().toISOString().slice(0, 10)}` };
   Object.assign(entry, cardOf(contentFiles(dir).map(f => join(dir, f)), { packages: r.packages, tags: style, usage, use: entry.use, plug: line ?? undefined, summary: entry.summary }));
   // adding again without --force keeps what the entry says (hand edits included, as the header promises); only what this command was told, or what comes from the files, changes
@@ -287,7 +291,7 @@ async function addSystem(from, { game, key, dir, exists, summary, use, style, us
   const tests = contentFiles(dir).filter(f => /^tests\/[^/]+\.mjs$/.test(f)), call = plug ?? sys.plug;
   const line = plugOf(dir, { call, who: 'lib add' });
   const entry = { name: key, kind: 'system', summary: summary ?? sys.summary ?? '', use: use ?? `threedog lib pull ${key}: systems/${key}/ and the main.js line it prints`, backends: backends ?? backendsOf(contentFiles(dir).map(f => join(dir, f))), ...(line ? { plug: line } : {}), from: `${basename(gameRoot(game) ?? game)} ${new Date().toISOString().slice(0, 10)}` };
-  const packages = [...new Set(contentFiles(dir).filter(f => CODE.test(f)).flatMap(f => [...readFileSync(join(dir, f), 'utf8').matchAll(/from\s*['"]([^.'"][^'"]*)['"]/g)].map(m => m[1].split('/')[0])))];
+  const packages = [...new Set(contentFiles(dir).filter(f => CODE.test(f)).flatMap(f => importedPackages(readFileSync(join(dir, f), 'utf8'))))];
   Object.assign(entry, cardOf(contentFiles(dir).map(f => join(dir, f)), { packages, entries: sys.entries, tags: style, usage, use: entry.use, plug: line ?? undefined, summary: entry.summary }));
   entry.needs.modules = [...new Set([...entry.needs.modules, ...(sys.requires ?? [])])].sort();
   if (tests.length && !noProof) entry.proof = await proveEntry({ ...entry, dir }, game, into => pullEntryFrom({ ...entry, dir }, into));
@@ -331,7 +335,7 @@ export async function pullEntry(name, { game: w, cwd = process.cwd(), lib, to, p
   }
   // every file that landed goes into the game's record; a dry run or a stopped pull changed nothing, so it notes nothing
   const noted = r => { if (!dry && (force || !r.conflicts.length)) recordPull(game, e, [...r.writes.map(x => x.to), ...r.same]); return r; };
-  if (!PLUGGABLE.includes(e.kind) || explicit) return { entry: e, game, to, wiring: null, ...noted(copyArt(e.dir, namesIn(e.dir), { to, force, dry, cwd: game, game })) };
+  if (!PLUGGABLE.includes(e.kind) || explicit) return { entry: e, game, to, wiring: null, ...noted(copyArt(e.dir, e.entryFiles ?? namesIn(e.dir), { modelExport: e.modelExport, to, force, dry, cwd: game, game })) };
   // code: the files in picture/<name>/ and the main.js lines that call the entry's factory (printed, never written: main.js is the game's)
   const text = plug ? plugOf(e.dir, { call: plug, who: 'lib pull' }) : e.plug ?? plugOf(e.dir, { who: 'lib pull' });
   return { entry: e, game, to, ...noted(copyArt(e.dir, [], { to, force, dry, cwd: game, game })), wiring: text ? { text: mainLines(text, to, e.kind === 'module') } : null };
@@ -399,8 +403,10 @@ async function cli(argv) {
     if (sub === 'pull' && opt.examples) {
       if (opt.from) throw new Error('lib pull takes --from or --examples, not both');
       if (pos.length !== 1) throw new Error('lib pull --examples takes one example name (threedog lib list --examples shows them)');
-      const r = pullExample(pos[0], { out: opt.to, force: !!opt.force, cwd }), where = posix(relative(cwd, r.out)) || '.';
-      console.log(`${pos[0]} -> ${where}/: ${r.written.length ? 'wrote ' + r.written.join(', ') : 'nothing new'}${r.same.length ? ` (unchanged: ${r.same.join(', ')})` : ''}`);
+      const target = workspace === undefined && opt.to ? cwd : await gameOf(workspace, cwd);
+      const r = pullExample(pos[0], { out: opt.to, force: !!opt.force, dry: !!opt.dry, cwd: target }), where = posix(relative(cwd, r.out)) || '.';
+      console.log(`${pos[0]} -> ${where}/: ${r.written.length ? (opt.dry ? 'would write ' : 'wrote ') + r.written.join(', ') : 'nothing new'}${r.same.length ? ` (unchanged: ${r.same.join(', ')})` : ''}`);
+      if (opt.dry) return 0;
       console.log(`Use it (paths relative to ${where}/): ${r.use}`);
       if (r.packages.length) console.log(`Imports packages: ${r.packages.join(', ')} (install any this game lacks)`);
       console.log(`Read ${where}/README.md first: why it works, the knobs, the cost, and how to adapt it to this game's picture.`);
@@ -408,7 +414,7 @@ async function cli(argv) {
     }
     if (sub === 'pull' && opt.from) {
       const show = p => posix(relative(cwd, p)) || '.';
-      const r = copyArt(opt.from, pos, { to: opt.to ?? 'art', force: !!opt.force, dry: !!opt.dry, cwd });
+      const r = copyArt(opt.from, pos, { game: await gameOf(workspace, cwd), to: opt.to ?? 'art', force: !!opt.force, dry: !!opt.dry, cwd });
       if (r.conflicts.length && !opt.force) {
         console.error(`✗ nothing copied: ${r.conflicts.length} file(s) already exist with different content (--force overwrites them):`);
         for (const c of r.conflicts) console.error('  ' + show(c));
@@ -417,7 +423,7 @@ async function cli(argv) {
       console.log(`${opt.dry ? 'would copy' : 'copied'} ${r.writes.length} file(s) from ${show(r.root)}${r.same.length ? ` (${r.same.length} already identical)` : ''}:`);
       for (const w of r.writes) console.log(`  ${show(w.to)}`);
       if (r.missing.length) console.log('Not found in the source (left as written, fix by hand):' + String.fromCharCode(10) + r.missing.map(m => '  ' + m).join(String.fromCharCode(10)));
-      if (r.packages.length) console.log(`Package imports kept as they are (this game needs them installed): ${r.packages.join(', ')}`);
+      if (r.packages.length) console.log(`Package imports kept as they are (check availability in the target project): ${r.packages.join(', ')}`);
       if (r.register.length) console.log('Register (in the game code that sets up assets):' + String.fromCharCode(10) + r.register.map(l => '  ' + l).join(String.fromCharCode(10)));
       console.log("The copies are this game's own now: edit them freely; nothing links back to the source and nothing updates them.");
       return 0;
@@ -436,13 +442,13 @@ async function cli(argv) {
       }
       console.log(`${opt.dry ? 'would copy' : 'copied'} "${r.entry.name}": ${r.writes.length} file(s)${r.same.length ? ` (${r.same.length} already identical)` : ''}`);
       for (const w of r.writes) console.log('  ' + posix(relative(cwd, w.to)));
-      if (r.packages.length) console.log(`Package imports kept as they are (this game needs them installed): ${r.packages.join(', ')}`);
+      if (r.packages.length) console.log(`Package imports kept as they are (check availability in the target project): ${r.packages.join(', ')}`);
       if (r.missing.length) console.log('Not found in the entry (fix by hand):\n' + r.missing.map(m => '  ' + m).join('\n'));
       if (r.contentNote) console.log(r.contentNote);
       if (r.wiring) console.log(`add to main.js (the code is in ${posix(relative(cwd, join(r.game, r.to)))}/):\n` + r.wiring.text.split('\n').map(l => '  ' + l).join('\n') + '\nChange the arguments there.');
       else if (PLUGGABLE.includes(r.entry.kind) && !opt.to) console.log(`No plug line: the entry does not say what to call. Pull again with --plug "makeIt({ ... })" (an exported function of ${posix(relative(cwd, join(r.game, r.to)))}/), or call it from main.js yourself`);
-      else console.log(`use (paths from the game's root, as main.js imports it): ${useLine(r.entry.use, r.game, [...r.writes.map(w => w.to), ...r.same])}`);
-      if (r.register.length && r.entry.kind !== 'picture') console.log('Register (in the game code that sets up assets):\n' + r.register.map(l => '  ' + l).join('\n'));
+      else console.log(`use (paths from the game's root, as the entry module imports it): ${useLine(r.entry.use, r.game, [...r.writes.map(w => w.to), ...r.same])}`);
+      if (r.register.length && ['model', 'texture'].includes(r.entry.kind)) console.log('Register (in the game code that sets up assets):\n' + r.register.map(l => '  ' + l).join('\n'));
       for (const n of sizeNotes(r.entry.name, r.entry.size)) console.log('! ' + n);
       console.log('The copies are this game\'s own now: adapt them to its picture; nothing links back and nothing updates them.');
       return 0;

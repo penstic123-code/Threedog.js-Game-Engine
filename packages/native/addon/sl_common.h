@@ -4,13 +4,17 @@
 #include <sl.h>
 #include <sl_consts.h>
 
-// JS 传 three.js Matrix4.elements（列主序），Streamline 是行主序
+// Three multiplies a column vector. Streamline multiplies a row vector (sl_matrix_helpers.h).
+// A stored column is therefore already one SL row. Translation stays at indices 12..14.
 inline sl::float4x4 readMat4(const Napi::Object& o, const char* key) {
     sl::float4x4 m{};
     auto a = at(o, key).As<Napi::Array>();
     float f[16];
     for (uint32_t k = 0; k < 16; k++) f[k] = (float)num(a.Get(k));
-    for (int r = 0; r < 4; r++) m.row[r] = { f[r], f[4 + r], f[8 + r], f[12 + r] };
+    for (int r = 0; r < 4; r++) {
+        const auto* row = f + 4 * r;
+        m.row[r] = { row[0], row[1], row[2], row[3] };
+    }
     return m;
 }
 
@@ -43,7 +47,8 @@ inline sl::Constants readSlConstants(const Napi::Object& o) {
     consts.cameraMotionIncluded = sl::Boolean::eTrue;
     consts.motionVectors3D = sl::Boolean::eFalse;
     consts.reset = at(o, "reset").As<Napi::Boolean>().Value() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-    consts.orthographicProjection = sl::Boolean::eFalse;
+    const auto ortho = at(o, "orthographicProjection");
+    consts.orthographicProjection = ortho.IsBoolean() && ortho.As<Napi::Boolean>().Value() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     consts.motionVectorsJittered = sl::Boolean::eFalse;
     return consts;
 }

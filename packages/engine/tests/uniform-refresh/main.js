@@ -8,7 +8,8 @@
 // both pictures must have moved, and agree with each other.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, sky } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { sky } from '@threedog/kits/open-world';
 import { patchMaterial } from '../../render/patches.js';
 import { bindUniforms } from '../../render/engineUniforms.js';
 import { makeDome } from '../../modules/sky/shader.js';

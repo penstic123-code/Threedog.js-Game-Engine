@@ -2,7 +2,10 @@
 // kept shadows, threads 'auto'. Why one page: each feature has its own tests, and what none of them can show is two of them disagreeing about who draws or hides a mesh.
 // ?r=gpu runs on WebGPURenderer (the WebGL2 backend in the suite, a real device under packages/tools/real-webgpu.mjs), where kept shadows are real; else WebGLRenderer.
 import * as THREE from 'three';
-import { createEngine, presets, world, terrain, compositeGround, colliders, characters, hlod, level, content } from '../../index.js';
+import { createEngine, world, compositeGround, colliders, hlod, level } from '../../index.js';
+import { characters, content } from '@threedog/kits/rpg';
+import { terrain } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { terrainPreset } from '@threedog/terrain-noise';
 import { bloom, vignette } from '@threedog/post-effects';
 import * as TG from 'three/webgpu';
@@ -135,9 +138,9 @@ window.batchRun = async () => {
   const props = [];
   SPOT.forEach(([x, z], i) => { for (let k = 0; k < 24; k++) props.push({ id: `c${i}-${k}`, model: 'crate', x: x + (k % 6) * 4 - 10, z: z + (k / 6 | 0) * 4 - 6, collide: 'box' }); });
   e.content.load({ props }); await settle(e, 60); read('reload');
-  e.world.remove('c1-3'); e.world.remove('c1-4'); await settle(e, 30); read('removed');
+  e.ops.allow(() => { e.world.remove('c1-3'); e.world.remove('c1-4'); }); await settle(e, 30); read('removed');
   const saved = structuredClone(e.saves.collect());
-  e.world.add({ id: 'late', kind: 'prop', model: 'crate', position: { x: 40, y: 0, z: 70 } }); await settle(e, 30);
+  e.ops.allow(() => e.world.add({ id: 'late', kind: 'prop', model: 'crate', position: { x: 40, y: 0, z: 70 } })); await settle(e, 30);
   await e.saves.apply(saved, 'perf-all'); await settle(e); read('loaded');
   await go(e, FAR); await settle(e, 120);
   await e.saves.apply(structuredClone(saved), 'perf-all'); await settle(e); read('loadedFromFar');

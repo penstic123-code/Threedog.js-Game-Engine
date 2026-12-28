@@ -56,18 +56,11 @@ The library holds models, textures, materials, shaders, effects, modules and who
 
 ### WebGL or WebGPU?
 
-Pick before you start, because shaders are written differently for each and changing later means rewriting the picture code. A new game starts on WebGPU with TSL; `--webgl` starts it on GLSL, the form agents have seen most. Effects that exist only as TSL nodes need WebGPU. Without WebGPU in the browser the game runs on three's WebGL2 backend. What the three TSL-only effects do in each case (`reflections`, `temporalAA`, `autoExposure`; held means switched off with the reason in `describe().render.post`):
-
-| Case | reflections | temporalAA |
-|---|---|---|
-| Real WebGPU | runs (held on low tier) | run |
-| WebGL2 backend (no WebGPU, or `forceWebGL`) | runs (held on low tier) | run |
-| Fell back to `WebGLRenderer` | held | held |
-| Game chose WebGL | throws | throw |
+For a [Web game](WEB-OVERVIEW.md), write TSL and node materials. WebGPURenderer can use its WebGL2 backend when WebGPU is unavailable. The scaffold rejects the old `--webgl` switch. Check `engine.describe().renderer` and `engine.gfx.post.status()` for the active backend and held effects. [Native games](NATIVE-OVERVIEW.md) use Direct3D 12.
 
 ### Does it have real-time GI, baked lighting, lightmaps, occlusion culling and volumetrics?
 
-Three.js 0.187 has the parts, a trial measured them, and most are now in the engine (entry points in the last column; screen-space GI is the one left out). The numbers below come from a light test scene at 1280×720 on an AMD Radeon 780M integrated GPU.
+Historical browser measurements with Three.js 0.187, a light scene at 1280×720 and an AMD Radeon 780M. Use the table for the original comparison only. It does not establish current defaults, Native timings or feature parity.
 
 | Feature | WebGL | WebGPU | Extra time per frame | Result | In the engine |
 |---|---|---|---|---|---|

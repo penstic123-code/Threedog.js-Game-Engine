@@ -4,7 +4,8 @@
 //   a mirror ball inside a reflection probe zone   post effects: bloom (a glowing box), grain, vignette, dof, outline, ao (the engine's own)
 // Pixels come from engine.gfx.renderOnce(target): the whole frame through the post chain, with no game time passing, so two frames of one state are the same picture.
 import * as THREE from 'three/webgpu';
-import { createEngine, terrain, sky, weather, fog, particles, decals, settings } from '../../index.js';
+import { createEngine, particles, decals } from '../../index.js';
+import { terrain, sky, weather, fog, settings } from '@threedog/kits/open-world';
 import * as TSL from 'three/tsl';
 import { gfxRows } from '../../modules/settings/apply.js';
 import { bloom, grain, vignette, dof, outline } from '@threedog/post-effects';
@@ -153,6 +154,12 @@ window.qualityRun = async only => {   // only: a dev aid, the names of the rows 
     if (only && !only.includes(r.name)) continue;
     const row = { name: r.name, key: r.key, switchKey: r.switchKey };
     const put = refill[r.name] ?? (() => {});
+    // The rainy dawn is lit mostly by the sky. With 6/255 quantization it hides even a
+    // 4x change of cascade resolution. Give this row a strong key, then release it.
+    const keyLight = r.name === 'shadows' ? engine.gfx.lights.sun : null;
+    const intensity = keyLight?.intensity;
+    const maps = () => (keyLight.shadow.shadowNode?.lights ?? [keyLight]).map(l => l.shadow.map?.width);
+    if (keyLight) { engine.view.manual('sunLight'); keyLight.intensity = 18; await frame(); }
     if (r.switchKey) {
       const base = await fresh();
       S.set(r.switchKey, false); const off = await frame(); S.reset(r.switchKey); const back = await frame();
@@ -167,12 +174,18 @@ window.qualityRun = async only => {   // only: a dev aid, the names of the rows 
         put();   // the base is of the same placing the restore ends with: a decal put again is a new mesh, and its own picture differs a little from the first one's
         const base = await frame();
         const st = state[r.name], was = st?.read();
+        if (keyLight) row.mapsWas = maps();
         const bakedAgain = async () => { if (r.key === 'gfx.gi') await bakeGi(); };   // a level that changes the probe spacing lays the pool again and bakes it from cold: a frame taken before that bake is done is of no GI at all, not of the level
-        S.set(r.key, lowest); await bakedAgain(); const low = await frame(); if (st) row.stateLow = st.read(); S.reset(r.key); put(); await bakedAgain(); const back = await frame();
+        S.set(r.key, lowest); await bakedAgain(); const low = await frame();
+        if (st) row.stateLow = st.read();
+        if (keyLight) row.mapsLow = maps();
+        S.reset(r.key); put(); await bakedAgain(); const back = await frame();
+        if (keyLight) row.mapsBack = maps();
         if (st) { row.stateWas = was; row.stateBack = st.read(); row.pixelsLow = st.pixelsLow; }
         row.levelLow = changed(base, low); row.levelBack = changed(base, back); if (row.levelBack) row.levelBackAt = where(base, back);
       }
     }
+    if (keyLight) { keyLight.intensity = intensity; engine.view.manual('sunLight', false); await frame(); }
     out.rows.push(row);
   }
   out.shot = engine.renderer.domElement.toDataURL?.().length;
@@ -190,8 +203,9 @@ window.presetCycle = async (rounds = 3) => {
   // the live textures by object (three's info keeps them in a WeakMap, which cannot be listed): the ones the last round holds beyond the round before
   // (a texture let go and one of the same name and size made again is a rebuild, not a leak) are named in the result, the leak's own name and size
   const info = engine.renderer.info, live = new Set(), cT = info.createTexture, dT = info.destroyTexture;
-  info.createTexture = function (t) { live.add(t); return cT.call(this, t); };
-  info.destroyTexture = function (t) { live.delete(t); return dT.call(this, t); };
+  // Preserve the allocation descriptor (including size) and the renderer's own return value.
+  info.createTexture = function (...args) { const result = cT.apply(this, args); live.add(args[0]); return result; };
+  info.destroyTexture = function (...args) { const result = dT.apply(this, args); live.delete(args[0]); return result; };
   const label = t => { const i = t.image ?? {}; return `${t.name || t.constructor.name} ${i.width}x${i.height}${i.depth > 1 ? 'x' + i.depth : ''}`; };
   let held = new Set(), extra = [], fewer = [];
   try {

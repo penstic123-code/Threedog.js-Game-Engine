@@ -1,4 +1,4 @@
-// Linear HDR frames as a plain file (shared: the native lighting gate / lucent-view write them with --hdr, `threedog shot --hdr` writes the browser's): one JSON header line {"width","height","channels":4,"note"} then width*height*4 float32 (row 0 = top). This reads them back. No image library: a float EXR writer is a format of its own; the gate needs the numbers, not a viewer.
+// Linear HDR frames as a plain file (shared: the native lighting gate / room-view write them with --hdr, `threedog shot --hdr` writes the browser's): one JSON header line {"width","height","channels":4,"note"} then width*height*4 float32 (row 0 = top). This reads them back. No image library: a float EXR writer is a format of its own; the gate needs the numbers, not a viewer.
 //   node packages/tools/lib/hdrFile.mjs <file.f32> [out.png]   prints the size and the mean / max of each channel; with out.png also writes an exposure-1 sRGB clamp preview
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pngFromPixels } from './pngBuild.mjs';
@@ -51,7 +51,7 @@ if (process.argv[1]?.endsWith('hdrFile.mjs')) {
   for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { mean[c] += data[i * 4 + c] / n; max[c] = Math.max(max[c], data[i * 4 + c]); }
   console.log(`${width}x${height} mean rgb ${mean.map(v => v.toPrecision(4))} max ${max.map(v => v.toPrecision(4))}`);
   if (png) {
-    const px = new Uint8Array(n * 4), enc = v => Math.round(255 * Math.min(1, v <= 0.0031308 ? 12.92 * v : 1.055 * Math.max(v, 0) ** (1 / 2.4) - 0.055));
+    const px = new Uint8Array(n * 4), enc = v => Math.round(255 * Math.min(1, v <= 0.0031308 ? 12.92 * Math.max(v, 0) : 1.055 * v ** (1 / 2.4) - 0.055));
     for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) px[i * 4 + c] = enc(data[i * 4 + c]); px[i * 4 + 3] = 255; }
     writeFileSync(png, pngFromPixels(width, height, Buffer.from(px.buffer)));
   }

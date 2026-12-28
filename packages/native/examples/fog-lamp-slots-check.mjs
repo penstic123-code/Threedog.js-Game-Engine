@@ -17,7 +17,7 @@ const THREE = await import('three');
 const { createEngine } = await import('../src/engine.js');
 const { runFrames } = await import('../src/scripted.js');
 const { writePng } = await import('../src/png.js');
-const { fog } = await import('../../engine/index.js');
+const { fog } = await import('@threedog/kits/open-world');
 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.log(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };

@@ -3,7 +3,8 @@
 // and without batching, long runs, create/destroy loops, saves, many modules) on WebGPU or WebGL2, in system Chrome on the real GPU.
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
-import { createEngine, world, terrain, vegetation, sky, particles, weather } from '../../index.js';
+import { createEngine, world, particles } from '../../index.js';
+import { terrain, vegetation, sky, weather } from '@threedog/kits/open-world';
 import { terrainPreset } from '@threedog/terrain-noise';
 import { cityMethods } from './city.js';
 import { cityGameMethods } from './cityGame.js';

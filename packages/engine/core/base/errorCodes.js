@@ -41,6 +41,15 @@ export const ERROR_CODES = {
     docs: ['recipes/04-content-save.md §"Save failures and versions"', 'api/saves.md'],
     fix: 'Import only text or files made by saves.export / exportFile; attachments must be data: URLs. Nothing was fetched or ' +
       'changed.' },
+  'save-initial-required': {
+    docs: ['api/saves.md'],
+    fix: "Register the part before start() captures the opening state, or pass initial for a late part, for example { state: score, initial: { points: 0 } }. A factory must return data synchronously." },
+  'save-provider-changed': {
+    docs: ['api/saves.md'],
+    fix: "Wait for the save or load to finish before replacing its module. Retry with the new provider installed." },
+  'save-files-disabled': {
+    docs: ['api/saves.md'],
+    fix: "Enable file storage with state: true for slots and attachments. Use saves.collect() and saves.apply(data) for in-memory snapshots." },
   'save-key-taken': {
     docs: ['recipes/04-content-save.md §"Save format"', 'api/saves.md'],
     fix: 'One owner per save key: pick another key, or call remove() on the handle of the first saves.define before defining it again.' },
@@ -202,6 +211,9 @@ export const ERROR_CODES = {
     docs: ['recipes/27-perf.md §7'],
     fix: 'three.js changed the private compileAsync work-item methods the engine reads (usually a three upgrade), so content prepared after start compiles for the canvas, ' +
       'not for the post chain scene pass, and its first draw builds its shaders. The game runs on; until the engine is updated, add new content behind a loading screen.' },
+  'gpu-cull-input': {
+    docs: ['recipes/15-combat.md §"Pure picture: GPU compute"'],
+    fix: 'Use one live gpuCull handle per mesh, with static matrices only. For per-instance colors, morphs or attributes use an ordinary InstancedMesh.' },
   'gpu-cull-webgpu': {
     docs: ['recipes/15-combat.md §"Pure picture: GPU compute"'],
     fix: 'gpuCull (threedog/tsl) needs the WebGPU backend: it uses storage atomics and indirect draw, which WebGL2 does not have. ' +
@@ -463,9 +475,18 @@ export const ERROR_CODES = {
     docs: ['recipes/03-shared-ops.md §"Wrapping a module"'],
     fix: "engine.wrap(target, method, fn): target is an object, fn a function, and method the name of a method that exists on it (the message lists the public ones). A name with a leading _ is the object's inside: it can be wrapped, a dev warning says so once, and an engine update may change it without notice." },
   // 3dog.native (packages/native) raises these through the same codedError, so its errors carry a fix too: one registry for both backends
+  'native-capability-unavailable': {
+    docs: [],
+    fix: 'The requested Native service could not load. Install the service and its dependencies or omit its createEngine option.' },
+  'native-rt-unavailable': {
+    docs: [],
+    fix: "Optional heavy per-pixel RT passes require '@threedog/native-rt'. Install it or run with raster / DDGI (rt: false)." },
+  'native-brick-gi-retired': {
+    docs: [],
+    fix: 'Legacy raster brick GI volumes (engine.gfx.gi) are retired on the Native default path. Use DDGI probes or pass brickGi: true to opt in.' },
   'native-quality-option': {
     docs: [],
-    fix: "createEngine({ quality }) takes 'auto', a tier name (low | medium | high | ultra) or an options object; a game that draws its own picture passes draw: (scene, camera) => { ... } and no quality. The draw option is read once: give it to createEngine." },
+    fix: "createEngine({ quality }) takes 'auto', a tier name (low | medium | high | ultra) or an options object; a game that draws its own picture passes draw: (scene, camera) => { ... } and no quality. Use takeDraw(fn) for temporary ownership of a running managed frame." },
   'native-quality-switch': {
     docs: [],
     fix: "A settings change asked for a render path (ray tracing on / off) or an upscaler that could not be built while the game ran; the engine stayed on, or went back to, the previous one (or the raster path without an upscaler) and keeps running. The message names what was asked and why it failed: an upscaler the card lacks is refused before anything changes; a build error names the first failing step. Pick a method the card supports (engine.describe().render names it), or leave the setting on auto." },
@@ -493,9 +514,12 @@ export const ERROR_CODES = {
   'native-ui-misuse': {
     docs: [],
     fix: "engine.ui.open(name) needs the name of a window. Pass a non-empty string." },
+  'native-ui-init': {
+    docs: [],
+    fix: "Check the named WebView2 page, UI module export or part handler. Replace or correct a failed part and wait again. Restart for a failed page initialization." },
   'native-ui-timeout': {
     docs: [],
-    fix: "The WebView2 overlay did not finish navigating within the timeout of engine.ui.wait(timeoutMs). Check that the UI page loads (a wrong path or a script error stops it) or pass a longer timeout; headless runs have no overlay and return at once." },
+    fix: "The WebView2 overlay did not finish within engine.ui.wait(timeoutMs). Check navigation and pending UI messages before extending the timeout. Headless projects can also use a UI overlay." },
   'native-ui-fn': {
     docs: ['recipes/11-ui.md §"On native (WebView2): a part is a browser module"'],
     fix: "On native, UI parts and templates run inside WebView2 and cannot share closures with Node. Move the part/template into a browser-side ES module and pass { module: './ui/myPart.js' }." },
@@ -507,7 +531,7 @@ export const ERROR_CODES = {
     fix: "A hot-reloaded module must export install(engine) (a material module createMaterial(engine)). Add the missing export to the file named in the message." },
   'native-three-internals': {
     docs: [],
-    fix: "The native renderer hooks three's drawing pipeline (StandardDrawingPipeline, RenderList) and the installed three no longer has an internal it relies on. packages/native pins three 0.187.0: reinstall that version, or adapt packages/native/src/scene/NativeDrawingPipeline.js to the new three and rerun examples/scene-cull-check.mjs." },
+    fix: "The native renderer hooks three's drawing pipeline (StandardDrawingPipeline, RenderList) and the installed three no longer has an internal it relies on. packages/native pins three 0.188.0: reinstall that version, or adapt packages/native/src/scene/NativeDrawingPipeline.js to the new three and rerun examples/scene-cull-check.mjs." },
   'native-scene-cull-mismatch': {
     docs: [],
     fix: "Verify mode of the native drawing pipeline found a render list that differs from three's own. This is an engine bug: report the scene and the item named in the message; until fixed, a renderer whose drawingPipeline is three's StandardDrawingPipeline draws correctly." },
@@ -580,6 +604,12 @@ export const ERROR_CODES = {
   'native-addon-failed': {
     docs: [],
     fix: "A call into the native addon was refused; the message after 'NativeBackend:' says why (a bad handle, argument out of range, a D3D12 / NVRHI error). The caller passed something the addon cannot use, or a GPU resource was already released." },
+  'native-capture-busy': {
+    docs: [],
+    fix: 'Only one photo is in flight. Wait for capturePng to settle before requesting another.' },
+  'native-capture-timeout': {
+    docs: [],
+    fix: 'The GPU did not complete a frame copy. Check device errors and release GPU memory before retrying.' },
   'native-readback-disposed': {
     docs: [],
     fix: 'The renderer was disposed while a GPU readback (readRenderTargetPixelsAsync, an exposure or GI read) was still in flight, so that readback was rejected. Expected while closing a window or shutting down; otherwise await the readback before calling renderer.dispose().' },
@@ -604,6 +634,9 @@ export const ERROR_CODES = {
   'native-frame-failing': {
     docs: [],
     fix: "Every frame for the last second threw the same kind of error and nothing was drawn, so the game stops instead of showing a frozen picture. The message has the last error and the log file (errors.log in the save folder) has the first." },
+  'native-framegen-requires-restart': {
+    docs: [],
+    fix: "Create the windowed engine with frameGen: true before enabling frame generation. The device and swap chain are configured at startup." },
   'native-framegen-unsupported': {
     docs: [],
     fix: "DLSS frame generation needs an NVIDIA GPU that supports it, a window with foreground focus and the Streamline DLLs; the message gives the reason. Headless runs cannot use it. Leave frameGen off there." },
@@ -676,6 +709,6 @@ export const ERROR_CODES = {
     fix: "MSVC could not compile a native data system. The message ends with the compiler output: fix the generated C++ error it names (usually an expression the system uses that the native target cannot express), and check MSVC is installed." },
   'native-post-conflict': {
     docs: [],
-    fix: "On native, Quality owns the scene pass, its MRT targets and upscaling. Add post effects in the 'hdr', 'tone', 'ldr' or 'final' slots without needsBuffers, or pass createEngine({ draw }) to own the whole render pipeline." },
+    fix: "On native, Quality owns the scene pass, its MRT targets and upscaling. Use quality.sceneColor before exposure, or gfx.post.add in hdr, tone, ldr or final. Declare needsBuffers per effect. Custom draw bypasses Quality and holds the post chain." },
   ...MODULE_ERROR_CODES,
 };

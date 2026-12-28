@@ -67,6 +67,13 @@ async function checkContracts({ check }) {
     const contract = (await imp(file)).default;
     for (const [who, make, prepare] of impls) await runContract(contract, () => make(contract.options), { check, label: `${contract.name} (${who})`, prepare });
   }
+  // A setup that already supplied the expected value cannot prove load or copy worked.
+  const failures = [];
+  const bag = (await imp('modules/gameplay/inventory.contract.js')).default;
+  const seeded = { ...bag, probe: { ...bag.probe, emits: [], setup: [...bag.probe.setup, [['of', 'change'], 'fish', 2]] } };
+  await runContract(seeded, fakeInventory, { check: (k, ok, detail) => { if (!ok) failures.push(k + ' ' + detail); } });
+  check('a prefilled bag cannot pass the round trip by construction', failures.filter(k => k.includes('initial state')).length === 2, failures.join(', '));
+
   // guard: every contract file in the engine is run above
   const found = [];
   const walk = d => { for (const f of readdirSync(join(ENGINE, d), { withFileTypes: true })) { const p = `${d}/${f.name}`; if (f.isDirectory()) walk(p); else if (/(^|\.)contract\.js$/.test(f.name)) found.push(p); } };
@@ -77,27 +84,39 @@ async function checkContracts({ check }) {
   const silent = [];
   for (const f of ['modules/characters/contract.js', 'modules/characters/mover.contract.js', 'modules/characters/vehicle.contract.js']) if ((await imp(f)).default.position?.authority !== 'solver') silent.push(f);
   check('[guard] the character, mover and vehicle contracts state the position authority', !silent.length, silent.join(', '));
-  // [guard] no way around the bind check: a new contract is on the capability list in index.js, or named here with why it binds no capability
+  // [guard] no way around the bind check: L2 contracts bind on index.js, L3 contracts bind on kits-*-internal.js, or named here with why it binds no capability
   const { CAP_CONTRACTS } = await imp('core/engine/moduleSlots.js');
-  await imp('index.js');   // the list fills as index.js loads
+  const impFresh = f => import(`${pathToFileURL(join(ENGINE, f)).href}?contracts-check=1`);
+  CAP_CONTRACTS.clear();
+  await impFresh('index.js');   // only L2 contracts load with the pure L1+L2 root entry
+  const L2_CAPS = ['colliders', 'flow', 'level', 'nav', 'particles'];
+  const loadedOnRoot = [...CAP_CONTRACTS.keys()].sort();
+  check('[guard] index.js registers only the 5 L2 capability contracts (zero L3 contracts)',
+    JSON.stringify(loadedOnRoot) === JSON.stringify(L2_CAPS), `got: ${loadedOnRoot.join(', ')}`);
+  await impFresh('kits-rpg-internal.js');
+  await impFresh('kits-open-world-internal.js');
   const NOT_CAPS = { mover: 'a per-character value of the rule character.mover', vehicle: 'a per-object shape, no module holds it', character: 'a per-object shape: characters hands it out' };
   const unbound = [];
   for (const f of found) { const c = (await imp(f)).default; if (!CAP_CONTRACTS.has(c.name) && !NOT_CAPS[c.name]) unbound.push(c.name); }
-  check('[guard] every module contract binds at its capability (on the list in index.js) or says why not', CAP_CONTRACTS.size > 0 && !unbound.length, `size ${CAP_CONTRACTS.size}; missing: ${unbound.join(', ')}`);
+  check('[guard] every module contract binds at its capability (index.js for L2, kits-*-internal.js for L3) or says why not', CAP_CONTRACTS.size > 0 && !unbound.length, `size ${CAP_CONTRACTS.size}; missing: ${unbound.join(', ')}`);
 
   // ---- [guard] the contract engine is not looser than the real one: what engine.use() refuses fails the contract, and the save round trip loads in the engine's order
   // (first ranks, a part load returning a Promise holds the later ones). A third-party module that passes here must not throw when a game installs it
-  const tiny = { name: 'tiny', api: ['get'], ops: [], saves: { zone: 1, level: 1 }, probe: { state: { read: ['get'], expect: 'zone in level' } } };
+  const tiny = { name: 'tiny', api: ['get'], ops: [], saves: { zone: 1, level: 1 }, probe: { emits: [['set', ['set']]], state: { read: ['get'], expect: 'zone in level' } } };
   const tinyModule = (o = {}) => () => ({ name: 'tiny', install(_e, ctx) {
-    let level = null, zone = 'zone in level';
+    let level = null, zone = o.prefilled ? 'zone in level' : null;
     // the zone is defined first but needs the level: only first: true puts the level ahead, and the level's load finishes later (a Promise) than the zone would start
-    ctx.saves.define('zone', { notAtomic: 'test part', save: () => 'zone', load: d => { zone = level ? `${d} in ${level}` : `${d} before the level`; } });
+    ctx.saves.define('zone', { notAtomic: 'test part', save: () => 'zone', load: d => { if (o.noLoad) return; zone = level ? `${d} in ${level}` : `${d} before the level`; } });
     ctx.saves.define('level', { notAtomic: 'test part', first: o.badFirst ? 'yes' : true, save: () => 'level', load: d => new Promise(r => setTimeout(() => { level = d; r(); }, 1)) });
     if (o.twice) ctx.saves.define('level', { notAtomic: 'test part', save: () => 1, load() {} });
-    const api = { get: () => zone };
+    const api = { get: () => zone, set() { zone = 'zone in level'; _e.events.emit('set'); } };
     return o.async ? Promise.resolve(api) : api;
   } });
   const failsOf = async o => { const bad = []; await runContract(tiny, tinyModule(o), { check: (l, ok, d) => { if (!ok) bad.push(`${l} (${d ?? ''})`); } }); return bad; };
+  for (const o of [{ prefilled: true, noLoad: true }, { noLoad: true }]) {
+    const failures = await failsOf(o);
+    check('a no-op load cannot pass even with a seeded initial state', failures.some(x => x.includes(o.prefilled ? 'initial state' : 'survives save')), failures.join('; '));
+  }
   const good = await failsOf();
   check('[guard] contract engine: the save round trip loads by first and waits for a part load that returns a Promise, as saves.load does', !good.length, good.join('; '));
   for (const [what, o] of [['a save key defined twice', { twice: true }], ["a first that is no number or boolean", { badFirst: true }], ['an install that returns a Promise', { async: true }]]) {

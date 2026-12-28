@@ -11,10 +11,11 @@ if (process.argv.includes('--child')) {
   await import('../src/register.js');
   const { createEngine } = await import('../src/engine.js');
   const { runFrames } = await import('../src/scripted.js');
-  const engine = createEngine({ title: 'step-await', name: 'step-await', width: 64, height: 64, headless: true, warp: true, draw: () => {} });
+  const engine = createEngine({ data: true, title: 'step-await', name: 'step-await', width: 64, height: 64, headless: true, warp: true, draw: () => {} });
   await engine.start();
   let code = 0;
   try {
+    const { STEP } = await import('../../engine/core/time/time.js');
     const w = engine.data;
     w.define.component('G', { x: 'f32' });
     w.define.component('C', { x: 'f32' });
@@ -24,12 +25,19 @@ if (process.argv.includes('--child')) {
     w.system('cpuRead', { reads: ['G'], writes: ['C'], target: 'js' }, (C, G) => { C.x = C.x + G.x + 1; });   // 参数顺序：先 writes 再 reads
     const atEnd = [];
     const endFixed = engine.input.endFixed.bind(engine.input);
-    engine.input.endFixed = () => { atEnd.push(w.columns.C.x[0]); endFixed(); };
+    engine.input.endFixed = () => { atEnd.push([0, 63].map(i => [w.columns.G.x[i], w.columns.C.x[i]])); endFixed(); };
     await runFrames(engine, FRAMES);
-    // 实体 0 的 G 从 0 起每拍 G = G*1.01 + dt，C 每拍加 G + 1：本拍结束时 C 一定比上一拍结束时大
-    const stale = atEnd.findIndex((v, i) => !(v > (i ? atEnd[i - 1] : 0)));
+    // Allow fused multiply-add rounding, but reject a missing or stale GPU write.
+    const expected = [0, 63].map(g => ({ g, c: 0 }));
+    const near = (v, ref) => Math.abs(v - ref) <= 3e-6 * Math.max(1, Math.abs(ref));
+    const stale = atEnd.findIndex(row => row.some(([g, c], i) => {
+      const ref = expected[i];
+      ref.g = Math.fround(ref.g * Math.fround(1.01) + Math.fround(STEP));
+      ref.c = Math.fround(ref.c + ref.g + 1);
+      return !near(g, ref.g) || !near(c, ref.c);
+    }));
     if (atEnd.length !== FRAMES || stale >= 0) {
-      console.error(`FAIL cpu system not finished at the end of its tick: ${atEnd.length} ticks, first stale tick ${stale}: ${atEnd.slice(0, 6).join(', ')}`);
+      console.error('FAIL incomplete tick or wrong G/C values', atEnd.length, stale, atEnd[stale], expected);
       code = 1;
     }
     let h = 2166136261;

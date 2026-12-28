@@ -8,7 +8,7 @@ import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
 import { createEngine, lightPool } from '../../index.js';
 
 const q = new URLSearchParams(location.search), mode = q.get('mode') || 'cluster', N = +(q.get('n') || 64);
-const renderer = new THREE.WebGPURenderer({ canvas: document.getElementById('view'), antialias: false, trackTimestamp: true });
+const renderer = new THREE.WebGPURenderer({ canvas: document.getElementById('view'), antialias: false });
 const engine = window.engine = createEngine({ renderer, pixelRatio: 1, adaptiveResolution: false, lights: false, ui: { loading: false }, saveKey: 'test-lights-many', urlState: false });
 if (mode === 'cluster') engine.renderer.lighting = new ClusteredLighting(1024);   // the one-line switch the recipe teaches: after createEngine, three reads it on every render
 if (mode === 'pool') engine.use(lightPool({ point: 8, every: 0.1 }));
@@ -42,20 +42,21 @@ engine.dev.halt();
 const frame = () => new Promise(r => requestAnimationFrame(r));
 const median = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 async function tick() {
+  const timer = new THREE.GPUTimer(renderer); timer.begin();
   const t0 = performance.now();
   engine.dev.step(1 / 60);
-  await renderer.resolveTimestampsAsync('render');
-  return { gpu: renderer.info.render.timestamp, cpu: performance.now() - t0 };
+  const cpu = performance.now() - t0;
+  return { gpu: (await timer.end())?.delta, cpu };
 }
 window.bench = async (frames = 90) => {
   for (let i = 0; i < 30; i++) { await tick(); await frame(); }   // warm-up: compile, pool assignment, fades
   const gpu = [], cpu = [], wall = []; let last = performance.now();
   for (let i = 0; i < frames; i++) {
-    const r = await tick(); gpu.push(r.gpu); cpu.push(r.cpu); await frame();
+    const r = await tick(); if (r.gpu != null) gpu.push(r.gpu); cpu.push(r.cpu); await frame();
     const n = performance.now(); wall.push(n - last); last = n;
   }
   const lit = mode === 'pool' ? engine.gfx.lightPool.stats.lit : N;
-  return { mode, n: N, gpuMs: +median(gpu).toFixed(3), cpuMs: +median(cpu).toFixed(2), wallMs: +median(wall).toFixed(2), programs: renderer.info.programs?.length ?? null, lit, size: [renderer.domElement.width, renderer.domElement.height] };
+  return { mode, n: N, gpuMs: gpu.length ? +median(gpu).toFixed(3) : null, cpuMs: +median(cpu).toFixed(2), wallMs: +median(wall).toFixed(2), programs: renderer.info.programs?.length ?? null, lit, size: [renderer.domElement.width, renderer.domElement.height] };
 };
 // one light added during play: the longest frame in the next 20
 window.hitch = async () => {

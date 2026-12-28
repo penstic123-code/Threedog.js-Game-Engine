@@ -246,7 +246,7 @@ export const specs = [
     url: '/showcase-inn.html',
     async run({ check }) {
       const text = readFileSync(DIR + 'README.md', 'utf8'), names = [...new Set([...text.matchAll(/`([a-zA-Z][A-Za-z0-9]*)\(\)`/g)].map(m => m[1]))];
-      const api = await import('threedog');
+      const api = { ...await import('threedog'), ...await import('@threedog/kits') };
       check('README 里至少列了 6 个系统名', names.length >= 6, names.join(','));
       const missing = names.filter(n => !(n in api));
       check('每个 `name()` 都是 threedog 的导出', missing.length === 0, missing.join(','));

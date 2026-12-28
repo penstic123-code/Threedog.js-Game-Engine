@@ -47,24 +47,28 @@ export const specs = [
     },
   },
   {
-    name: '[guard] terrain({ material, effects: false }): the game material is used untouched at build; without effects it is patched; a function gets the engine; effects alone throws',
+    name: '[guard] terrain({ material, effects: false }): the game material is used untouched at build; effects patch a private copy; a function gets the engine; effects alone throws',
     url: URL_,
     async run({ check, ev }) {
       const r = await ev(page(async () => {
         const bare = new THREE.MeshStandardMaterial({ color: 0x6a8a4a }), fx = new THREE.MeshStandardMaterial({ color: 0x6a8a4a });
-        let got = null;
+        let got = null, freed = 0;
+        for (const mat of [bare, fx]) mat.addEventListener('dispose', () => freed++);
         const A = await make({ material: bare, effects: false, detail: { noise: 'grain' } }, 'a'), B = await make({ material: fx }, 'b');
         const C = await make({ material: e => { got = e; return new THREE.MeshToonMaterial(); } }, 'c');
         const out = { a: { same: A.gfx.terrain.material === bare, patched: patched(bare), mesh: mesh(A).material === bare },
-          b: { same: B.gfx.terrain.material === fx, patched: patched(fx) }, fn: got === C && C.gfx.terrain.material.isMeshToonMaterial && patched(C.gfx.terrain.material) };
+          b: { same: B.gfx.terrain.material === fx, patched: patched(B.gfx.terrain.material), source: patched(fx) }, fn: got === C && C.gfx.terrain.material.isMeshToonMaterial && patched(C.gfx.terrain.material) };
         A.gfx.terrain.recolor({ detail: { noise: 'paper' } });
+        A.gfx.terrain.material = fx; A.gfx.terrain.material = null;
+        out.a.restored = mesh(A).material === bare;
         out.a.after = patched(bare);
         out.bad = err(() => terrain({ effects: false }));
         for (const e of [A, B, C]) e.dispose();
+        out.freed = freed; bare.dispose(); fx.dispose();
         return out;
       }));
       check('effects: false: chunks draw the game material as given, never patched, recolor detail included', r.a.same && !r.a.patched && r.a.mesh && !r.a.after, JSON.stringify(r.a));
-      check('without it the cloud shadow / season patches are added (unchanged default)', r.b.same && r.b.patched, JSON.stringify(r.b));
+      check('terrain restores borrowed material and never disposes or patches shared inputs', !r.freed && r.a.restored && !r.b.same && r.b.patched && !r.b.source, JSON.stringify(r.b));
       check('(engine) => Material form', r.fn, String(r.fn));
       check('effects without a material throws with the one-line fix', /terrain\(\{ material: myMaterial, effects: false \}\)/.test(r.bad || ''), r.bad);
     },

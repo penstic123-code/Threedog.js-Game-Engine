@@ -189,8 +189,9 @@ const loopOf = buf => { const s = ctx.createBufferSource(); s.buffer = buf; s.lo
       check(Math.abs(b.duration - 1) < 0.1 && b.numberOfChannels >= 1, `decode ${name}: ${b.duration.toFixed(3)} s, ${b.numberOfChannels} ch, ${b.sampleRate} Hz`);
     } catch (e) { check(false, `decode ${name}: ${e.message}`); }
   }
+  const opus = fx('sine-1s.opus');
   let opusFailed = false;
-  try { await ctx.decodeAudioData(fx('sine-1s.opus')); } catch { opusFailed = true; }
+  try { await ctx.decodeAudioData(opus); } catch { opusFailed = true; }
   check(opusFailed, 'opus does NOT decode (unsupported by the library; if this turns red, update the native audio docs: opus is now usable)');
 }
 

@@ -2,11 +2,16 @@
 // (villa kitchen_island, the dusk pool_exterior) is the fixture, the counts and mask hashes were taken from the old in-gate code before the definition moved to the shared module.
 // No GPU: classifyRegions works on the cell geometry only.
 //   node examples/lighting-regions-check.mjs                 check
-//   node examples/lighting-regions-check.mjs --make <dir>    rebuild the fixture from <dir>/<name>.aov.bin|json (lucent-view --aov frames, 960x540); the expected hashes then come from the CURRENT code, so only do it for a reviewed, intended region change
+//   node examples/lighting-regions-check.mjs --make <dir>    rebuild the fixture from <dir>/<name>.aov.bin|json (archived AOV frames, 960x540); the expected hashes then come from the CURRENT code, so only do it for a reviewed, intended region change
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { classifyRegions, cellsFromAov, newCells } from '../../tools/lib/lightRegions.mjs';
+import { throws } from 'node:assert/strict';
+import { classifyRegions, cellsFromAov, cellsFromRays, newCells } from '../../tools/lib/lightRegions.mjs';
+
+for (const read of [cellsFromAov, cellsFromRays]) {
+  for (const [w, h] of [[1366, 768], [8, 10], [0, 4], [4, NaN]]) throws(() => read(null, null, w, h), /positive multiple/);
+}
 
 const FIXTURE = new URL('./fixtures/lighting-regions-lucent.json.gz', import.meta.url), W = 960, H = 540;
 const VIEWS = ['villa-day__kitchen_island', 'villa-dusk__pool_exterior'];

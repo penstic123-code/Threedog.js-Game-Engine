@@ -10,6 +10,11 @@ import * as TSL from 'three/tsl';
 import * as TDT from 'threedog/tsl';
 import * as PE from '@threedog/post-effects';
 import * as TD from '../../index.js';
+import * as KITS from '@threedog/kits';
+import * as KITS_RPG from '@threedog/kits/rpg';
+import * as KITS_OW from '@threedog/kits/open-world';
+import * as KITS_PHOTO from '@threedog/kits/photo';
+import * as KITS_PRESETS from '@threedog/kits/presets';
 
 Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
 
@@ -17,7 +22,7 @@ const base = { ui: { loading: false }, urlState: false, pixelRatio: 1, adaptiveR
 let n = 0, made = [];
 // createEngine as the blocks see it: same function, but the runner keeps each engine to start, step and dispose it
 const createEngine = (o = {}) => { const e = TD.createEngine({ ...base, saveKey: `test-recipe-22-${++n}`, ...o }); made.push(e); return e; };
-const MODS = { three: THREE, 'three/webgpu': TG, 'three/tsl': TSL, 'threedog/tsl': TDT, '@threedog/post-effects': PE, threedog: { ...TD, createEngine } };
+const MODS = { three: THREE, 'three/webgpu': TG, 'three/tsl': TSL, 'threedog/tsl': TDT, '@threedog/post-effects': PE, threedog: { ...TD, createEngine }, 'threedog/core': { ...TD, createEngine }, '@threedog/kits': KITS, '@threedog/kits/rpg': KITS_RPG, '@threedog/kits/open-world': KITS_OW, '@threedog/kits/photo': KITS_PHOTO, '@threedog/kits/presets': KITS_PRESETS };
 const mod = name => { if (!(name in MODS)) throw new Error(`recipe 22 block imports '${name}', which the runner does not provide (add it to MODS)`); return MODS[name]; };
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
@@ -32,7 +37,7 @@ window.runBlock = async code => {
   document.body.appendChild(view);
   made = [];
   const engine = createEngine({ canvas: Object.assign(document.createElement('canvas'), { width: 160, height: 120 }), renderer: 'webgpu' });
-  engine.use(TD.sky());
+  engine.use(KITS_OW.sky());
   const logged = [], error = console.error, warn = console.warn;
   console.error = (...a) => { logged.push(a.map(String).join(' ')); error(...a); };
   try {

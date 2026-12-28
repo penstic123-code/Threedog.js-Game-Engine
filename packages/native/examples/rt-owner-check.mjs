@@ -65,6 +65,10 @@ if (renderer.backend.raytracingSupported) {
   renderer.beginFrame();
   updateRaytracingScene(renderer, probed);
   if (describeRaytracingScene(renderer.backend)?.instCount !== 3) fails.push("updateRaytracingScene without ray code changed the ray-traced scene");
+  renderer.raytracing = { probes: true };
+  updateRaytracingScene(renderer, probed);
+  const probes = describeRaytracingScene(renderer.backend);
+  if (!probes?.tlasId || probes.instCount !== 5) fails.push('probe-only rays did not refresh TLAS');
 } else console.log('ray tracing unavailable: checks 1, 3 and 5 skipped');
 
 // 4. 两个"renderer"同一帧号：各拿各的相机

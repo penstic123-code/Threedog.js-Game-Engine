@@ -273,7 +273,7 @@ static Napi::Value PollEvents(const Napi::CallbackInfo& i) {
             case SDL_EVENT_MOUSE_WHEEL: {
                 WindowViewport* v = windowOf(ev.wheel.windowID);
                 if (!v) break;
-                if (v->id == 0 && !SDL_GetWindowRelativeMouseMode(v->win) && webViewRouteMouse("wheel", 0, 0, 0, (double)ev.wheel.y)) break;
+                if (v->id == 0 && !SDL_GetWindowRelativeMouseMode(v->win) && webViewRouteMouse("wheel", 0, (int)ev.wheel.mouse_x, (int)ev.wheel.mouse_y, ev.wheel.y, ev.wheel.x)) break;
                 auto o = Napi::Object::New(env);
                 o["type"] = "wheel";
                 o["dx"] = (double)ev.wheel.x;

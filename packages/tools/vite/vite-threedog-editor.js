@@ -35,6 +35,7 @@ if (on) {
 
 /** @returns {import('vite').Plugin} */
 export default function threedogEditor() {
+  const project = randomUUID();   // history and restore tokens share this server lifetime
   const written = new Map();   // normalized path -> the text our last write left there
   const inOrder = orderedQueue();
   const cuts = new Map();      // token -> { id, kind, restore }: what a remove cut, for its undo
@@ -47,7 +48,7 @@ export default function threedogEditor() {
     configResolved(c) { root = c.root; },
     resolveId: id => id === VIRTUAL ? RESOLVED : undefined,
     load: id => id === RESOLVED ? LOADER : undefined,
-    transformIndexHtml: () => [{ tag: 'script', attrs: { type: 'module', src: '/@id/__x00__' + VIRTUAL }, injectTo: 'head' }],
+    transformIndexHtml: () => [{ tag: 'script', attrs: { type: 'module', 'data-editor-project': project, src: '/@id/__x00__' + VIRTUAL }, injectTo: 'head' }],
     async handleHotUpdate({ file }) {
       await inOrder.idle();   // the watcher fires as soon as the file lands, while the write is still checking it: `written` is only right after that
       const key = normalizePath(file), mine = written.get(key);
@@ -57,7 +58,8 @@ export default function threedogEditor() {
       return undefined;
     },
     configureServer(server) {
-      const answer = async ({ op, ...req }) => {
+      const answer = async ({ op, project: source, ...req }) => {
+        if (source !== undefined && source !== project) return { ok: false, conflict: true, error: 'The editor server has changed. Reload the page before editing.' };
         if (op === 'read') return contentRead(root, { id: req.id, kind: req.kind });
         if (!['write', 'add', 'remove', 'restore'].includes(op)) return { ok: false, error: `unknown op '${op}': read, write, add, remove or restore` };
         // JSON has no undefined: the page says "the file has no such field" with null, which contentWrite's expect spells as undefined

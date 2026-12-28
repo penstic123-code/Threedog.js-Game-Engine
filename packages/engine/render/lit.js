@@ -10,17 +10,21 @@ export const mats = o => (Array.isArray(o.material) ? o.material : [o.material])
 export const lit = m => (m?.isNodeMaterial ? !!m.lights && !m.isMeshBasicNodeMaterial
   : !!(m?.isMeshLambertMaterial || m?.isMeshPhongMaterial || m?.isMeshStandardMaterial || m?.isMeshToonMaterial));
 
-/** Is o a fill light? A lit one goes on the `doubled` list, since the bake saw it already @param {any} o @param {string[]} doubled @returns {boolean} */
-export function noteFillLight(o, doubled) {
-  if (!(o.isAmbientLight || o.isHemisphereLight || o.isLightProbe)) return false;
-  if (o.intensity > 0) doubled.push(`${o.type} ${o.name || o.id}`);
-  return true;
+/** Visible material slots in Three's render-list order, before frustum/depth tests. */
+export function* visibleMaterials(object, override) {
+  const material = object.material;
+  if (!Array.isArray(material)) {
+    if (material?.visible) yield override && material.allowOverride ? override : material;
+    return;
+  }
+  for (const group of object.geometry?.groups ?? []) {
+    const m = material[group.materialIndex];
+    if (m?.visible) yield override && m.allowOverride ? override : m;
+  }
 }
 
-/** The scene's environment light, the same way @param {any} scene @param {string[]} doubled */
-export function noteEnvironment(scene, doubled) {
-  if (scene.environment && scene.environmentIntensity > 0) doubled.push('scene.environment');
-}
+/** Active sources capable of adding diffuse fill. Grid lights are accounted for separately. */
+export const isFill = o => (o.isAmbientLight || o.isHemisphereLight) && o.intensity > 0;
 
 /**
  * Whether the renderer's rays give every pixel all of its indirect light (the native ray path: its host renderer sets `engineGI.perPixel`). There a light map, the

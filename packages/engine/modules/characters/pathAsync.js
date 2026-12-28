@@ -45,11 +45,19 @@ const SLICES_PER_STEP = 3;
  * route would never come. A count of steps, not milliseconds, like every limit here; long enough that a worker on a normal page answers first (its search is the same, so is the answer)
  */
 const ROUTE_LAG = 30;
+
+// A worker owns only this dispatch's reply. Falling back or retrying drops the
+// flight, so a late completion cannot retain or mutate the recycled request.
+function routeFlight(key, sent, job) {
+  const flight = { key, sent, reply: null };
+  job.then(v => { flight.reply = v; }, () => { flight.reply = { fail: true }; });
+  return flight;
+}
 /** Route searches in progress at once: each holds its open set, so a burst of far asks waits in the queue instead */
 const MAX_ROUTING = 8;
 /** Of those, coarse asks (far NPCs' routes, nobody sees them) at most this many: a hopeless far search can run long, and must not take the slots a near walker's long path waits for */
 const MAX_COARSE_ROUTING = 2;
-/** Failed coarse routes remembered (start and goal block with the asked heights, body class, under one routeKey): the same ask answers noPath at once, until a collider or the ground changes */
+/** Failed coarse routes remembered (exact endpoints with their asked heights, body class, under one routeKey): the same ask answers noPath at once, until a collider or the ground changes */
 const MAX_FAILED = 512;
 /** Legs of a long route refined per request: the rest is planned again from where the walker ends up */
 const REFINE_LEGS = 2;
@@ -140,7 +148,7 @@ export class AsyncPaths {
     const route = s.value;
     if (h.o.coarse) { if (!route) this.noteFailure(h); this.answerCoarse(h, route); return h; }
     h.legs = this.legsOf(h, route);
-    if (this.tilesReady(h)) one(); else { h.route = route; h.routed = true; this.routing.push(h); }   // flush() sends a routed one once its tiles are cut
+    if (this.tilesReady(h)) one(); else { h.route = route; h.routeAt = this.routeKey(); h.routed = true; this.routing.push(h); }   // flush() sends a routed one once its tiles are cut
     return h;
   }
   /** Requests waiting, portal blocks held, their estimated bytes (the budget evicts by these) and portal blocks built so far (tests and tools) */
@@ -164,14 +172,14 @@ export class AsyncPaths {
     return (h.o.coarse ? !!this.e.colliders : k === 'g' || (k === 't' && !!this.e.colliders)) && Math.hypot(h.gx - h.sx, h.gz - h.sz) > FINE_MAX;
   }
   /** The threads-0 route search of a request (the worker's is the same call, from the 'route' message) */
-  searchOf(h) { return this.coarse.search({ x: h.sx, y: h.sy, z: h.sz }, { x: h.gx, y: h.gy, z: h.gz }, h.cls, this.linkList(), this.e.control.movement.stepHeight); }
+  searchOf(h) { return this.coarse.search({ x: h.sx, y: h.sy, z: h.sz }, { x: h.gx, y: h.gy, z: h.gz }, h.cls, this.linkList(), this.e.control.movement.stepHeight, h.o.passes); }
   /** The explicit connections the portal graph may cross: the nav links (nav({ links }) is their one declaration), as plain [{ from: { x, y?, z }, to, oneWay }]: the y picks the floor an end joins */
   linkList() {
     const links = this.e.nav?.links ?? [], flat = ({ x, y, z }) => (y === undefined ? { x, z } : { x, y, z });
     return links.map(({ from, to, oneWay }) => ({ from: flat(from), to: flat(to), oneWay: !!oneWay }));
   }
-  /** The asked heights are in the key: the blocks are not sampled when an ask is queued, so the floor it means is told by its own y (none: the top floor) */
-  failKey(h) { const fy = y => y === undefined ? 't' : Math.round(y); return `${blockOf(h.sx)},${blockOf(h.sz)},${fy(h.sy)},${blockOf(h.gx)},${blockOf(h.gz)},${fy(h.gy)},${h.cls}`; }
+  // A blocked cell does not prove that other points in either block are unreachable.
+  failKey(h) { return JSON.stringify([h.sx, h.sy, h.sz, h.gx, h.gy, h.gz, h.cls, h.o.passes]); }
   knownFailure(h) {
     const f = this.failed, v = this.routeKey();
     if (f.ver !== v) { f.ver = v; f.keys.clear(); }
@@ -189,10 +197,10 @@ export class AsyncPaths {
    * y where the portal's column has floors, and on the goal the floor the search picked for it (not the asked y): none is the top floor
    */
   answerCoarse(h, route) {
-    if (!route) return h.done(null, 'noPath');
+    if (!route) return this.answer(h, null, 'noPath');
     let from = 0;
     const pts = route.pts.map(({ x, z, y, g }) => { const c = g - from; from = g; return y === undefined ? { x, z, c } : { x, z, y, c }; });
-    h.done([...pts, route.y === undefined ? { x: h.gx, z: h.gz } : { x: h.gx, z: h.gz, y: route.y }], 'ok');
+    this.answer(h, [...pts, route.y === undefined ? { x: h.gx, z: h.gz } : { x: h.gx, z: h.gz, y: route.y }], 'ok');
   }
   /** The legs of one request from the portal route (null = none): [{ s, g }], two at most, each end with the floor the route crosses it on (y, none: the top floor); a short request is one leg */
   legsOf(h, route) {
@@ -209,7 +217,7 @@ export class AsyncPaths {
    */
   work() {
     const epoch = this.e._commits.epoch;
-    let left = SLICES_PER_STEP;
+    let left = SLICES_PER_STEP, checked = null;
     for (let moved = true; left > 0 && moved;) {
       moved = false;
       if (this.coarse.pump()) { left--; moved = true; }
@@ -219,22 +227,35 @@ export class AsyncPaths {
         if (h.canceled || h.epoch !== epoch) { this.routing.splice(i, 1); k--; continue; }   // dropped: its search is garbage
         if (!h.search || h.routed) continue;   // routed in the worker (remote()), or answered this step: a finished generator would answer undefined
         // the ground or the colliders changed under a search: start it over, it holds blocks of the old state (the worker's search is asked again the same way, so both answer alike)
-        if (h.at !== this.routeKey()) { h.search = this.searchOf(h); h.at = this.routeKey(); }
+        if (h.routeAt !== this.routeKey()) { h.search = this.searchOf(h); h.routeAt = this.routeKey(); }
         const s = h.search.next();
         if (s.done) { h.route = s.value; h.routed = true; }
         else if (s.value === WAIT) continue;
         left--; moved = true; this.rr = i + 1; break;
       }
       if (left > 0 && this.late.length) {
-        const j = this.late[0], s = j.gen.next();
-        if (s.done) { this.late.shift(); this.deliver(j.batch, j.list, s.value); }
+        const j = this.late[0];
+        if (checked !== j && !this.current(j.batch, j.list)) {
+          this.late.shift(); this.retry(j.list); left--; moved = true; continue;
+        }
+        checked = j;
+        const s = j.gen.next();
+        if (s.done) {
+          this.late.shift();
+          if (this.current(j.batch, j.list)) this.deliver(j.batch, j.list, s.value);
+          else this.retry(j.list);
+        }
         left--; moved = true;
       }
     }
     this.spent = SLICES_PER_STEP - left;
   }
   /** The walkable state a route is searched on: ground edits, and what the blocks are sampled for (BlockSampler.stamp: collision module and version, body, ground provider) */
-  routeKey() { return this.ground + ':' + this.sampler.stamp(); }
+  routeKey() {
+    const links = this.e.nav?.links;
+    if (this.routeLinks !== links) { this.routeLinks = links; this.linkVersion = (this.linkVersion ?? 0) + 1; }
+    return this.ground + ':' + (this.e.colliders ? this.sampler.stamp() : '-') + ':' + (this.linkVersion ?? 0);
+  }
   /** The path lane (pathWorker.js), started on first use */
   laneOf() { return this.lane ??= pathLane(this.e); }
   /** The terrain tile set a request's body walks (nav makes the set of its class the first time one asks); null off terrain */
@@ -253,24 +274,22 @@ export class AsyncPaths {
     let sent = false;
     for (const h of this.routing) {
       if (h.search || h.routed || h.canceled || h.epoch !== this.e._commits.epoch) continue;   // a dropped one leaves the list in work()
-      if (!this.routeRemote()) { h.search = this.searchOf(h); h.at = this.routeKey(); continue; }   // the lane crashed: the rest of the way is the threads-0 one
-      const r = h.reply;
+      if (!this.routeRemote()) { h.flight = undefined; h.search = this.searchOf(h); h.routeAt = this.routeKey(); continue; }   // the lane crashed: the rest of the way is the threads-0 one
+      const flight = h.flight, r = flight?.reply;
       if (r) {
-        h.reply = null; h.flying = false;
-        if (r.fail || h.asked !== this.routeKey()) h.need = [];   // failed or stale: ask again
-        else if (r.need) { h.need = r.need; this.sampler.lack(r.need); }
-        else { h.route = r.route; h.routed = true; continue; }
-      }
-      if (h.flying) {
-        const age = this.e.time.tick - h.sent;
+        h.flight = undefined;
+        if (r.fail || flight.key !== this.routeKey()) h.need = [];   // failed or stale: ask again
+        else if (r.need) { h.need = r.need; this.sampler.lack(r.need, h.o.passes); }
+        else { h.route = r.route; h.routeAt = flight.key; h.routed = true; continue; }
+      } else if (flight) {
+        const age = this.e.time.tick - flight.sent;
         // late (or a page that never read the reply): the rest of the way is the main thread's, the same search; the reply, if it still comes, is not read (h.search is set)
-        if (!(age >= 0 && age < ROUTE_LAG)) { h.flying = false; h.search = this.searchOf(h); h.at = this.routeKey(); }
+        if (!(age >= 0 && age < ROUTE_LAG)) { h.flight = undefined; h.search = this.searchOf(h); h.routeAt = this.routeKey(); }
         continue;
       }
-      if (!h.need.every(([bx, bz]) => this.sampler.ready(bx, bz))) continue;
+      if (!h.need.every(([bx, bz]) => this.sampler.ready(bx, bz, h.o.passes))) continue;
       if (!sent) { sent = true; this.sendBlocks(); }
-      h.flying = true; h.asked = this.routeKey(); h.sent = this.e.time.tick;
-      this.laneOf().run({ type: 'route', s: { x: h.sx, y: h.sy, z: h.sz }, g: { x: h.gx, y: h.gy, z: h.gz }, c: h.cls, links: this.linkList(), climb: this.e.control.movement.stepHeight, stamp: this.sampler.stamp() }).then(v => { h.reply = v; }, () => { h.reply = { fail: true }; });
+      h.flight = routeFlight(this.routeKey(), this.e.time.tick, this.laneOf().run({ type: 'route', passes: h.o.passes, s: { x: h.sx, y: h.sy, z: h.sz }, g: { x: h.gx, y: h.gy, z: h.gz }, c: h.cls, links: this.linkList(), climb: this.e.control.movement.stepHeight, stamp: this.sampler.stamp() }));
     }
   }
   /** Broadcast the lattices sampled since the last time, and ground:change boxes (one key: a worker started later replays only the last, and asks again for what it lacks) */
@@ -293,7 +312,7 @@ export class AsyncPaths {
       else if (h.o.coarse && this.knownFailure(h)) this.answerCoarse(h, null);
       else if (this.routing.length < MAX_ROUTING && (!h.o.coarse || this.routing.reduce((n, r) => n + !!r.o.coarse, 0) < MAX_COARSE_ROUTING)) {
         if (this.routeRemote()) h.need = [[blockOf(h.sx), blockOf(h.sz)], [blockOf(h.gx), blockOf(h.gz)]];   // its own two blocks first: a search without them asks for nothing else
-        else { h.search = this.searchOf(h); h.at = this.routeKey(); }
+        else { h.search = this.searchOf(h); h.routeAt = this.routeKey(); }
         this.routing.push(h);
       }
       else defer.push(h);
@@ -304,6 +323,7 @@ export class AsyncPaths {
     for (let i = 0; i < this.routing.length; i++) {
       const h = this.routing[i];
       if (!h.routed) continue;
+      if (h.routeAt !== this.routeKey()) { this.routing.splice(i--, 1); this.retry([h]); continue; }
       if (h.o.coarse) { this.routing.splice(i--, 1); if (!h.route) this.noteFailure(h); this.answerCoarse(h, h.route); continue; }
       h.legs ??= this.legsOf(h, h.route);
       if (!this.tilesReady(h)) continue;   // its terrain tiles are being cut: it waits here, routed
@@ -414,11 +434,25 @@ export class AsyncPaths {
    */
   land(batch, list, r) {
     if (this.stopped) return;
-    const e = this.e, key = this.key();
-    const same = key === batch.key && this.revsOf(list) === batch.revs;
-    if (r && same) return this.deliver(batch, list, r);
-    if (!same) batch = this.build(list);
+    const e = this.e;
+    if (!this.current(batch, list)) return this.retry(list);
+    if (r) return this.deliver(batch, list, r);
     this.late.push({ gen: solveBatchSteps(batch, { meshes: e.nav?.meshes, grid: e.colliders?.grid }), batch, list });
+  }
+  current(batch, list) {
+    return batch.key === this.key() && this.revsOf(list) === batch.revs &&
+      list.every(h => h.routeAt === undefined || h.routeAt === this.routeKey());
+  }
+  retry(list) {
+    for (const h of list) {
+      if (h.canceled || h.epoch !== this.e._commits.epoch) continue;
+      h.search = h.route = h.routeAt = h.legs = h.flight = h.need = undefined;
+      h.routed = h.partial = false;
+      this.queue.push(h);
+    }
+  }
+  answer(h, path, status) {
+    try { h.done(path, status); } catch (err) { reportError(this.e, err, 'findPath done', { soft: true }); }
   }
   /** Hand each request of a batch its answer */
   deliver(batch, list, r) {
@@ -432,7 +466,7 @@ export class AsyncPaths {
       let a;
       try { a = sourcePath(e, this.rule, from, to, h.o) ?? joinLegs(own, h.partial); } catch (err) { reportError(e, err, 'findPath source', { soft: true }); a = { status: 'noPath', path: null }; }   // a game's source answering nonsense is its bug, reported; it must not stop the step or the rest of the batch
       if (a.path) withHeights(e, a.path, from, to);
-      try { h.done(a.path, a.status); } catch (err) { reportError(e, err, 'findPath done', { soft: true }); }   // one request's throw must not leave the rest of the batch without an answer
+      this.answer(h, a.path, a.status);   // one request's throw must not leave the rest of the batch without an answer
     });
   }
 }

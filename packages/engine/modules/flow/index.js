@@ -1,3 +1,4 @@
+import { codedError } from '../../core/base/errorHints.js';
 // Game flow: states and scene transitions.
 // States: title, playing, paused, game over...; transitions: fade out, swap scene, fade in.
 //   engine.use(flow());                               // built-in 'playing' (default) and 'paused' (freezes gameplay + locks input)
@@ -69,8 +70,8 @@ export function flow(opts = {}) {
      *  One that fails gives the state back, so the transition goes on, like stream.teleport: it waits for the end of a load under way, unless it was asked inside that load, which cannot wait for itself */
     transition(fn, o = {}) {
       readParams('flow.transition()', keysSchema(['fade', 'lockInput', 'music', 'autosave']), o);
-      const { fade = 0.5, lockInput = true, music = 'fade', autosave = false } = o, generation = e.saves.generation;
-      const replaced = () => e.saves.generation !== generation, waits = !e.saves.replacing;
+      const { fade = 0.5, lockInput = true, music = 'fade', autosave = false } = o, generation = e.saves?.generation;
+      const replaced = () => e.saves?.generation !== generation, waits = !e.saves?.replacing;
       const gone = async () => { if (!replaced()) return false; if (waits) await e.saves.settled(); return replaced(); };
       const run = async () => {
         if (await gone()) return;
@@ -81,13 +82,20 @@ export function flow(opts = {}) {
         try {
           await e.host.ui.fadeScreen(e, 1, { seconds: fade, owner: 'flow' });
           if (sig?.aborted || await gone()) return;   // unloaded, or the state replaced, during the fade: no scene swap for what is gone (the finally gives the screen and input back)
-          const resume = music === 'fade' && e.has('music') ? e.audio.music.fadeForTransition(fade) : null;
-          if (autosave === 'auto') await e.saves.save(e.saves.autoSlot());
-          turn = stateTurn(e);   // from here until the far door stands, the world is between two states
-          await e.ops.allow(async () => { await fn?.(); });   // the scene swap is loading: the ops guard lets its writes through
-          await whenSettled(e, undefined, true);
+          const player = music === 'fade' && e.has('music') ? e.audio.music : null;
+          const resume = player?.fadeForTransition(fade);
+          try {
+            if (autosave === 'auto') {
+              if (!e.saves) throw codedError('module-needs', 'flow.transition: enable state for autosave or omit autosave');
+              await e.saves.save(e.saves.autoSlot());
+            }
+            if (e.saves) turn = stateTurn(e);   // from here until the far door stands, the world is between two states
+            if (e.ops) await e.ops.allow(async () => { await fn?.(); }); else await fn?.();   // the scene swap is loading: the ops guard lets its writes through
+            await whenSettled(e, undefined, true);
+          } finally {
+            if (resume && !sig?.aborted && !replaced() && e.has('music') && e.audio.music === player) resume();
+          }
           if (sig?.aborted) return;
-          if (!replaced()) resume?.();   // the previous track comes back unless a rule picks (music decides). A new game or load has its own music, however fn started it; a level load nobody awaited is still this playthrough
           await e.host.ui.fadeScreen(e, 0, { seconds: fade, owner: 'flow' });
           shown = true;
         } finally {

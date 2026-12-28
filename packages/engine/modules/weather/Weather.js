@@ -18,7 +18,6 @@ import { STRINGS, ERR } from './strings.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { STEP } from '../../core/time/time.js';
 import { resetSignals } from '../../render/effects.js';
-import { weatherDrawModule } from './weatherDraw.js';
 import { isPlainObject } from '../../core/base/util.js';
 import { saveNumberOk, saveValues, SAVE_MAX_SECONDS } from '../../core/base/saveValues.js';
 /** @import { ModuleDef } from '../../types/core' */
@@ -26,9 +25,9 @@ import { saveNumberOk, saveValues, SAVE_MAX_SECONDS } from '../../core/base/save
 
 // The table when the game gives none: one calm type, so engine.weather works without assuming rain, snow or storms exist
 const ONLY_CLEAR = { clear: {} };
-const OPTIONS = ['start', 'auto', 'particles', 'types', 'autoPool', 'autoInterval', 'transition', 'area', 'overcastColor', 'rain', 'snow'];
+const OPTIONS = ['start', 'auto', 'types', 'autoPool', 'autoInterval', 'transition', 'overcastColor'];
 const SET_PARAMS = keysSchema(['seconds']);
-const WEATHER_PARAMS = keysSchema(OPTIONS);
+export const WEATHER_PARAMS = keysSchema(OPTIONS);
 // Fields a type leaves out: calm (no cloud, rain, snow or grey; normal sun, fog and wind)
 const CALM = { cloud: 0, sun: 1, fog: 1, wind: 1, rain: 0, snow: 0, grey: 0 };
 /** engine.weather */
@@ -171,24 +170,29 @@ export class Weather {
 const WEATHER_SIGNALS = ['uWeatherCloud', 'uWind', 'uRain', 'uSnow', 'uWeatherLight', 'uWeatherFog'];   // the shared signals the state writes each frame (handed back on dispose)
 
 /**
- * Weather: two modules for one engine.use: the state (engine.weather, type 'world') and its picture (engine.gfx.weather, type 'picture'; sky optional)
- * @param {WeatherOptions} [opts]
- * @returns {[ModuleDef<Weather>, ModuleDef<import('./weatherDraw.js').WeatherDraw>]}
- * @example engine.use(sky(), weather({ types: presets.weather.temperate.types, start: 'clear' }))
+ * Weather simulation, saved transitions and shared signals without particles.
+ * @param {Omit<WeatherOptions, 'particles' | 'area' | 'rain' | 'snow'>} [opts]
+ * @returns {ModuleDef<Weather>}
+ * @example engine.use(weatherState({ types: { clear: {}, wet: { rain: 1 } } }))
  */
-export function weather(opts = {}) {
-  readParams('weather', WEATHER_PARAMS, opts);
+export function weatherState(opts = {}) {
+  readParams('weatherState', WEATHER_PARAMS, opts);
   let w = null;
   const state = {
     name: 'weather', skipKind: 'step', type: 'world', provides: ['weather'], label: 'Weather', params: WEATHER_PARAMS, options: opts, stage: 'environment', before: ['sky'],
     install(e, ctx) {
       e.i18n.set(STRINGS);
       w = new Weather(e, opts);
+      if (e.audio) {
+        ctx.track(e.audio.condition('weather', v => [].concat(v).includes(w.name)));
+        for (const k of ['rain', 'snow', 'wind']) ctx.track(e.audio.measure(k, () => w.current[k]));
+      }
       if (opts.auto) w.auto = true;
       // the transition is saved too (current / from / to / t / dur): a save made 30% into sun -> rain loads 30% in, not as full rain, and fires no
       // weather:change (nothing changed for the player). A damaged part, or a weather the game no longer has, loads as a finished switch to that name
-      ctx.saves.define('weather', { notAtomic: 'moves on its own timers like the calendar: an op that sets it means it to stay',
-        save: () => ({ name: w.name, auto: w.auto, autoTimer: w.autoTimer, current: { ...w.current }, from: { ...w.from }, to: { ...w.to }, t: w.t, dur: w.dur }),
+      const save = () => ({ name: w.name, auto: w.auto, autoTimer: w.autoTimer, current: { ...w.current }, from: { ...w.from }, to: { ...w.to }, t: w.t, dur: w.dur });
+      ctx.saves?.define('weather', { notAtomic: 'moves on its own timers like the calendar: an op that sets it means it to stay',
+        initial: save(), save,
         load: d => {
           if (!d) return;
           const s = saveValues('weather'), most = { min: 0, max: SAVE_MAX_SECONDS };
@@ -224,7 +228,5 @@ export function weather(opts = {}) {
         cloud: r(c.cloud) };
     },
   };
-  return [state, weatherDrawModule(Object.fromEntries(['particles', 'area', 'rain', 'snow'].filter(k => opts[k] !== undefined).map(k => [k, opts[k]])))];
+  return state;
 }
-
-export const handRolled = 'none: weather by hand is plain values with no one shape';

@@ -126,7 +126,6 @@ export class Character {
     this.disposed = false;
     this.root = new THREE.Group();
     this.root.userData.static = false;   // a body moves: render/staticGeometry.js keeps it out of the height field (and a kept shadow)
-    this._pose = engine._poses.add(this.root, null, null, () => `character '${this.id}'`);
     this.velocity = new THREE.Vector2();
     this.facing = 0;
     this.phase = 0;
@@ -164,17 +163,27 @@ export class Character {
     this._simple = simpleMover(this);
     /** @internal the rule character.mover: an entry there wins over this character's own mover and ends with its owner, so a ladder puts back what was there */
     this._moverRule = engine.mod.rule('character.mover', null);
-    this.mover = mover;
-    this._colors = colors;
-    // one path for every body: an object, a procedural builder built now (joints exist at once), or a file asset loaded behind a capsule
-    const now = isModelName(model) ? buildNow(engine, model) : model;
-    if (now && !now.then) {
-      this._useModel(now, clips, animation);
-      return;
+    this._pose = engine._poses.add(this.root, null, null, () => `character '${this.id}'`);
+    let now;
+    try {
+      this.mover = mover;
+      this._colors = colors;
+      // one path for every body: an object, a procedural builder built now (joints exist at once), or a file asset loaded behind a capsule
+      now = isModelName(model) ? buildNow(engine, model) : model;
+      if (now && !now.then) {
+        this._useModel(now, clips, animation);
+        return;
+      }
+      if (!rig && !model) warnOnce(NO_CHARACTER);
+      useRig(this, rig || capsule(colors.body, engine));
+      if (model) this._whenReady = loadAssetModel(this, model, m => this._useModel(m, clips, animation), now);
+    } catch (err) {
+      // A rejected constructor has no control slot to end. A builder may still hand out a copy.
+      this.disposed = true;
+      if (now?.then) Promise.resolve(now).then(m => engine.remove(m), () => {});
+      this._releaseBody();
+      throw err;
     }
-    if (!rig && !model) warnOnce(NO_CHARACTER);
-    useRig(this, rig || capsule(colors.body, engine));
-    if (model) this._whenReady = loadAssetModel(this, model, m => this._useModel(m, clips, animation), now);
   }
 
   /** A model object with userData.rig is a procedural body (limb swing); anything else animates by its clips */
@@ -502,8 +511,13 @@ export class Character {
     // an NPC model torn down when far keeps its slot, the NPC lives on)
     if (!this.recordId && !this.npcModel) this.engine.control?.forget(this.id);
     this.limp?.remove();
-    this.exit({ force: true });
+    if (this.vehicle) this.engine.ops.allow(() => this.exit({ force: true }));
     detach(this);   // a disposed rider must leave the platform's rider list, or it is carried and kept alive for as long as the platform lives
+    this._releaseBody();
+  }
+
+  /** @internal Release only resources owned by this body, including a partially built one. */
+  _releaseBody() {
     this._pose.remove();
     this.anim?.dispose();
     for (const m of new Set(this._movers.values())) m.dispose?.();
@@ -562,7 +576,10 @@ export class Character {
     const j = jumpOf(this);
     j.coyote = m.jump?.coyote ?? 0;
     j.used = m.jump?.used ?? 0;
-    j.buffer = 0;
+    // A key press or release belongs to the old input frame, not the restored jump.
+    j.buffer = 0; j.fresh = false; j.cut = false; j.air = true;
+    stateOf(this).fell = false;
+    this.safeGround = null;
     if (Array.isArray(m.safe) && m.safe.length === 3 && m.safe.every(Number.isFinite)) {
       this.safeGround = new THREE.Vector3(m.safe[0], m.safe[1], m.safe[2]);
     }

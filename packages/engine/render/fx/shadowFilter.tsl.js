@@ -54,7 +54,7 @@ const pointShadowPCF = Fn(/** @param {any} a @param {any} builder */ ({ depthTex
 
   const result = float(0).toVar();
   Loop(5, ({ i }) => {
-    const sample = vogelDiskSample(i, 5, phi);
+    const sample = vogelDiskSample(i, float(5), phi);
     const direction = bd3D.add(tangent.mul(sample.x).add(bitangent.mul(sample.y)).mul(texelSize)).toConst();
     const dirLen = max(direction.length(), 1e-6);
     const cosTap = dot(direction.negate(), n).div(dirLen);
@@ -81,7 +81,7 @@ const projectiveShadowPCF = Fn(/** @param {any} a @param {any} builder */ ({ dep
   const phi = interleavedGradientNoise(screenCoordinate.xy).mul(6.28318530718).toConst();
   const sum = float(0).toVar();
   Loop(5, ({ i }) => {
-    const off = vogelDiskSample(i, 5, phi).mul(spread);
+    const off = vogelDiskSample(i, float(5), phi).mul(spread);
     let d = /** @type {any} */ (texture(depthTexture, shadowCoord.xy.add(off)));
     if (depthTexture.isArrayTexture) d = d.depth(depthLayer);
     sum.addAssign(d.compare(baseZ.add(planeDz(off))));

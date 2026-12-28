@@ -1,12 +1,33 @@
 # threedog-native
 
-[实机画廊与快速开始](../../NATIVE.zh-CN.md) · [Gallery and quick start](../../NATIVE.md)
+独立 TypeScript 5.9 项目严格检查 Three r188 声明时，将 `@webgpu/types` 加入开发依赖和 tsconfig 的 `compilerOptions.types` 列表，提供 `GPUCanvasContext`。普通 JS 项目无需额外操作。
 
-在 Windows 上用 Node 和 Direct3D 12（NVRHI）渲染 three.js 场景，支持交互窗口和无头出图。TSL 经自研 `HLSLNodeBuilder` 直接生成 SM 6.6 bindless HLSL，由插件内置 DXC 编译为 DXIL。版本 0.2.0（不发 npm，从源码构建）。架构和进度记录在维护者的私有文档里（`docs/plans/`，不在公开仓库）。
+第一次出图跟随[中文创作指南](../../NATIVE.zh-CN.md)或 [English quick start](../../NATIVE.md)。接手已有游戏先看[从输入定位到代码](HANDOFF.md#find-the-smallest-relevant-source)。下文的命令默认在 `packages/native` 执行。
+
+## 自带室内光照对照
+
+在 `packages/native` 下运行，不需要下载模型。房间以米为单位，窗户、地板、床、凳子和材质都由 [room.js](scene/room.js) 创建。两次运行只有凳子高度不同。查看 `.path.json` 确认实际渲染路径。
+
+```powershell
+node examples/room-view/main.js --headless --cams room,feet --model room --out out/contact --size 800x450 --quality medium --frames 140 --no-upscale --no-timing --ev100 12
+node examples/room-view/main.js --headless --cams room,feet --model raised --out out/contact --size 800x450 --quality medium --frames 140 --no-upscale --no-timing --ev100 12
+```
+
+`room` 的四只凳脚落在地面，`raised` 将整张凳子抬高 0.20 m。加 `--no-ao` 并使用另一个输出目录检查环境遮蔽。默认使用 Native 画质路径。只有比较时才指定 `--reference 128 --tiles 8` 生成路径追踪参考。显式 `--no-rt` 用于烘焙探针对照，会同时关闭 DDGI。
+
+## 构建与项目入口
+
+在仓库根目录运行 `npm run native "--" --init ../my-game` 创建项目。构建完成后进入项目目录，运行 `npm run shot` 导出 frame.png，`npm start` 打开窗口。已有外部脚本可从仓库根目录用 `npm run native "--" ../my-game/main.mjs` 启动。新项目通过相对路径使用当前源码和原生插件。
+
+- 从 `threedog-native/core` 导入 `THREE` 和 `runGame`。包根入口重导出同一组符号。按需引入 `@threedog/post-effects`、`@threedog/flora` 等包。
+- 普通 JS 和 Three.js 可直接用。查看 `npm.cmd run --silent schema -- services` 区分已自动生效的优化和需要声明的选项。接手从 `npm.cmd run handoff` 开始。
+- 在项目内用 `npm.cmd run --silent schema -- renderProfile` 查光照与曝光，或将末尾换成 `quality`、`post.example`。局部后处理用 `engine.gfx.post.add`，检查 `engine.gfx.post.status()` 的 `held`。传入 `draw` 会接管整个渲染流程。
+
+在 Windows 上用 Node 和 Direct3D 12（NVRHI）渲染 three.js 场景，支持交互窗口和无头出图。TSL 经自研 `HLSLNodeBuilder` 直接生成 SM 6.6 bindless HLSL，由插件内置 DXC 编译为 DXIL。版本 1.0.0（不发 npm，从源码构建）。架构和进度记录在维护者的私有文档里（`docs/plans/`，不在公开仓库）。
 
 第三方组件与构建时下载的 SDK（NVRHI、SDL3、FidelityFX、DXC、WebView2、Streamline / DLSS 等）各按自己的许可证，清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；NVIDIA 的 DLSS 运行库来自 NVIDIA 的 Streamline SDK，按 NVIDIA RTX SDK 许可证，不在本仓库里。
 
-构建（Windows，需要 VS C++、CMake、Node 22），都在 packages/native 里。从公开仓库克隆的，先取 NVRHI 子模块：`git submodule update --init packages/native/thirdparty/nvrhi`。
+构建（Windows，需要 VS C++、CMake、Node 22），都在 packages/native 里。从公开仓库克隆的，先在仓库根目录取 NVRHI 子模块：`git submodule update --init packages/native/thirdparty/nvrhi`。
 
     npm run build    # 一条命令：补依赖（仓库根与本包 npm install、DXC、WebView2、Streamline）+ 依次编三个原生模块（threedog_native、BC 压缩插件、data world），增量由 cmake/ninja 负责
     npm run setup    # 只准备新工作树缺的 gitignore 依赖，另外取 three.js 官方 examples（scoreboard 用）
@@ -35,7 +56,11 @@ three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷
 
 ## 窗口和示例
 
-原生插件已集成 SDL3（3.2.30 静态链接，窗口与键鼠手柄事件）、DXGI 交换链呈现（支持窗口缩放重建）和声音（`node-web-audio-api` 2.3.0，按 W3C 规范实现的 WebAudio，接在 `host.audioContext()` 后面，引擎的 `core/audio` 一份逻辑原样运行），并在 `src/engine.js` 导出同步的 `createEngine({ title, width, height, headless, warp })` + `await engine.start()`，在 `src/nativeHost.js`（`createNativeHost`）上跑 3.x `Engine`，整合 `renderer`、`data`（引擎 `core/data`，由 `src/data/index.js` 的 createWorld 接上原生目标）、`input`、`audio`、`saves`（3.x `Saves` + `FsSaveStore`，把信封文本原子写到 `%APPDATA%/threedog-native/<游戏名>/<slot>.json`）、`i18n`、`session`（`start()` 后抓新游戏基线，`session.playing` 为 true，`saves.autosave(minutes)` 由 `engine.onFixed` 驱动；错误一律走 3.x `core/base/errors.js` 的 `reportError`；检查：`node examples/saves-check.mjs`）。主循环只有 3.x core 一份（`core/engine/loop.js`），`nativeHost.js` 只提供时钟、`poll`、`present`、`drawReady` 这几个动作；脚本化跑固定帧数（`--frames` / `--press` / `--shot`、各检查脚本）用 `src/scripted.js` 的 `runFrames(engine, frames, { update, press, shot })`，它每帧调一次 `engine.dev.step`。
+窗口使用 SDL3 处理输入、DXGI 交换链呈现。声音由 `node-web-audio-api` 提供 WebAudio 接口。主循环在 `core/engine/loop.js`，`src/nativeHost.js` 提供时钟、事件和呈现。
+
+手动管理窗口时从 `threedog-native/core` 导入 `createEngine`，同步创建后 `await engine.start()`。用 `untilDisposed(engine)` 等待关闭，或用 `runFrames(engine, frames, { update, press, shot })` 脚本步进。收尾见[生命周期示例](HANDOFF.md#ownership)。`runGame` 已负责这些步骤。
+
+按需在创建时启用服务。存档与会话用 `state: true`，文件存档默认在 `%APPDATA%/threedog-native/<游戏名>/`，可用 `saveDir` 指定目录。数据世界用 `data: true`，开发工具用 `tools: true`。服务对应关系见 [services.js](src/services.js)。
 
 运行示例游戏 `examples/cube-game/main.js`（WASD 移动、空格跳跃、E 播放程序生成的 wav、F5 存档、F9 读档）：
 
@@ -49,7 +74,7 @@ three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷
 
 ### 写自己的游戏：收尾、第一人称走动、空白画面、阴影盒
 
-- **收尾必须 `await engine.dispose()`**：`runFrames` 跑完帧只是停止步进，窗口、音频、GPU 工作还在，不 dispose 进程不会退出（`cube-game`、`walk-game` 的最后一行）。
+- **自管循环收尾必须 `await engine.dispose()`**：`runFrames` 跑完帧只是停止步进，窗口、音频、GPU 工作还在，不 dispose 进程不会退出（`cube-game`、`walk-game` 的最后一行）。
 - **第一人称走动的最小写法**：`examples/walk-game/main.js`（`node examples/walk-game/main.js --headless --frames 90 --press "KeyW:0-60" --shot out/walk.png`）。要点：
   - `engine.input.look.dx / dy` 是这一帧的鼠标像素（拖动或锁定鼠标后才有值）。引擎的循环在帧末清零，但固定步一帧里可能跑多次（或一次也不跑），所以在 `onFixed` 里用完就自己清零，别让第二步再转一次视角；每像素转多少弧度读 `engine.mod.get('look.sensitivity').value()`。
   - `engine.input.axis` 是 getter，每次读都返回新的 `{ x, y }`（x 向右、y 向前、长度不超过 1，手柄摇杆也走它），读一次存起来用，不要写 `axis()`。
@@ -88,7 +113,7 @@ three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷
 
 ## 热更新
 
-`src/hot.js`（`engine.hot.watch(dir)`）按扩展名分派：system 模块（`install(engine)`）在拍边界热换并保留 data world 数据列；组件 schema 变更走世界快照（内存）→ 重置 → 恢复；TSL 材质模块（`createMaterial(engine)`）替换材质并释放旧管线；`.png` 纹理重载；`.glb/.gltf/.fbx/.obj` 模型先换原始版、后台烘焙完再换烘焙版；`--dev` 的游戏自动 `engine.hot.watchGen(游戏目录)`：`picture/gen` 的生成器或它们 import 的项目文件变了（代码哈希变了）就用 `engine.gen.hot` 换掉主线程和 gen worker 里的种类代码（检查：`node examples/gen-hot-check.mjs`）。每次保存 gen worker 都整个换新（旧的连同它加载的模块一起释放）；主线程仍用新的 `?v=` 重新 import 种类文件，Node 不会释放旧的模块实例，所以长时间的 `--dev` 会话里主线程内存随保存次数缓慢增长（每次一份种类代码及其项目文件），重启即清空。
+`src/hot.js`（`engine.hot.watch(dir)`）按扩展名分派：模块的 `install(engine)` 同步返回可移除句柄，异步准备放在模块顶层。热换只替换本模块的系统，已有数据列、无关系统继续使用。允许增加列，只有无活值、无其他系统依赖且未绑定 GPU 的列可撤回。改类型或删除有数据的列需显式迁移。安装抛错后旧画面失效，即使重试成功也要重启才能排除自定义副作用。材质工厂 `createMaterial(engine)` 可异步，验证通过才替换并释放旧管线。`.png` 纹理重载；`.glb/.gltf/.fbx/.obj` 模型先换原始版、后台烘焙完再换烘焙版；`--dev` 的游戏自动 `engine.hot.watchGen(游戏目录)`：`picture/gen` 的生成器或它们 import 的项目文件变了（代码哈希变了）就用 `engine.gen.hot` 换掉主线程和 gen worker 里的种类代码（检查：`node examples/gen-hot-check.mjs`）。每次保存 gen worker 都整个换新（旧的连同它加载的模块一起释放）；主线程仍用新的 `?v=` 重新 import 种类文件，Node 不会释放旧的模块实例，所以长时间的 `--dev` 会话里主线程内存随保存次数缓慢增长（每次一份种类代码及其项目文件），重启即清空。
 
 **写法约定**：system 模块顶层的可变变量热更新时会丢失，状态放进组件（`engine.data`）或 `engine` 服务。示例：`node examples/cube-game/hot-test.mjs`。
 
@@ -116,6 +141,12 @@ three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷
 2. **商业发布前通知 NVIDIA**（补充条款 §4）：https://developer.nvidia.com/sw-notification，填公司名、发行/开发方、SDK、游戏名、平台、发售日、产品链接。
 3. **申请 Streamline applicationId（要主人本人办）**：`addon/upscale_dlss.cpp:106` 现在用的是 Streamline 示例 ID `231313132`，发布版要换成向 NVIDIA 申请的 ID（Streamline 文档要求）。
 4. 启动画面 / 关于 / 制作人员名单里标明 DLSS 并放 NVIDIA 标志（补充条款 §7.1b）；不得写成 NVIDIA 赞助或认可（§4c）；只能本机或 NVIDIA vGPU 云里跑（补充 §3）。
+
+## 默认画质与间接光
+
+新项目的托管日光在各预设下都默认走光栅化，关闭逐像素光追和参考路径追踪。支持光线查询的硬件遇到受光网格时，默认使用 DDGI 探针。纯无光照材质和自管画面不强制安装探针。设置 `quality.ddgi: false` 或传 `--no-ddgi` 可关闭探针。单独设置 `quality.rt: false` 仍可使用探针。
+
+各档每探针 64 条射线。低档预热后隔帧更新，清空重填时连续更新。开关已有局部灯时保留探针，直射光随灯改变，间接光需要逐步适应。换天光、切场景等仍可能使探针整体重填。查看 `engine.quality.describe().path.rayUse` 和 `gi.ddgi.raysPerProbe` 区分请求与实际运行。维护者可在此目录用 `node examples/m3-visual-contracts-check.mjs --starter low` 验证新项目和运行中切档。还可分别选 auto、medium、high、ultra、off、warp，其中 off 只关闭 DDGI，warp 验证软件回退。
 
 ## 参考路径追踪与画面差异
 - `src/pathtrace.js`：渐进式无偏路径追踪（TSL compute + RayQuery，每像素每帧 1 个样本累加进 rgba32float 缓冲）。表面只走 `rtNodes.js` 的 `_rtTraceHit`/`_rtBrdfCos`/`_rtLightIn`；新增的 `_rtBsdfSample`/`_rtBsdfPdf`（余弦叶 + GGX 可见法线）也在 rtNodes.js。太阳按圆盘采样并与 BSDF 光线做 MIS；轮盘赌从第 3 次弹射起结束路径，`MAX_BOUNCES`=64 只是防镜面困住的保险（硬上限 8 会截掉亮室内多次反弹的尾巴，卧室墙暗 13–19%）。环境 = 背景纯色。
@@ -170,7 +201,7 @@ native 的错误和 3.x 同一套：`err.code`（都以 `native-` 开头）、`e
 
 ## 画质：读引擎的图形设置，运行时换路径与放大器
 
-`Quality`（`src/quality.js`）不再有档位表和自己的 auto：它每帧读 `settings()`（engine.js 给的是引擎的 `gfx.shadows` / `gfx.lightShadows` / `gfx.gi` 点和 `render.pixelRatio` 的份额；没给的项取最高级，裸 Quality 用 `presetSettings('high')`，工具用 `presetSettings(name)`），值变了 `_apply()` 只改 uniform、门控、目标大小，不重编材质。`createEngine({ quality })` 是预设名（`'auto'` = 按显存的设备预设，或 `low|medium|high|ultra`）或 `{ preset, rt, upscaler, ... }`；设置文件由 settings 模块读（旧文件的 `quality` 标签 v1 不读，回到设备预设），引擎自己不再读。
+`Quality`（`src/quality.js`）不再有档位表和自己的 auto：它每帧读 `settings()`（engine.js 给的是引擎的 `gfx.shadows` / `gfx.lightShadows` / `gfx.gi` 点和 `render.pixelRatio` 的份额；有实时设置时优先采用，没有注册该点时读当前预设，预设未指定才取最高级。裸 Quality 用 `presetSettings('high')`，工具用 `presetSettings(name)`），值变了 `_apply()` 只改 uniform、门控、目标大小，不重编材质。`createEngine({ quality })` 是预设名（`'auto'` = 按显存的设备预设，或 `low|medium|high|ultra`）或 `{ preset, rt, upscaler, ... }`；设置文件由 settings 模块读（旧文件的 `quality` 标签 v1 不读，回到设备预设），引擎自己不再读。
 - 自动调：core 的 adaptive 在 native 上照跑（`NativeGpuTimer` 读 `backend.gpuMs`）；分辨率那一步是 host 给的 `resolutionStep`（放大器预设 quality -> balanced -> performance），玩家的 renderScale 是上限。只在 `quality: 'auto'` 时默认开：明确给了预设（`quality: 'high'` 或 `{ preset: 'high' }`）就守住那一档、不自动降，和设置里的固定档一样；要它照样自动降，再传 `adaptiveResolution: true`（`src/engine.js` createEngine）。
 - 阴影总开关：`shadows.enabled` 是引擎的点（设置行、过场、游戏写入同一个），Quality 只读 `renderer.shadowMap.enabled`（`shadowSwitch: false`）：关 = 光栅路径不画阴影图、光追路径不追阴影光；`setupRayShadow` 记 `baseColorNode`，关阴影后重编不带上次的阴影色。验证：`examples/quality-shadows-check.mjs`。
 - 光追与超分的回退链：`quality.js resolveMethod` 把请求落到这张卡能跑的（光追要光线硬件 + DLSS-RR，否则光栅；超分 DLSS → FSR 3 → 无；光追路径恒 DLSS-RR），启动与每次切换都用；点里仍是玩家要的值，`describe().renderer.method` 写 `asked / running / fallbacks / refused`；设置行（核心 `defineMethodPoints`，浏览器也显示、不可用的值带原因）读 `engine._backend.methods`。验证：`examples/quality-methods-check.mjs`。

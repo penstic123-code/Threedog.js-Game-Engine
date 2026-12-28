@@ -6,17 +6,21 @@
 // escapes every uppercase letter and two distinct names never share a file. Files named with the earlier stem (letter case kept) move to it on open().
 // Beside it, <slot>.meta is the little Saves keeps in memory (save time and summary): slots() reads only that, so startup reads no full save; missing or
 // damaged, it is rebuilt from one read of the full text.
-// Beside it, <slot>.rev is the number of this write (the `<tab>:<n>` Saves gives): putSlot / deleteSlot carry the number the caller saw last (expect), and
-// when the number on disk differs they refuse and throw { stale: the save on disk }, which Saves reports as save-stale; two game processes sharing a save
-// folder cannot silently overwrite each other's newer write. The comparison runs before the temporary file is written and again before rename; another
-// process can still slip in between, so the window is down to one rename (there is no cross-process lock).
-// A save without .rev (written by an older version) has the number '', matching what Saves reads.
+// The slot's JSON rename is the only commit point. The revision file identifies
+// the outgoing and incoming file by their filesystem IDs. A crash on either side
+// of the rename leaves one readable generation, with a matching revision. Old
+// plain revision files and pre-revision JSON still load. One prior good save is
+// retained as <slot>.previous; it is never silently loaded over the active file.
 // Atomic replace: write a temporary file in the same folder and fsync it, then rename it over the old save; if any step before the rename fails, the old
 // save is untouched (Saves reports save-write).
 // Reads and writes go through fs.promises: fsync on a spinning disk takes tens to hundreds of milliseconds and must not hold the main thread (autosaves
 // and door saves are asked from the game loop).
 import * as nodeFs from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { codedError, coded } from '../../engine/core/base/errorHints.js';
 import { warnOnce } from '../../engine/core/base/validate.js';
@@ -36,13 +40,35 @@ export const slotStem = s => enc(s).replace(/%[0-9A-F]{2}|[A-Z_]/g, m => m.lengt
 export const HOST_FILE = '_storage.json';
 /** The slot a file stem names, or null when the stem is not slotStem's (an earlier stem, a damaged name) */
 const slotOf = stem => { try { const slot = decodeURIComponent(stem); return slotStem(slot) === stem ? slot : null; } catch { return null; } };
-/** Temporary file number: several stores in one process on one folder (a tool and the game in one process, two in a check) each write their own temporary file, never truncating and interleaving another's */
-let tmpSeq = 0;
+// The writer guard is a machine-local named pipe with no protocol or TCP socket.
+// The OS drops it on process exit, even after a crash. It protects the short
+// check/rename sequence, never serialization or the large temporary data write.
+async function exclusive(path, run) {
+  const key = createHash('sha256').update(resolve(path).toLowerCase()).digest('hex');
+  const pipe = (process.platform === 'win32' ? '\\\\.\\pipe\\' : '\0') + 'threedog-save-' + key;
+  const guard = createServer(socket => socket.destroy());
+  for (let i = 0; ; i++) {
+    try { await once(guard.listen({ path: pipe, exclusive: true }), 'listening'); break; }
+    catch (err) {
+      if (err.code !== 'EADDRINUSE' || i >= 200) throw err;
+      await delay(Math.min(4 + i, 25));
+    }
+  }
+  try { return await run(); } finally { guard.close(); }
+}
+
+const identity = stat => String(stat.ino);
+const stamp = stat => String(stat.size) + '-' + stat.mtimeNs;
+const temporary = file => file + '.' + randomUUID() + '.tmp';
+const missing = err => { if (err.code !== 'ENOENT') throw err; return null; };
 /** Attachments (binary data such as photos and replays) have no file version: like the browser's localStorage fallback, a write says it was not stored (save-write) and reads are empty */
 const noBlobs = b => { throw codedError('save-write', `attachment '${b.group}/${b.id}' was not stored: the native file store keeps world saves only, not attachments`); };
 
+// A game name is one directory component even when it is all dots or a DOS device.
+const gameStem = name => enc(name).replace(/^(?:con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, m => hex(m[0]) + m.slice(1)).replace(/\.+$/, dots => '%2E'.repeat(dots.length));
+
 /** The folder one game keeps its saves and errors.log in: dir when given, else %APPDATA%/threedog-native/<game> */
-export const gameDir = (game, dir) => dir ?? join(process.env.APPDATA || join(homedir(), '.local', 'share'), 'threedog-native', enc(game || 'default'));
+export const gameDir = (game, dir) => dir ?? join(process.env.APPDATA || join(homedir(), '.local', 'share'), 'threedog-native', gameStem(game || 'default'));
 
 export class FsSaveStore {
   /**
@@ -65,47 +91,103 @@ export class FsSaveStore {
   _revPath(slot) { return join(this.dir, `${slotStem(slot)}.rev`); }
 
   /** This slot's number on disk: null = no save, '' = a save without a number (written by an older version) */
-  async _revOf(slot) {
+  async _generation(slot, stat, body) {
     const p = this.fs.promises;
-    try { return await p.readFile(this._revPath(slot), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    try { await p.access(this._path(slot)); return ''; } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    const current = stat ?? await p.stat(this._path(slot), { bigint: true }).catch(missing);
+    if (!current) return null;
+    const id = identity(current), fingerprint = stamp(current);
+    const text = await p.readFile(this._revPath(slot), 'utf8').catch(missing) ?? '';
+    if (!text.startsWith('{')) return { id, rev: text, stamp: null };
+    let pair;
+    try { pair = JSON.parse(text); } catch { /* imported or damaged revision */ }
+    for (const row of [pair?.next, pair?.old]) {
+      if (row?.id !== id || typeof row.rev !== 'string') continue;
+      if (row.stamp == null && row.rev.startsWith('external:')) break;   // a failed commit may have recorded this import as "old"
+      if (row.stamp == null || row.stamp === fingerprint) return row;
+      // Copying over an existing file can keep its ID. Only a changed stamp costs a
+      // body read. Keep the last good summary and allow repair of a broken body.
+      const json = body ?? await p.readFile(this._path(slot), 'utf8');
+      try { if (JSON.parse(json)?.parts) break; } catch { /* damaged body */ }
+      return row;
+    }
+    // A file copied in independently of the store cannot borrow a stale writer's revision.
+    return { id, rev: 'external:' + id + ':' + fingerprint, stamp: null };
   }
-  /** The number on disk is not the one the caller expected: nothing is written, and stale carries the save on disk (the same contract as the browser SaveStore; Saves shows the newer save written elsewhere from it) */
-  async _stale(slot, expect) {
-    const cur = await this._revOf(slot);
-    if (expect === undefined || cur === expect) return;
+  async _revOf(slot) { return (await this._generation(slot))?.rev ?? null; }
+
+  async _checkGeneration(slot, expect) {
+    const old = await this._generation(slot);
+    if (expect === undefined || (old?.rev ?? null) === expect) return old;
     throw Object.assign(new Error(`'${slot}' was written by another process`), { stale: await this._read(slot) });
   }
 
-  /** true = the main store is usable (Saves mentions a fallback only on false) */
-  async open() { await this.fs.promises.mkdir(this.dir, { recursive: true }); await this._restem(); return true; }
+  // A damaged or externally changed body must not evict the recovery copy.
+  async _backup(slot, old) {
+    const p = this.fs.promises, path = this._path(slot), file = this._previous(slot);
+    if (old.stamp == null) {
+      const body = await p.readFile(path, 'utf8');
+      try { if (!JSON.parse(body)?.parts) return; } catch { return; }
+    } else if (stamp(await p.stat(path, { bigint: true })) !== old.stamp) return;
+    const tmp = temporary(file);
+    try { await p.copyFile(path, tmp); await p.rename(tmp, file); }
+    finally { await p.unlink(tmp).catch(() => {}); }
+  }
+  _previous(slot) { return join(this.dir, slotStem(slot) + '.previous'); }
 
-  /**
-   * Saves written under the earlier stem (enc: letter case and '_' kept) take slotStem's name, side files with them: the save first, so a stop halfway leaves it
-   * readable (a missing .rev reads as '', a missing .meta is rebuilt). A save whose new name is taken already (an old export dropped into the folder) stays
-   * where it is, unlisted, and is never written over. A rename that fails leaves the file for the next open, with a warning
-   */
+  async open() {
+    try {
+      await this.fs.promises.mkdir(this.dir, { recursive: true });
+      await this._restem();
+      return true;
+    } catch (error) {
+      if (['EPERM', 'EACCES', 'EROFS'].includes(error.code)) {
+        error.message += ' Select a writable directory with createEngine({ saveDir: "./.threedog/saves" }). Existing saves stay in ' + this.dir;
+      }
+      throw error;
+    }
+  }
+
+  // Migrate only exact legacy names. Claim destinations without replacing them, under the same
+  // lock as ordinary saves. A crash may leave two names for a file. A later open finishes the
+  // group only when those names still refer to the same file. Keep the old JSON until last.
   async _restem() {
-    const p = this.fs.promises, names = await p.readdir(this.dir), taken = new Set(names);
-    for (const f of names) {
-      if (!f.endsWith('.json') || f === HOST_FILE) continue;
+    const p = this.fs.promises;
+    for (const f of await p.readdir(this.dir)) {
+      if (!f.endsWith('.json') || f.toLowerCase() === HOST_FILE) continue;
       const old = f.slice(0, -5);
       let slot; try { slot = decodeURIComponent(old); } catch { continue; }
       const stem = slotStem(slot);
-      if (stem === old || taken.has(`${stem}.json`)) continue;
+      if (!slot || stem === old || enc(slot) !== old) continue;
       try {
-        for (const ext of ['.json', '.rev', '.meta']) await p.rename(join(this.dir, old + ext), join(this.dir, stem + ext)).catch(e => { if (e.code !== 'ENOENT') throw e; });
-      } catch (e) { warnOnce(coded('save-write', `[saves] slot '${slot}' is still under its earlier file name ${f} (${e.message}); it is renamed on the next start`)); }
+        await exclusive(this._path(slot), async () => {
+          const parts = [];
+          const stat = name => p.lstat(name, { bigint: true }).catch(missing);
+          for (const ext of ['.json', '.rev', '.meta', '.previous']) {
+            const from = join(this.dir, old + ext), to = join(this.dir, stem + ext);
+            const src = await stat(from), dst = await stat(to);
+            if (ext === '.json' && !src) return;
+            if ((src && !src.isFile()) || (dst && !dst.isFile())) return;
+            if (dst && src && (src.dev !== dst.dev || src.ino !== dst.ino)) return;
+            if (dst && !src && !parts[0]?.linked) return;   // an unrelated destination sidecar
+            if (src) parts.push({ from, to, linked: !!dst });
+          }
+          parts.reverse(); // publish the JSON last, after all side files, so slots() cannot cache a partial group
+          for (const part of parts) if (!part.linked) await p.link(part.from, part.to);
+          for (const part of parts) await p.unlink(part.from);
+        });
+      } catch (e) { warnOnce(coded('save-write', `[saves] kept the legacy name ${f} for '${slot}' (${e.message}). Migration will retry at the next start.`)); }
     }
   }
 
   async slots() {
     let names;
-    try { names = await this.fs.promises.readdir(this.dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+    try { names = await this.fs.promises.readdir(this.dir, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
     // .json only: a .tmp left by a half-done write is not a save
     const out = [];
     // and slotStem's names only: an earlier-stem file left behind (_restem) or the host's own file is not a slot
-    for (const f of names) {
+    for (const entry of names) {
+      if (!entry.isFile()) continue;
+      const f = entry.name;
       const slot = f.endsWith('.json') ? slotOf(f.slice(0, -5)) : null;
       if (slot == null) continue;
       const r = await this._meta(slot); if (r) out.push(r);
@@ -120,10 +202,18 @@ export class FsSaveStore {
       const rev = await this._revOf(slot);
       if (Number.isFinite(m?.savedAt) && (m.rev ?? '') === rev) return { slot, savedAt: m.savedAt, rev, summary: m.summary ?? null };   // the side file records the number it belongs to: once another process replaced the save it is not trusted
     } catch { /* missing or damaged: rebuilt below */ }
-    const r = await this._read(slot);
-    if (!r) return null;
-    await this._writeMeta(slot, r.savedAt, null, r.rev);
-    return { slot, savedAt: r.savedAt, rev: r.rev, summary: null };
+    // A writer may have installed a new summary while we missed its cache.
+    return exclusive(this._path(slot), async () => {
+      const r = await this._read(slot);
+      if (!r) return null;
+      const text = await this.fs.promises.readFile(this._metaPath(slot), 'utf8').catch(missing);
+      let meta;
+      try { meta = JSON.parse(text); } catch { /* rebuild the derived file */ }
+      if (Number.isFinite(meta?.savedAt) && (meta.rev ?? '') === r.rev)
+        return { slot, savedAt: meta.savedAt, rev: r.rev, summary: meta.summary ?? null };
+      await this._writeMeta(slot, r.savedAt, null, r.rev);
+      return { slot, savedAt: r.savedAt, rev: r.rev, summary: null };
+    });
   }
 
   /** The side file is derived: a failed write must not fail the save (the next start rebuilds it), so the error is swallowed here */
@@ -131,61 +221,69 @@ export class FsSaveStore {
     try { await this._writeSmall(this._metaPath(slot), JSON.stringify({ savedAt, summary, rev })); } catch { /* rebuilt on the next start */ }
   }
   /** Atomic replace of a small file (temporary file + rename); throws on failure, with the temporary file removed */
-  async _writeSmall(path, text) {
-    const p = this.fs.promises, tmp = `${path}.${process.pid}-${++tmpSeq}.tmp`;
-    try { await p.writeFile(tmp, text, 'utf8'); await p.rename(tmp, path); } catch (e) { await p.unlink(tmp).catch(() => {}); throw e; }
+  async _writeSmall(path, text, flush = false) {
+    const p = this.fs.promises, tmp = temporary(path);
+    try { await p.writeFile(tmp, text, { encoding: 'utf8', flag: 'wx', flush }); await p.rename(tmp, path); } catch (e) { await p.unlink(tmp).catch(() => {}); throw e; }
   }
 
   async getSlot(slot) { return this._read(slot); }
 
   async _read(slot) {
-    let json;
-    try { json = await this.fs.promises.readFile(this._path(slot), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-    let savedAt = 0; try { savedAt = JSON.parse(json).savedAt ?? 0; } catch { /* a damaged save is listed too: Saves.check says corrupt, and a new save can overwrite it */ }
-    return { slot, savedAt, json, rev: await this._revOf(slot) ?? '' };
+    const fh = await this.fs.promises.open(this._path(slot), 'r').catch(missing);
+    if (!fh) return null;
+    try {
+      const stat = await fh.stat({ bigint: true });
+      const json = await fh.readFile('utf8');
+      const current = await this._generation(slot, stat, json);
+      let savedAt = 0;
+      try { savedAt = JSON.parse(json).savedAt ?? 0; } catch { /* Saves.check reports corrupt */ }
+      return { slot, savedAt, json, rev: current.rev };
+    } finally { await fh.close(); }
   }
 
   /** expect (the number seen last, null = no save) differing from the disk throws { stale } and writes nothing; undefined = no check */
   async putSlot(slot, savedAt, json, rev, expect, summary = null, blobs = null) {
     if (blobs?.length) noBlobs(blobs[0]);   // before anything is written: a save with attachments is refused whole
-    const p = this.fs.promises, path = this._path(slot), tmp = `${path}.${process.pid}-${++tmpSeq}.tmp`;   // not ending in .json: slots() does not take it for a save
+    const p = this.fs.promises, path = this._path(slot), tmp = temporary(path);
     await p.mkdir(this.dir, { recursive: true });
-    await this._stale(slot, expect);
-    await p.unlink(this._metaPath(slot)).catch(() => {});   // drop the old side file first: a crash mid-write cannot leave it describing the wrong save (a missing one is rebuilt)
-    const fh = await p.open(tmp, 'w');
-    // a live save hands over its text as a Blob (built part by part off the frame); the file takes its bytes
-    try { await fh.writeFile(typeof json === 'string' ? json : new Uint8Array(await json.arrayBuffer()), 'utf8'); await fh.sync(); } finally { await fh.close(); }
-    // the number changes before the save: if the small write fails the old save is still there; if the rename fails the old number goes back, or the next save would report a false conflict against a number that never took
-    const old = await this._revOf(slot);
-    let swapped = false;
+    const fh = await p.open(tmp, 'wx');
     try {
-      await this._stale(slot, expect).catch(async e => { await p.unlink(tmp).catch(() => {}); throw e; });   // conflict: nothing written, no temporary file left
-      await this._writeSmall(this._revPath(slot), rev ?? ''); swapped = true;
-      await p.rename(tmp, path);   // a rename in the same folder replaces the old save atomically; on failure the temporary file stays as evidence (slots() ignores it)
-    } catch (e) {
-      if (swapped) await (old ? this._writeSmall(this._revPath(slot), old) : p.unlink(this._revPath(slot))).catch(() => {});
-      throw e;
-    }
-    await this._writeMeta(slot, savedAt, summary, rev ?? '');
+      try {
+        await fh.writeFile(typeof json === 'string' ? json : new Uint8Array(await json.arrayBuffer()), 'utf8');
+        await fh.sync();
+      } finally { await fh.close(); }
+      // On NTFS the last-write time is final only when the write handle closes.
+      const stat = await p.stat(tmp, { bigint: true });
+      const next = { id: identity(stat), rev: rev ?? '', stamp: stamp(stat) };
+      await exclusive(path, async () => {
+        const old = await this._checkGeneration(slot, expect);
+        if (old) await this._backup(slot, old);
+        await this._writeSmall(this._revPath(slot), JSON.stringify({ old, next }), true);
+        await p.rename(tmp, path);
+        await this._writeMeta(slot, savedAt, summary, next.rev);
+      });
+    } finally { await p.unlink(tmp).catch(() => {}); }
   }
 
-  /** A summary filled in from the full text is kept beside it; without a side file (just replaced) nothing is written, the save's own write brings its summary */
   async putSummary(slot, rev, summary) {
-    let m;
-    try { m = JSON.parse(await this.fs.promises.readFile(this._metaPath(slot), 'utf8')); } catch { return; }
-    if ((m.rev ?? '') !== rev) return;   // the summary came from another version of the save: not written
-    await this._writeMeta(slot, m.savedAt, summary, rev);
+    return exclusive(this._path(slot), async () => {
+      let m;
+      try { m = JSON.parse(await this.fs.promises.readFile(this._metaPath(slot), 'utf8')); } catch { return; }
+      if ((m.rev ?? '') !== rev || await this._revOf(slot) !== rev) return;
+      await this._writeMeta(slot, m.savedAt, summary, rev);
+    });
   }
 
-  /** With expect given and a save on disk whose number differs: not deleted (newer progress was written elsewhere); a save already gone is no conflict */
   async deleteSlot(slot, expect) {
-    const cur = await this._revOf(slot);
-    if (expect !== undefined && cur !== null) await this._stale(slot, expect);
-    await this.fs.promises.unlink(this._metaPath(slot)).catch(() => {});
-    await this.fs.promises.unlink(this._revPath(slot)).catch(() => {});
-    try { await this.fs.promises.unlink(this._path(slot)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    const p = this.fs.promises, path = this._path(slot);
+    return exclusive(path, async () => {
+      if (await this._revOf(slot) !== null) await this._checkGeneration(slot, expect);
+      // A sharing violation must leave the version and menu intact.
+      await p.unlink(path).catch(missing);
+      for (const file of [this._metaPath(slot), this._revPath(slot), this._previous(slot)])
+        await p.unlink(file).catch(missing);
+    });
   }
-
   async blobs() { return []; }
   async putBlob(group, id) { noBlobs({ group, id }); }
   async putBlobs(list) { if (list.length) noBlobs(list[0]); }

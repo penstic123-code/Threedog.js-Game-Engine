@@ -14,13 +14,20 @@ export const specs = [
         const sizes = () => ({ auto: auto._bakedSize, given: given._bakedSize });
         at('low'); out.low = sizes();
         at('high'); out.high = sizes();
+        const capture = auto._pmrem.fromScene, old = auto.texture;
+        auto._pmrem.fromScene = () => { throw Error('capture'); };
+        try { at('medium'); } catch (err) { if (err.message !== 'capture') throw err; }
+        out.preserved = auto._bakedSize === 256 && auto.texture === old;
+        auto._pmrem.fromScene = capture;
         at('medium'); out.medium = sizes();
+        out.replaced = old !== auto.texture;
         // the row (level and switch) leaves with the last probe
         auto.remove(); given.remove(); out.rowAfter = E.mod.has('gfx.reflectionProbes');
         E.dispose();
         return out;
       });
       check('at low the unset probe is baked at 128, at high 256, at medium 192; the given 64 never moves', r.low.auto === 128 && r.high.auto === 256 && r.medium.auto === 192 && [r.low, r.high, r.medium].every(s => s.given === 64), JSON.stringify(r));
+      check('failed resize preserves the previous target and retries at the new size', r.preserved && r.replaced, JSON.stringify(r));
       check('the probes row goes with the last probe', r.rowAfter === false, JSON.stringify(r));
     },
   },

@@ -13,7 +13,7 @@ import { ENGINE, ROOT } from '../paths.mjs';
 
 export const name = 'module lists: every engine.use list in docs, templates, examples and engine tests installs what its modules require, in order';
 
-const engine = await import(pathToFileURL(join(ENGINE, 'index.js')).href);
+const engine = { ...await import(pathToFileURL(join(ENGINE, 'index.js')).href), ...await import('@threedog/kits') };
 /** factory name -> module definitions it returns (terrain() gives terrain and terrainDraw) */
 const defsOf = new Map();
 for (const [k, f] of Object.entries(engine)) {

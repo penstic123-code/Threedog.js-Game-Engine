@@ -2,7 +2,120 @@
 
 What changed in each version and how a game upgrades.
 
-## Unreleased
+## 4.0.0 (2026-12-22)
+
+### Native planar reflections (2026-12-27)
+
+Cached mirror cameras follow the source layers on each draw. Use `setReflectionView` from `threedog-native` to select a separate scene, an independent layer mask or excluded subtrees.
+
+### TypeScript contracts (2026-12-27)
+
+- Pass a number for built-in wind to `applyEffects` or vegetation. For a custom sway, supply both `amplitude` and `tsl`.
+- With sky active, `view.manual('sunLight')` takes over the default sun. Entries from `quests.list` can include an `owed` map of unpaid items.
+
+- Check `control.of` for null before reading the owner. `ops.define` accepts `canUndo` and the autosave slot is available through `saves.autoSlot()`.
+- Check `grids.preview` material for null when using a custom or hidden preview. Pass both role and transport to `net`.
+- `gfx.post.add` returns one handle for a single effect with optional settings and an array for multiple effects. Use `gfx.gi.add` with kind `volume` for refresh and readiness. An exclusion only has a name, box and remove method.
+
+### Native frame generation types (2026-12-27)
+
+The declarations now reflect the runtime. Read `frameGen.enable().enabled` instead of using the returned status object as a boolean. Custom pipelines can pass `scenePass`, and `describe({ probe: true })` requests an explicit capability probe.
+
+### Cloud hook lifetime (2026-12-27)
+
+- `gfx.sky.clouds` now returns a handle. Existing calls can ignore it. Call `remove()` to restore the previous cloud function and its live uniform values. It returns false if another installation owns the dome.
+- `attachVolumetricClouds` keeps its parameters on the returned handle. Use `handle.uniforms.uVolCloudBase` for the plugin altitude. The sky's built-in uniforms remain available for the built-in cloud model.
+
+### Input settings declarations (2026-12-26)
+
+- The generated types for `input.bind` now accept `null` to clear a player's settings override. Use `engine.input.bind('jump', null, { layer: 'settings' })` to restore the game binding. Existing calls need no changes.
+
+### Generated model placement (2026-12-26)
+
+- A generated mesh, line or point cloud now sits inside a stable group when handed out as a named model or placed by content or pickups. Apply transforms to the returned root. Code that read a mesh directly from the root can use `root.getObjectByProperty('isMesh', true)` or traverse all parts. A hot edit can change the number of parts while keeping the placement and attachments.
+
+### Native development and search (2026-12-26)
+
+- In a Native project CLI and MCP `how` now lead with the same project-specific topic. Read `data.recommended` for that first choice. A lead can have `weak:true` and no recommendation. Use full mode for the separate shared search in `data.general`. Use `how --browse` to list local topics, including calls that advance or write state.
+- `engine.inspectLighting().path.rayUse` distinguishes raster with DDGI probe rays from per-pixel RT. `capture.pixel` can request `exposure:true`. Check `current.exposureReadSource` for a fixed value or a metering texture. The default read skips this work. Pixel attribution now uses the completed frame's projection.
+- Hot replacements update shared material sources under local diffuse overrides. Removing the override restores the latest source. Native post takeover releases the previous pipeline while keeping effect handles.
+- Cutout AO follows instance transforms and alpha masks. Explicit ray cutouts use a strict alpha threshold. Hidden meshes cease to block probe rays. Probe sampling, boundary weights and lighting change detection have been corrected. These fixes can change indirect light and occlusion in existing scenes. Default exposure policy and per-pixel RT settings are unchanged.
+- Capability task search now accepts English only. Translate before calling CLI or MCP `how`. Non-English scripts and mixed queries fail early. This does not affect localized game content or file names.
+- Native `--schema` resolves registered control method names offline. Use `--schema chain.input.sequence` for the previous multi-shot example and `--schema input.sequence` for timed input. Invalid event plans now fail before execution. `engine.step` honors `render:false`. State slots report registered providers. Camera operations respect holds.
+- For daily work use short checks and matching live sessions. Keep human playtests and completion separate. State-only observations with no sections require an explicit watch or a project section.
+- In a generated Native project use `npm run live -- status` to check source changes. After no-draw steps or a camera move, request `capture.frame` with `render:true` before a readback. A stale framebuffer now returns a state error.
+- `NativeClient.call` and `batch` validate built-in argument shapes in TypeScript. Fix unknown options, supply required parameters and give vec3 literals three coordinates. A call with `meta:true` wraps its result in `value`. Use `BuiltinRpcParams` when preparing arguments. Dynamic extension names remain supported.
+- A refused `game.state` scenario returns an error with the refused fields. Check for partial effects before retrying. Keep project `describe.add` callbacks read-only. A focused project query may skip unrelated ones.
+
+### Native declaration fixes (2026-12-25)
+
+- TypeScript now resolves `gfx.quality` as GfxQuality. Use `watchPoints` and `addAutoStep` for typed registrations. Existing JavaScript calls to followPoints and autoStep still work.
+- Relative type references for `mod` and `gfx.sky.override` now include .js for NodeNext. No call changes are required.
+
+### Placement, picking and capture (2026-12-25)
+
+- `engine.rays.addStatic(root)` now includes Three.js instances, batches and skinned meshes. Use the returned instanceId or batchId when present. Keep ordinary registration for moving parts. For fixed buildings, `rays.addStatic` accepts `{ fixed: true }`. Remove that handle before changing geometry or world transforms and register again after editing.
+- `mergeColored` checks material features before flattening. To keep material groups, use Three.js BufferGeometryUtils.mergeGeometries with groups and the original materials. Pass `{ diffuseOnly: true }` only to intentionally discard the other shading inputs.
+- A Native capture can report `native-capture-busy` while another is pending or `native-capture-timeout` if it cannot finish in time. Await pending work before starting another capture.
+- New projects have a single AGENTS.md. Older projects keep their local instructions. In a client that does not discover this file automatically, point it at AGENTS.md.
+
+### Three.js r188 (2026-12-24)
+
+- Use Three 0.188.0 with matching types. Old demos remain pinned in their own archives.
+- `loft` now returns the official LoftGeometry. Side UVs follow distance along the body (U) and around the ring (V). Recheck textured models. Pass Vector3 rings directly to Three for unrestricted paths.
+- Opaque screen reflections use history and a separate guide pass. The material applies its own BRDF. Check metallic surfaces under ambient light. For constant diffuse fill, choose the scene's lighting deliberately.
+- Use LightProbeGrid for sampled harmonics. For frame ownership and the complete migration table see [the boundary review](../../docs/plans/engine/R188.md).
+
+### Native M3
+
+- `picture:false` now leaves the authored palette ungraded. For the previous filmic transform set `renderer.toneMapping = THREE.AgXToneMapping`. Native filtering and AA no longer depend on color ownership. Request `antialias:false`, `quality.upscaler:'off'` and `quality.anisotropy:1` to disable them. Custom pictures opt into DDGI with `quality.ddgi:true`.
+- `loft` accepts an axis and procedural rings. The default axis is still z. `gfx.mesh` accepts a material by identity, sRGB byte colors, and custom attributes. Use windWeight to pin geometry. Diffuse response accepts a shadow-only tint.
+
+### Native M2 (2026-12-24)
+
+- For raw vertex occlusion use `bakeVertexAO(geometry, { output: 'occlusion' })`. Omit output for the existing in-place color bake. `mergeColored(group)` accepts ordinary static meshes in group-local space.
+- Native managed games keep daylight when changing AO or exposure alone. To supply all light yourself use `lights:false`. A provided direct light and a provided fill replace their corresponding defaults independently.
+- Wind direction is world XZ. Set the shared direction explicitly for projects that relied on rotated local sway.
+
+### Runtime and API changes
+
+- Native scripted steps govern frame budgets even when no job queue exists. Replace reads of `jobs.stepping` in engine extensions with `engine.time.stepping`. A custom `renderProfile.ambient` or `renderProfile.sun` selects only the requested component. Supply both or use `lights: true` for the complete rig. Water receives scene lights through a dielectric surface. Use your own material for unlit water.
+
+- Native applications select file persistence via `state: { files: true }` and restart via `state: { restart: true }`. Check `saves.files` and `session.restart` before use. Register per-part `version` and `migrate` with `saves.define`. Read `saves.versions` as a snapshot keyed by part name.
+- Pass a `move` callback to `stream.teleport`. Set a mesh-only diffuse response with `gfx.terms.overrideDiffuseResponse(curve, { mesh })` and call the returned handle's `remove()` to restore the source.
+
+- **Native runtime selection (2026-12-24)** Use `runGame(options, setup)` or `createEngine(options)` from `threedog-native`. Root and `/core` share one factory. Import effects from their packages, remote controls from `threedog-native/client` and ray synchronization from `threedog-native/raytracing`. Lighting and exposure adaptation require explicit selection. Choose `state: { files, restart }` for persistence, `rules: true` for timed values, `rays: true` for static picking, `data: true` for columns, `streaming: true` for streaming and `tools: true` for development helpers. A late restartable save part supplies `initial`. The original project owns direct Three objects and simple rules.
+
+- **Native sampling and shot boundaries (2026-12-24)** Replacing a scene or camera resets automatic exposure. Keep the same camera for smooth transitions. Runtime `gfx.post.antialias` now controls FXAA when no temporal resolve is active. Baked model detail and streamed textures account for lens and crop. New managed scenes passed at construction use tiered anisotropy. Set `quality.anisotropy` to 1 to retain original samplers or to `'auto'` to opt in from existing games.
+
+- **JS state (2026-12-24)** `saves.define` still accepts existing save/load callbacks. For a mutable JSON record, replace both callbacks with `{ state }` when its fields match the stored part. Only the root reference survives loading. Keep callbacks for custom formats and nested references.
+- **Three ownership (2026-12-24)** `createEngine({ scene, camera })` starts from existing Three objects. Supplied scenes keep their own lighting by default. Existing callers can continue assigning the scene and camera. Native file copies now return their leases on `engine.remove(parent)` too. Use `removeFromParent()` to detach a tree for later reuse.
+
+- **Vertex colors (2026-12-23)** `mergeColored` now accepts `[geometry]` to keep vertex RGB(A). Existing `[geometry, tint]` still replaces the colors. Pass an explicit `0xffffff` if you previously omitted the tint to force white. Native `gfx.mesh` accepts one sRGB integer per vertex in `hexColors` as an alternative to linear `colors`.
+- **Native starter (2026-12-23)** New projects explicitly use fixed exposure and neutral tone mapping. Existing projects and createEngine defaults are unchanged.
+- **Surface lighting (2026-12-23)** Native gfx.mesh accepts standard node material parameters and optional effects. Local diffuse responses now inherit the unspecified channel from the project. To disable inheritance, explicitly pass both channels, using the identity function for the one you want unmodified. Native starter F now toggles a lighting curve.
+- **Native triangle data (2026-12-23)** engine.gfx.mesh accepts flat arrays and validates indices before computing normals.
+- **Native procedural surfaces (2026-12-23)** New projects use engine.gfx.mesh for lit triangles. inspectLighting().surfaces reports mesh inputs and screen AO exclusions. No migration required.
+- **Native discovery and capture (2026-12-23)** Query public symbols in the Native schema. runFrames accepts a shot map keyed by completed steps for continuous motion checks.
+- **Native file models (2026-12-23)** Release and reload now dispose the imported resources after their last copy. Project-supplied replacements and attachments stay project-owned. Dispose these yourself.
+- **Exposure areas (2026-12-23)** The displayed gain respects the current bounds even during adaptation. A later area with only a minimum or maximum takes priority over conflicting inherited limits. Use a nonzero blend distance for smooth transitions.
+- **Exposure and materials (2026-12-23)** Auto exposure preserves within-bin luminance. Pass a mesh or group to `gfx.applyEffects` to edit its current Lambert, Phong, Standard and Physical materials in place. Other slots are skipped and an empty selection throws.
+- **Lighting diagnostics (2026-12-23)** Probe warnings now distinguish sources seen during a live bake from sources with no file provenance. Native `inspectLighting().indirect` exposes the same input and overlap checks.
+- **Probes (2026-12-23)** Static and GI probe captures exclude camera-area ambient scaling, diffuse response curves and built-in rim lighting. Rebuild stored probe grids to remove any previously baked view effects. A throwing bake filter no longer leaves earlier meshes hidden.
+- **Lighting (2026-12-23)** Project and local diffuse responses also accept `{ direct, indirect }`. Either channel can be omitted. The local response replaces both channels. Area edits validate the complete change before applying it.
+- **Lighting (2026-12-23)** `gfx.terms.overrideDiffuseResponse(curve)` sets the default for eligible imported models, terrain and materials enrolled through `applyEffects`. Local curves win. Call `remove()` on the latest handle to clear the default.
+- **Lighting (2026-12-23)** `applyEffects` accepts `lighting.diffuseResponse` on Lambert, Phong, Standard and Physical node materials. Return a float node for each front-facing light cosine. Area lights and ray hits are unchanged.
+- **Materials (2026-12-23)** `gfx.applyEffects` uses the receiving engine's terms and assets by default. In multi-engine projects call it on the intended engine. The standalone `applyEffects` still accepts an explicit engine. Type declarations now check the existing options, including `season` ('ground' or 'foliage') and `detail.projection` ('world', 'triplanar' or 'screen') on both `applyEffects` and `terrainMaterial`.
+- **Types (2026-12-23)** `sampleGrid` requires either `cellSize` or `size` in its options. Supply the grid spacing or world size to match existing runtime validation.
+- **Breaking (physical L3 split from root `'threedog'` entry to `'@threedog/kits/*'`):** The root `'threedog'` entry is now the pure L1 + L2 kernel (identical to `'threedog/core'`, 55 core exports, zero L3 modules in its static dependency graph, registering only the 5 L2 capability contracts `colliders`, `flow`, `level`, `nav`, `particles`). All 26 optional L3 gameplay, open-world, photo, and preset exports have been moved to `@threedog/kits` (`@threedog/kits/rpg`, `@threedog/kits/open-world`, `@threedog/kits/photo`, `@threedog/kits/presets`), backed by per-domain internal subpaths (`threedog/internal/kits-*`). See [MIGRATING-4.0.md](MIGRATING-4.0.md) and run `node packages/tools/migrate-4.0.mjs --write <dir>` to rewrite imports automatically:
+  - Moved to `@threedog/kits/rpg` (12): `characters`, `Character`, `NPC`, `interactions`, `dialogue`, `inventory`, `pickups`, `quests`, `triggers`, `hud`, `content`, `contentParts`.
+  - Moved to `@threedog/kits/open-world` (12): `openWorld`, `calendar`, `terrain`, `createTerrain`, `vegetation`, `sky`, `weather`, `water`, `fog`, `ambience`, `settings`, `debug`.
+  - Moved to `@threedog/kits/photo` (1): `photo`.
+  - Moved to `@threedog/kits/presets` (1): `presets`.
+- **Docs/types (`saves.save`, `saves.load`, `saves.exportFile`):** Marked the `slot` parameter required in JSDoc and generated declarations to match runtime `needSlot()` validation (no runtime change).
+- **Docs/types (`settings.sections`):** Narrowed `{ id: 'graphics', omit }` from `string[]` to `SettingsGraphicsOmitRow[]` (`'quality' | 'fullscreen' | 'autoFullscreen' | 'renderScale' | 'viewDistance' | 'density' | 'shadows' | 'lightShadows' | 'antialias' | 'rayTracing' | 'upscaler' | 'gfx.${string}' | 'post.${string}.enabled'`) to match runtime validation in `modules/settings/stored.js`, and replaced stale JSDoc examples (`pixelRatio`, `bloom`, `ao`, `adaptive`). Remove any unlisted key from `omit` (use `'renderScale'`, `'gfx.<name>'`, or `'post.<name>.enabled'` instead).
+- **Lighting, sky, fog, post & TSL ergonomics (WS1–WS5):** `sky()` now defaults to `mode: 'stylized'` (normalized `0..4` PBR space, 0 ms startup, 3-band + Mie gradient, built-in `clouds: { kind: 'volumetric' }`; pass `mode: 'physical'` or `atmosphere` for Hillaire 2020), adds unified live `gfx.sky.set({ zenith, mid, horizon, glow, mie, sunIntensity, ambient, starDensity, moonColor, moonBrightness })` (replacing legacy `gfx.sky.top`, `gfx.sky.horizon`, and unused `gfx.sky.radianceScale`), `'pbr-daylight'` upgrades default tone mapping to `AgXToneMapping`, `fog()` adds directional `aerialPerspective` and `lampScatter`, `createEngine({ quality })` works across Web and Native, `engine.gfx.post.add(...effects)` supports variadic calls (`gfx.post.add`), `autoExposure` / `renderProfile` add `compensation` (EV stops), and `threedog/tsl` exports `bumpNormal`, `sceneLinearDepth`, `sceneDepthGap`, and `screenRefract`.
+- **npm release:** Publishes `threedog`, `@threedog/kits`, `@threedog/post-effects`, `@threedog/terrain-noise`, and `@threedog/tools` together at `4.0.0`.
 
 ## 3.2.2 (2026-12-20)
 

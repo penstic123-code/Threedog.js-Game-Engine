@@ -106,7 +106,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => {
         const { THREE, createEngine, applyEffects, materialPatches } = threedogTest, out = {};
-        out.neutral = { tone: engine.renderer.toneMapping === THREE.NeutralToneMapping, exposure: engine.renderer.toneMappingExposure, cloudShadow: engine.gfx.uniforms.uCloudShadow.value };
+        out.neutral = { tone: engine.renderer.toneMapping === THREE.AgXToneMapping, exposure: engine.renderer.toneMappingExposure, cloudShadow: engine.gfx.uniforms.uCloudShadow.value };
         const warn = console.warn; let w = ''; console.warn = m => { w += m; };
         const second = createEngine({ canvas: document.createElement('canvas'), headless: true, ui: { loading: false }, saveKey: 'render-test-2' });
         second.renderer.toneMapping = THREE.ACESFilmicToneMapping; second.renderer.toneMappingExposure = 1.05; second.gfx.uniforms.uCloudShadow.value = 0.55;
@@ -125,16 +125,16 @@ export const specs = [
         // a frame on each engine after the writes: the values must survive the engine's own update, and stay on the engine they were written to
         second.dev.step(0.1, { render: false });
         out.own = { cloud: second.gfx.uniforms.uCloudShadow.value, tone: second.renderer.toneMapping === THREE.ACESFilmicToneMapping, exposure: second.renderer.toneMappingExposure };
-        out.first = { tone: engine.renderer.toneMapping === THREE.NeutralToneMapping, exposure: engine.renderer.toneMappingExposure, cloudShadow: engine.gfx.uniforms.uCloudShadow.value };
+        out.first = { tone: engine.renderer.toneMapping === THREE.AgXToneMapping, exposure: engine.renderer.toneMappingExposure, cloudShadow: engine.gfx.uniforms.uCloudShadow.value };
         second.dispose(); console.warn = warn;
         out.afterDispose = materialPatches(applyEffects(new THREE.MeshLambertMaterial())).join();
         return out;
       });
-      check('引擎兜底：没写曲线就是引擎默认 Neutral、曝光 1、没有云影', r.neutral.tone && r.neutral.exposure === 1 && r.neutral.cloudShadow === 0, JSON.stringify(r.neutral));
+      check('引擎兜底：没写曲线就是引擎默认 AgX、曝光 1、没有云影', r.neutral.tone && r.neutral.exposure === 1 && r.neutral.cloudShadow === 0, JSON.stringify(r.neutral));
       check('第二个引擎不让第一个的 elapsed 变快，uTime 跟这个引擎的 ambient 钟走（差不到一步），两套 uniforms', r.time.first === 0.5 && r.time.second === 0 && r.time.ambient === 0.5 && r.time.uTime && r.time.separate, JSON.stringify(r.time));
       check('applyEffects 不传引擎用第一个引擎，engine 选项用传的那个', r.asked === 'first:x.png,second:x.png', r.asked);
       check('游戏直接写 renderer.toneMapping / toneMappingExposure / uniforms.uCloudShadow：ACES / 1.05 / 云影 0.55 走完一帧还在', r.own.cloud === 0.55 && r.own.tone && r.own.exposure === 1.05, JSON.stringify(r.own));
-      check('写第二个引擎不碰第一个：第一个还是 Neutral、曝光 1、无云影', r.first.tone && r.first.exposure === 1 && r.first.cloudShadow === 0, JSON.stringify(r.first));
+      check('写第二个引擎不碰第一个：第一个还是 AgX、曝光 1、无云影', r.first.tone && r.first.exposure === 1 && r.first.cloudShadow === 0, JSON.stringify(r.first));
       check('第二个引擎 dispose 后 applyEffects 照常', r.afterDispose === 'clouds', r.afterDispose);
     },
   },

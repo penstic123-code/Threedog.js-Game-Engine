@@ -14,7 +14,7 @@ import { reportError } from '../base/errors.js';
  */
 export function uiAfter(e, ms, fn) {
   if (e.phase === 'disposed') return;
-  if (!e.dev.headless) {
+  if (!e._runtime.headless) {
     const stop = () => clearTimeout(id), id = setTimeout(() => { e.signal?.removeEventListener('abort', stop); if (e.phase !== 'disposed') fn(); }, ms);   // wall-clock: the browser drives this page; drop the listener when the timer ran, or every toast leaves one behind
     e.signal?.addEventListener('abort', stop, { once: true });
     return;

@@ -36,9 +36,85 @@ export const specs = [
         A.manifest({ name: 'hs', textures: { hsTex: tex0 } });
         await A.texture('hsTex');
         const texRep = await engine.dev.reloadAssets({ name: 'hs', textures: { hsTex: tex1 } }), tex = { got: await A.texture('hsTex') === tex1, names: texRep.names };
+        const shared = new T.MeshBasicMaterial(), left = new T.MeshBasicMaterial(), right = new T.MeshBasicMaterial(), local = new T.MeshBasicMaterial();
+        const buildPair = (a, b) => () => {
+          const geo = new T.BoxGeometry();
+          return new T.Group().add(new T.Mesh(geo, a), new T.Mesh(geo, b), new T.Mesh(geo, [a, b]));
+        };
+        const pack = (a, b) => ({ name: 'split', models: { split: { cache: false, build: buildPair(a, b) } } });
+        A.manifest(pack(shared, shared));
+        const first = await A.model('split', { batch: false }), second = await A.model('split', { batch: false });
+        engine.scene.add(first, second);
+        second.children[1].material = local;
+        second.children[2].material = [local, shared];
+        await engine.dev.reloadAssets(pack(left, right));
+        const split = [first.children[0].material === left, first.children[1].material === right,
+          first.children[2].material[0] === left, first.children[2].material[1] === right,
+          second.children[1].material === local, second.children[2].material[0] === local, second.children[2].material[1] === right];
+        const tower = material => ({ name: 'lod-swap', models: {
+          hotTower: { cache: false, build: () => new T.Group().add(new T.Mesh(new T.BoxGeometry(), material)), lods: ['hotLow'] },
+          hotLow: { cache: false, build: group(1) },
+        } });
+        const oldPaint = new T.MeshStandardMaterial(), nextPaint = new T.MeshStandardMaterial();
+        A.manifest(tower(oldPaint));
+        const original = await A.lod('hotTower', { distances: [10] });
+        const detached = original.clone(), adopted = original.levels[1].object;
+        original.removeLevel(10); engine.scene.add(adopted);
+        const oldBuild = A.entries.get('hotTower').load;
+        A.dropCopy(original);
+        await engine.dev.reloadAssets(tower(nextPaint));
+        const nextBuild = A.entries.get('hotTower').load;
+        const lodSwap = [oldBuild !== nextBuild, oldBuild.users === 1, nextBuild.users === 1,
+          adopted.children[0].material === nextPaint, detached.levels[0].object.children[0].material === oldPaint];
+        engine.scene.add(detached);
+        const thirdPaint = nextPaint.clone();
+        await engine.dev.reloadAssets(tower(thirdPaint));
+        const thirdBuild = A.entries.get('hotTower').load;
+        lodSwap.push(detached.levels[0].object.children[0].material === thirdPaint,
+          detached.levels[1].object.children[0].material === thirdPaint, adopted.children[0].material === thirdPaint,
+          oldBuild.users === 0, nextBuild.users === 0, thirdBuild.users === 2);
+        detached.removeFromParent(); adopted.removeFromParent(); A.dropCopy(adopted); A.dropCopy(detached);
+        lodSwap.push(thirdBuild.users === 0);
+        lodSwap.push(oldBuild.users === 0, nextBuild.users === 0);
+        const coarse = group(3);
+        const pairPack = (a, b) => ({ name: 'lod-paint', models: {
+          paintFull: { cache: false, build: buildPair(a, b), lods: ['paintLow'] },
+          paintLow: { cache: false, build: coarse },
+        } });
+        const base = new T.MeshStandardMaterial(), red = base.clone(), blue = base.clone();
+        A.manifest(pairPack(base, base));
+        const wrapper = await A.lod('paintFull', { distances: [10] });
+        const live = wrapper.clone(), low = wrapper.levels[1].object;
+        wrapper.removeLevel(10); engine.scene.add(low, live);
+        A.dropCopy(wrapper);
+        const [firstLow, secondLow, arrayLow] = low.children;
+        low.remove(firstLow); low.add(firstLow);
+        arrayLow.material = [local, base];
+        await engine.dev.reloadAssets(pairPack(red, blue));
+        const painted = o => o.children[0].material === red && o.children[1].material === blue &&
+          o.children[2].material[0] === red && o.children[2].material[1] === blue;
+        const paints = [firstLow.material === red, secondLow.material === blue, arrayLow.material[0] === local,
+          arrayLow.material[1] === blue, painted(live.levels[0].object), painted(live.levels[1].object)];
+        low.removeFromParent(); A.dropCopy(low);
+        live.position.set(10000, 0, 10000); live.updateMatrixWorld(true); live.update(engine.camera);
+        const wasFar = live.getCurrentLevel() === 1;
+        const grow = pairPack(red, blue);
+        grow.models.paintFull.build = group(4);
+        const seen = [];
+        const hook = A.onModel((root, name) => { if (name === 'paintFull') seen.push([root === live, root.levels?.length]); });
+        try { await engine.dev.reloadAssets(grow); } finally { hook.remove(); }
+        live.update(engine.camera);
+        const shape = { seen, wasFar, levels: live.levels.length, parts: live.levels[0].object.children.length,
+          active: live.getCurrentLevel(), lowUsers: A.entries.get('paintLow').load?.users ?? 0 };
+        live.removeFromParent(); A.dropCopy(live);
         const d = engine.describe().assetSwaps;
-        return { before, after, after2, rep, tuned, typo, tex, unchanged: unchanged.names, now: engine.time.now('calendar') === now0, pos: p.toArray().join(',') === pos0, d: d?.length ?? 0, hasVeg: !!veg };
+        return { paints, shape, lodSwap, split, before, after, after2, rep, tuned, typo, tex, unchanged: unchanged.names, now: engine.time.now('calendar') === now0, pos: p.toArray().join(',') === pos0, d: d?.length ?? 0, hasVeg: !!veg };
       });
+      check('a shared paint splitting across meshes and slots follows each full surface on both live and adopted levels', r.paints.every(Boolean), JSON.stringify(r.paints));
+      check('onModel sees the rebuilt wrapper once with its final level table', JSON.stringify(r.shape.seen) === '[[true,1]]', JSON.stringify(r.shape));
+      check('a changed full model drops incompatible far levels and their leases', r.shape.wasFar && r.shape.levels === 1 && r.shape.parts === 4 && r.shape.active === 0 && !r.shape.lowUsers, JSON.stringify(r.shape));
+      check('an adopted low level follows the live material while an off-scene clone holds the old build', r.lodSwap.every(Boolean), JSON.stringify(r.lodSwap));
+      check('shared materials split per mesh and slot without replacing local edits', r.split.every(Boolean), JSON.stringify(r.split));
       check('before: props 1 m tall, group of 2 parts', r.before.a === 1 && r.before.b === 1 && r.before.g === 2, JSON.stringify(r.before));
       check('reloadAssets: both prop copies now 2 m, the same objects (swapped in place)', r.after.a === 2 && r.after.b === 2 && r.after.same, JSON.stringify(r.after));
       check('a copy whose model gained a part has 3 parts, reported as partsChanged', r.after.g === 3 && r.rep.partsChanged?.includes('hsGroup'), JSON.stringify(r.rep));

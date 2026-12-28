@@ -14,7 +14,7 @@ import { P, rel } from './_lib.mjs';
 export function scanGame(dir) {
   const path = join(dir, FILE_NAME), file = rel(path);
   if (!existsSync(path)) return [];
-  const text = readFileSync(path, 'utf8'), { entries, problems } = parse(text), out = [];   // read once: the line numbers below are of this text
+  const lines = [], { entries, problems } = parse(readFileSync(path, 'utf8'), lines), out = [];   // read once: the line numbers below are of this text
   for (const p of problems) {
     const m = /^line (\d+): (.*)$/.exec(p);
     out.push({ level: 'error', file, line: Number(m[1]), msg: m[2], fix: `edit ${FILE_NAME}: one valid JSON object per line, or drop the line with threedog expect drop <value> [--point name]` });
@@ -22,12 +22,10 @@ export function scanGame(dir) {
   const { points, error } = readPoints(dir);
   // a broken shots.json is one problem of that file, not one per expectation that names a point
   if (error) out.push({ level: 'warn', file: rel(join(dir, 'shots.json')), msg: error, fix: 'fix shots.json: the points the expectations name cannot be looked up until it reads' });
-  const lines = text.split(/\r?\n/);
-  const lineOf = e => lines.findIndex(l => l.includes(JSON.stringify(e.value)) && (e.point === undefined || l.includes(JSON.stringify(e.point)))) + 1;
-  for (const e of entries) {
-    const why = whyProblem(e);
-    if (why) out.push({ level: 'warn', file, line: lineOf(e), msg: `${e.value}: ${why}`, fix: 'say what breaks for the player when this fails' });
-    if (!error && e.point !== undefined && !points.some(p => p.name === e.point)) out.push({ level: 'warn', file, line: lineOf(e), msg: `${e.value}: point "${e.point}" is not in shots.json`, fix: `add this line to the array in shots.json: { "name": "${e.point}" }` });
+  for (const [i, e] of entries.entries()) {
+    const line = lines[i], why = whyProblem(e);
+    if (why) out.push({ level: 'warn', file, line, msg: `${e.value}: ${why}`, fix: 'say what breaks for the player when this fails' });
+    if (!error && e.point !== undefined && !points.some(p => p.name === e.point)) out.push({ level: 'warn', file, line, msg: `${e.value}: point "${e.point}" is not in shots.json`, fix: `add this line to the array in shots.json: { "name": "${e.point}" }` });
   }
   return out;
 }

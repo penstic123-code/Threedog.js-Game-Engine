@@ -54,6 +54,7 @@ function unhideMask(now, bit, before) {
 // second owner would save the batch-layer mask as "before" (the model never comes back), or the first to let go would bring it back while the other
 // still draws its far level (both levels on screen).
 const farHolds = new WeakMap();   // Object3D -> { before: its mask when first held, by: Set of holders }
+const farHoldCount = new Int32Array(1);   // O(1) active-hold guard beside farHolds WeakMap (avoids WeakMap lookup when 0 holds)
 
 /**
  * @internal Hide o on the batch layer for holder (any key: a LOD object, an hlod cell, the stand-in layer). Holding twice is one hold. Per object, not its
@@ -62,14 +63,19 @@ const farHolds = new WeakMap();   // Object3D -> { before: its mask when first h
  */
 export function holdFar(o, holder) {
   let h = farHolds.get(o);
-  if (!h) { farHolds.set(o, h = { before: o.layers.mask, by: new Set() }); o.layers.set(RESERVED_LAYERS.batched); }
+  if (!h) { farHolds.set(o, h = { before: o.layers.mask, by: new Set() }); farHoldCount[0]++; o.layers.set(RESERVED_LAYERS.batched); }
   h.by.add(holder);
 }
 /** @internal Is o held away on the batch layer by anyone (hlod's far cell, a world stand-in, assets.lod)? engine.gfx.batching reads it: a held object draws nothing, so its instances must not either */
-export const isHeldFar = o => farHolds.has(o);
+export const isHeldFar = o => farHoldCount[0] > 0 && farHolds.has(o);
+/** @internal Return o's true authored layer mask even while held on the batch layer by LOD/HLOD/stand-in. */
+export function authoredLayerMask(o) {
+  const h = farHoldCount[0] > 0 ? farHolds.get(o) : undefined;
+  return h ? unhideMask(o.layers.mask, FAR_BIT, h.before) : o.layers.mask;
+}
 /** @internal Is the entire frozen tree behind a resident HLOD proxy? @param {any} root @param {any[]} parts */
 export function heldTree(root, parts) {
-  const hold = farHolds.get(root);
+  const hold = farHoldCount[0] > 0 ? farHolds.get(root) : undefined;
   if (hold) for (const owner of hold.by) if (owner.fixed?.get?.(root) === parts) return true;
   return false;
 }
@@ -78,12 +84,14 @@ export function heldTree(root, parts) {
  * last holder lets go, instead of the mask it had when the hold began (batched: the batch layer, which would leave it hidden for good). The mesh stays on the batch layer now
  * @param {import('three').Object3D} o @param {number} mask
  */
-export function rebaseFar(o, mask) { const h = farHolds.get(o); if (h) h.before = mask; }
+export function rebaseFar(o, mask) { const h = farHoldCount[0] > 0 ? farHolds.get(o) : undefined; if (h) h.before = mask; }
 /** @internal holder lets o go; the last holder to let go gives back the mask (with a game's write in between kept, see unhideMask) @param {import('three').Object3D} o @param {object} holder */
 export function releaseFar(o, holder) {
+  if (farHoldCount[0] === 0) return;
   const h = farHolds.get(o);
   if (!h || !h.by.delete(holder) || h.by.size) return;
   farHolds.delete(o);
+  farHoldCount[0]--;
   o.layers.mask = unhideMask(o.layers.mask, FAR_BIT, h.before);
 }
 
@@ -204,8 +212,11 @@ export class Occlusion {
       const c = l.shadow?.camera;
       if (!c) return;
       seen.add(c);
-      const bits = want & ~c.layers.mask;
-      if (bits) { c.layers.mask |= bits; this._shadowBits.set(c, (this._shadowBits.get(c) ?? 0) | bits); }
+      const base = c.layers.mask & ~(this._shadowBits.get(c) ?? 0);
+      const bits = want & ~base;
+      c.layers.mask = base | want;
+      if (bits) this._shadowBits.set(c, bits);
+      else this._shadowBits.delete(c);
     };
     for (const o of sceneLights(this.engine.scene)) {
       if (o.shadow && o.castShadow) { add(o); o.shadow?.shadowNode?.lights?.forEach(add); }

@@ -73,14 +73,18 @@ export const specs = [
           out.farAfter = R.trees.has(far.key);
         }
         // far away: nothing left of the old surroundings; back: the same cylinders again
-                const dest = { x: home.x + 1500, z: home.z + 300 };
-        let done = false; engine.stream.teleport(dest).then(() => { done = true; });
-        await pump(() => done);
+        const travel = async dest => {
+          let done = false, error;
+          engine.stream.teleport(dest, { move: p => P.placeAt(p) }).then(() => { done = true; }, err => { error = err; });
+          if (!await pump(() => done || error)) throw Error('Timed out waiting for the destination');
+          if (error) throw error;
+          if (Math.hypot(P.position.x - dest.x, P.position.z - dest.z) > 1) throw Error('Player did not reach the destination');
+        };
+        await travel({ x: home.x + 1500, z: home.z + 300 });
         await pump(() => !R._srcPending && [...R.terrain.values()].every(t => t.ready), 300);
         out.awayKept = [...R.trees.keys()].filter(k => dist(k, [home.x, home.z]) <= REGION && dist(k, R._anchors) > 0).length;   // still held for the old region while every anchor is elsewhere
         out.awayChunks = R.trees.size;
-        done = false; engine.stream.teleport(home).then(() => { done = true; });
-        await pump(() => done);
+        await travel(home);
         await pump(() => !R._srcPending && [...R.terrain.values()].every(t => t.ready), 300);
         out.backSame = [...R.trees.entries()].filter(([k]) => dist(k, [home.x, home.z]) <= REGION).length >= 4 && [...R.trees.values()].every(t => t.done);
         out.backColliders = trunkCount();

@@ -33,6 +33,14 @@ const fastNow = () => { settled(); return renderer.records.summary().fast; };
 
 const f0 = fastNow();
 check(f0 === 2, `steady state: the two non-representative boxes take the fast road (fast ${f0})`);
+// The index can change identity without changing its version or length.
+const previous = c.geometry.index, visible = picture(), empty = previous.clone();
+empty.array.fill(0);
+c.geometry.setIndex(empty);
+const changed = picture();
+check(!same(changed, visible) && same(changed, truth()), 'a replacement index invalidates the very next replay');
+c.geometry.setIndex(previous);
+check(same(settled(), visible), 'restoring the index restores the image');
 const base = count();
 check(base === 4, `records exist (${base})`);
 
@@ -72,6 +80,17 @@ a.onBeforeRender = THREE.Object3D.prototype.onBeforeRender;
 settled();
 const f2 = fastNow();
 check(f2 === f0, `after removing it the object is back on the fast road (fast ${f2})`);
+
+// A lit material consumes a real normal matrix. In an unlit variant r188 can elide it.
+const light = new THREE.DirectionalLight(0xffffff, 3);
+light.position.set(2, 1, 3);
+scene.add(light);
+c.rotation.y = 0.72; c.scale.set(0.65, 1.4, 1.12);
+d.rotation.z = -0.39; d.scale.set(1.2, 0.7, 0.88);
+const litFast = fastNow();
+check(litFast === 2 && same(settled(), truth()), `lit non-uniform transforms keep their normals (fast ${litFast})`);
+scene.remove(light);
+check(fastNow() === 2 && same(settled(), truth()), 'removing a light drops the unused normal matrix safely');
 
 // 5. A draw that renders inside itself: the output quad of a RenderPipeline samples pass(scene), whose updateBefore renders the scene in the middle of
 // the quad's own draw. The quad's record is found again every frame (it is not made again each frame), and its RenderObject carries one dispose hook however

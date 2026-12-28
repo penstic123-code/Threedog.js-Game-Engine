@@ -6,6 +6,6 @@
  * @experimental
  */
 export function hlod(opts?: HlodOptions): ModuleDef<Hlod>;
-import type { HlodOptions } from '../../../world';
-import type { Hlod } from '../../../world';
-import type { ModuleDef } from '../../../core';
+import type { HlodOptions } from '../../../world.js';
+import type { Hlod } from '../../../world.js';
+import type { ModuleDef } from '../../../core.js';

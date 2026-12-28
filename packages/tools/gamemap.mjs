@@ -7,7 +7,8 @@
 // The hand-written "design decisions" live in DESIGN.md in the same directory and are read in as is.
 //   node packages/tools/gamemap.mjs           generate
 //   node packages/tools/gamemap.mjs --check   check it is up to date (used by npm run check)
-import { writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { outputStat, writeAtomic } from './lib/atomic.mjs';
+import { readdirSync, existsSync } from 'node:fs';
 import { join, relative, basename, sep } from 'node:path';
 import { readJson } from './project.mjs';
 import { findGames, loadGame, levelIsFile, describeCond as dc, describeEffect as de, mergeRules } from './content-check/load.mjs';
@@ -20,21 +21,29 @@ import { contentLine, templateLines, gridLines, readForLines, npcWhere } from '.
 import { codeSections } from './gamemap/codeScan.mjs';
 import { soundContent } from './gamemap/holes.mjs';
 import { questLines } from './gamemap/quests.mjs';
-import { placementLines, unusedLines } from './gamemap/placements.mjs';
+import { count, placementLines, unusedLines } from './gamemap/placements.mjs';
 import { kindMapLines } from './content-check/kinds.mjs';
+import { capabilityCards } from './how-browse.mjs';
+import { buildIndex, renderIndex } from './capability-index.mjs';
 
-const MAX_LINES = 220, RECIPES = join(ENGINE, 'docs', 'recipes');
+const MAX_LINES = 240, RECIPES = join(ENGINE, 'docs', 'recipes');
 const RULES_DOC = docRef('docs/recipes/04-content-save.md'), API_MD = docRef('docs/API.md');
+let _cachedEntries = null;
+const capabilityEntries = () => (_cachedEntries ??= capabilityCards(join(ENGINE, 'docs'), metadata).map(c => c.entry));
 
-async function buildMap(dir, data) {
+async function buildMap(dir, data, parts) {
   const { c, holes } = soundContent(data);
   const vocab = mergeRules(c.rules), describeCond = x => dc(x, vocab.conditions), describeEffect = x => de(x, vocab.effects);
   const g = f => relative(dir, f).split(sep).join('/');   // paths in the map are relative to the game folder
   // the title is the game's package.json name: a git worktree folder is named after the branch, so the folder name made the same game's map differ there
-  const name = readJson(join(dir, 'package.json'))?.name || basename(dir), cfile = k => `content/${k}.js`;
+  const pkgJson = readJson(join(dir, 'package.json')) ?? {};
+  const name = pkgJson.name || basename(dir), cfile = k => parts?.[k]?.map(p => g(p.path)).join(', ') || `content/${k}.js`;
   const files = gameCodeFiles(dir), gameFiles = files.filter(f => !g(f).startsWith('content/'));
-  const code = gameFiles.map(f => noComments(read(f))).join('\n');
+  const sources = gameFiles.map(f => [f, noComments(read(f))]);
+  const code = sources.map(([, text]) => text).join('\n');
   const main = read(join(dir, 'main.js'));
+  const installed = installedCalls(main);
+  const declaredPackages = Object.keys({ ...pkgJson.dependencies, ...pkgJson.devDependencies });
   // Pages: html files under the workspace root that reference this entry (when the game is itself the workspace the entry is /main.js)
   const ws = workspaceOf(dir) ?? dir, entry = '/' + [relative(ws, dir).split(/[\\/]/).join('/'), 'main.js'].filter(Boolean).join('/');
   const pages = readdirSync(ws).filter(f => f.endsWith('.html') && read(join(ws, f)).includes(`"${entry}"`)).map(f => f === 'index.html' ? '/' : '/' + f);
@@ -49,6 +58,9 @@ async function buildMap(dir, data) {
     + 'which main.js hands to the engine with `engine.content.load()`; ' +
     `to look up a name: the module pages listed below (\`${API_MD}\` indexes them).`);
   md.push('', contentLine(c));
+
+  const choiceSummary = renderIndex(buildIndex(capabilityEntries(), { packages: declaredPackages, calls: installed, modulesMeta: metadata.modules }));
+  sec('Engine choices', choiceSummary.split('\n'));
 
   // Design decisions (hand-written)
   const design = join(dir, 'DESIGN.md');
@@ -75,7 +87,6 @@ async function buildMap(dir, data) {
   // The API page of every installed module, by the function that installs it (the module's name: none for engine.cameras, its page is a core one)
   const apiPage = new Map();
   for (const [name, m] of Object.entries(metadata.modules)) if (m.page) apiPage.set(name, `${name}.md`);
-  const installed = installedCalls(main);
   sec('Engine modules (engine.use)', mods);
   // Docs for the modules this game installs, and nothing else
   const recipes = existsSync(RECIPES) ? readdirSync(RECIPES).filter(f => f.endsWith('.md')).sort().map(f => [f, read(join(RECIPES, f))]) : [];
@@ -97,7 +108,7 @@ async function buildMap(dir, data) {
   // NPC
   const pos = p => p.place ? `${p.place}${p.x || p.z ? `(${p.x ?? 0},${p.z ?? 0})` : ''}` : `(${p.x},${p.z})`;
   const npcUse = (id, i) => !i ? '—' : i.op === 'npc.talk' ? `talk ${i.args?.script ?? id} → start` : `op ${i.op}`;
-  sec('NPCs (content/npcs.js)', Object.keys(c.npcs || {}).length ? ['| id | Name | Schedule | Interact |', '|---|---|---|---|',
+  sec(`NPCs (${cfile('npcs')})`, Object.keys(c.npcs || {}).length ? ['| id | Name | Schedule | Interact |', '|---|---|---|---|',
     ...Object.entries(c.npcs).map(([id, n]) =>
       `| ${id} | ${n.name} | ${npcWhere(n, pos)} | ${npcUse(id, n.interact)} |`)] : []);
 
@@ -112,20 +123,20 @@ async function buildMap(dir, data) {
     });
     return `- **${id}** (${d.speaker || id}): ${nodes.join(' · ')}`;
   });
-  sec('Dialogues (content/dialogues.js, node → destination)', capped(dl, cfile('dialogues')));
+  sec(`Dialogues (${cfile('dialogues')}, node → destination)`, capped(dl, cfile('dialogues')));
 
   // Items
   const items = Object.entries(c.items || {});
   const pk = c.pickups || [];
   const respawns = uniq(pk.map(p => p.respawn > 0 ? `respawn after ${p.respawn} s` : 'no respawn')).join('/');
-  const pkCount = Object.entries(pk.reduce((a, p) => ({ ...a, [p.item]: (a[p.item] || 0) + 1 }), {})).map(([k, n]) => `${k}×${n}`).join(', ');
-  sec('Items (content/items.js)', items.length ? ['| id | Name | Description | Stack |', '|---|---|---|---|',
+  const pkCount = count(pk, p => p.item);
+  sec(`Items (${cfile('items')})`, items.length ? ['| id | Name | Description | Stack |', '|---|---|---|---|',
     ...items.slice(0, MAX_ROWS).map(([id, it]) => `| ${id} | ${it.icon || ''} ${it.name} | ${cell(it.desc || '')} | ${it.stack ?? 99} |`),
     ...(items.length > MAX_ROWS ? [`| … | ${items.length - MAX_ROWS} more | see ${cfile('items')} | |`] : []),
     '', `Starting inventory: ${Object.entries(c.startItems || {}).map(([k, n]) => `${k}×${n}`).join(', ') || 'empty'}. ` +
       `Pickups: ${pk.length}${pkCount ? `: ${pkCount}` : ''}${pk.length ? ` (${respawns})` : ''}.`] : []);
 
-  sec('Quests (content/quests.js)', questLines(c, describeCond, describeEffect, pos));
+  sec(`Quests (${cfile('quests')})`, questLines(c, describeCond, describeEffect, pos));
   if (c.rules?.kinds) sec('Game content kinds (content/rules.js kinds)', kindMapLines(c, cut));
 
   // Trigger zones and level markers
@@ -136,8 +147,9 @@ async function buildMap(dir, data) {
       : pos(t.position)}` +
       `${t.onEnter ?`; on enter: ${describeEffect(t.onEnter)}` : ''}${t.onExit ? `; on exit: ${describeEffect(t.onExit)}` : ''}`);
   const extra = m => JSON.stringify(Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'x' && k !== 'z')));
-  const ml = Object.entries(c.level?.markers || {}).map(([n, m]) => `- Marker ${n}: (${m.x}, ${m.z})${Object.keys(m).length > 2 ? ` ${extra(m)}` : ''}`);
-  const pl = Object.entries(c.places || {}).map(([n, d]) => `- Place ${n}: ${d}`);
+  const point = m => `(${m.x}, ${m.z})${Object.keys(m).length > 2 ? ` ${extra(m)}` : ''}`;
+  const ml = Object.entries(c.level?.markers || {}).map(([n, m]) => `- Marker ${n}: ${point(m)}`);
+  const pl = Object.entries(c.places || {}).map(([n, d]) => `- Place ${n}: ${d && typeof d === 'object' ? point(d) : d}`);
   sec('Trigger zones, level markers, places', capped([...tl, ...ml, ...pl], 'content/'));
 
   // Words the game adds itself (conditions only: a game's own action is an op)
@@ -152,9 +164,9 @@ async function buildMap(dir, data) {
   if (grids.length) sec('Grids (engine.grids)', grids);
 
   // Where the level comes from: authored placements per content file, and what game code creates at startup that a save would duplicate (rule R33)
-  sec('Placements (the level is content; counts per content file)', placementLines(c, gameFiles, g));
+  sec('Placements (the level is content; counts per content file)', placementLines(c, gameFiles, g, cfile));
 
-  codeSections({ c, dir, g, gameFiles, code, ce, sec });
+  codeSections({ c, dir, g, sources, code, ce, sec });
 
   md.push('');
   if (md.length > MAX_LINES) { md.length = MAX_LINES - 2; md.push('',
@@ -167,8 +179,8 @@ async function buildMap(dir, data) {
  * would stand in front of the one message that says what to fix. Field-level faults past gamemap/holes.mjs land here.
  * @param {string} dir game folder @param {any} data what loadGame read
  */
-export async function gameMap(dir, data) {
-  try { return { content: await buildMap(dir, data) }; }
+export async function gameMap(dir, data, parts) {
+  try { return { content: await buildMap(dir, data, parts) }; }
   catch (e) { return { error: `an entry in content/ is not what the map can read (${e.message}): threedog check says what to write` }; }
 }
 
@@ -178,17 +190,17 @@ if (isEntry(import.meta.url)) {
   const check = !!opt.check;
   let stale = 0;
   for (const dir of findGames().filter(g => !named || dirs.some(d => within(g, d)))) {
-    const out = join(dir, 'GAMEMAP.md'), { data, errors } = await loadGame(dir);
+    const out = join(dir, 'GAMEMAP.md'), { data, parts, errors } = await loadGame(dir);
     // a file that does not load is left out of data: the map would read as a game without it, and pass
     if (errors.length) { console.error(errors.map(e => `✗ ${rel(out)} not written: ${e}`).join('\n')); stale++; continue; }
-    const { content, error } = await gameMap(dir, data);
+    const { content, error } = await gameMap(dir, data, parts);
     if (error) { console.error(`✗ ${rel(out)} not written: ${error}`); stale++; continue; }
     if (check) {
       // the engine's examples stay strict. In a game the map is a convenience that goes stale after any code change, and that breaks nothing: say so, do not fail
       const strict = MODE === 'monorepo' && within(dir, join(ENGINE, 'examples'));
       if ((existsSync(out) ? read(out) : '') !== content) { console.log(`${strict ? '✗' : '⚠'} ${rel(out)} is not up to date, run npm run map`); if (strict) stale++; }
       else console.log(`✓ ${rel(out)} is up to date`);
-    } else { writeFileSync(out, content); console.log(`Generated ${rel(out)} (${content.split('\n').length} lines)`); }
+    } else { writeAtomic(out, content, undefined, { exclusive: !outputStat(out) }); console.log(`Generated ${rel(out)} (${content.split('\n').length} lines)`); }
   }
   process.exit(stale ? 1 : 0);
 }

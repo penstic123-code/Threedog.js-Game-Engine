@@ -1,5 +1,5 @@
-// Per-pixel raytraced diffuse GI, the indirect light of every tier on the ray path (one algorithm, the tiers change only its precision: render resolution through the
-// upscale preset): one cosine-weighted ray per pixel per frame, one traced bounce and the radiance cache behind it, SM 6.6 inline RayQuery.
+// Per-pixel raytraced diffuse GI on the explicit ray path. Tiers adjust render resolution and cache sampling.
+// One algorithm: one cosine-weighted ray per pixel per frame, one traced bounce and the radiance cache behind it, SM 6.6 inline RayQuery.
 // The estimate itself is rtNodes.js _rtIrradiance (shared with the specular ray's reflected hits): every hit shaded by _rtTraceHit/_rtShade (sun + scene lights +
 // shadow rays), the last hit adding what the surface-hashed radiance cache this wheel owns gives (radianceCache.js, NVIDIA SHaRC's scheme).
 // Physically scaled like the reference path tracer (src/pathtrace.js): escaped rays see the sky, hits get no ambient fill.

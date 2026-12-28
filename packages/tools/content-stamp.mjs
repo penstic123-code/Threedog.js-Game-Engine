@@ -5,59 +5,46 @@
 //            their own: an entry is plain data once written, and the game loads nothing else. That is the whole point of flat content.
 //   capture  reads a named group's direct children from the running game over the dev bridge and writes the arrangement. It records placement only;
 //            shape stays in code as a named model, so a child with no named model stops the capture instead of being dropped or serialized.
-// Every write goes through contentWrite (content-write.mjs), one entry at a time. contentWrite is atomic per file, not per batch, so a batch
-// first checks what it can and snapshots the files it touches: any failure puts them all back, and nothing stays half-written.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// Check every edit through contentWrite. Initial files participate in the same rollback as their entries.
+import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { rel, command } from './paths.mjs';
-import { loadGame, importFresh } from './content-check/load.mjs';
-import { buildIndex, indexPath } from './content-check/index-ids.mjs';
-import { contentWrite, lit, pairsOf } from './content-write.mjs';
+import { importFresh } from './content-check/load.mjs';
+import { BAD_PAIR, contentWrite, freshContent, lit, pairsOf, sameIdSpace, splitExpect, writeBatch } from './content-write.mjs';
 import { writeAtomic } from './lib/atomic.mjs';
 import { pagePath } from './lib/cli-args.mjs';
 import { bridgeDriver } from './threedog/connect.mjs';
 import { ev } from './threedog/pageFns.mjs';
 
 const NAME = /^[\w-]+$/;
-/** Kinds whose ids share one space with a stamped copy: props and pickups are both world records, places are what `place` names */
-const CLASH_KINDS = ['places', 'props', 'pickups'];
 const fail = (error, extra) => ({ ok: false, error, ...extra });
 const arrangementFile = (dir, name) => join(dir, 'content', 'arrangements', name + '.js');
 const round = v => { const r = Math.round(v * 1e4) / 1e4; return r === 0 ? 0 : r; };
 
-/** All content read fresh, and the index rewritten from it: a batch decides on what is in the files now, not on an index an edit may have outdated */
+/** Check the loaded shape before treating places as keys and props as an array. */
 async function freshGame(dir) {
-  const { data, parts, errors } = await loadGame(dir);
-  if (errors.length) return { error: `content does not load, fix it first: ${errors[0]}` };
-  const { index } = buildIndex(dir, data, parts);
-  mkdirSync(join(dir, '.threedog'), { recursive: true });
-  writeAtomic(indexPath(dir), JSON.stringify(index));
-  return { data, parts, index };
+  const game = await freshContent(dir).catch(e => ({ error: e.message }));
+  if (game.error) return game;
+  const { props, places } = game.data;
+  if (game.parts.props && !Array.isArray(props)) return { error: 'content/props must export an array' };
+  if (game.parts.places && (!places || typeof places !== 'object' || Array.isArray(places))) return { error: 'content/places must export an object' };
+  return game;
 }
 
-/** The texts of these files, and a function that puts them back (a file made since is deleted) */
-function snapshot(dir, paths) {
-  const saved = paths.map(path => [path, existsSync(path) ? readFileSync(path, 'utf8') : null]);
-  return () => {
-    // only what changed: a file that cannot be written is often the one the batch failed on, and it must not stop the rest going back
-    for (const [path, text] of saved) { if (text == null) rmSync(path, { force: true }); else if (readFileSync(path, 'utf8') !== text) writeAtomic(path, text); }
-    rmSync(indexPath(dir), { force: true });   // it described the undone writes; the next write rebuilds it
-  };
-}
-
-/** The writes one after another; one refused or thrown puts every file back: { ok: true } or the failure */
-async function batch(dir, undo, writes) {
-  for (const w of writes) {
-    const r = await contentWrite(dir, w).catch(e => ({ ok: false, error: e.message }));
-    if (!r.ok) { undo(); return fail(`${w.id ?? w.entry.id}: ${r.error}. Nothing written`); }
-  }
-  return { ok: true };
-}
-
-/** Make an empty content file when the game has none of this kind yet: contentWrite only adds to files that exist */
-function ensureKindFile(dir, parts, kind, empty) {
-  const path = join(dir, 'content', kind + '.js');
-  if (!parts[kind]?.length && !existsSync(path)) writeFileSync(path, `export default ${empty};\n`);
+/** Create missing kinds within the batch. An empty folder gets a first part, never a competing sibling .js. */
+function batch(dir, game, writes, io) {
+  return writeBatch(dir, async put => {
+    const missing = new Set(writes.map(w => w.kind).filter(kind => !game.parts[kind]?.length));
+    for (const kind of missing) {
+      const base = join(dir, 'content', kind);
+      await put(existsSync(base) ? join(base, 'main.js') : base + '.js', null, `export default ${kind === 'places' ? '{\n}' : '[\n]'};\n`);
+    }
+    const index = missing.size ? (await freshContent(dir)).index : game.index;
+    for (const w of writes) {
+      const r = await contentWrite(dir, w, { index, put, io });
+      if (!r.ok) throw new Error(`${w.id ?? w.entry.id}: ${r.error}`);
+    }
+  }, { io });
 }
 
 /** The entries of an arrangement, checked: { entries } or { error }. Nothing about a copy (id, place, source) may be in it: stamp writes those */
@@ -72,10 +59,10 @@ async function readArrangement(dir, name) {
   for (const [i, e] of list.entries()) {
     const at = `${rel(path)}[${i}]`;
     if (!NAME.test(e?.part ?? '')) return { error: `${at}: every entry needs a local part name (letters, digits, - and _), e.g. part: 'chest'` };
-    if (seen.has(e.part)) return { error: `${at}: part '${e.part}' is used twice; the part name makes the copy's id, so it must be unique` };
-    seen.add(e.part);
+    if (seen.has(String(e.part))) return { error: `${at}: part '${e.part}' is used twice; the part name makes the copy's id, so it must be unique` };
+    seen.add(String(e.part));
     if (e.template == null && e.model == null) return { error: `${at} (${e.part}): an arrangement holds props, so it needs template or model` };
-    const own = ['id', 'place', 'source'].find(k => e[k] !== undefined);
+    const own = ['id', 'place', 'source'].find(k => Object.hasOwn(e, k));
     if (own) return { error: `${at} (${e.part}): remove ${own}; stamp writes it for each copy` };
   }
   return { entries: list };
@@ -90,8 +77,8 @@ async function readArrangement(dir, name) {
  */
 export async function stamp(dir, { arrangement, id, x, z, rot }, opt = {}) {
   if (!NAME.test(id ?? '')) return fail(`id '${id}': use letters, digits, - and _ (it names the place and starts every copy's id)`);
-  if (typeof x !== 'number' || typeof z !== 'number') return fail('stamp needs numbers x= and z=: where the copy stands');
-  if (rot !== undefined && typeof rot !== 'number') return fail('rot= is a number, radians about Y');
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return fail('stamp needs finite numbers x= and z=: where the copy stands');
+  if (rot !== undefined && !Number.isFinite(rot)) return fail('rot= is a finite number, radians about Y');
   const { entries: list, error } = await readArrangement(dir, arrangement);
   if (error) return fail(error);
   const game = await freshGame(dir);
@@ -101,16 +88,12 @@ export async function stamp(dir, { arrangement, id, x, z, rot }, opt = {}) {
   const entries = list.map(({ part, template, model, ...rest }) =>
     ({ id: `${id}-${part}`, ...(template != null ? { template } : { model }), place: id, ...rest, source: arrangement }));
   // every clash in one report, before any file is touched
-  const taken = name => (game.index.ids[name] || []).filter(e => CLASH_KINDS.includes(e.kind)).map(e => `'${name}' is used by ${e.file}:${e.line}`);
+  const taken = name => (game.index.ids[name] || []).filter(e => e.kind === 'places' || sameIdSpace('props', e.kind)).map(e => `'${name}' is used by ${e.file}:${e.line}`);
   const clash = [...taken(id), ...entries.flatMap(e => taken(e.id))];
   if (clash.length) return fail(`id clash, nothing written: ${clash.join('; ')}. Pick another id=`, { clash });
   if (opt.dry) return { ok: true, dry: true, place, entries };
 
-  const files = [...game.parts.places ?? [], ...game.parts.props ?? []].map(p => p.path);
-  const undo = snapshot(dir, [...new Set([...files, join(dir, 'content/places.js'), join(dir, 'content/props.js')])]);
-  ensureKindFile(dir, game.parts, 'places', '{\n}');
-  ensureKindFile(dir, game.parts, 'props', '[\n]');
-  const done = await batch(dir, undo, [{ kind: 'places', entry: { id, ...place } }, ...entries.map(entry => ({ kind: 'props', entry }))].map(w => ({ op: 'add', ...w })));
+  const done = await batch(dir, game, [{ op: 'add', kind: 'places', entry: { id, ...place } }, ...entries.map(entry => ({ op: 'add', kind: 'props', entry }))], opt.io);
   return done.ok ? { ok: true, place, entries } : done;
 }
 
@@ -139,13 +122,12 @@ export async function setBySource(dir, { source, part, fields, expect }, opt = {
   const req = p => ({ op: 'set', id: p.id, kind: 'props', fields, expect });
   const changed = [];
   for (const p of todo) {
-    const r = await contentWrite(dir, req(p), { dry: true });
+    const r = await contentWrite(dir, req(p), { dry: true, index: game.index });
     if (!r.ok) return fail(`${p.id}: ${r.error}. Nothing written`);
     changed.push({ id: p.id, where: r.where, line: r.line, change: r.change });
   }
   if (opt.dry || !todo.length) return { ok: true, dry: !!opt.dry, changed, same, odd };
-  const undo = snapshot(dir, game.parts.props.map(p => p.path));
-  const done = await batch(dir, undo, todo.map(req));
+  const done = await batch(dir, game, todo.map(req), opt.io);
   return done.ok ? { ok: true, changed, same, odd } : done;
 }
 
@@ -161,6 +143,7 @@ function childEntry(c, part) {
   if (c.template == null && c.model == null) return { problem: `${label}: no named model. Fix: ${FIX_NO_MODEL}` };
   if (c.tilted) return { problem: `${label}: turned about x or z. Fix: ${FIX_TILT}` };
   const [sx, sy, sz] = c.scale;
+  if (![sx, sy, sz, c.x, c.y, c.z, c.rot].every(Number.isFinite)) return { problem: `${label}: placement and scale must be finite numbers` };
   if (Math.abs(sx - sy) > 1e-4 || Math.abs(sx - sz) > 1e-4 || sx <= 0) return { problem: `${label}: scale ${c.scale.map(round).join(', ')} is not uniform. Fix: ${FIX_SCALE}` };
   const entry = { part, ...(c.template != null ? { template: c.template } : { model: c.model }), x: round(c.x), z: round(c.z) };
   if (round(c.y)) entry.y = round(c.y);
@@ -171,13 +154,14 @@ function childEntry(c, part) {
 
 /** Part names: the child's own name, else its model; repeats get -2, -3 (a part name is half of a copy's id, so it must be unique and id-safe) */
 function partNames(children) {
-  const used = new Map();
+  const used = new Set(), next = new Map();
   return children.map(c => {
     const model = Array.isArray(c.model) ? c.model[0] : c.model;
     const base = String(c.name || c.template || model || c.type).replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'part';
-    const n = (used.get(base) ?? 0) + 1;
-    used.set(base, n);
-    return n === 1 ? base : `${base}-${n}`;
+    let n = next.get(base) ?? 2, name = base;
+    while (used.has(name)) name = `${base}-${n++}`;
+    used.add(name); next.set(base, n);
+    return name;
   });
 }
 
@@ -197,9 +181,11 @@ ${entries.map(e => `  ${lit(e)},`).join('\n')}
  */
 export async function capture(dir, { group, as, driver, dry, force, page }) {
   if (!group) return fail('capture needs the group name: threedog content capture <groupName> --as <arrangement>');
+  if (/[\r\n\u2028\u2029]/.test(group)) return fail('capture needs a single-line group name');
   if (!NAME.test(as ?? '')) return fail('capture needs --as <arrangement> (letters, digits, - and _)');
   const path = arrangementFile(dir, as);
-  if (existsSync(path) && !force && !dry) return fail(`${rel(path)} already exists: nothing written. Pick another --as, or --force to replace it (copies already stamped do not change)`);
+  const conflict = () => fail(`${rel(path)} already exists: nothing written. Pick another --as, or --force to replace it (copies already stamped do not change)`);
+  if (existsSync(path) && !force && !dry) return conflict();
   const r = await ev(driver ?? bridgeDriver(dir, { page }), 'contentGroup', { name: group });
   if (!r.groups.length) return fail(`no group named '${group}' in the scene. ${r.names.length ? `Named groups: ${r.names.join(', ')}` : 'No group has a name: set group.name in the code that builds it'}`);
   const [first, ...others] = r.groups;
@@ -215,7 +201,14 @@ export async function capture(dir, { group, as, driver, dry, force, page }) {
   others.forEach((g, i) => { if (JSON.stringify(g.children) !== JSON.stringify(first.children)) notes.push(`group '${group}' number ${i + 2} has a different layout; only the first was read`); });
   if (problems.length) return fail(`group '${group}': ${problems.length} of ${first.children.length} children cannot be captured, nothing written`, { problems, notes });
   const text = arrangementText(as, group, entries);
-  if (!dry) { mkdirSync(join(dir, 'content', 'arrangements'), { recursive: true }); writeAtomic(path, text); }
+  if (!dry) {
+    mkdirSync(join(dir, 'content', 'arrangements'), { recursive: true });
+    try { writeAtomic(path, text, undefined, { exclusive: !force }); }
+    catch (e) {
+      if (!force && (e.code === 'EEXIST' || existsSync(path))) return conflict();
+      throw e;
+    }
+  }
   return { ok: true, dry: !!dry, entries, text, path, notes, stands: r.groups.map(g => ({ x: round(g.x), z: round(g.z), rot: round(g.rot) })) };
 }
 
@@ -231,7 +224,7 @@ export async function stampMain(argv) {
   try { ({ dir, rest: args, opt } = command(argv, { positional: true, flags: ['dry'], values: ['dir'] })); } catch (e) { console.log('✗ ' + e.message); return 1; }
   if (opt.dir) dir = resolve(opt.dir);
   const pairs = pairsOf(args.slice(1));
-  if (!args[0] || !pairs || pairs.bad) { console.log(USAGE); return 1; }
+  if (!args[0] || !pairs || pairs[BAD_PAIR]) { console.log(USAGE); return 1; }
   const unknown = Object.keys(pairs).find(k => !['id', 'x', 'z', 'rot'].includes(k));
   if (unknown) { console.log(`✗ stamp takes id, x, z and rot, not ${unknown}\n${USAGE}`); return 1; }
   const r = await stamp(dir, { arrangement: args[0], id: pairs.id == null ? pairs.id : String(pairs.id), x: pairs.x, z: pairs.z, rot: pairs.rot }, { dry: opt.dry });
@@ -244,17 +237,13 @@ export async function stampMain(argv) {
 
 /** CLI body of `threedog content set --source …` */
 export async function sourceMain(argv) {
-  const own = [], expectArgs = [];
-  for (let i = 0; i < argv.length; i++) {   // the same --expect reading as `content set`: every field=value after it
-    if (argv[i] !== '--expect') { own.push(argv[i]); continue; }
-    while (argv[i + 1] && !argv[i + 1].startsWith('-')) expectArgs.push(argv[++i]);
-  }
+  const { own, expect } = splitExpect(argv);
   let dir, args, opt;
   try { ({ dir, rest: args, opt } = command(own, { positional: true, flags: ['dry'], values: ['source', 'dir'] })); } catch (e) { console.log('✗ ' + e.message); return 1; }
   if (opt.dir) dir = resolve(opt.dir);
-  const fields = pairsOf(args.slice(1)), expect = expectArgs.length ? pairsOf(expectArgs) : undefined;
+  const fields = pairsOf(args.slice(1));
   if (!opt.source || !args[0] || !fields || !Object.keys(fields).length || expect === null) { console.log(USAGE); return 1; }
-  if (fields.bad || expect?.bad) { console.log(`✗ ${fields.bad || expect.bad}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
+  if (fields[BAD_PAIR] || expect?.[BAD_PAIR]) { console.log(`✗ ${fields[BAD_PAIR] || expect[BAD_PAIR]}: the value must be JSON (strings in double quotes) or a bare word`); return 1; }
   const r = await setBySource(dir, { source: opt.source, part: args[0], fields, expect }, { dry: opt.dry });
   if (!r.ok) { console.log('✗ ' + r.error); return 1; }
   for (const c of r.changed) console.log(`${c.where} (line ${c.line}): ${c.change}`);

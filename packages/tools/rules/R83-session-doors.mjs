@@ -2,7 +2,7 @@
 // Why: a handle made through a public door in play (input.push, ui.open, cameras.add, a looping audio.playSfx, particles.attach, decals.add, stream.addSource)
 // joins session scope and is removed by the next load. For the game that is right (a window it opened ends with the playthrough). For an engine module it is
 // wrong: a cutscene's input lock or a ride's camera would be torn down under it by a quick load. The engine's own holds use the doors that adopt nothing:
-// input.pushOwn, cameras.addOwn, audio.playSfxOwn, stream._addSource (design: docs/plans/2026-12-08-session-teardown-design.md §4.5; scope: core/saves/session.js).
+// input.pushOwn, cameras.addOwn, audio.playSfxOwn, stream._addSource (design: docs/plans/done/2026-12-08-session-teardown-design.md §4.5; scope: core/saves/session.js).
 // Flags, in packages/engine/{core,modules}: a call whose callee ends in `input.push`, `ui.open`, `cameras.add`, `particles.attach`, `decals.add`, `stream.addSource`,
 // or `.playSfx(..., { loop })` (a one-shot sound adopts nothing). Found in the syntax tree: comments and strings do not count.
 // Allowed on purpose: `// session-scope: <why>` on the line or the whole-line comment above, for a window or hold that really belongs to the playthrough

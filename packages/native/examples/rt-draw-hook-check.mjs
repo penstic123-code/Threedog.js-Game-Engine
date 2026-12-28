@@ -12,7 +12,7 @@ const check = (ok, msg) => { if (!ok) { failed = true; console.error(`FAIL ${msg
 
 
 let engine;
-engine = createEngine({ title: 'rt-draw-hook', name: 'rt-draw-hook', width: W, height: W, headless: true, lights: false, draw: (s, c) => engine.renderer.render(s, c) });
+engine = createEngine({ tools: true, title: 'rt-draw-hook', name: 'rt-draw-hook', width: W, height: W, headless: true, lights: false, draw: (s, c) => engine.renderer.render(s, c) });
 const scene = engine.scene;
 scene.background = new THREE.Color(0x203040);
 const sun = new THREE.DirectionalLight(0xffffff, 3);

@@ -3,7 +3,7 @@
 //
 // Every actor has its own container, the one whose id is the actor id ('player' locally, each net peer's actor id, an NPC's id): inventory.of(actor).
 // "The player inventory" is the container of the local player (inventory.of()); change / count / has / list / get / trade / setData are the container's.
-// inventory.define('fish', { name: '鲫鱼', icon: '🐟', iconUrl: '/textures/fish.png', desc: '河里钓的', stack: 20, weight: 0.5 });
+// inventory.define('fish', { name: 'Carp', icon: '🐟', iconUrl: '/textures/fish.png', desc: 'Caught in the river', stack: 20, weight: 0.5 });
 // inventory.of().change('fish', 2);  inventory.of().has('fish', 1);  inventory.of().change('fish', -1);   // the local user's bag (the local player's container)
 // inventory.of(ctx.actor).change('fish', 1);                                             // inside an op: the bag of whoever runs it (a net peer, an NPC)
 // One piece with its own data: const { key } = inventory.of().change('sword', 1, { data: { durability: 80 } });   // 'sword#1'; count('sword') counts every sword
@@ -50,17 +50,16 @@ export class Inventory {
     for (const ev of ['i18n:change', 'input:rebind']) track(engine.events.on(ev, () => this._refresh()));
     // version 1 is the current shape; raise it with a migrate step when it changes. seq: the numbering of entry keys (sword#3); a save without it continues
     // after the highest key it holds
-    ctx.saves.define('inventory', { atomic: true, version: 1, save: () => ({ seq: this._seq, items: this.home._save() }), load: d => {
+    ctx.saves?.define('inventory', { atomic: true, initial: { seq: 0, items: [] }, version: 1, save: () => ({ seq: this._seq, items: this.home._save() }), load: d => {
       if (d != null && !(isPlainObject(d) && (d.items == null || Array.isArray(d.items)))) refuseSave('inventory', 'the part', 'must be { seq, items: [{ id, count }] }', d);
       this.home._load(d?.items);
-      let top = 0;
-      for (const c of this._containers.map.values()) for (const x of c._entries) { const n = Number(x.key.split('#')[1]) || 0; if (n > top) top = n; }
-      this._seq = Number.isSafeInteger(d?.seq) && d.seq >= top ? d.seq : top;   // past safe whole numbers ++ stops counting and keys repeat
+      this._seq = Number.isSafeInteger(d?.seq) && d.seq > 0 ? d.seq : 0;
+      for (const c of this._containers.map.values()) for (const x of c._entries) this._reserveKey(x.key);
       this._containers._touch(this.home.id);
       this._refresh();
     } });
     // version 2: container ids that are runtime record ids (a spawned chest) follow the world part's `kind-n` -> `kind#n` rename (world/persist.js)
-    ctx.saves.define('containers', { atomic: true, version: 2, migrate: { 1: followRuntimeIds }, save: () => this._containers.save(), load: d => this._containers.load(d) });
+    ctx.saves?.define('containers', { atomic: true, initial: {}, version: 2, migrate: { 1: followRuntimeIds }, save: () => this._containers.save(), load: d => this._containers.load(d) });
   }
 
   /** @internal start items into the bag, written outside ops like the load they stand for; late: every new game gives them again */
@@ -124,6 +123,14 @@ export class Inventory {
    * @returns {number}
    */
   transfer(from, to, item, n = 1) { return this._containers.transfer(from, to, item, n); }
+  /** @internal Undo an authored placement. Only a new container gets goods;
+   * an existing one keeps its contents and can only acquire limits and a seed. */
+  undoBox(id) {
+    const boxes = this._containers, box = boxes.map.get(id);
+    if (!box) return () => { if (boxes.map.delete(id)) boxes._touch(id); };
+    const { capacity, maxWeight, _start } = box;
+    return () => { Object.assign(box, { capacity, maxWeight, _start }); };
+  }
   /** Delete a container with its contents (the home bag 'player' cannot be deleted); returns whether one was deleted. */
   removeContainer(id) { return this._containers.remove(id); }
   /**
@@ -166,7 +173,7 @@ export class Inventory {
     checkOptions(`inventory.define('${id}')`, def, ['name', 'icon', 'iconUrl', 'desc', 'stack', 'color', 'weight', 'use', 'canUse', 'consume', 'model'], { loose: true });   // only near-miss spellings warn
     const stack = def?.stack ?? this.defaultStack;
     if (!Number.isSafeInteger(stack) || stack < 1) throw codedError('inventory-misuse', `inventory.define('${id}'): stack must be a positive integer, got ${stack}`);
-    const frozen = freezeDef({ stack: this.defaultStack, name: id, ...def });   // shared by every entry of this item: read-only
+    const frozen = freezeDef({ name: id, ...def, stack });   // shared by every entry of this item: read-only
     this.defs.set(id, frozen);
     // remove() drops the definition only; goods already in bags stay (an undefined id reads as a bare { name, stack } and warns on use), so defining it again finds them
     return { name: id, remove: () => { if (this.defs.get(id) === frozen) this.defs.delete(id); } };
@@ -175,6 +182,11 @@ export class Inventory {
   _known(id) { if (this.defs.size && !this.defs.has(id)) warnMissing('item', id, [...this.defs.keys()]); }
   /** An item definition by id (a bare { name, stack } for an unknown id) */
   item(id) { return this.defs.get(id) || { name: id, stack: this.defaultStack }; }
+  /** @internal All bags share the same counter, including incremental network imports. */
+  _reserveKey(key) {
+    const n = Number(key.split('#')[1]);
+    if (Number.isSafeInteger(n) && n > this._seq) this._seq = n;
+  }
   /** Next entry key for an item with data @internal */
   _newKey(id) { return `${id}#${++this._seq}`; }
   /** Redraw the inventory part if it is open @internal */
@@ -220,7 +232,7 @@ export function inventory(opts = {}) {
   let inv = null;
   return {
     content: INVENTORY_CONTENT,
-    name: 'inventory', skipKind: 'none', type: 'rules', provides: ['inventory'], label: 'Inventory', params: INVENTORY_PARAMS, options: o, noSkip: 'no timers or spatial state',
+    name: 'inventory', requires: ['@gameplay', '@state'], skipKind: 'none', type: 'rules', provides: ['inventory'], label: 'Inventory', params: INVENTORY_PARAMS, options: o, noSkip: 'no timers or spatial state',
     install(e, ctx) {
       inv = new Inventory(e, o, ctx);   // o: the schema defaults are filled in, the class repeats none
       // pauseGame: true freezes gameplay (engine.time.freeze('ui-inventory'), the part's own owner; the same mechanism flow's 'paused' and settings({ freezeWorld }) use) while the window is open.
@@ -252,4 +264,4 @@ export function inventory(opts = {}) {
 // (2) within 3 lines it is compared to a named capacity limit (< RULES.capacity, >= this.maxSlots, > limit): refusing to add when full is what a bag is.
 // Numeric literal limits do not count (in a falling-block game `if (bag.length < 7) bag.push(...)` is one round of pieces); count / weight alone do not count (ammo, gravity).
 // Known limit: (2) is tied to (1) by adjacency, not by the same name, since a regex cannot match names across lines; remaining false positives go in the known list.
-export const handRolled = [{ kind: 'inventory', seen: 'a hand-made inventory (items kept in your own array / object)', use: 'the inventory module: engine.use(inventory()), engine.inventory.of().change / has (counts, containers, events, saved with the game)', quiet: /\b(engine|e|eng)\.inventory\b|\binventory\(\s*[{)]/, code: /\b(?:inventory|backpack|bag|pockets|inv)(?:Items|Slots|List|Contents|Data|Map|Counts?|s)?\s*(?:[=:]\s*\(?\s*(?:\[\s*\]|\{\s*\}|new Map\b|new Set\b)|\.(?:push|splice|unshift|reduce)\()/i, near: [{ re: /[<>]=?\s*(?:[\w$]+\.)*[\w$]*(?:capacity|cap|max|slots?|limit)\w*\b(?!\s*\()|\b(?:sell|price|gold|coins?|shop)\w*/i, lines: 6, on: 'code' }], tags: false }];
+export const handRolled = [{ kind: 'inventory', seen: 'a hand-made inventory (items kept in your own array / object)', use: 'the inventory module: engine.use(inventory()), engine.inventory.of().change / has (counts, containers, events, saved with the game)', quiet: /\b(engine|e|eng)\.inventory\b|\binventory\(\s*[{)]/, code: /\b(?:inventory|backpack|bag|pockets|inv)(?:Items|Slots|List|Contents|Data|Map|Counts?|s)?\s*(?:[=:]\s*\(?\s*(?:\[\s*\]|\{\s*\}|new Map\b|new Set\b)|\.(?:push|splice|unshift|reduce)\()/i, near: [{ re: /[<>]=?\s*(?:[\w$]+\.)*[\w$]*(?:capacity|cap|max|slots?|limit)\w*\b(?!\s*\()|\b(?:sell|gold|coins?|shop)\w*|\bprice\w*\s*:|\{[^};]*\bprice\w*\b[^};]*\}/i, lines: 6, on: 'code' }], tags: false }];

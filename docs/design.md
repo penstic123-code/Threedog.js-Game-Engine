@@ -1,6 +1,6 @@
 # threedog design
 
-This document explains why the engine is built the way it is. It is the single source for intent and principles.
+This document explains why the engine is built the way it is. It is the single source for intent and principles. Start with the [product map](ENGINE-OVERVIEW.md) to identify the host and the code that currently implements each boundary.
 
 Other documents own other facts, and this one links to them instead of copying them:
 
@@ -11,7 +11,7 @@ Other documents own other facts, and this one links to them instead of copying t
 | Exact API names and options | [API.md](../packages/engine/docs/API.md) and the generated `api/` pages |
 | How plain three.js meets the engine, line by line | [THREE.md](../packages/engine/docs/THREE.md) |
 | Which entry to use for a customization | [CONVENTIONS.md](../packages/engine/docs/CONVENTIONS.md), "Customization ladder" |
-| How contributors work on the engine | [CLAUDE.md](../CLAUDE.md) and `.claude/rules/` (the maintainer's own `workflow.md` is not in the public repository) |
+| How contributors work on the engine | [AGENTS.md](../AGENTS.md) and `.claude/rules/` (the maintainer's own `workflow.md` is not in the public repository) |
 
 When another document disagrees with this one about why something should be so, this one wins. When it disagrees about what exists today, the code wins, and whichever document is wrong gets fixed.
 
@@ -227,9 +227,9 @@ Why yield, and not keep writing: writing the old value back every frame is the "
 
 Respecting direct writes does not mean the engine never reaches a game object. These are the cases, named so nobody has to find them by surprise.
 
-**Shadow cascades attach to game materials on WebGL.** This is the named engineering exception to "the engine does not change what it did not create". It applies only after the game turns cascades on for a light (`engine.gfx.shadows.add({ kind: 'cascades' })`). Cascades add extra directional lights, so an unpatched lit material would be lit several times over, with doubled shadows. Leaving it alone would not be neutral; it would be a wrong picture. So every built-in lit material in the scene, the game's own `new` materials included, receives one named patch, `csm`. `describe().owned` lists those materials. A `ShaderMaterial` with `lights: true` is the game's own shader code and is never patched silently: one warning names `engine.gfx.shadows.include(material)`, which opts it in. On WebGPU a cascade set is the light's own shadow node, so no material is patched.
+**Cascades belong to the light.** The [cascade node](../packages/engine/render/cascades.tsl.js) attaches to the light's shadow node. The former WebGL material patch and ShaderMaterial opt-in do not describe the current path. Check the light, material and mesh flags separately.
 
-**Fog reaches game materials through three.js itself.** `scene.fog` applies by three.js's own `material.fog` path, and the engine adds nothing on top: it has no fog patch and writes no fog. The sky module only reads the game's fog for its dome band. Fog is listed here because a custom shader does not get it for free. A `ShaderMaterial` that ignores fog stays unfogged, and tools may point that out; injecting fog into it automatically would not be respecting it. A game that wants its own fog formula uses the `fog` and `fogPars` patch slots (WebGL) or `scene.fogNode` (WebGPU).
+**Fog belongs to the scene.** Three.js handles scene fog for compatible materials. The optional [fog module](../packages/engine/modules/fog/index.js) uses the scene's fog node. A custom surface or complete draw path needs its own visual check. Respect a project that supplies its own node.
 
 **Engine effects do not reach game materials unasked.** Wind, cloud shadow and season tint sit on engine materials and on materials the game passes to `applyEffects`. Nothing else receives them.
 
@@ -280,7 +280,7 @@ These hold whatever the engine does, and no document may promise otherwise.
 
 1. **Arbitrary native code can still collide.** Two pieces of plain JavaScript can write the same object, and an open engine cannot prove they never will. The promise is narrower: the engine respects direct writes, checks declared capabilities at installation, and reports the conflicts it can observe, with their sources. Observation is sampled and development-only (`core/inspect/pictureWriters.js`). It reports and never blocks, and finding nothing is not proof of no conflict. It watches picture values, the values the engine writes on its own and shared points, because those are cheap to see and nothing else stands between their writers; a game names any other value with `engine.dev.watch`, `engine.explain({ value })` gives one value's writers and short history, and an unwatched value is simply not seen.
 2. **Arbitrary JavaScript side effects cannot be rolled back.** Registered resources, engine state and explicitly prepared scenes can be transactional. External requests, unregistered global changes and a game's own closures cannot be restored from a snapshot.
-3. **GLSL and TSL do not translate automatically.** A game's custom shader is written for its backend. Support and verification are reported concretely.
+3. **Shader portability has limits.** TSL is the shared authoring surface. Backend support and equivalent output must be verified for each target.
 4. **Physics is not bit-exact across devices.** Floating-point physics cannot promise identical results on every machine. Section 14.3 states what determinism does cover.
 
 ## 5. One owner per concern
@@ -648,7 +648,7 @@ A fixed step has a stable order ([architecture.md](architecture.md), section 5).
 
 ### 14.2 Workers and streaming
 
-Workers do pure computation: serializable snapshots in, results out that say what they belong to. Results enter the world at one commit point (`engine._commits`). A late result is discarded and its resources are returned, so old terrain, navigation or save results can never land in a new session.
+Workers take serializable input and return results. A lane's promise alone does not schedule a fixed-step commit. For gameplay, the owning service must submit work through the [commit mechanism](../packages/engine/core/threads/Commits.js) with validity and fallback rules. On reset, invalidate old work and release stale resources.
 
 Commits that affect play (collision, navigation) align with fixed steps. Visual meshes can have their own frame budget. Machine speed must not change the order of commits.
 
@@ -705,9 +705,7 @@ For pieces to fit together, each states what it needs, provides and writes, its 
 
 ### 15.4 Two backends
 
-The backend is chosen at start and does not switch at run time, which three.js does not support either. The choice is made on day one, because it decides the language of the game's shaders. WebGPU is the primary route, because real-time global illumination and most TSL effects exist only there. `init` defaults to WebGPU and TSL, `--webgl` chooses GLSL, and `createEngine` without `renderer` stays on WebGL. Plain materials and lights work on both.
-
-The engine's own patches exist in both GLSL and TSL, with shared numbers kept in one file. A patch or effect written for one backend fails at start, naming itself, because a silent skip on the other backend is a frozen or wrong picture nobody notices. A few post effects are TSL-only and say so when added on WebGL. Whether a game writes TSL or GLSL, using the other's material form is a named error.
+Choose the product at the entry point. The [Web product](WEB-OVERVIEW.md) uses Three.js WebGPURenderer with its WebGL2 fallback. The [Native product](NATIVE-OVERVIEW.md) supplies a renderer and backend for D3D12. Both accept Three.js objects and TSL. The renderer, available effects, presentation and hardware limits depend on the host.
 
 The engine's content on both backends is compared by pixels wherever the algorithms match, and tools state where they compare less than that.
 
@@ -751,7 +749,7 @@ Performance is compared on the same scene, backend and hardware, before and afte
 
 ## 17. Platforms and running without a browser
 
-Platform differences are handled at the edge where they occur: storage, file access, input, audio devices, window and canvas, lifecycle. Game rules and content do not depend on a desktop wrapper's objects. The browser build keeps working, and a desktop wrapper connects adapters.
+The products share the runtime. Their hosts supply storage, input, audio, lifecycle and presentation. Web uses a page. Native runs game code in Node and supplies its own window and renderer. Keep game rules independent of both host implementations.
 
 Pure data logic (world, counts, ids, content references, action args, transaction plans) should run in Node, without a simulated `document`. Real cameras, GPU, pointer lock, audio unlock and device input are left to browser or desktop integration tests. A DOM stand-in's result does not replace them.
 
@@ -768,7 +766,7 @@ Each of these is a known cost, kept for a stated reason.
 | Trade-off | Reason |
 |---|---|
 | The engine changes three.js in a listed set of places | three.js has no per-object hook, and automatic adoption needs them. All are visible, and most can be turned off |
-| `scene.add(new Sky())` is not recognized as a sky, so two skies can stack | The engine cannot tell which object is a sky. `engine.sky.replace(sky)` is one line |
+| `scene.add(new Sky())` is not recognized as a sky, so two skies can stack | The engine cannot tell which object is a sky. `engine.gfx.sky.replace(sky)` is one line |
 | Write tracking only reports, and only on the dev server | Blocking in release would mean wrapping three.js |
 | Control, input contexts and shared points are separate mechanisms | They do not compute one number; only the query should be shared |
 | Inventory and quests come with their own windows | `engine.ui.set(name, false)` turns them off for a game's own UI |

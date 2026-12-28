@@ -47,11 +47,15 @@ function emptyReason(o) {
 }
 
 /** The materials that are actually drawn: an array is drawn per geometry group, so a material no (non-empty) group points at is never used */
-function usedMaterials(o) {
+export function usedMaterials(o) {
+  if (o.isInstancedMesh && !o.count) return [];
   if (!Array.isArray(o.material)) return [o.material].filter(Boolean);
   const gs = o.geometry?.groups;
-  if (!gs?.length) return o.material.filter(Boolean);   // no groups: whatever three does with that, these checks do not model it
-  return [...new Set(gs.filter(g => g.count > 0).map(g => o.material[g.materialIndex]))].filter(Boolean);
+  if (!gs?.length) return [];
+  const geo = o.geometry, { start, count } = geo.drawRange;
+  const end = Math.min(start + count, geo.index?.count ?? geo.attributes.position?.count ?? 0);
+  return [...new Set(gs.filter(g => Math.min(g.start + g.count, end) > Math.max(g.start, start, 0))
+    .map(g => o.material[g.materialIndex]))].filter(Boolean);
 }
 
 /** Reasons from the material(s). An array of materials draws if any one of them does, so it only hides when all of them hide */
@@ -75,6 +79,7 @@ function materialReasons(o) {
     }
     return r;
   });
+  if (!per.length) return [why('no-draw', 'no active instance or material group in the draw range', 'check instance count, geometry groups, material slots and drawRange')];
   const hides = per.filter(r => r.some(x => x.level === 'hidden')), soft = per.flat().filter(x => x.level !== 'hidden');
   return per.length && hides.length === per.length ? hides[0].concat(soft.filter(x => !hides[0].includes(x))) : soft;
 }
@@ -142,7 +147,7 @@ function viewReasons(o, type, center, radius, view, cam, fog) {
     if (out >= 0) r.push(why('outside-frustum', `it is outside the view (${PLANES[out]} plane; ${where}). frustumCulled is ${o.frustumCulled}`,
       'move the camera to face it, or check its position'));
   }
-  const m0 = Array.isArray(o.material) ? o.material[0] : o.material;
+  const m0 = usedMaterials(o).find(m => m.visible !== false);
   if (fog && m0?.fog !== false && (fog.isFogExp2 ? dz - radius > 2.15 / fog.density : dz - radius >= fog.far)) {
     r.push(why('fogged-out', `it is fully inside the fog (${where}; ${fog.isFogExp2 ? 'density ' + fog.density : 'fog far ' + fog.far})`,
       'raise fog.far / lower the density, or set material.fog = false', 'maybe'));
@@ -170,8 +175,9 @@ function checkObject(o, type, ctx) {
   reasons.push(...shape);
   let center = new THREE.Vector3().setFromMatrixPosition(o.matrixWorld), radius = NaN;
   if (!shape.some(x => ['geometry-nan', 'position-nan', 'geometry-empty'].includes(x.code))) {
-    let bs = o.boundingSphere ?? o.geometry.boundingSphere;
-    if (!bs) { (o.computeBoundingSphere ? o : o.geometry).computeBoundingSphere(); bs = o.boundingSphere ?? o.geometry.boundingSphere; }
+    const bounds = o.boundingSphere !== undefined ? o : o.geometry;
+    if (!bounds.boundingSphere) bounds.computeBoundingSphere();
+    const bs = bounds.boundingSphere;
     center = bs.center.clone().applyMatrix4(o.matrixWorld);
     radius = bs.radius * Math.max(...sc);
     if (view) reasons.push(...viewReasons(o, type, center, radius, view, cam, scene.fog));

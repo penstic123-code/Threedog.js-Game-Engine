@@ -59,16 +59,17 @@ export class Control {
     /**
      * Who controls a character now: { owner, layer, at?, waiting: [{ owner, layer }] } (waiting = paused below, highest first), or null.
      * @param {any} who a Character, an NPC handle or an id
+     * @returns {{ owner: string, layer: string, at?: string, waiting: { owner: string, layer: string }[] } | null}
      */
     of(who: any): {
+        owner: string;
+        layer: string;
+        at?: string;
         waiting: {
-            owner: any;
-            layer: any;
+            owner: string;
+            layer: string;
         }[];
-        at: any;
-        owner: any;
-        layer: any;
-    };
+    } | null;
     /**
      * Where an actor is now: a player's body (its character model, else its world record; engine.view.focus when it has no body), else the model or world
      * record position of that id. null when the id is unknown. Defaults to the local player, the one this machine's user is.

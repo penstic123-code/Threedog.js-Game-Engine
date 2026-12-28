@@ -1,26 +1,30 @@
 // threedog init [folder]: make a new game. The folder is the argument (created when missing; the game is named after it) or, without one, the current folder.
 //   threedog init games/my-farm   in this repository: a workspace game (lib/init-repo.mjs: the workspace link, GAMEMAP, a scoped check)
 //   threedog init [folder]        anywhere else (after `npm install threedog @threedog/tools ...`): the steps below
-// Flags --2d (blank unlit 2D pixel start) or --example side2d|oblique2d (a tile map starter, see lib/scaffold.mjs). Copies the template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
+// Flags --2d (blank unlit 2D pixel start), --blank (zero-L3 threedog/core start with unlit-flat profile), or --example side2d|oblique2d (a tile map starter, see lib/scaffold.mjs). Copies the template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
 // and writes .mcp.json, .cursor/mcp.json and .vscode/mcp.json so Claude Code, Cursor and VS Code Copilot find the threedog MCP server by themselves (plain node: no npx start-up, no `cmd /c`).
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeAtomic } from './lib/atomic.mjs';
 import { join, basename, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { TOOLS, GAMES, MODE, within } from './paths.mjs';
-import { parseArgs, copyTemplates, writeMcpConfigs, gameName, pathNote } from './lib/scaffold.mjs';
+import { parseArgs, readInitPackage, copyTemplates, writeMcpConfigs, gameName, pathNote } from './lib/scaffold.mjs';
 
-const USAGE = 'Usage: threedog init [folder] [--2d | --example side2d|oblique2d]   (folder: where the game goes, default the current folder)';
+const USAGE = 'Usage: threedog init [folder] [--native | --web | --2d | --blank | --example side2d|oblique2d]   (folder: where the game goes, default the current folder)';
 const parsed = parseArgs(process.argv.slice(2), process.env);
 if (parsed.error) { console.error(parsed.error + '\n' + USAGE); process.exit(1); }
 // Why the argument is a path: it used to be only a name, so `threedog init .demo/town-farm` wrote 18 files into the repo root and merged the root package.json
 const dir = resolve(parsed.name ?? '.');
+if (parsed.native) {
+  const { runNativeCli } = await import('./lib/native-runner.mjs');
+  process.exit(runNativeCli(['--init', dir]));
+}
 // A package.json with "workspaces" is a repository root, not a game: the game's files and scripts would be mixed into the repo
 const pkgPath = join(dir, 'package.json');
-const pkg = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')) : null;
+const pkg = readInitPackage(dir);
 if (pkg?.workspaces) { console.error(`✗ ${dir} is a repository root (its package.json has "workspaces"), not a game folder. Name the game's own folder: threedog init games/my-game\n${USAGE}`); process.exit(1); }
 // a folder under this repository's games/ becomes a workspace game: its own steps (link, map, check) are in lib/init-repo.mjs
 if (MODE === 'monorepo' && dir !== GAMES && within(dir, GAMES)) process.exit((await import('./lib/init-repo.mjs')).initInRepo(dir, parsed));
-mkdirSync(dir, { recursive: true });
 const name = gameName(basename(dir));
 const opts = { ...parsed, name };
 const made = [], kept = [];
@@ -30,7 +34,7 @@ const r = copyTemplates(dir, opts, { skipPackage: true });
 made.push(...r.made); kept.push(...r.kept);
 
 // package.json: keep what the folder has, add only what is missing
-const tpl = JSON.parse(readFileSync(join(TOOLS, 'templates', 'game', 'package.json'), 'utf8'));
+const tpl = JSON.parse(readFileSync(join(TOOLS, 'templates', opts.blank ? 'blank' : 'game', 'package.json'), 'utf8'));
 const out = pkg ?? { version: '0.1.0', private: true };
 out.name ??= name;
 // every file of a game is an ES module: under "commonjs" (what a newer `npm init -y` writes) node cannot load content/*.js, so the tools cannot read the game
@@ -40,13 +44,17 @@ out.type = 'module';
 const scripts = { ...out.scripts };
 if (/no test specified/.test(scripts.test ?? '')) delete scripts.test;
 out.scripts = { ...tpl.scripts, ...scripts };
-// a package the folder already lists under devDependencies stays there: `npm install -D @threedog/tools` before init left it in both
-const wanted = Object.entries(tpl.dependencies).filter(([n]) => !out.devDependencies?.[n]);
+// Keep packages where the folder already placed them (dependencies vs devDependencies)
+const wanted = Object.entries(tpl.dependencies ?? {}).filter(([n]) => !out.devDependencies?.[n]);
 out.dependencies = { ...Object.fromEntries(wanted), ...out.dependencies };
-writeFileSync(pkgPath, JSON.stringify(out, null, 2) + '\n');
-// the hub lists every game made here; a failure (read-only home) must not fail init
-try { const { addProject } = await import('./hub/registry.mjs'); const added = addProject(dir); if (!added.ok) throw new Error(added.reason); }
-catch (e) { console.log(`! could not add the game to the hub list: ${e.message}`); }
+const wantedDev = Object.entries(tpl.devDependencies ?? {}).filter(([n]) => !out.dependencies?.[n]);
+if (wantedDev.length || out.devDependencies) out.devDependencies = { ...Object.fromEntries(wantedDev), ...out.devDependencies };
+writeAtomic(pkgPath, JSON.stringify(out, null, 2) + '\n', undefined, { exclusive: !pkg });
+// A Hub-managed install registers only after dependencies are ready. A standalone init can succeed with a read-only home.
+if (process.env.THREEDOG_HUB_CREATING !== '1') {
+  try { const { addProject } = await import('./hub/registry.mjs'); const added = addProject(dir); if (!added.ok) throw new Error(added.reason); }
+  catch (e) { console.log(`! could not add the game to the hub list: ${e.message}`); }
+}
 
 // The tools running this command, when the game sits under the folder that holds them (hoisted to a repo's node_modules, or the workspace packages/tools of this
 // repository); otherwise the game's own node_modules (npx from a cache: the game installs its own copy next)
@@ -73,4 +81,4 @@ for (const v of ['vite.config.js', 'vite.config.mjs', 'vite.config.ts']) if (kep
 if (scripts.dev && scripts.dev !== tpl.scripts.dev) clash.push(`package.json scripts.dev is "${scripts.dev}": set it to "${tpl.scripts.dev}"`);
 for (const c of clash) console.log('! ' + c);
 if (wasType) console.log(`! package.json "type" was "${wasType}", now "module": a game's files are ES modules, and a CommonJS file of your own in this folder needs the .cjs ending`);
-console.log(`Next: ${where ? `cd ${where}  →  ` : ''}npm install  →  ${map.status === 0 ? '' : 'npx threedog map  →  '}npm run dev  →  open Claude Code / Cursor / VS Code in this folder (.mcp.json, .cursor/mcp.json, .vscode/mcp.json)`);
+console.log(`Next: ${where ? `cd ${where}  →  ` : ''}npm install  →  ${map.status === 0 ? '' : 'npx threedog map  →  '}npm run dev  →  Web: read AGENTS.md and main.js. Current topics: npx threedog how --browse`);

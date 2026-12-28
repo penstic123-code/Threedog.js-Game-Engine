@@ -14,18 +14,22 @@
 //      or a JS / DOM global. ```js blocks are type-checked by R13, so classes 4 and 6 skip them; class 5 reads them in the engine's docs too, because R13 cannot read a block
 //      that does not parse (the inside of an object, a line with an ellipsis). A game's own docs name the game's modules, so there it stays off.
 //   In a game's docs (warn level) class 6 reports only a near miss of an engine export (`createEngin()`), since `build_rig()` is the game's own name.
-//   7. links to `file.md#anchor` and `#anchor` (error): the target has that heading or an <a id>. Why: a recipe's section gets renamed and the link keeps sending readers nowhere.
+//   7. links to `file.md#anchor` and `#anchor` (error): the target has that heading or an <a id>. The maintainer maps also require local Markdown and source links to resolve.
+//      Only simple relative inline links are checked. Prose about behaviour still needs review against the implementation.
+//   8. Native map: check schema keys and RPC names against the offline control index. The browser declarations and npm scripts do not describe Native projects.
 // Known limits: names built at runtime and paths without an extension are not checked; class 6 accepts any name a d.ts mentions; option keys are R13's job (js blocks only);
 //   `§` section numbers, chains after a call (`describe().x`: module names decide those), .js template comments, d.ts comments and error texts are not read.
 // False positives: ALLOW below ([doc or '*', token, reason]), `<!-- r18-ignore-line -->` on the line or the line before, or the words
 //   "engine repository" on the line (a pointer to a file that is not shipped). Every error carries a "did you mean" when one is close.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join, dirname, resolve, relative, basename, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { walk, read, abs, rel, P, engineApi, dtsFiles, docLevel } from './_lib.mjs';
 import { closest, nearest, slug } from '../lib/text.mjs';
 import { workspaceSpecs } from '../lib/specs.mjs';
 import { gameRenderer } from '../how.mjs';
+import { readJson } from '../project.mjs';
 import { metadata } from 'threedog/metadata';
 
 const CONTENT_FILES = new Set([...Object.keys(metadata.sections), 'index', 'rules', 'renames'].map(k => `content/${k}.js`));
@@ -58,15 +62,20 @@ const GLOBALS = new Set(('setTimeout setInterval clearTimeout clearInterval requ
 const PLACEHOLDER = /[<>*…]|\bxxx\b|\bname\b|\bmy-|\bNN\b|\.\.\.|\bfoo\b|\bbar\b/;
 const IGNORE = '<!-- r18-ignore-line -->';
 const fwd = P.posix;
+const nativeMap = 'docs/NATIVE-OVERVIEW.md';
+const nativeGuide = `${P.NATIVE_REL}/templates/AGENTS.md`;
+const webGuides = ['game', 'blank'].map(name => `${P.TOOLS_REL}/templates/${name}/AGENTS.md`);
+const maps = ['docs/ENGINE-OVERVIEW.md', 'docs/WEB-OVERVIEW.md', nativeMap];
+const designPages = ['docs/design.md', 'docs/architecture.md'];
 
 /** The hand-written docs this rule reads (paths relative to ROOT) */
 export function docFiles(scope = null) {
-  const game = d => [...['DESIGN.md', 'STATUS.md', 'README.md', 'CLAUDE.md', 'AGENTS.md'].map(f => join(d, f)).filter(existsSync).map(rel),
+  const game = d => [...['DESIGN.md', 'STATUS.md', 'README.md', 'AGENTS.md'].map(f => join(d, f)).filter(existsSync).map(rel),
     ...walk(rel(join(d, 'docs')), ['.md']).filter(f => !/\/docs\/plans\/done\//.test(f))];
   if (P.MODE === 'game') return P.gameDirs().flatMap(game);
   if (scope?.notEngine) return game(scope.dir);   // check -w <game>: only this game's docs count, and reading every engine doc and spec was most of its minute
   const D = P.DOCS_REL;
-  return [...['AI', 'COMMANDS', 'CONVENTIONS', 'THREE'].map(n => `${D}/${n}.md`).filter(f => existsSync(abs(f))),
+  return [...maps, nativeGuide, ...['AI', 'COMMANDS', 'CONVENTIONS', 'THREE'].map(n => `${D}/${n}.md`).filter(f => existsSync(abs(f))),
     ...walk(P.RECIPES_REL, ['.md']), ...['README.md', 'README.zh-CN.md', `${P.ENGINE_REL}/README.md`,
       `${P.TOOLS_REL}/README.md`].filter(f => existsSync(abs(f))),
     ...walk(`${P.TOOLS_REL}/templates`, ['.md']), ...walk(`${P.ENGINE_REL}/examples/techniques`, ['.md']), ...P.gameDirs().flatMap(game)];
@@ -107,7 +116,7 @@ export async function context(scope = null) {
     tests.push(readFileSync(join(toolTests, f), 'utf8').match(/export const name = '([^']+)'/)?.[1] ?? f);
   // commands
   const bin = await import(pathToFileURL(join(P.TOOLS, 'bin', 'threedog.mjs')).href);
-  const cli = new Set([...bin.BRIDGE, ...Object.keys(bin.SCRIPTS), ...bin.VITE, 'map']);
+  const cli = bin.CLI_COMMANDS();
   const scripts = new Set();
   for (const f of [join(P.ROOT, 'package.json'), join(P.ENGINE, 'package.json'), join(P.TOOLS, 'templates', 'game', 'package.json'),
     ...games.map(d => join(d, 'package.json'))])
@@ -258,17 +267,60 @@ const anchorsOf = text => new Set([...[...text.matchAll(/^#{1,6}\s+(.+)$/gm)].ma
 /** Class 7 on one doc's text */
 /** A stray % ([x](#50%-off)) is not an escape: use the text as written, so the link is reported instead of the rule crashing */
 const decodeAnchor = s => { try { return decodeURIComponent(s); } catch { return s; } };
-export function checkAnchors(doc, text, readFile = f => existsSync(f) ? readFileSync(f, 'utf8') : null) {
+export function checkAnchors(doc, text, readFile = (f, heading) => {
+  if (!heading) return existsSync(f) ? '' : null;
+  return statSync(f, { throwIfNoEntry: false })?.isFile() ? readFileSync(f, 'utf8') : null;
+}) {
   const out = [], lineAt = i => text.slice(0, i).split('\n').length;
-  for (const m of text.matchAll(/\]\(([^()\s#]*\.md)?#([^()\s]+)\)/g)) {
-    const target = m[1] ? readFile(resolve(dirname(abs(doc)), m[1])) : text;
-    if (target != null && !anchorsOf(target).has(decodeAnchor(m[2]))) out.push({ level: levelOf(doc), file: doc, line: lineAt(m.index), msg: `link to ${m[1] ?? ''}#${m[2]}: no such heading or <a id>`, fix: 'point it at the section as it is named now' });
+  const strict = P.MODE === 'monorepo' && (maps.includes(doc) || designPages.includes(doc));
+  for (const m of text.matchAll(/\]\(([^()\s#]*)(?:#([^()\s]+))?\)/g)) {
+    const [, path, anchor] = m;
+    if (/^(?:[a-z]+:|[/\\])/i.test(path)) continue;
+    const heading = anchor && (!path || path.endsWith('.md'));
+    if (!strict && !heading) continue;
+    const file = resolve(dirname(abs(doc)), path);
+    if (path && !P.within(file, P.ROOT)) continue;
+    const target = path ? readFile(file, heading) : text;
+    if (target == null && strict) out.push({ level: 'error', file: doc, line: lineAt(m.index), msg: `missing link target: ${path}`, fix: 'link to the current owner relative to this page' });
+    else if (target != null && heading && !anchorsOf(target).has(decodeAnchor(anchor))) out.push({ level: levelOf(doc), file: doc, line: lineAt(m.index), msg: `link to ${path}#${anchor}: no such heading or <a id>`, fix: 'point it at the section as it is named now' });
   }
   return out;
 }
 
+// Use the workspace index, never an installed game's version. No Native process or GPU.
+export function checkNativeRefs(text, index, file = nativeMap) {
+  if (!index?.topics || !index.guides || !Array.isArray(index.methods))
+    return [{ level: 'error', file, line: 1, msg: 'missing or invalid Native control index',
+      fix: 'restore packages/native/bin/control.generated.json and verify with node packages/native/tools/control-schema.mjs' }];
+  const out = [];
+  for (const { text: code, line } of extract(text)) {
+    const topic = code.match(/^(?:npm(?:\.cmd)? run --silent schema -- |--schema )([\w.]+)$/)?.[1];
+    const rpc = code.match(/^RPC ([\w.]+)$/)?.[1];
+    if (topic && !Object.hasOwn(index.topics, topic) && !Object.hasOwn(index.guides, topic)
+        && !Object.keys(index.topics).some(k => k.startsWith(topic + '.')))
+      out.push({ level: 'error', file, line, msg: `unknown Native schema topic: ${topic}`, fix: 'check the topic with the Native CLI' });
+    if (rpc && !index.methods.some(m => m?.name === rpc))
+      out.push({ level: 'error', file, line, msg: `unknown Native RPC: ${rpc}`, fix: 'check the method in the Native registry' });
+  }
+  return out;
+}
+
+// Only the shipped starter is ours. Existing games can add their own instructions.
+export function checkAuthorEntry(file, text) {
+  const root = file === 'AGENTS.md', index = file === `${P.DOCS_REL}/AI.md`;
+  const entry = root ? text.split(/^## /m)[0] : text;
+  const web = /\bWeb\b/i.test(entry) && /\bmain\.js\b/.test(entry) && entry.includes('npx threedog how');
+  const native = /\bNative\b/i.test(entry) && /\bmain\.mjs\b/.test(entry) && entry.includes('.threedog/run.mjs tools how');
+  const valid = index ? /^# .*\bWeb\b/i.test(entry)
+    : !/(?:AI|(?:WEB|NATIVE|ENGINE)-OVERVIEW)\.md/i.test(entry)
+      && (root ? web && native : file === nativeGuide ? native && !entry.includes('npx threedog')
+        : web && !entry.includes('.threedog/run.mjs'));
+  return valid ? [] : [{ level: 'error', file, line: 1, msg: 'missing or mixed Web/Native author entry',
+    fix: 'identify the product, keep the game entry and its own how command together, and leave manuals optional' }];
+}
+
 function checkGameRoute(doc, text, games) {
-  if (!/(^|\/)(CLAUDE|AGENTS)\.md$/.test(doc)) return [];
+  if (!/(^|\/)AGENTS\.md$/.test(doc)) return [];
   const dir = games.find(g => dirname(abs(doc)) === g);
   const r = dir && gameRenderer(dir);
   if (!r) return [];
@@ -286,7 +338,33 @@ export default {
   id: 'R18', title: 'Names referenced in hand-written docs exist', game: true,
   async run({ scope = null } = {}) {
     const ctx = await context(scope), docs = docFiles(scope), out = [];
-    for (const d of docs) out.push(...checkDoc(d, read(d), ctx), ...checkAnchors(d, read(d)), ...checkGameRoute(d, read(d), ctx.games));
+    const maintainers = P.MODE === 'monorepo' && !scope?.notEngine;
+    const index = maintainers && readJson(abs(`${P.NATIVE_REL}/bin/control.generated.json`));
+    if (maintainers) {
+      for (const file of ['AGENTS.md', ...webGuides, nativeGuide, `${P.DOCS_REL}/AI.md`])
+        out.push(...checkAuthorEntry(file, existsSync(abs(file)) ? read(file) : ''));
+      // The Native registry installs a Node loader. Isolate it from the checker.
+      const verify = `${P.NATIVE_REL}/tools/control-schema.mjs`;
+      const schema = spawnSync(process.execPath, [abs(verify)], { encoding: 'utf8', windowsHide: true });
+      if (schema.status !== 0) out.push({ level: 'error', file: verify, line: 1, msg: 'Native control index verification failed',
+        fix: `run node ${verify} to compare the offline index and declarations with the registered source` });
+      for (const d of designPages) out.push(...checkAnchors(d, read(d)));
+      for (const [i, page] of maps.entries()) {
+        const entry = i ? maps[0] : 'AGENTS.md';
+        if (existsSync(abs(entry)) && !read(entry).includes(`](${i ? basename(page) : page})`))
+          out.push({ level: 'error', file: entry, line: 1, msg: `missing route to ${page}`, fix: 'restore the link from the maintainer entry' });
+      }
+    }
+    for (const d of docs) {
+      if (!existsSync(abs(d))) {
+        out.push({ level: 'error', file: d, line: 1, msg: 'missing maintainer overview', fix: 'restore the page or update the maintainer entry points' });
+        continue;
+      }
+      const text = read(d);
+      out.push(...checkAnchors(d, text));
+      if (maintainers && (d === nativeMap || d === nativeGuide)) out.push(...checkNativeRefs(text, index, d));
+      else out.push(...checkDoc(d, text, ctx), ...checkGameRoute(d, text, ctx.games));
+    }
     out.note = `${docs.length} docs, ${ctx.tests.length} test names, ${ctx.events.size} event names`;
     return out;
   },

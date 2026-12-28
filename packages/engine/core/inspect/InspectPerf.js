@@ -38,7 +38,7 @@ function firstFrameLine(s) {
 /** The compute passes' GPU time, or why there is none @param {any} r @param {Record<string, number> | null} compute */
 function computeLine(r, compute) {
   if (!r.backend) return '';
-  if (!compute) return 'compute GPU ms: not timed (no trackTimestamp: createEngine sets it with adaptive resolution)';
+  if (!compute) return 'compute GPU ms: not timed (GPU timestamps unavailable)';
   const k = Object.keys(compute);
   return k.length ? `compute GPU ms (mean per frame): ${k.map(n => `${n} ${compute[n]}`).join(', ')}` : '';
 }
@@ -50,10 +50,10 @@ export function inspectPerf(e, { top = 3 } = {}) {
   // three's own byte count where it keeps one (WebGPU); else the estimate of what the materials, background, environment and shadow maps hold (render targets of the post chain not in it)
   const texBytes = countedTextureBytes(r) ?? mats.textureBytes + shadowMapBytes(e.scene);
   const compiles = e.dev.budget?.cost?.compiles ?? [];
-  const worst = compiles.reduce((m, c) => Math.max(m, c.ms), 0), built = describeCompiles(e).line;
+  const worst = compiles.reduce((m, c) => Math.max(m, c.ms), 0), built = describeCompiles(e)?.line;
   const programs = programCosts(r, e.scene);   // the scene's node programs, the costliest listed
   const fm = e.dev.halted ? null : e.dev.budget?._frameMs() ?? null;
-  const compute = r.backend?.trackTimestamp ? { ...e.dev.computeMs } : null;   // GPU ms per compute pass (core/scene/adaptive.js WebGpuTimer)
+  const compute = e._gpu?.supported ? { ...e.dev.computeMs } : null;   // GPU ms per compute pass (core/scene/adaptive.js WebGpuTimer)
   const values = {
     drawCalls: s.drawCalls, triangles: s.triangles, programs: s.programs,   // node builds counted since the engine began (render/backend.js programCount); null only if the renderer was never watched: not budgeted
     // only the real-time loop times itself: halted, JS ms and fps have no value (as in describe), and a 0 would read as a good result

@@ -92,7 +92,7 @@ export async function run({ check }) {
     check('[guard] an unknown name says nothing is known, and how to watch it', !none.ok && /nothing is known/.test(none.text) && /engine\.dev\.watch/.test(none.text), none.text);
     const taken = await page.evaluate(() => window.engine.dev.watch('fog.far', {}, 'x').watching);
     check('[guard] a name already answering is refused', taken === false);
-    // a removed watch stops tracking: its setter stays (others may answer through it) but takes no more stacks
+    // A removed watch stops recording. Other owners may still watch the same property.
     const stopped = await page.evaluate(() => {
       const E = window.engine, o = { v: 0 }, h = E.dev.watch('gi.removed', o, 'v');
       o.v = 1; const n = E._picture.stacks; h.remove();
@@ -116,6 +116,19 @@ export async function run({ check }) {
 
     const list = await page.evaluate(() => window.engine.describe({ only: ['threePatches'] }).threePatches?.map(p => p.id) ?? window.engine.threePatches?.list().map(p => p.id));
     check('the change is listed with the others', !!list?.includes('picture-writers'), String(list));
+    const released = await page.evaluate(() => {
+      const e = window.engine, custom = {};
+      Object.defineProperty(custom, 'v', { configurable: true, writable: true, value: 17 });
+      Object.defineProperty(custom, 'locked', { configurable: true, value: 9 });
+      e.dev.watch('user.hidden', custom, 'v');
+      const refused = !e.dev.watch('user.locked', custom, 'locked').watching;
+      custom.v = 25;
+      const renderer = e.renderer;
+      e._picture.dispose();
+      const d = Object.getOwnPropertyDescriptor(custom, 'v');
+      return refused && d.value === 25 && !d.enumerable && !Object.getOwnPropertyDescriptor(renderer, 'toneMappingExposure').get;
+    });
+    check('disposing the tracker restores values and flags without turning read-only data writable', released);
     const off = await page.evaluate(() => { window.THREEDOG_OFF?.('picture-writers'); return window.engine.explain({ value: 'game.speed' }).text; });
     check('[guard] switched off, it says so instead of answering from old records', /turned this off/.test(off), off);
   } finally { await browser.close(); await server.close(); process.env.NODE_ENV = env; }

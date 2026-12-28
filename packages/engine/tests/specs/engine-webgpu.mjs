@@ -16,7 +16,7 @@ export const specs = [
       check('the engine adds only its effects on top (wind among them)', r.patches.includes('wind'), r.patches);
       check('a copy of a copy carries the game part once (no wrapper nests, patches once)', r.twice, JSON.stringify(r));
       check("a model named in define went through the game's onModel before it was copied", r.named, JSON.stringify(r));
-      check('an attribute on only some meshes is dropped with a vegetation-ignored notice in describe().warnings (none for the matching models)', r.notice, JSON.stringify(r));
+      check('mixed vertex colors survive and unsupported custom channels have a vegetation-ignored notice', r.colors && r.notice, JSON.stringify(r));
       const { readFileSync, readdirSync } = await import('node:fs');
       const files = [];
       const walk = d => { for (const f of readdirSync(new URL(`../../${d}`, import.meta.url), { withFileTypes: true })) f.isDirectory() ? walk(`${d}/${f.name}`) : f.name.endsWith('.js') && files.push(`${d}/${f.name}`); };

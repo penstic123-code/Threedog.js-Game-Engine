@@ -58,6 +58,9 @@ export async function run({ check }) {
       ny.diff.detail.ratio > 5 && /more broken up/.test(ny.summary));
     const sm = await compareImages(join(tmp2, 'noisy.png'), join(tmp2, 'a.png'));
     check('compare: the reverse says smoother', /smoother/.test(sm.summary) && sm.diff.detail.ratio < 0.2);
+    const blank = await compareImages(join(tmp2, 'noisy.png'), join(tmp2, 'gray.png'));
+    check('compare: a flat screenshot has no reciprocal detail multiplier',
+      blank.diff.detail.ratio === 0 && blank.summary.includes('no measurable fine detail') && !blank.summary.includes('Infinity'));
     const big = await compareImages(join(tmp2, 'a.png'), join(tmp2, 'big.png'));
     check('compare: different sizes are scaled to one size, said in notes; the same content then matches',
       big.notes.some(n => /sizes differ/.test(n)) && Math.abs(big.diff.brightness.relative) < 0.03);

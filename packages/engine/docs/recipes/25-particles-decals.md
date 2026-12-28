@@ -1,9 +1,9 @@
 # Particles and decals
 
-> **Covers:** particles: dust, smoke, sparks, splashes; values over life, emitters, soft edges; decals on walls and ground.
+> **Covers:** particles: dust, smoke, sparks, splashes; values over life, emitters, soft edges; ribbon trails, sword slashes, projectile trails; decals on walls and ground.
 > **Use when:** short-lived effects in numbers.
 > **Shortest:** `engine.use(particles({ effects: { dust: { … } } }))`, then `engine.gfx.particles.emit('dust', p)`.
-> **Sections:** Where a value comes from · Values over life · Fast emitters · Soft edges · Lit particles · The material · Weather · Surface decals
+> **Sections:** Where a value comes from · Values over life · Fast emitters · Ribbon trails · Soft edges · Lit particles · The material · Weather · Surface decals · VFX, CSG booleans, fracture and Verlet cloth (@threedog/vfx)
 
 ```js fragment
 import { particles } from 'threedog';
@@ -16,7 +16,7 @@ engine.gfx.particles.define('smoke', { gravity: 0.4, size: [0.5, 2] });
 const chimneySmoke = engine.gfx.particles.attach('smoke', chimney, { rate: 8, offset: [0, 2, 0] });
 chimneySmoke.remove();
 ```
-One effect is one `THREE.Points`, one draw call; with no options a soft gray dot. Parameters and fallbacks: `api/particles.md`.
+One effect uses an instanced sprite quad, normally one draw call; with no options a soft gray dot. Parameters and fallbacks: `api/particles.md`.
 
 ## Where a value comes from
 Lowest to highest: the neutral fallback, `particles({ default })`, `particles({ effects: { name } })`, `define(name, params)`, then `overrides` of one
@@ -39,6 +39,21 @@ const trail = engine.gfx.particles.attach('trail', rocket);
 trail.ratePerMeter = 12;  // live; attach(name, object, { ratePerMeter }) sets it too
 ```
 Set `max` to what the trail needs: a step that earns more keeps the newest. A teleport counts as moving: set `active = false` for a frame around it. While frozen nothing is born.
+
+## Ribbon trails (sword slashes, projectiles, wakes)
+For a continuous ribbon mesh instead of discrete particle dots — sword slashes, projectile streaks, magic trails or vehicle wakes — attach a trail with `engine.gfx.particles.addTrail(object3d, opts)`.
+```js fragment
+const projectileTrail = engine.gfx.particles.addTrail(rocket, {
+  width: [0.35, 0.05], lifetime: 0.4, color: [0xffcc44, 0x3366ff], opacity: [0.9, 0], blending: 'additive',
+});
+const swordSlash = engine.gfx.particles.addTrail(sword, {
+  offsetA: [0, 0.2, 0], offsetB: [0, 1.6, 0], lifetime: 0.25, color: [0xffffff, 0x66ccff], opacity: [0.9, 0], blending: 'additive',
+});
+swordSlash.active = false;  // pause between swings; clear() empties points immediately
+swordSlash.remove();
+```
+- **Billboard mode** (default) faces the camera automatically along the motion path (`width` accepts a scalar or `[head, tail]`). **Blade mode** (`offsetA` + `offsetB` in the object's local space) sweeps the exact 3D arc between hilt and tip.
+- Reuses `particles()`'s update loop, `particles.enabled` switch, `gfx.particles` quality budget (default `maxPoints` 32 halves to 16 on `low`), `time.still` freeze, and session scope (auto-clears on load and auto-removes when the object leaves the scene).
 
 ## Soft edges
 `soft` is the distance in meters over which a particle fades where it meets what writes depth, so smoke on the ground has no hard line. It is off by default, set at `define`, and live
@@ -101,7 +116,8 @@ Rain and snow are separate, because they follow the camera and fade with the wea
 ## Surface decals
 Marks projected onto walls, stairs, moving crates or uneven terrain (bullet holes, footprints, scorch marks, AoE rings): install `decals()`, define a kind once, and pass a raycast hit or a position to `engine.gfx.decals.add`.
 ```js fragment
-import { decals, presets } from 'threedog';
+import { decals } from 'threedog';
+import { presets } from '@threedog/kits/presets';
 engine.use(decals({ max: 128 }));
 engine.gfx.decals.define('scorch', { ...presets.decals.marks, size: 1.2, color: 0x222222 });
 const hit = engine.rays.pick(0, 0);
@@ -111,3 +127,24 @@ ring.remove();
 ```
 - Over a mesh (`hit.object`, `target`, or a static mesh along `-normal`; InstancedMesh per instance) `DecalGeometry` clips to it and parents to moving targets; a skinned or missed mesh gets none (warns). Over terrain a grid patch follows `engine.ground.height(x, z)`.
 - Pool caps (`max` on `decals()` and per `define`) evict the oldest decal automatically; `lifetime` and `fade` fade opacity out before removal (`engine.gfx.decals.clear(kind)` clears live ones).
+
+## VFX, CSG booleans, fracture and Verlet cloth (@threedog/vfx)
+`@threedog/vfx` (workspace package; external games: `npm i @threedog/vfx`) combines BVH CSG booleans (`csgBoolean`), lazy WASM watertight manifold booleans (`manifoldBoolean` via `@threedog/vfx/manifold`), deterministic mesh fracture with Rapier rigid-body bridge (`fractureMesh`, `spawnFractureRigids`), pure-TSL VFX presets (`createFireEffect`, `createExplosionEffect`, `createLightningChain`, `createMagicCircle`, `createShieldImpact`), and zero-GC Verlet cloth/rope (`createVerletCloth`, `createVerletRope`), each returning `{ remove(), dispose() }`.
+```js fragment
+import { csgBoolean, fractureMesh, spawnFractureRigids, createFireEffect, createLightningChain, createMagicCircle, createShieldImpact, createVerletCloth, createVerletRope } from '@threedog/vfx';
+import { manifoldBoolean } from '@threedog/vfx/manifold';
+
+const cutout = csgBoolean(new THREE.BoxGeometry(2, 2, 2), new THREE.SphereGeometry(1.1), 'subtract');
+engine.add(cutout.mesh);
+const boxMesh = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5));
+const fractured = fractureMesh(boxMesh, { count: 8, seed: 5, mode: 'voronoi' });  // fractured.shards[], fractured.dispose()
+const debris = spawnFractureRigids(engine, fractured, { impulse: 3.5, ttl: 6 });
+const watertight = await manifoldBoolean(new THREE.BoxGeometry(1, 1, 1), new THREE.SphereGeometry(0.65), 'union');
+const fire = createFireEffect(engine, { position: [0, 0, 0], scale: 1.2 });
+const bolt = createLightningChain(engine, { start: [0, 1, 0], end: [4, 2, 0] });
+const rune = createMagicCircle(engine, { position: [0, 0.02, 0], radius: 2 });
+const shield = createShieldImpact(engine, { position: [0, 1, 0], radius: 1.2 });
+const banner = createVerletCloth({ cols: 10, rows: 12, width: 1.2, height: 1.8, pinMode: 'top' });
+const bannerH = banner.attachToEngine(engine);
+const rope = createVerletRope({ segments: 12, length: 3, pinStart: true });
+```

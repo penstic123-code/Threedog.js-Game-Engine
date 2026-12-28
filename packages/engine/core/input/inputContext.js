@@ -25,7 +25,7 @@ export function pushContext(input, name, { pass = false, owner = name } = {}) {
   return {
     name,
     /** Pop this context (safe to call twice) */
-    remove() { if (!gone) { gone = true; input._pendingCtx.push({ del: entry }); } },
+    remove() { if (!gone) { gone = true; input.engine._runtime?.release(this); input._pendingCtx.push({ del: entry }); } },
   };
 }
 
@@ -85,17 +85,19 @@ export function settledStack(input) { return playQueue(input._pendingCtx, input.
 export function applyContexts(input) {
   const q = input._pendingCtx;
   if (!q.length) return;
-  const before = readableMap(input);
+  const readers = [null, ...input.seats].map(seat => ({ seat, before: readableMap(input, seat) }));
   playQueue(q, input._stack);
   q.length = 0;
   input._readable = null;
-  const after = readableMap(input);
-  for (const [name, was] of before) {
-    if (!was || after.get(name)) continue;
-    for (const k of input._sourcesOf(name)) {
-      input._accP.delete(k); input._accR.delete(k);   // same-frame tap (down + up) must not carry into the new context either
-      if (!input.keys.has(k)) continue;   // even if another action on this key becomes readable: it needs a fresh press (F that boards must not also exit); only a held key is muted until keyup
-      input.keys.delete(k); input._muted.add(k);
+  for (const { seat, before } of readers) {
+    const after = readableMap(input, seat), keysOf = keysFor(input, seat);
+    for (const [name, was] of before) {
+      if (!was || after.get(name)) continue;
+      for (const k of keysOf(name)) {
+        input._accP.delete(k); input._accR.delete(k);   // same-frame tap (down + up) must not carry into the new context either
+        if (!input.keys.has(k)) continue;   // even if another action on this key becomes readable: it needs a fresh press (F that boards must not also exit); only a held key is muted until keyup
+        input.keys.delete(k); input._muted.add(k);
+      }
     }
   }
   input.engine.events.emit('input:context', { stack: input._stack.map(c => c.name) });

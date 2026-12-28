@@ -16,7 +16,18 @@ function checkSceneSave(d) {
   if (d == null) return;
   if (!isPlainObject(d)) bad('the scene part', 'a plain object', d);
   if (d.set !== undefined && !isPlainObject(d.set)) bad('set', 'a plain object of id -> properties', d.set);
-  for (const [id, p] of Object.entries(d.set ?? {})) if (!isPlainObject(p)) bad(`set.${id}`, 'a plain object of properties', p);
+  for (const [id, p] of Object.entries(d.set ?? {})) {
+    if (!isPlainObject(p)) bad(`set.${id}`, 'a plain object of properties', p);
+    for (const key of KEYS) {
+      if (!Object.hasOwn(p, key)) continue;
+      const v = p[key];
+      if (key === 'visible') {
+        if (typeof v !== 'boolean') bad(`set.${id}.${key}`, 'a boolean', v);
+      } else if (!Array.isArray(v) || v.length !== 3 || !Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+        bad(`set.${id}.${key}`, 'three finite numbers', v);
+      }
+    }
+  }
   if (d.removed !== undefined && !(Array.isArray(d.removed) && d.removed.every(id => typeof id === 'string'))) bad('removed', 'an array of ids', d.removed);
 }
 
@@ -78,7 +89,8 @@ export function claimId(e, id, obj = null) {
   const T = e._things, who = obj ? `engine.add(obj, { id: '${id}' })` : `world.add({ id: '${id}' })`;
   if (obj && (typeof id !== 'string' || !id || id.includes('#'))) throw codedError('thing-id', `engine.add(obj, { id: ${JSON.stringify(id)} }): an id is a non-empty string without '#' ('#' marks runtime ids such as obj#3), e.g. { id: 'windmill' }`);
   if (obj && T.source(id)) throw codedError('thing-id', `${who}: '${id}' is a world record id (engine.thing('${id}') shows it). Ids are shared with world records: pick another`);
-  const other = T.live(id);
+  // Streaming-only worlds own their record IDs without a gameplay object registry.
+  const other = T?.live(id);
   if (other && other !== obj && T.byObj.get(other).owner !== 'world') {
     const at = T.byObj.get(other).at;
     throw codedError('thing-id', `${who}: '${id}' is already the id of ${obj ? 'another object' : 'an object added with engine.add'}${at ? ` (added at ${at})` : ''}. Ids are unique across engine.add and world records: pick another`);
@@ -137,27 +149,29 @@ export class Things {
    * Register one root (engine.add). owner: 'game' (default) | 'world' | 'level' | 'stream' | 'engine:<module>'. Re-adding a detached object keeps its entry (one with a stable id; one without is forgotten once it leaves the scene, thingOps.js).
    * @param {any} obj @param {{ id?: string, owner?: string, save?: boolean } | null} opts @param {Error | null} stack
    */
-  add(obj, opts, stack) {
+  add(obj, opts, stack, borrowed = false) {
     const owner = opts?.owner ?? 'game', old = this.byObj.get(obj);
     if (old && (opts?.id == null || opts.id === old.id)) return old;
     let id = opts?.id ?? null, stable = id != null;
     if (stable && owner !== 'world') claimId(this.e, id, obj);
     if (!stable) id = `obj#${++this.n}`;
-    const e = this.e, play = e.session._phase() === 'play';
+    const e = this.e, play = e.session ? e.session._phase() === 'play' : e._played;
     const en = new Entry(id, stable, owner, play ? 'play' : 'setup', play ? e.ops.running : null, play ? e.time.tick : null, opts?.save, stack);
-    this.byObj.set(obj, en); this.byId.set(id, new WeakRef(obj));
+    this.byObj.set(obj, en);
+    if (stable || owner !== 'game') this.byId.set(id, new WeakRef(obj));
     if (owner === 'game') {
       this.adopt(obj, en);
+      if (borrowed || !e.session) return en;   // selecting an existing scene never gives the playthrough ownership of its children
       // an object the game added outside boot (in play, or in a session:start listener that adds it again every playthrough) leaves the scene with the playthrough (session.js scope)
       const h = { remove: () => { obj.removeFromParent(); e.assets.dropCopy(obj, { scoped: true }); this.forget(obj); } };   // dropCopy: a copy taken in play gives its lease, animator and cloned bones back with the playthrough; one taken at boot stays alive for the next add (the game's own geometry and materials are left too)
-      if (e.session.adopt(h)) en.scope = h;
+      if (e._runtime.adopt(h)) en.scope = h;
     }
     return en;
   }
   /** engine.remove, or a root without a stable id that left the scene (thingOps.js): forget the entry */
   forget(obj) {
     const en = this.byObj.get(obj); if (!en) return;
-    if (en.scope) this.e.session.release(en.scope);
+    if (en.scope) this.e._runtime.release(en.scope);
     this.byObj.delete(obj);
     if (this.byId.get(en.id)?.deref() === obj) this.byId.delete(en.id);
     if (this.gone.get(en.id)?.obj === obj) this.gone.delete(en.id);
@@ -175,8 +189,8 @@ export class Things {
   /** The loaded save's override / removal for a code-tier id, now that its object exists */
   applySaved(obj, id) {
     const p = this.pending;
-    if (id in p.set) { this.override(id, obj, p.set[id]); delete p.set[id]; }
-    if (p.removed.has(id)) { p.removed.delete(id); this.hide(id, obj); }
+    if (Object.hasOwn(p.set, id)) { this.override(id, obj, p.set[id]); delete p.set[id]; }
+    if (p.removed.delete(id) || this.removed.has(id)) this.hide(id, obj);
   }
 
   /** Write a normalised patch as an override; returns the values it replaced (undo puts them back) */
@@ -203,10 +217,9 @@ export class Things {
 
   // ---------- the 'scene' save part ----------
   save() {
-    const set = {}, removed = [...this.removed];
-    for (const [id, o] of this.over) set[id] = o.cur;
-    // orphans from the loaded save ride along: a later build that brings the object back still gets its data
-    for (const id in this.pending.set) set[id] ??= this.pending.set[id];
+    // Keep orphan patches until their objects return. Define own keys even for IDs like "__proto__".
+    const removed = [...this.removed];
+    const set = { ...this.pending.set, ...Object.fromEntries([...this.over].map(([id, o]) => [id, o.cur])) };
     for (const id of this.pending.removed) if (!this.removed.has(id)) removed.push(id);
     if (DEV) this.warnLost('saves.save()');
     return { set, removed };

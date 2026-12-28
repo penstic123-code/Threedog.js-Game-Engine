@@ -22,7 +22,7 @@ const configs = new Map();   // cfg text -> rcConfig: built once per worker, the
  * @param {any} core @recast-navigation/core (initialised)
  * @param {any} gen @recast-navigation/generators
  * @param {{ cfg: object, tx: number, tz: number, bmin: number[], bmax: number[], positions: Float32Array, indices: Uint32Array, links?: object[] }} msg
- * @returns {{ data: Uint8Array | null, ms?: number }} the tile's Detour bytes and how long the cut took (build time only, no queueing); null: nothing walkable in it (open water, all cliff)
+ * @returns {{ data: Uint8Array | null, ms?: number, error?: string }} the tile's Detour bytes and how long the cut took (build time only, no queueing); null: nothing walkable in it (open water, all cliff)
  */
 export function buildTile(core, gen, msg) {
   const t0 = performance.now(), key = JSON.stringify(msg.cfg);   // measure: the cut time the tests and inspect report, not gameplay
@@ -33,24 +33,67 @@ export function buildTile(core, gen, msg) {
     va.copy(msg.positions); ta.copy(msg.indices);
     cm.init(va, ta, msg.indices.length / 3, 256);
     const r = gen.generateTileNavMeshData(va, ta, rc, cm, { x: msg.tx, y: msg.tz, bmin: msg.bmin, bmax: msg.bmax }, { buildBvTree: true, offMeshConnections: msg.links?.length ? msg.links : undefined }, false);
-    if (!r.success) return { data: null, error: 'nav: terrain tile ' + msg.tx + ',' + msg.tz + ' failed: ' + r.error };   // the main thread reports it (terrainTiles.js): a tile Recast refuses is a hole, not a stopped lane
+    if (!r.success) return { data: null, error: 'nav: terrain tile ' + msg.tx + ',' + msg.tz + ' failed: ' + r.error };   // the main thread reports it (terrainTiles.js): a failed cut is distinct from an empty tile
     if (!r.data) return { data: null, ms: performance.now() - t0 };   // measure
-    const data = r.data.toTypedArray().slice();   // a copy out of the WASM heap: it goes back to the main thread and to the other workers
-    r.data.destroy();
-    return { data, ms: performance.now() - t0 };   // measure
+    try {
+      return { data: r.data.toTypedArray().slice(), ms: performance.now() - t0 };   // measure
+    } finally { r.data.destroy(); }
   } finally {
     cm.destroy(); va.destroy(); ta.destroy();
   }
 }
 
-/**
- * A terrain tile into a tiled navmesh (the nav module's own and every worker mirror: one rule for both), replacing what stood there; data null only removes.
- * DT_TILE_FREE_DATA: the mesh owns the copied bytes and frees them with the tile.
- */
-export function putTile(lib, navMesh, tx, tz, data) {
-  const old = navMesh.getTileRefAt(tx, tz, 0);
-  if (old) navMesh.removeTile(old);
-  if (!data) return;
-  const a = new lib.UnsignedCharArray(); a.copy(data);
-  navMesh.addTile(a, 1, 0);
+// Detour borrows the buffers (flags = 0). Keep the old one until the replacement has committed:
+// removeTile with DT_TILE_FREE_DATA would free it before addTile can report failure.
+export class TileMesh {
+  constructor(lib, params) {
+    this.lib = lib;
+    this.buffers = new Map();
+    this.navMesh = new lib.NavMesh();
+    const p = lib.NavMeshParams.create(params);
+    try {
+      if (!this.navMesh.initTiled(p)) throw Error('Detour initTiled failed');
+    } catch (error) {
+      this.navMesh.destroy();
+      throw error;
+    } finally { lib.Raw.destroy(p.raw); }
+  }
+
+  bytes(tx, tz) {
+    return this.buffers.get(this.navMesh.getTileRefAt(tx, tz, 0))?.getHeapView().slice();
+  }
+
+  put(tx, tz, data) {
+    const { navMesh, lib, buffers } = this;
+    const ref = navMesh.getTileRefAt(tx, tz, 0), previous = buffers.get(ref);
+    let next = null, retired = null;
+    try {
+      if (data) { next = new lib.UnsignedCharArray(); next.copy(data); }
+      if (ref && !lib.statusSucceed(navMesh.removeTile(ref).raw.status)) throw Error('Detour removeTile failed');
+      retired = previous;
+      if (next) {
+        let result;
+        try {
+          result = navMesh.addTile(next, 0, 0);
+          if (!lib.statusSucceed(result.status)) throw Error(`Detour addTile failed (${result.status})`);
+        } catch (error) {
+          // Restore the same reference, including its salt, so existing paths remain valid.
+          if (previous && !lib.statusSucceed(navMesh.addTile(previous, 0, ref).status)) throw Error('Detour tile rollback failed', { cause: error });
+          retired = null;
+          throw error;
+        }
+        buffers.set(result.tileRef, next);
+        next = null;
+      }
+    } finally {
+      if (retired) { buffers.delete(ref); retired.destroy(); }
+      next?.destroy();
+    }
+  }
+
+  destroy() {
+    this.navMesh.destroy();
+    for (const bytes of this.buffers.values()) bytes.destroy();
+    this.buffers.clear();
+  }
 }

@@ -1,14 +1,14 @@
 // The hub's local web server: one static page plus a small JSON API and a server-sent-events stream. Plain node:http, no dependency.
 // Why SSE and not polling: a re-shot picture should appear the moment it is written, and the page costs nothing while nothing happens.
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, readdirSync, createReadStream } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, createReadStream, lstatSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { killTree } from '../lib/proc.mjs';
 import { homedir } from 'node:os';
 import { join, dirname, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listProjects, addProject, removeProject } from './registry.mjs';
-import { readWall, wallDir } from './wall.mjs';
+import { readWall } from './wall.mjs';
 import { createQueue, watchProject, newestChange } from './queue.mjs';
 import { shootProject, firstLine } from './shoot.mjs';
 import { ensureShortcut } from './shortcut.mjs';
@@ -68,15 +68,26 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
     const p = find(id);
     // the file name is one segment of the wall folder: anything with a separator or `..` is refused
     if (!p || !file || /[\\/]|\.\./.test(file)) { res.writeHead(404); return res.end(); }
-    const path = join(wallDir(p.dir), file);
-    if (!existsSync(path)) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=31536000, immutable' }); createReadStream(path).pipe(res);
+    const shot = Object.values(readWall(p.dir).points).flatMap(point => point.shots).find(s => basename(s.file) === file);
+    if (!shot || !lstatSync(shot.file, { throwIfNoEntry: false })?.isFile()) { res.writeHead(404); return res.end(); }
+    const stream = createReadStream(shot.file);
+    stream.on('error', () => {
+      if (res.headersSent) res.destroy();
+      else { res.writeHead(404); res.end(); }
+    });
+    res.on('close', () => stream.destroy());
+    stream.on('open', () => {
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=31536000, immutable' });
+      stream.pipe(res);
+    });
   };
 
   // New project: init, npm install, register, first shoot. Progress lines go to every open page as log events.
   const run = (cmd, args, cwd) => new Promise(ok => {
     // no THREEDOG_TEST: a shoot's build sets it on the whole process for a moment, and a game's npm install must not inherit that
     const { THREEDOG_TEST: _t, ...clean } = env;
+    // This parent owns registration. A card must not start a build while npm is still installing.
+    if (cmd === process.execPath) clean.THREEDOG_HUB_CREATING = '1';
     const c = spawn(cmd, args, { cwd, shell: process.platform === 'win32' && cmd === 'npm', env: clean });
     children.add(c);
     const line = b => String(b).split(/\r?\n/).filter(Boolean).forEach(l => emit({ type: 'log', line: l.slice(0, 300) }));
@@ -87,9 +98,9 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
     emit({ type: 'log', line: `creating ${dir}` });
     try {
       if (await run(process.execPath, [CLI, 'init', dir, ...TEMPLATES[template]], process.cwd()) !== 0) return emit({ type: 'log', line: 'init failed' });
-      if (await run('npm', ['install'], dir) !== 0) emit({ type: 'log', line: 'npm install failed: run it in the folder by hand' });
+      if (await run('npm', ['install'], dir) !== 0) return emit({ type: 'log', line: `npm install failed. Project files kept at ${dir}. Retry npm install there, then use Add folder.` });
       const added = addProject(dir, env);
-      if (!added.ok) return emit({ type: 'log', line: added.reason });
+      if (!added.ok) return emit({ type: 'log', line: `Registration failed. ${added.reason}` });
       watch(find(added.id)); queue.now(added.id); emit({ type: 'project', id: added.id }); emit({ type: 'log', line: 'done' });
     } finally { creating.delete(dir.toLowerCase()); }
   }
@@ -120,7 +131,10 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
       const p = find(g[1]);
       if (!p) return json(res, 404, { reason: 'unknown project' });
       if (m === 'GET' && !g[2]) return json(res, 200, detail(p));
-      if (m === 'DELETE' && !g[2]) { removeProject(p.id, env); watchers.get(p.id)?.(); watchers.delete(p.id); emit({ type: 'project', id: p.id }); return json(res, 200, { ok: true }); }
+      if (m === 'DELETE' && !g[2]) {
+        if (!removeProject(p.id, env)) return json(res, 409, { reason: 'Project list changed or is unreadable. Check projects.json and retry.' });
+        watchers.get(p.id)?.(); watchers.delete(p.id); emit({ type: 'project', id: p.id }); return json(res, 200, { ok: true });
+      }
       if (m === 'POST' && g[2] === 'reshoot') { if (!p.exists) return json(res, 400, { reason: 'folder not found' }); queue.now(p.id); emit({ type: 'project', id: p.id }); return json(res, 200, { ok: true }); }
       if (m === 'POST' && g[2] === 'open') {
         const what = (await readBody(req))?.what;
@@ -154,7 +168,7 @@ export async function startHub({ port = 5180, env = process.env, shoot = shootPr
       // "new project" makes the folder; one that exists with files in it is for "Add folder"
       if (existsSync(dir) && readdirSync(dir).length) return json(res, 400, { reason: `${dir} already exists and is not empty: use "Add folder" for an existing game` });
       creating.add(key);
-      createProject({ parent: b.parent.trim(), name: b.name.trim(), template: b.template }).catch(e => emit({ type: 'log', line: firstLine(e) }));
+      createProject({ parent: b.parent.trim(), name: b.name.trim(), template: b.template }).catch(e => emit({ type: 'log', line: `Project setup failed. ${firstLine(e)}` }));
       return json(res, 202, { ok: true });
     }
     if (m === 'POST' && path === '/api/shortcut') { const r = await ensureShortcut({ script: HUB_SCRIPT }); return json(res, 200, { action: r.action, message: r.message }); }

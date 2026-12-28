@@ -20,6 +20,8 @@ export async function run({ check }) {
   const lower = check_('--rule', 'r4');
   check('--rule r4 runs rule R4 too', /\(ran R4\)/.test(lower.out), lower.out.slice(-300));
 
+  const empty = check_('--rule', ',', '--json');
+  check('an explicit rule list cannot run zero checks and pass', empty.code === 1 && JSON.parse(empty.out).ok === false, empty.out.slice(-300));
   const bad = check_('--rule', 'R999');
   check('an unknown id exits non-zero', bad.code !== 0, `exit ${bad.code}`);
   check('an unknown id names itself and lists the available rules', /R999/.test(bad.out) && /R4\b/.test(bad.out) && /R14\b/.test(bad.out), bad.out.slice(0, 400));

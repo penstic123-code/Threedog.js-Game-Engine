@@ -91,7 +91,7 @@ export const EXCEPTIONS = {
 /** name -> the task that renames or deletes it. Reported as one note while it stands; an error once the name is gone from the surface (delete the row) */
 const rows = (task, names) => Object.fromEntries(names.split(' ').map(n => [n, task]));
 export const PENDING = {
-  // renamed or deleted by a task of docs/plans/2026-12-08-verb-table-design.md (the row goes in the commit that does the task)
+  // renamed or deleted by a task of docs/plans/done/2026-12-08-verb-table-design.md (the row goes in the commit that does the task)
   ...rows('gameplay core step 3 (world.define / world records with handles)', 'world.add world.remove world.move world.set world.view'),
   ...rows('gameplay core steps 4-7 (parts on the world record)', 'pickups.takers'),
   ...rows('camera step 2 (engine.cameras, *Rig names, view.take for values)', 'view.manual'),
@@ -99,7 +99,7 @@ export const PENDING = {
   ...rows('surplus-API batch 2 (photo.capture)', 'photo.take photo.canTake'),
   ...rows('surplus-API batch 3 (audio defineBus / defineCondition / defineMeasure / setReverb, jobs queue / flush)', 'audio.addBus audio.condition audio.measure audio.reverb jobs.add jobs.run'),
   ...rows('surplus-API batch 4 (sky setClouds / setLayer, sky.replace returns a handle)', 'gfx.sky.clouds gfx.sky.layer'),
-  // names the rule found that no first design table listed, each given to a batch (docs/plans/2026-12-08-verb-table-design.md §7)
+  // names the rule found that no first design table listed, each given to a batch (docs/plans/done/2026-12-08-verb-table-design.md §7)
   ...rows('gameplay core step 2 (Character handle: support, linkPose)', 'characters.support characters.linkPose'),
   ...rows('gameplay core step 3 (world.define / world records with handles)', 'world.forEachNear world.pauseSimulation'),
   ...rows('collision steps 4-5 (engine.colliders)', 'rigid.ragdoll ground.forEachCollider'),
@@ -118,7 +118,7 @@ export function verbProblems(items, exceptions = EXCEPTIONS, pending = PENDING) 
   const out = [], flagged = new Set(), parked = new Set(), families = new Map();
   const ok = name => !Object.hasOwn(exceptions, name) && !Object.hasOwn(pending, name);
   for (const i of items) {
-    if (i.group === 'exports threedog' && /^make([A-Z]|$)/.test(i.name)) {
+    if ((i.group === 'exports threedog' || i.group === 'exports @threedog/kits') && /^make([A-Z]|$)/.test(i.name)) {
       flagged.add(i.name);
       if (Object.hasOwn(pending, i.name)) parked.add(i.name);
       else out.push(err(i, `${i.name}: an exported factory says create, not make`, `rename it create${i.name.slice(4)} (the rename removes the old name in the same change and the CHANGELOG lists it)`));
@@ -150,9 +150,9 @@ export function verbProblems(items, exceptions = EXCEPTIONS, pending = PENDING) 
   return out;
 }
 
-// CONVENTIONS.md names the exceptions and the verbs on lines the AI reads; the tables here stay the one source (they hold the reasons and the meanings),
+// docs/api-conventions.md names the exceptions and the verbs for engine maintainers; the tables here stay the one source (they hold the reasons and the meanings),
 // and each line must name exactly its keys
-const DOC_REL = `${P.DOCS_REL}/CONVENTIONS.md`;
+const DOC_REL = 'docs/api-conventions.md';
 const docLines = (exceptions, verbs) => [
   { label: 'Exceptions to the verb rules', re: /^\s*Exceptions to the verb rules\b/, keys: Object.keys(exceptions), table: 'EXCEPTIONS' },
   { label: 'Reserved verbs', re: /^\s*Reserved verbs\b/, keys: Object.keys(verbs).filter(k => verbs[k].reserved), table: 'VERBS' },

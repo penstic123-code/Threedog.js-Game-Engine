@@ -1,6 +1,7 @@
 // scene.*, entity.*, and camera.* control methods (with priority camera.hold that resists per-frame game writes).
 import { Box3, BoxGeometry, Color, Frustum, Group, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Raycaster, SphereGeometry, Vector2, Vector3 } from 'three/webgpu';
 import { RpcError } from './index.js';
+import { invalidateScreen } from '../host/devBridge.js';
 
 const _box = new Box3();
 const _size = new Vector3();
@@ -10,7 +11,6 @@ const _v2 = new Vector3();
 const _q = new Quaternion();
 const _mat = new Matrix4();
 const _frustum = new Frustum();
-const _ray = new Raycaster();
 const _ndc = new Vector2();
 
 const PRIORITIES = { script: 10, cutscene: 20, dev: 30 };
@@ -18,7 +18,8 @@ const v3 = v => [+v.x.toFixed(4), +v.y.toFixed(4), +v.z.toFixed(4)];
 
 export function registerSceneMethods(reg, engine, ctx) {
   const savedCameras = new Map();
-  let hold = null; // { owner, priority, saved, pose, followId, followOffset, hook }
+  let nextHoldSeq = 1;
+  let hold = null; // { owner, priority, token, cameraRef, saved, pose, followId, followOffset, viewHandle, hook, autoSubs }
 
   function idOf(obj) {
     return obj.userData?.id ?? obj.uuid;
@@ -58,12 +59,28 @@ export function registerSceneMethods(reg, engine, ctx) {
 
   function isInFrustum(obj) {
     const cam = engine.camera;
-    cam.updateMatrixWorld();
+    cam.updateWorldMatrix(true, false);
+    obj.updateWorldMatrix(true, true);
     _mat.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    _frustum.setFromProjectionMatrix(_mat);
+    _frustum.setFromProjectionMatrix(_mat, cam.coordinateSystem, cam.reversedDepth);
     _box.setFromObject(obj);
     if (_box.isEmpty()) { obj.getWorldPosition(_v); return _frustum.containsPoint(_v); }
     return _frustum.intersectsBox(_box);
+  }
+
+  // Raycaster retains range, camera and layers across set() calls. Each
+  // independent diagnostic owns these settings, including on exceptional exits.
+  function sceneHits(ray) {
+    engine.scene.updateMatrixWorld();
+    // World-space rays skip setFromCamera, but a sprite still faces the active camera.
+    if (!ray.camera) {
+      engine.camera.updateWorldMatrix(true, false);
+      ray.camera = engine.camera;
+    }
+    return ray.intersectObjects(engine.scene.children, true).filter(hit => {
+      for (let p = hit.object; p; p = p.parent) if (!p.visible) return false;
+      return true;
+    });
   }
 
   function summarize(obj, detail = false) {
@@ -89,9 +106,18 @@ export function registerSceneMethods(reg, engine, ctx) {
     if (obj.isMesh) {
       out.geometry = obj.geometry ? { type: obj.geometry.type, vertices: obj.geometry.attributes?.position?.count ?? 0, indexed: !!obj.geometry.index } : null;
       const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
-      out.materials = mats.map(m => ({ name: m.name || '', type: m.type, color: m.color ? '#' + m.color.getHexString() : null, visible: m.visible !== false }));
+      // Preserve material indices referenced by geometry groups, including sparse slots.
+      out.materials = Array.from(mats, m => m == null ? null : {
+        name: m.name || '', type: m.type, color: m.color ? '#' + m.color.getHexString() : null, visible: m.visible !== false,
+      });
     }
     return out;
+  }
+
+  // Held poses and camera.set are local. Convert world-space controls at their boundary.
+  function cameraLocal(point) {
+    engine.camera.parent?.worldToLocal(point);
+    return point.toArray();
   }
 
   function snapshotCam() {
@@ -118,27 +144,52 @@ export function registerSceneMethods(reg, engine, ctx) {
     c.updateMatrixWorld(true);
   }
 
-  function ensureHold(owner = 'ai', priorityName = 'dev') {
+  function bindAutoRelease(h, enable) {
+    for (const s of h.autoSubs || []) s?.remove?.();
+    h.autoSubs = [];
+    if (enable && engine.events?.on) {
+      const tok = h.token;
+      for (const ev of ['window:blur', 'device:lost', 'scene:reset']) {
+        h.autoSubs.push(engine.events.on(ev, () => {
+          if (hold && hold.token === tok) releaseHold(true, { token: tok });
+        }));
+      }
+    }
+  }
+
+  function ensureHold(owner = 'ai', priorityName = 'dev', { autoReleaseOnBlur = false } = {}) {
     const priority = typeof priorityName === 'number' ? priorityName : (PRIORITIES[priorityName] ?? 30);
     if (hold) {
       if (priority < hold.priority && hold.owner !== owner) {
         throw new RpcError('state', `camera held by "${hold.owner}" (priority ${hold.priority} > ${priority})`);
       }
-      hold.owner = owner;
+      const ownerChanged = hold.owner !== owner;
+      if (ownerChanged) {
+        hold.owner = owner;
+        hold.token = `hold-${nextHoldSeq++}-${owner}`;
+      }
       hold.priority = priority;
+      bindAutoRelease(hold, autoReleaseOnBlur);
       return hold;
     }
+    const token = `hold-${nextHoldSeq++}-${owner}`;
     const saved = snapshotCam();
-    const viewHandle = typeof engine.view?.take === 'function' ? (() => { try { return engine.view.take(`ai:${owner}`); } catch { return null; } })() : null;
-    const h = { owner, priority, saved, pose: { ...saved }, followId: null, followOffset: null, viewHandle, hook: null };
+    const cameraRef = engine.camera;
+    const viewHandle = engine.dev?._previewCamera?.();
+    const h = { owner, priority, token, cameraRef, saved, pose: { ...saved }, followId: null, followOffset: null, viewHandle, hook: null, autoSubs: [] };
     h.hook = engine.onBeforeDraw(() => {
       if (!hold) return;
+      if (hold.cameraRef !== engine.camera) {
+        // The game swapped the active camera: release without clobbering the new camera.
+        releaseHold(false, { token: hold.token });
+        return;
+      }
       if (hold.followId) {
         const target = findObject(hold.followId);
         if (target) {
           target.getWorldPosition(_v);
           const off = hold.followOffset || [0, 8, 12];
-          hold.pose.position = [_v.x + off[0], _v.y + off[1], _v.z + off[2]];
+          hold.pose.position = cameraLocal(_v2.fromArray(off).add(_v));
           engine.camera.position.fromArray(hold.pose.position);
           engine.camera.lookAt(_v);
           hold.pose.quaternion = engine.camera.quaternion.toArray();
@@ -146,18 +197,31 @@ export function registerSceneMethods(reg, engine, ctx) {
       }
       applyPose(hold.pose);
     });
+    bindAutoRelease(h, autoReleaseOnBlur);
     hold = h;
     return h;
   }
 
-  function releaseHold(restore = true) {
-    if (!hold) return false;
+  function releaseHold(restore = true, { token = null, owner = null } = {}) {
+    if (!hold) return { released: false, restored: false };
+    if (token && hold.token !== token) {
+      throw new RpcError('state', `camera hold token mismatch (held by "${hold.owner}")`);
+    }
+    if (owner && hold.owner !== owner) {
+      throw new RpcError('state', `camera held by "${hold.owner}", cannot be released by "${owner}"`);
+    }
     const h = hold;
     hold = null;
-    h.hook?.remove();
-    h.viewHandle?.remove?.();
-    if (restore && h.saved) applyPose(h.saved);
-    return true;
+    let restored = false;
+    try {
+      h.hook?.remove();
+      for (const s of h.autoSubs || []) s?.remove?.();
+      if (restore && h.saved && h.cameraRef === engine.camera) {
+        applyPose(h.saved);
+        restored = true;
+      }
+    } finally { h.viewHandle?.remove(); }
+    return { released: true, restored };
   }
 
   reg.onDispose(() => releaseHold(true));
@@ -264,7 +328,7 @@ export function registerSceneMethods(reg, engine, ctx) {
   });
 
   reg.register('entity.get', {
-    summary: 'Get full summary of an entity by id, uuid, or name.',
+    summary: 'Inspect an entity by id, uuid, or name, including attached geometry and materials for meshes. Empty material slots are null.',
     params: { id: { type: 'string', required: true } },
     handler: ({ id }) => summarize(requireObject(id), true),
   });
@@ -289,7 +353,7 @@ export function registerSceneMethods(reg, engine, ctx) {
   });
 
   reg.register('entity.visible', {
-    summary: 'Check visibility flag, frustum containment, and optional center occlusion ray.',
+    summary: 'Inspect object visibility and check frustum containment with an optional center occlusion ray.',
     params: { id: { type: 'string', required: true }, occlusion: { type: 'boolean' } },
     handler({ id, occlusion = false }) {
       const o = requireObject(id);
@@ -300,12 +364,11 @@ export function registerSceneMethods(reg, engine, ctx) {
       if (occlusion && effectiveVisible && inFrustum) {
         const b = computeBounds(o);
         _center.fromArray(b.center);
-        const dir = _v.copy(_center).sub(engine.camera.position);
+        const origin = engine.camera.getWorldPosition(_v2);
+        const dir = _v.copy(_center).sub(origin);
         const dist = dir.length();
         if (dist > 1e-4) {
-          _ray.set(engine.camera.position, dir.divideScalar(dist));
-          _ray.far = dist;
-          const hits = _ray.intersectObjects(engine.scene.children, true).filter(h => h.object.visible);
+          const hits = sceneHits(new Raycaster(origin, dir.divideScalar(dist), 0, dist));
           const first = hits[0];
           const isSelf = first && (first.object === o || isDescendant(first.object, o));
           out.occluded = !!(first && !isSelf && first.distance < dist - 0.05);
@@ -317,7 +380,7 @@ export function registerSceneMethods(reg, engine, ctx) {
   });
 
   reg.register('entity.components', {
-    summary: 'Inspect attached geometry, materials, userData keys, and flags.',
+    summary: 'Inspect entity type, flags and userData keys.',
     params: { id: { type: 'string', required: true } },
     handler({ id }) {
       const o = requireObject(id);
@@ -350,6 +413,7 @@ export function registerSceneMethods(reg, engine, ctx) {
       obj.position.fromArray(position);
       obj.scale.fromArray(scale);
       (parent ? requireObject(parent) : engine.scene).add(obj);
+      invalidateScreen(engine);
       return summarize(obj, true);
     },
   });
@@ -374,6 +438,7 @@ export function registerSceneMethods(reg, engine, ctx) {
       if (rotation) o.rotation.set(rotation[0], rotation[1], rotation[2]);
       if (scale) o.scale.fromArray(scale);
       if (tags) o.userData.tags = tags;
+      if (name !== undefined || visible !== undefined || position || rotation || scale) invalidateScreen(engine);
       o.updateMatrixWorld(true);
       return summarize(o, true);
     },
@@ -387,6 +452,7 @@ export function registerSceneMethods(reg, engine, ctx) {
       const o = requireObject(id);
       if (o === engine.scene || o === engine.camera) throw new RpcError('arg.invalid', 'cannot delete root scene or active camera');
       o.removeFromParent();
+      invalidateScreen(engine);
       return { deleted: true, id: idOf(o) };
     },
   });
@@ -404,34 +470,41 @@ export function registerSceneMethods(reg, engine, ctx) {
       if (name) c.name = name;
       if (position) c.position.fromArray(position);
       (o.parent || engine.scene).add(c);
+      invalidateScreen(engine);
       c.updateMatrixWorld(true);
       return summarize(c, true);
     },
   });
 
+  const entityId = { required: ['id'], properties: { id: { minLength: 1 } } };
+  const cameraTargets = [{ required: ['target'] }, entityId];
   reg.register('entity.project', {
     summary: 'Project a world [x,y,z] point or entity center to screen pixels and NDC.',
     params: { id: { type: 'string' }, point: { type: 'vec3' } },
+    anyOf: [entityId, { required: ['point'] }],
     handler({ id, point }) {
       if (id) _v.fromArray(computeBounds(requireObject(id)).center);
-      else if (point) _v.fromArray(point);
-      else throw new RpcError('arg.missing', 'entity.project requires id or point');
-      engine.camera.updateMatrixWorld();
-      _v.project(engine.camera);
+      else _v.fromArray(point);
+      const camera = engine.camera;
+      camera.updateWorldMatrix(true, false);
+      _v.applyMatrix4(camera.matrixWorldInverse);
+      const inFront = -_v.z >= camera.near && -_v.z <= camera.far;
+      _v.applyMatrix4(camera.projectionMatrix);
       const x = (_v.x * 0.5 + 0.5) * engine.width;
       const y = (-_v.y * 0.5 + 0.5) * engine.height;
-      return { x: +x.toFixed(1), y: +y.toFixed(1), ndcX: +_v.x.toFixed(4), ndcY: +_v.y.toFixed(4), ndcZ: +_v.z.toFixed(4), inFront: _v.z >= -1 && _v.z <= 1, onScreen: x >= 0 && x <= engine.width && y >= 0 && y <= engine.height };
+      return { x: +x.toFixed(1), y: +y.toFixed(1), ndcX: +_v.x.toFixed(4), ndcY: +_v.y.toFixed(4), ndcZ: +_v.z.toFixed(4), inFront, onScreen: inFront && x >= 0 && x <= engine.width && y >= 0 && y <= engine.height };
     },
   });
 
   reg.register('entity.pick', {
-    summary: 'Raycast from screen pixel (x, y) into the scene.',
+    summary: 'Pick an entity by raycast from a screen pixel (x, y). Check the returned hits against object identity.',
     params: { x: { type: 'number', required: true }, y: { type: 'number', required: true }, limit: { type: 'number', integer: true, min: 1, max: 20 } },
     handler({ x, y, limit = 5 }) {
-      engine.camera.updateMatrixWorld();
+      engine.camera.updateWorldMatrix(true, false);
       _ndc.set((x / (engine.width || 1)) * 2 - 1, -(y / (engine.height || 1)) * 2 + 1);
-      _ray.setFromCamera(_ndc, engine.camera);
-      const hits = _ray.intersectObjects(engine.scene.children, true).filter(h => h.object.visible).slice(0, limit);
+      const ray = new Raycaster();
+      ray.setFromCamera(_ndc, engine.camera);
+      const hits = sceneHits(ray).slice(0, limit);
       return { count: hits.length, hits: hits.map(h => ({ id: idOf(h.object), name: h.object.name || '', type: h.object.type, distance: +h.distance.toFixed(4), point: v3(h.point), normal: h.face?.normal ? v3(h.face.normal) : null })) };
     },
   });
@@ -448,17 +521,15 @@ export function registerSceneMethods(reg, engine, ctx) {
   });
 
   reg.register('entity.checkPlacement', {
-    summary: 'Check if an entity is floating, sunk, or overlapping siblings via downward rays.',
+    summary: 'Check placement of a floating or sunk object with one downward center ray. Does not check corners or general intersections.',
     params: { id: { type: 'string', required: true }, tolerance: { type: 'number', min: 0.001, max: 10 } },
     handler({ id, tolerance = 0.08 }) {
       const o = requireObject(id);
       const b = computeBounds(o);
       if (b.empty) return { id: idOf(o), status: 'empty_bounds' };
       const origin = new Vector3(b.center[0], b.min[1] + 0.5, b.center[2]);
-      _ray.set(origin, new Vector3(0, -1, 0));
-      _ray.far = 200;
-      const hits = _ray.intersectObjects(engine.scene.children, true).filter(h => h.object.visible && h.object !== o && !isDescendant(h.object, o));
-      const ground = hits[0];
+      const ray = new Raycaster(origin, new Vector3(0, -1, 0), 0, 200);
+      const ground = sceneHits(ray).find(h => h.object !== o && !isDescendant(h.object, o));
       if (!ground) return { id: idOf(o), status: 'no_ground', minY: b.min[1] };
       const gap = b.min[1] - ground.point.y;
       const status = gap > tolerance ? 'floating' : gap < -tolerance ? 'sunk' : 'grounded';
@@ -467,8 +538,42 @@ export function registerSceneMethods(reg, engine, ctx) {
   });
 
   // --- camera.* ---
+  const credentials = { token: { type: 'string' }, owner: { type: 'string' } };
+  function cameraAccess({ token, owner }) {
+    if (token !== undefined && hold?.token !== token) throw new RpcError('state', 'camera hold token mismatch');
+    if (hold && ((owner !== undefined && owner !== hold.owner) ||
+        (token === undefined && owner === undefined && hold.owner !== 'ai'))) {
+      throw new RpcError('state', `camera held by "${hold.owner}"; pass matching token or owner`);
+    }
+    return hold;
+  }
+
+  // A temporary pose must not replace an existing owner's handle, priority,
+  // follow target or auto-release subscription, even on capture failure.
+  async function withCapturePose(auth, run) {
+    const previous = cameraAccess(auth);
+    const h = previous ?? ensureHold(auth.owner ?? 'ai-capture');
+    const { token, pose, followId, followOffset } = h;
+    const saved = snapshotCam();
+    h.pose = { ...pose };
+    h.followId = null;
+    try {
+      const result = await run(token);
+      cameraAccess({ token });
+      return result;
+    } finally {
+      if (hold?.token === token) {
+        if (!previous || h.cameraRef !== engine.camera) releaseHold(true, { token });
+        else {
+          Object.assign(h, { pose, followId, followOffset });
+          applyPose(saved);
+        }
+      }
+    }
+  }
+
   reg.register('camera.get', {
-    summary: 'Read active camera pose, projection, and hold state.',
+    summary: 'Read active camera position, rotation, projection and hold state.',
     handler() {
       const c = engine.camera;
       c.updateMatrixWorld();
@@ -482,26 +587,30 @@ export function registerSceneMethods(reg, engine, ctx) {
         far: c.far,
         zoom: c.zoom,
         aspect: c.aspect,
-        held: hold ? { owner: hold.owner, priority: hold.priority, followId: hold.followId } : null,
+        held: hold ? { owner: hold.owner, priority: hold.priority, token: hold.token, followId: hold.followId } : null,
       };
     },
   });
 
   reg.register('camera.hold', {
-    summary: 'Take priority ownership of the camera (resists per-frame game writes).',
+    summary: 'Take priority ownership of the camera (resists per-frame game writes) and return a session token.',
     mutates: true,
-    params: { owner: { type: 'string' }, priority: { type: 'string', enum: ['script', 'cutscene', 'dev'] } },
-    handler({ owner = 'ai', priority = 'dev' }) {
-      const h = ensureHold(owner, priority);
-      return { held: true, owner: h.owner, priority: h.priority };
+    params: {
+      owner: { type: 'string' },
+      priority: { type: 'string', enum: ['script', 'cutscene', 'dev'] },
+      autoReleaseOnBlur: { type: 'boolean' },
+    },
+    handler({ owner = 'ai', priority = 'dev', autoReleaseOnBlur = false }) {
+      const h = ensureHold(owner, priority, { autoReleaseOnBlur });
+      return { held: true, owner: h.owner, priority: h.priority, token: h.token };
     },
   });
 
   reg.register('camera.release', {
-    summary: 'Release camera hold and optionally restore saved pose.',
+    summary: 'Release camera hold (verified by optional session token/owner) and optionally restore saved pose.',
     mutates: true,
-    params: { restore: { type: 'boolean' } },
-    handler: ({ restore = true }) => ({ released: releaseHold(restore), restored: restore }),
+    params: { restore: { type: 'boolean' }, token: { type: 'string' }, owner: { type: 'string' } },
+    handler: ({ restore = true, token, owner }) => releaseHold(restore, { token, owner }),
   });
 
   reg.register('camera.save', {
@@ -514,32 +623,39 @@ export function registerSceneMethods(reg, engine, ctx) {
   reg.register('camera.restore', {
     summary: 'Restore a previously saved camera pose.',
     mutates: true,
-    params: { name: { type: 'string' } },
-    handler({ name = 'default' }) {
+    params: { name: { type: 'string' }, ...credentials },
+    handler({ name = 'default', ...auth }) {
+      cameraAccess(auth);
       const pose = savedCameras.get(name);
       if (!pose) throw new RpcError('not_found', `no saved camera "${name}"`);
-      if (hold) hold.pose = { ...pose };
+      if (hold) { hold.pose = { ...pose }; hold.followId = null; }
       applyPose(pose);
       return { restored: name, position: pose.position.map(n => +n.toFixed(4)) };
     },
   });
 
   reg.register('camera.set', {
-    summary: 'Set camera position, lookAt target, fov/near/far (auto-holds if hold=true).',
+    summary: 'Set camera position, quaternion/lookAt target, fov/near/far (auto-holds if hold=true).',
     mutates: true,
     params: {
       position: { type: 'vec3' },
+      quaternion: { type: 'array' },
       lookAt: { type: 'vec3' },
       fov: { type: 'number', min: 1, max: 175 },
       near: { type: 'number', min: 0.001, max: 10000 },
       far: { type: 'number', min: 0.1, max: 1000000 },
       hold: { type: 'boolean' },
+      ...credentials,
     },
-    handler({ position, lookAt, fov, near, far, hold: take }) {
-      const h = take ? ensureHold('ai', 'dev') : hold;
+    handler({ position, quaternion, lookAt, fov, near, far, hold: take, token, owner }) {
+      cameraAccess({ token, owner });
+      const h = take ? (hold ?? ensureHold(owner || 'ai', 'dev')) : hold;
       const pose = h ? h.pose : snapshotCam();
       if (h) h.followId = null;
       if (position) pose.position = [...position];
+      if (Array.isArray(quaternion) && quaternion.length === 4 && quaternion.every(Number.isFinite)) {
+        pose.quaternion = [...quaternion];
+      }
       if (fov !== undefined) pose.fov = fov;
       if (near !== undefined) pose.near = near;
       if (far !== undefined) pose.far = far;
@@ -556,31 +672,31 @@ export function registerSceneMethods(reg, engine, ctx) {
   reg.register('camera.lookAt', {
     summary: 'Point camera at a world [x,y,z] point or entity id.',
     mutates: true,
-    params: { target: { type: 'vec3' }, id: { type: 'string' }, hold: { type: 'boolean' } },
-    handler({ target, id, hold: take }) {
+    params: { target: { type: 'vec3' }, id: { type: 'string' }, hold: { type: 'boolean' }, ...credentials },
+    anyOf: cameraTargets,
+    handler({ target, id, ...auth }) {
       const pt = id ? computeBounds(requireObject(id)).center : target;
-      if (!pt) throw new RpcError('arg.missing', 'camera.lookAt requires target or id');
-      return reg.invoke('camera.set', { lookAt: pt, hold: take }).then(r => r.value);
+      return reg.invoke('camera.set', { lookAt: pt, ...auth }).then(r => r.value);
     },
   });
 
   reg.register('camera.move', {
     summary: 'Translate camera by world delta [dx, dy, dz].',
     mutates: true,
-    params: { delta: { type: 'vec3', required: true }, hold: { type: 'boolean' } },
-    handler({ delta, hold: take }) {
-      const p = engine.camera.position;
-      return reg.invoke('camera.set', { position: [p.x + delta[0], p.y + delta[1], p.z + delta[2]], hold: take }).then(r => r.value);
+    params: { delta: { type: 'vec3', required: true }, hold: { type: 'boolean' }, ...credentials },
+    handler({ delta, ...auth }) {
+      const position = cameraLocal(engine.camera.getWorldPosition(_v).add(_v2.fromArray(delta)));
+      return reg.invoke('camera.set', { position, ...auth }).then(r => r.value);
     },
   });
 
   reg.register('camera.follow', {
     summary: 'Hold camera and follow an entity with an offset.',
     mutates: true,
-    params: { id: { type: 'string', required: true }, offset: { type: 'vec3' } },
-    handler({ id, offset = [0, 8, 12] }) {
+    params: { id: { type: 'string', required: true }, offset: { type: 'vec3' }, ...credentials },
+    handler({ id, offset = [0, 8, 12], ...auth }) {
       requireObject(id);
-      const h = ensureHold('ai', 'dev');
+      const h = cameraAccess(auth) ?? ensureHold(auth.owner ?? 'ai', 'dev');
       h.followId = id;
       h.followOffset = [...offset];
       return { following: id, offset };
@@ -590,6 +706,7 @@ export function registerSceneMethods(reg, engine, ctx) {
   reg.register('camera.orbit', {
     summary: 'Place camera on an orbit around a target point or entity.',
     mutates: true,
+    anyOf: cameraTargets,
     params: {
       target: { type: 'vec3' },
       id: { type: 'string' },
@@ -597,24 +714,25 @@ export function registerSceneMethods(reg, engine, ctx) {
       yawDeg: { type: 'number', required: true },
       pitchDeg: { type: 'number', min: -89, max: 89 },
       hold: { type: 'boolean' },
+      ...credentials,
     },
-    handler({ target, id, distance, yawDeg, pitchDeg = 25, hold: take = true }) {
+    handler({ target, id, distance, yawDeg, pitchDeg = 25, hold: take = true, ...auth }) {
       const c = id ? computeBounds(requireObject(id)).center : target;
-      if (!c) throw new RpcError('arg.missing', 'camera.orbit requires target or id');
       const yaw = yawDeg * Math.PI / 180, pitch = pitchDeg * Math.PI / 180;
-      const pos = [
+      const position = cameraLocal(_v.set(
         c[0] + Math.sin(yaw) * Math.cos(pitch) * distance,
         c[1] + Math.sin(pitch) * distance,
         c[2] + Math.cos(yaw) * Math.cos(pitch) * distance,
-      ];
-      return reg.invoke('camera.set', { position: pos, lookAt: c, hold: take }).then(r => r.value);
+      ));
+      return reg.invoke('camera.set', { position, lookAt: c, hold: take, ...auth }).then(r => r.value);
     },
   });
 
   reg.register('camera.captureOrbit', {
-    summary: 'Capture multiple orbit angles around a target and restore camera afterwards.',
+    summary: 'Capture screenshots at multiple orbit angles around a target, advancing time. Restores the camera, including an authorized hold.',
     mutates: true,
     advances: true,
+    anyOf: cameraTargets,
     params: {
       target: { type: 'vec3' },
       id: { type: 'string' },
@@ -625,25 +743,22 @@ export function registerSceneMethods(reg, engine, ctx) {
       prefix: { type: 'string' },
       settleFrames: { type: 'number', integer: true, min: 1, max: 60 },
       width: { type: 'number', integer: true, min: 64, max: 3840 },
+      ...credentials,
     },
-    async handler({ target, id, distance, angles = [0, 90, 180, 270], pitchDeg = 25, outDir, prefix = 'orbit', settleFrames = 2, width }) {
-      const wasHeld = !!hold;
-      const prevPose = snapshotCam();
-      ensureHold('ai-orbit', 'dev');
-      const shots = [];
-      try {
+    async handler({ target, id, distance, angles = [0, 90, 180, 270], pitchDeg = 25, outDir, prefix = 'orbit', settleFrames = 2, width, ...auth }) {
+      if (!angles.length || !angles.every(Number.isFinite)) throw new RpcError('arg.invalid', 'angles must be a non-empty list of finite degrees');
+      return withCapturePose(auth, async token => {
+        const shots = [];
         for (const deg of angles) {
-          await reg.invoke('camera.orbit', { target, id, distance, yawDeg: Number(deg), pitchDeg, hold: true });
+          await reg.invoke('camera.orbit', { target, id, distance, yawDeg: deg, pitchDeg, token });
           await reg.invoke('engine.step', { frames: settleFrames });
+          cameraAccess({ token });
           const path = `${outDir}/${prefix}_${deg}.png`;
           const cap = await reg.invoke('capture.frame', { path, width, diagnose: true });
           shots.push({ angle: deg, path: cap.value.path, diagnostics: cap.value.diagnostics });
         }
-      } finally {
-        if (!wasHeld) releaseHold(true);
-        else { hold.pose = prevPose; applyPose(prevPose); }
-      }
-      return { count: shots.length, shots };
+        return { count: shots.length, shots };
+      });
     },
   });
 
@@ -651,22 +766,17 @@ export function registerSceneMethods(reg, engine, ctx) {
   reg.register('camera.capture', {
     summary: 'Move camera briefly (optional) and capture a frame.',
     advances: true,
-    params: { position: { type: 'vec3' }, lookAt: { type: 'vec3' }, path: { type: 'string' }, width: { type: 'number', integer: true, min: 64, max: 3840 }, withUI: { type: 'boolean' }, diagnose: { type: 'boolean' } },
-    async handler({ position, lookAt, path, width, withUI, diagnose }) {
-      const prev = (position || lookAt) ? snapshotCam() : null;
-      const wasHeld = !!hold;
-      try {
-        if (prev) {
-          await reg.invoke('camera.set', { position, lookAt, hold: true });
-          await reg.invoke('engine.step', { frames: 1 });
-        }
-        return (await reg.invoke('capture.frame', { path, width, withUI, diagnose })).value;
-      } finally {
-        if (prev) {
-          if (!wasHeld) releaseHold(true);
-          else { hold.pose = prev; applyPose(prev); }
-        }
-      }
+    mutates: true,
+    params: { position: { type: 'vec3' }, lookAt: { type: 'vec3' }, path: { type: 'string' }, width: { type: 'number', integer: true, min: 64, max: 3840 }, withUI: { type: 'boolean' }, diagnose: { type: 'boolean' }, ...credentials },
+    async handler({ position, lookAt, token, owner, ...options }) {
+      const capture = async () => (await reg.invoke('capture.frame', options)).value;
+      if (!position && !lookAt) return capture();
+      return withCapturePose({ token, owner }, async heldToken => {
+        await reg.invoke('camera.set', { position, lookAt, token: heldToken });
+        await reg.invoke('engine.step', { frames: 1 });
+        cameraAccess({ token: heldToken });
+        return capture();
+      });
     },
   });
 }
@@ -692,7 +802,7 @@ function collectStats(scene) {
         triangles += tri * mult;
       }
       if (o.isInstancedMesh) { instancedMeshes++; instances += o.count; }
-      for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) materials.add(m);
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) materials.add(m);
     }
   });
   return { objects, meshes, visibleMeshes, instancedMeshes, instances, lights, geometries: geometries.size, materials: materials.size, triangles: Math.round(triangles) };

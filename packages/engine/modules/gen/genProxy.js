@@ -14,8 +14,7 @@ import { geometryOf } from './genGeometry.js';
 
 const PART_STEP = 64;   // part copies transformed per jobs step
 /** Bump when the merge itself changes what it outputs: part of every proxy key */
-export const PROXY_VERSION = 1;
-const _m = new THREE.Matrix4(), _rel = new THREE.Matrix4();
+export const PROXY_VERSION = 2;
 
 /** The meshes of a part prototype that a proxy can merge, in the order `mesh` of an output entry counts them: plain static meshes with one material @param {THREE.Object3D} obj @returns {THREE.Mesh[]} */
 export function partMeshes(obj) {
@@ -44,7 +43,7 @@ export async function runProxy(graph, msg, o) {
   const protos = new Map(await Promise.all([...models].map(async ([k, m]) => [k, await protoOf(E, graph, m)])));
   const it = steps(outs, protos, msg);
   let r;
-  if (E.jobs) r = await E.jobs.add(it, { priority: o.priority });
+  if (E.jobs && (o.stream || E.jobs.live)) r = await E.jobs.add(it, { priority: o.priority });
   else { let s; while (!(s = it.next()).done); r = s.value; }
   graph._stats.merges += r.merged;   // mergeCommon calls: what a second start with the output in the cache does not make
   return r;
@@ -58,15 +57,17 @@ function* steps(outs, protos, msg) {
     if (s?.position?.length) put('s|' + (s.material ?? '') + '|' + !!s.color, { material: s.material ?? null }, geometryOf(s));
     yield;
   }
+  // Each job can suspend between copies of a mesh and resume after another job.
+  const transform = new THREE.Matrix4(), relative = new THREE.Matrix4();
   let n = 0;
   for (const out of outs) for (const { model, m } of out.parts ?? []) {
     const key = JSON.stringify(model), meshes = partMeshes(protos.get(key).obj), root = protos.get(key).obj;
     root.updateMatrixWorld(true);
     for (let i = 0; i < meshes.length; i++) {
-      _rel.copy(root.matrixWorld).invert().multiply(meshes[i].matrixWorld);
+      relative.copy(root.matrixWorld).invert().multiply(meshes[i].matrixWorld);
       for (let k = 0; k < m.length / 16; k++) {
-        _m.fromArray(m, k * 16).multiply(_rel);
-        put('p|' + key + '|' + i, { model, mesh: i }, meshes[i].geometry.clone().applyMatrix4(_m));
+        transform.fromArray(m, k * 16).multiply(relative);
+        put('p|' + key + '|' + i, { model, mesh: i }, meshes[i].geometry.clone().applyMatrix4(transform));
         if (++n % PART_STEP === 0) yield;
       }
     }

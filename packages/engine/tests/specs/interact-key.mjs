@@ -1,17 +1,41 @@
 // The interact key end to end, by a real key press. Why not through ops: the op always worked; what broke was a game where E reaches nothing while check, smoke,
 // describe and ops all passed. So the guards press the keyboard, and the no-key case asserts every tool tells the truth.
-const setup = async (ev, keys) => ev(async keys => {
+const setup = async (ev, keys, hold = 0) => ev(async ({ keys, hold }) => {
   await __t.until(() => engine.dev.state.applied, 10000);
   if (keys !== undefined) engine.input.bind('interact', keys);
   const p = engine.control.position(), m = new window.THREE.Mesh();
   m.position.set(p.x + 0.5, p.y ?? 0, p.z); m.name = 'key-test'; engine.scene.add(m);
   window.used = 0;
-  __t.interact(m, { id: 'key-test', label: 'Pick up', enabled: () => !window.off, onUse: () => { window.used++; } });
+  __t.interact(m, { id: 'key-test', label: 'Pick up', hold, enabled: () => !window.off, onUse: () => { window.used++; } });
   return { offers: engine.ops.list({ available: true }).filter(o => o.name === 'interaction.use'), code: engine.ops.can('interaction.use', { id: 'key-test' }) };
-}, keys);
+}, { keys, hold });
 const prompt = ev => ev(() => document.querySelector('.threedog-prompt')?.textContent ?? '');
 
 export const specs = [
+  {
+    name: '[guard] interact key: pointer holds use fixed steps and cannot click through on release',
+    url: '/tests/uinokey/index.html',
+    async run({ page, check, ev, frames }) {
+      await setup(ev, [], 0.5);
+      await frames(3);
+      await ev(() => { engine.dev.halt(); });
+      const step = n => ev(n => {
+        for (let i = 0; i < n; i++) engine.dev.step(1 / 60, { render: false, describe: false });
+        return { used: window.used, progress: engine.interactions.holding?.progress ?? null };
+      }, n);
+      await page.hover('.threedog-prompt');
+      await page.mouse.down();
+      const early = await step(10);
+      await page.mouse.up();
+      const released = await step(1);
+      check('short hold cancels without click', early.progress > 0 && early.progress < 1 && !released.used && released.progress === null, JSON.stringify({ early, released }));
+      await page.hover('.threedog-prompt');
+      await page.mouse.down();
+      const full = await step(35);
+      await page.mouse.up();
+      check('use happens while pressed and only once', full.used === 1 && full.progress === null && (await step(1)).used === 1, JSON.stringify(full));
+    },
+  },
   {
     name: '[guard] interact key: a real E press uses the thing, and a rebound key keeps working (the old one stops)',
     url: '/tests/ui/index.html?mode=default&play',

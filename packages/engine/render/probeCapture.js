@@ -6,7 +6,7 @@
 // Resolution: S is the render resolution (pixels per face), P the projection resolution (≤ 16). When S > P, pass A averages each P texel over its (S/P)² sub-texels weighted by exact solid angle, and pass B reads P like three's projection;
 // forcing it into one pass would make every coefficient fragment re-read S² sub-texels, with no saving in reads. In-texel averaging equals convolution with a narrow kernel, multiplying the l = 1, 2 bands by a computable factor, computed at startup from the layout and divided out in pass B.
 import * as THREE from 'three/webgpu';
-import { Fn, Loop, int, ivec2, float, vec3, vec4, array, atan, abs, dot, screenCoordinate, texture, uniform, uniformArray } from 'three/tsl';
+import { context, Fn, Loop, int, ivec2, float, vec3, vec4, array, atan, abs, dot, screenCoordinate, texture, uniform, uniformArray } from 'three/tsl';
 import { replaceSunLights, restoreSunLights } from 'three/addons/lighting/LightProbeGridUtils.js';
 import { mulberry32 } from '../core/base/mulberry32.js';
 import { freshFrame, borrowRenderer, sceneLights } from './backend.js';
@@ -261,7 +261,7 @@ export function makeCaptureTarget(counts) {
  * only: capture just these probes (capture-order indices, ascending); uncaptured ones are 0 in the atlas (GI knows before capture which probes will be read, design §11.4-1). Omitted = capture all.
  * @param {any} e has renderer, scene, camera @param {{ counts: number[], target: ReturnType<typeof makeCaptureTarget>, position: (ix: number, iy: number, iz: number, out: THREE.Vector3) => void,
  *   rotation: ((ix: number, iy: number, iz: number, out: number[]) => void) | null, resolution: number, chunk?: number, near?: number, far?: number, only?: number[] | null,
- *   include?: (o: THREE.Object3D) => boolean, hidden?: () => THREE.Object3D[], around?: () => (() => void) | void, live?: any[] }} o
+ *   include?: (o: THREE.Object3D) => boolean, hidden?: () => (THREE.Object3D | THREE.Material)[], around?: () => (() => void) | void, live?: any[] }} o
  */
 export function* captureSteps(e, o) {
   const [nx, ny, nz] = o.counts, n = nx * ny * nz, chunk = o.chunk ?? BATCH, r = e.renderer, k = kit();
@@ -308,6 +308,18 @@ export function* captureSteps(e, o) {
   }
 }
 
+// Context identity participates in Three's pipeline key and follows deferred compilation.
+// Cache once per parent context so each probe step can reuse its compiled materials.
+const probeContexts = new WeakMap();
+function probeContext(parent) {
+  let entry = probeContexts.get(parent);
+  if (!entry || entry.version !== parent.version) {
+    entry = { version: parent.version, node: context(parent, { threedogProbeCapture: true }) };
+    probeContexts.set(parent, entry);
+  }
+  return entry.node;
+}
+
 /**
  * The scene as a capture draws it, the one place that sets it up (captureSteps for the draw, compileCapture for its programs ahead of time).
  * enter() hides the other probe lights (but live) and the meshes include rejects, runs around(), and does what three's own bake did for us: xr and the
@@ -315,7 +327,7 @@ export function* captureSteps(e, o) {
  * every shadow map drawn at most once per capture (needsUpdate on the first step, autoUpdate off). exit() puts all of it back.
  * Every program the capture builds depends on this state (the light set, fog, environment), so a compile ahead of the capture must see the same one.
  * @param {any} e has renderer, scene, camera
- * @param {{ include?: (o: THREE.Object3D) => boolean, hidden?: () => THREE.Object3D[], around?: () => (() => void) | void, live?: any[] }} o
+ * @param {{ include?: (o: THREE.Object3D) => boolean, hidden?: () => (THREE.Object3D | THREE.Material)[], around?: () => (() => void) | void, live?: any[] }} o
  * @returns {{ enter(first?: boolean): void, exit(): void }}
  */
 function captureState(e, o) {
@@ -325,10 +337,13 @@ function captureState(e, o) {
     enter(first = false) {
       // the scene's tracked sets, not a walk: on a 31k-mesh town two walks with these tests were 70 ms of every step (staticSets, sceneLights)
       const hide = [], lights = sceneLights(scene);
+      // include() is game code: record every restoration target before the first visibility edit.
+      was = { hide, undo: null, context: r.contextNode, xr: r.xr?.enabled, insp: r.inspector?.enabled,
+        autoMat: scene.matrixWorldAutoUpdate, shadows: [], suns: null };
       for (const x of lights) if (x.visible && (x.isLightProbe || (x.isLightProbeGrid && !o.live?.includes(x)))) { x.visible = false; hide.push(x); }
       if (o.hidden) { for (const x of o.hidden()) if (x.visible) { x.visible = false; hide.push(x); } }
       else if (o.include) { const { statics, others } = staticSets(scene); for (const set of [statics, others]) for (const x of set) if (x.visible && !o.include(x)) { x.visible = false; hide.push(x); } }
-      was = { hide, undo: null, xr: r.xr?.enabled, insp: r.inspector?.enabled, autoMat: scene.matrixWorldAutoUpdate, shadows: [], suns: null };
+      r.contextNode = probeContext(was.context);
       was.undo = o.around?.();
       if (r.xr) r.xr.enabled = false;
       if (r.inspector) r.inspector.enabled = false;
@@ -347,13 +362,14 @@ function captureState(e, o) {
     exit() {
       if (!was) return;
       const w = was; was = null;
+      r.contextNode = w.context;
       for (const [sh, auto] of w.shadows) sh.autoUpdate = auto;
       if (w.suns) restoreSunLights(scene, w.suns);
       scene.matrixWorldAutoUpdate = w.autoMat;
       if (r.xr) r.xr.enabled = w.xr;
       if (r.inspector) r.inspector.enabled = w.insp;
-      w.undo?.();
-      for (const x of w.hide) x.visible = true;
+      try { w.undo?.(); }
+      finally { for (const x of w.hide) x.visible = true; }
     },
   };
 }
@@ -367,7 +383,7 @@ function captureState(e, o) {
  *    throwaway target. The lit draw itself hits the programs compiled in the first step.
  * The cameras sit at the view camera and frustum culling is off for both steps, so every object in the scene is built, not only the ones a first batch of
  * probes happens to see. One compileAsync at a time on a renderer: the caller chains it after any other.
- * @param {any} e @param {{ resolution: number, near?: number, far?: number, include?: (o: THREE.Object3D) => boolean, hidden?: () => THREE.Object3D[], around?: () => (() => void) | void, live?: any[] }} o
+ * @param {any} e @param {{ resolution: number, near?: number, far?: number, include?: (o: THREE.Object3D) => boolean, hidden?: () => (THREE.Object3D | THREE.Material)[], around?: () => (() => void) | void, live?: any[] }} o
  * @returns {Promise<void>}
  */
 export function compileCapture(e, o) {

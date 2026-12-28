@@ -12,9 +12,8 @@
 //   // main-loop   the main loop converts real time to game time (tick in core/engine/loop.js), and waits that yield to the browser while loading / setting up a scenario (startup.js, UrlState.js)
 // A tag may be followed by an explanation, e.g. // presentation: bird-call pitch jitter.
 // Example: src.playbackRate.value = 0.5 + Math.random() * 0.5;   // presentation
-import { ts, engineFiles, parse, lines, lineOf, lineTag, reE } from './_lib.mjs';
+import { ts, engineFiles, parse, lines, lineOf, lineTag, reE, REAL_TIME_TAGS as TAGS } from './_lib.mjs';
 
-export const TAGS = ['presentation', 'measure', 'debug', 'wall-clock', 'main-loop'];
 // Whole file exempt: [path regex, reason]
 const ALLOW_FILES = [
   [reE('modules\\/debug\\/'), 'the debug panel is a dev tool'],

@@ -687,6 +687,10 @@ export const specs = [
         m.playStinger('win', { duck: 0.3 }); m.playStinger('win', { duck: 0.3 });
         waiting[0](handle()); await new Promise(res => setTimeout(res, 0));   // the first one sounds and dips the bed
         out.during = { stingers: m._stingers.size, bed: bed() };
+        const end = m._trackStinger(handle(), 0.1);
+        out.overlap = bed();
+        end();
+        out.restored = bed();
         await E.session.newGame();
         out.after = { removed, stingers: m._stingers.size, bed: bed() };
         waiting[1](handle()); await new Promise(res => setTimeout(res, 0));   // the second finishes loading in the new playthrough
@@ -694,6 +698,7 @@ export const specs = [
         E.dispose(); [console.error, console.warn] = quiet;
         return out;
       });
+      check('ending a stronger dip restores the other live dip', r.overlap === 0.1 && r.restored === 0.3, show(r));
       check('the stinger sounded and dipped the music', r.during.stingers === 1 && r.during.bed < 1, show(r));
       check('the new game stopped it and gave the music its full level', r.after.removed === 1 && r.after.stingers === 0 && r.after.bed === 1, show(r));
       check('the one still loading is removed when it arrives and dips nothing', r.late.removed === 2 && r.late.stingers === 0 && r.late.bed === 1, show(r));

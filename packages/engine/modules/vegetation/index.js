@@ -5,13 +5,16 @@
 import { vegetationModel } from '../../core/assets/namedModel.js';
 import { reportError } from '../../core/base/errors.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
+import { ringsFor } from '../../core/stream/chunkStream.js';
 import { Vegetation } from './Vegetation.js';
 import { VegetationDraw } from './draw.js';
 import { GROUND_DEFAULTS } from './groundChunks.js';
 import { codedError } from '../../core/base/errorHints.js';
+import { vegetationGuard } from './options.js';
 
 const OPTS = ['chunkSize', 'viewDistance', 'density', 'area', 'seed'];
 const VEG_PARAMS = keysSchema(OPTS, GROUND_DEFAULTS);   // defaults of the own-chunks mode (without terrain)
+export const optionGuardsByModule = { vegetation: [vegetationGuard] };
 /**
  * The vegetation section of content data: model names resolve through vegetationModel, the same resolver vegetation.define uses for a name. All kinds register at
  * the same moment once all models are ready, since each registration rebuilds terrain chunks. One model that fails does not stop the others.
@@ -48,9 +51,10 @@ const VEGETATION_CONTENT = {
  * engine.vegetation.define('weed', { geometry, rule: { perChunk: 300 }, densityMap: (x, z) => zoning.wild(x, z) });   // 0..1 per spot, game data
  */
 export function vegetation(opts = {}) {
-  readParams('vegetation', VEG_PARAMS, opts);
+  const params = readParams('vegetation', VEG_PARAMS, opts);
+  ringsFor(params.viewDistance, params.chunkSize);
   let v = null, own = null, drawPart = null;
-  const data = { content: { vegetation: VEGETATION_CONTENT }, name: 'vegetation', skipKind: 'approx', type: 'world', provides: ['vegetation'], label: 'Vegetation', params: VEG_PARAMS, options: opts, stage: 'ground', after: ['terrain', 'level'], optional: ['terrain', 'level', 'settings'],
+  const data = { content: { vegetation: VEGETATION_CONTENT }, name: 'vegetation', requires: ['@streaming'], skipKind: 'approx', type: 'world', provides: ['vegetation'], label: 'Vegetation', params: VEG_PARAMS, options: opts, stage: 'ground', after: ['terrain', 'level'], optional: ['terrain', 'level', 'settings'],
     install(e, ctx) {
       e.i18n.set({ 'zh-CN': { 'module.vegetation': '植被' }, en: { 'module.vegetation': 'vegetation' } });
       v = new Vegetation(e, opts, ctx);
@@ -81,7 +85,7 @@ export function vegetation(opts = {}) {
   const lookModule = {
     // the same vegetation({...}) call (its options are the data part's; the draw part reads the species' define() options)
     name: 'vegetationDraw', skipKind: 'none', type: 'picture', mount: 'gfx.vegetation', label: 'Vegetation drawing', params: VEG_PARAMS, options: opts, requires: ['vegetation'], provides: ['vegetation-draw'], stage: 'effects',
-    install(e) { e.i18n.set({ 'zh-CN': { 'module.vegetationDraw': '植被外观' }, en: { 'module.vegetationDraw': 'vegetation drawing' } }); drawPart = new VegetationDraw(e, v); return drawPart; },
+    install(e) { e.i18n.set({ 'zh-CN': { 'module.vegetationDraw': '植被外观' }, en: { 'module.vegetationDraw': 'vegetation drawing' } }); drawPart = new VegetationDraw(e, e.vegetation); return drawPart; },
     frame() { drawPart.updateFade(); drawPart.updateLod(); drawPart.updateCards(); },
     describe() { return { chunks: drawPart?.meshes.size ?? 0 }; },
     dispose() { drawPart?.dispose(); drawPart = null; },
@@ -95,4 +99,5 @@ export function vegetation(opts = {}) {
 export const handRolled = [
   { kind: 'plants', docRef: 'recipes/17-terrain-plants.md §"Parts you can use alone"', seen: 'plants scattered as an InstancedMesh of its own', use: 'engine.vegetation.define(name, { model, rule }): chunks, LOD, impostor cards, wind, felling and saves; on ground that is no height field keep yours and reuse its parts', quiet: /\bvegetation\.define\b|\bvegetation\(\s*[{)]/, code: /\bnew\s+(?:THREE\.)?InstancedMesh\s*\(/, near: [{ re: /(?<!s)tree|grass|bush|shrub|foliage|vegetation|flora|forest|fern|flower|leaves|leaf|trunk|canopy|conifer|broadleaf|sapling|\bplants?\b|\b(?:pine|oak|birch|palm)s?\b/i, lines: 12, on: 'raw' }] },
   { kind: 'impostor', docRef: 'recipes/17-terrain-plants.md §"Parts you can use alone"', seen: 'impostor / billboard cards baked by hand', use: "engine.vegetation.define(name, { impostor: true }): far cards baked from the species' own model and lit live (WebGPU), for plants vegetation places", quiet: /\bvegetation\.define\b/, code: /\b\w*(?:impostor|billboard|cardAtlas)\w*/i, near: [{ re: /RenderTarget\b|DataArrayTexture\b|readRenderTargetPixels|setRenderTarget\s*\(/, lines: 12 }] },
+  { kind: 'floraTree', layer: 'optional-preset', docRef: 'recipes/17-terrain-plants.md §14', seen: 'a hand-rolled procedural tree or foliage cluster builder', use: '@threedog/flora (createTree / createBush / createGrassClump / createFlower / createRock): procedural trees and foliage with vertex AO and wind weights', quiet: /\b(?:createTree|createBush|createGrassClump|createFlower|createRock|listTreePresets)\b/, quietRaw: /@threedog\/flora\b/, code: /\b(?:function\s+\w*(?:Tree|Canopy|Foliage|Bush|Shrub)\w*\s*\(|(?:const|let)\s+\w*(?:Tree|Canopy|Foliage|Bush|Shrub)\w*\s*=\s*(?:\([^)]*\)|\w+)\s*=>)/i, near: [{ re: /\b(?:CylinderGeometry|ConeGeometry|IcosahedronGeometry|DodecahedronGeometry|SphereGeometry)\b/, lines: 12 }] },
 ];

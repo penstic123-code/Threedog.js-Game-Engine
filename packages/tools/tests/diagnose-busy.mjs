@@ -22,6 +22,8 @@ export async function run({ check }) {
     writeFileSync(join(dir, '.threedog', 'dev.json'), JSON.stringify({ port: srv.address().port, token: 't', pid: process.pid }));
     const d = await diagnose(dir);
     check('names the live server and says wait, not "No dev server is running"', d?.kind === 'busy' && /is running/.test(d.text) && !/No dev server is running/.test(d.text) && /retry/.test(d.text), d?.text);
+    const stop = await stopServer(dir, { session: false });
+    check('stop keeps a busy manual server discoverable', !stop.ok && stop.kind === 'busy' && existsSync(join(dir, '.threedog/dev.json')), stop.text);
     // a record whose process is gone: the words of connect.mjs differ from "no dev server", the code must not
     writeFileSync(join(dir, '.threedog', 'dev.json'), JSON.stringify({ port: 1, token: 't', pid: 2 ** 22 + 1 }));
     const stale = await execute(dir, 'describe');

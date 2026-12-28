@@ -48,7 +48,8 @@ export const specs = [
         const { make, frames, fullKinds: gens } = threedogGenTown, E = make({ threads: false, saveKey: 'gen-hot-cutoff', kinds: null });
         // buildings -> tally (a visible kind that reads buildings): the tally's output is the number of parts
         E.gen.add(gens);
-        E.gen.add({ name: 'tally', cell: 64, show: { distance: 100 }, inputs: { b: { from: 'buildings' } }, run: ctx => ({ shell: null, parts: [], colliders: new Float32Array(0), n: Uint32Array.of(ctx.in.b.map(c => c.out.parts?.length ?? 0).reduce((a, b) => a + b, 0)) }) });
+        const tally = radius => ({ params: { radius }, name: 'tally', cell: 64, show: { distance: 100 }, inputs: { b: { from: 'buildings' } }, run: ctx => ({ shell: null, parts: [], colliders: Float32Array.of(ctx.cell.x0, ctx.cell.z0, ctx.params.radius), n: Uint32Array.of(ctx.in.b.map(c => c.out.parts?.length ?? 0).reduce((a, b) => a + b, 0)) }) });
+        E.gen.add(tally(1));
         await E.start();
         E.view.focus.set(0, 0, 0);
         const G = E.gen, B = () => G._tables.get('buildings'), Y = () => G._tables.get('tally');
@@ -61,12 +62,20 @@ export const specs = [
         const swap = await G.add(same).swap;
         const after = runs();
         const out = { swap, buildings: after.buildings - before.buildings, tally: (after.tally ?? 0) - (before.tally ?? 0), loaded: B().stats.loaded, same: [...B().chunks.values()].every((c, i) => c.group === groups[i]) };
+        const radii = () => [...Y().chunks.values()].every(c => !c.group && c.colliders.circles[2] === 2);
+        const changed = await G.add(tally(2)).swap;
+        out.colliders = !!changed && radii() && G.add(tally(2)).swap === null;
+        try { G.add({ ...tally(3), inputs: { b: { from: 'buildings', reach: Infinity } } }); }
+        catch (err) { out.refused = err.code === 'gen-kind' && radii(); }
+        out.restored = !!(await G.add(tally(1)).swap) && [...Y().chunks.values()].every(c => c.colliders.circles[2] === 1);
         E.dispose();
         return out;
       });
       check('the changed kind ran again in every loaded cell', r.buildings === r.loaded, JSON.stringify(r));
       check('the kind that reads it ran 0 times: its inputs came out the same, so its key is the one it had (early cutoff)', r.tally === 0 && r.swap.cutoff > 0 && r.swap.cutoff === r.swap.chunks.tally.same, JSON.stringify(r));
       check('no chunk was rebuilt: every cell keeps its group', r.same && r.swap.chunks.buildings.swapped === 0 && r.swap.chunks.tally.swapped === 0, JSON.stringify(r.swap));
+      check('a parameter edit refreshes colliders without a mesh and a repeated save is a no-op', r.colliders, JSON.stringify(r));
+      check('infinite input reach is refused before replacement and a valid update restores the original radii', r.refused && r.restored, JSON.stringify(r));
     },
   },
   {

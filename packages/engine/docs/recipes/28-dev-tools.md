@@ -3,9 +3,11 @@
 > **Covers:** driving the running game from the terminal: describe, step, press, state, scenarios, snapshots, MCP; the capability catalog and the picture menu: what this game can do, asked at run time.
 > **Use when:** checking a change without a screenshot or a browser script. Or: before reading docs, to see what is installed.
 > **Shortest:** `threedog describe -w my-game`. Or: `engine.dev.catalog()` / `threedog catalog`.
-> **Sections:** 1 Usage: run a scripted check on · 2 `state` from the CLI (`time=17:40 weather=rain`) · 3 Notes · 4 Hold a button down in a · 5 Start the game from the command · 6 Import a game module inside a · 7 A scripted playthrough, and three kinds · 8 Windows / PowerShell notes · 9 Speed, the command session, and checks · 10 Several agents building at the same · 11 Let describe see the game's own · 12 Safety · 13 Reuse in scenario tests · 14 Describe snapshots instead of screenshots · 15 Show the latest errors: they carry · 16 Reusable scenarios · 17 MCP server: Claude Code, Cursor and · 18 When something happens: which tool · 19 Expectations: keep a number or threshold · 20 Capability catalog: ask what the game · 21 Ask: which effects, modules and ops · 22 Declare args once (ops) · 23 Declare module options once (`readParams`) · 24 Debugging with it · 25 "How do I get this effect":
+> **Sections:** 1 Usage: run a scripted check on · 2 `state` from the CLI (`time=17:40 weather=rain`) · 3 Notes · 4 Hold a button down in a · 5 Start the game from the command · 6 Import a game module inside a · 7 Clean start script for one transition · 8 Windows / PowerShell notes · 9 Speed, the command session, and checks · 10 Several agents building at the same · 11 Let describe see the game's own · 12 Safety · 13 Reuse in scenario tests · 14 Describe snapshots instead of screenshots · 15 Show the latest errors: they carry · 16 Reusable scenarios · 17 MCP server: Claude Code, Cursor and · 18 When something happens: which tool · 19 Expectations: keep a number or threshold · 20 Capability catalog: ask what the game · 21 Ask: which effects, modules and ops · 22 Declare args once (ops) · 23 Declare module options once (`readParams`) · 24 Debugging with it · 25 "How do I get this effect":
 
-After changing code, ask the running game instead of writing a playwright script or taking a screenshot: look, advance time, press keys, change state. Output is a few English lines.
+Test a changed rule directly first. When a transition needs input, start from a known state in a matching session, use a short input and read back the result. For visual changes inspect a few relevant frames. Leave first impressions, control feel, pacing, audiovisual quality, fun and natural completion to the user. Never automate a full playthrough for routine development. The browser bridge commands below are distinct from Native schema and control tools.
+
+In a Native project use `node .threedog/run.mjs tools how "<English task>"` or `node .threedog/run.mjs tools how --browse` offline. Open the returned topic with `npm.cmd run --silent schema -- <topic>`. Check `npm.cmd run live -- sessions` and `npm.cmd run live -- status` before acting on a running project. Confirm the PID and loaded source. A partial match is a lead for further reading.
 
 The bridge (`op`, `step`, `state`, `js`) alters the running game and its saves only, never the level: edit `content/*.js` or the level model and reload.
 
@@ -62,7 +64,8 @@ Every command and its options are in `../COMMANDS.md`. What each does to the gam
 - A test page runs the bundled game, so `import('/game/x.js')` is a 404: use `window.game` or `engine` (set next to `window.engine = engine`).
 - Never ready: the dev server attaches `window.engine` itself, but a bundled build (npm test) needs `window.engine = engine;` before `await engine.start()`; the timeout error says which is missing.
 
-## 7. A scripted playthrough, and three kinds of check
+## 7. Clean start script for one transition
+Leave the full playthrough to the user. Use a disposable test profile for this example. The fresh option deletes saves.
 ```
 threedog state fresh=1 play=1         # clean start: no saves, past the title
 threedog state pos=0,0 time=12:00     # known place
@@ -77,9 +80,9 @@ The same steps as a file: `tests/scenarios/<name>.json` with `{ "press": …, "f
 - **Simulated-input checks** (`press`, `engine.input.simulate`): bridge key events through the game's input path, never a physical keyboard/mouse. `verify` prints which layer each check ran on, what it did **not** prove (pointer lock and mouse look, real GPU/visuals, real FPS) and coverage (ops run vs defined; modules tested, indirect or untested; from `engine.dev.catalog()`); `scenario` prints the same, `--json` the full lists.
 - **Visual checks** (`shot --live`, `shot`): the only ones that see the picture (exposure, color, UI overlap). Slowest; take them last.
 
-**Script the failures, not only the win.** Every end state gets a scenario: lose, respawn, retry, reload mid-run (`threedog reload` between bridge commands; a scenario file has no reload step). Read `ops never run` in the `verify` report, then check where the player stands after a failure: a closed-off respawn point, a hit landing after contact should end, a timer or lock left over.
+For a changed end condition test the rule directly and check the affected transition from a nearby state. For example, after a respawn check that the player can move and no timer or lock remains. Label seeded states in the report. They cannot establish that a player can reach that state unaided.
 
-Playing through from a script, four time sinks:
+Four common delays when checking a transition
 - **Advance time yourself.** On a headless page the clock moves only on `step` and `press`, so `await player.walkTo(spot)` never returns. Start it,
   step, then await: `const w = engine.players.local.character.walkTo(spot); step(5); return await w`. A `js` script whose page clock stands still for 120 s ends with that reason.
 - **Continue finishes after `press` returns.** The load is async, so the first lines of `press` on a title still say `windows open title`; the `Changed:` line and the next command show it closed. A load that waits on frames needs a `step` on a halted page.
@@ -114,11 +117,13 @@ A game's own state (score, number of targets, crops) is not in `describe` by def
 ```js
 engine.describe.add('range', () => ({ score, targets: targets.length }));  // the returned handle's .remove() cancels it
 ```
+Keep these callbacks read-only. When asking for project sections alone, `engine.describe('range')` can skip unrelated project callbacks. Reading an earlier section through `ctx.out` builds it on demand. Standard sections such as time can still need contributions from many hooks.
+
 After that `threedog describe range` shows it, and `describe.text()` lists it before the module lines. The name must not collide with a core field or a module name;
 a callback that throws shows `{ error }` for this item only. **Large games use modules** (29-modules.md): the module's `describe(e, ctx)` hook goes into `describe().<module name>`.
 
 ## 12. Safety
-The bridge exists only in the dev server (`apply: 'serve'`); built and preview output contains no bridge code. The command entry point `POST /__threedog/cmd` accepts only local connections, requires the random token in `.threedog/dev.json`, the Host must
+The browser bridge exists only in the dev server (`apply: 'serve'`); built and preview output contains no bridge code. The command entry point `POST /__threedog/cmd` accepts only local connections, requires the random token in `.threedog/dev.json`, the Host must
 be localhost, and anything carrying an Origin (sent from a web page) is rejected.
 
 ## 13. Reuse in scenario tests
@@ -153,15 +158,22 @@ combination so tests and scenarios reuse it.
 `threedog mcp` runs the dev bridge as an MCP server over stdio. Each command becomes a tool of the same name (22 tools: `play`, `status`, `describe`, `step`, `press`, `shot`, `inspect`, `op`, `reload`, `how`, `check`, `impact`, `catalog`, `lib_list`...) with these folded in: `describe` takes `save` / `diff`, `inspect` takes `target` scene / pixel, `status` takes `task`, `press` takes `for`, `op` with no name lists the offers, `verify` runs scenarios, `lib_list` takes `from` / `examples`) and returns the same text as the
 command line (every default answer fits in about 4 KB; a bigger `data` payload names `threedog <cmd> --json`); `shot` also returns the PNG as an image, 480 px wide by default (`width` for more; the full file is saved). `picture_palette` and `picture_compare` need no game (recipe 26). It finds the dev server through `.threedog/dev.json`; with none running, call `play` (or `npm run dev`). It is a local client of the bridge, opens no port, and every check in section 5 still applies. `op` and `step` change the session and its saves only, never the level.
 
-Claude Code (in the game folder; in the engine repository add `-w name` after `mcp`):
+Universal stdio MCP config (`threedog init` writes all three files automatically — `.mcp.json`, `.cursor/mcp.json`, and `.vscode/mcp.json`; in the engine repository add `"-w", "<name>"` after `"mcp"`): <!-- r18-ignore-line -->
+```json
+{
+  "mcpServers": {
+    "threedog": {
+      "command": "node",
+      "args": ["node_modules/@threedog/tools/bin/threedog.mjs", "mcp"]
+    }
+  }
+}
+```
+VS Code Copilot uses `"servers"` with `"type": "stdio"` in `.vscode/mcp.json`. <!-- r18-ignore-line -->
+Client-specific CLI example (Claude Code, in the game folder):
 ```
 claude mcp add threedog -- node node_modules/@threedog/tools/bin/threedog.mjs mcp
 ```
-Cursor, `.cursor/mcp.json` in the game folder: <!-- r18-ignore-line -->
-```
-{ "mcpServers": { "threedog": { "command": "node", "args": ["node_modules/@threedog/tools/bin/threedog.mjs", "mcp"] } } }
-```
-`threedog init games/<name>` writes a `.mcp.json` like this into the new game.
 
 The `js` tool (arbitrary code in the page) is off by default; `threedog mcp --allow-js` enables it, for development only. Other options: `-w name`
 (workspace), `--page /<page>.html` (page path).
@@ -275,11 +287,12 @@ The schema types are those of op args plus `object`, `array` and `function` (opt
 time hooks; a `fixed` hook without `skip` is listed under problems (recipe 29).
 
 ## 25. "How do I get this effect": `threedog how`
-`threedog how "rain"` (the MCP tool `how` is the same answer) scores the words of the task against the AI.md task rows and the recipe headings, then leads with one
+Translate the task to English. In a Native project, start with the local topic and its schema. Check session methods against a matching session. Shared references need a separate check for Native prerequisites.
+For Web, `threedog how "rain"` (the MCP tool `how` is the same answer) scores the words of the task against the AI.md task rows and the recipe headings, then leads with one
 recommended route. That is a first read, never the only allowed way. Under it: whether the route is installed in this game (the game's `engine.use` calls, or the page's catalog when
 one is attached), which dependency is missing, a minimal example, and the next route when it does not fit. `--full` lists the other routes with their paragraphs, your library's
 entries and this game's own modules. It works with no page and answers the same every run. Words match at a word start (`rain` does not hit `terrain`). A weak match
-recommends nothing and lists the closest hits; rephrase, or read AI.md.
+recommends nothing. Split the request or use `threedog how --browse`.
 
 ## 26. Why is this mesh this colour? (material provenance)
 `engine.dev.inspect.scene()` / `threedog inspect scene` list, for each mesh, one `material:` line and the renderer line (tone mapping, exposure; the same text as `describe().render`). Diagnostics only: nothing about the picture changes.

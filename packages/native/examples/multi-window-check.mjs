@@ -48,7 +48,7 @@ const sample = () => { globalThis.gc?.(); return { handles: native.resourceStats
  * mode：'plain' 直接 renderer.render；'framegen' 走画质管线同款的场景 pass（带速度）并开帧生成；'dlss' 场景 pass 后接 DLSS 超分
  */
 async function openView(title, color, w, h, mode = 'plain') {
-  const renderer = await new NativeRenderer({ width: w, height: h, windowed: true }).init();
+  const renderer = await new NativeRenderer({ width: w, height: h, windowed: true, frameGen: mode === 'framegen' }).init();
   const size = renderer.backend.openWindow(title, w, h);
   renderer.setSize(size.width, size.height, false);
   const scene = new THREE.Scene();
@@ -107,10 +107,11 @@ async function settle(views, n) {
 
 const W = 640, H = 360;
 if (FRAMEGEN) {
-  const probe = await new NativeRenderer({ width: 64, height: 64, windowed: true }).init();
+  const probe = await new NativeRenderer({ width: 64, height: 64, windowed: true, frameGen: true }).init();
   probe.backend.openWindow('probe', 64, 64);
-  const fgSupport = native.queryFrameGen(), dlss = probe.info.upscale.dlss;
+  const fgSupport = native.queryFrameGen(true), dlss = probe.backend.probeUpscale({ dlss: true }).dlss;
   await probe.dispose();
+  if (typeof fgSupport.supported !== 'boolean' || typeof dlss !== 'boolean') throw new Error('Unresolved frame generation or DLSS capability');
   if (!fgSupport.supported || !dlss) { console.log(`skip: --framegen needs DLSS frame generation and DLSS (frame generation: ${fgSupport.supported ? 'yes' : fgSupport.reason}; DLSS: ${dlss ? 'yes' : 'no'})`); process.exit(0); }
 }
 const main = await openView('multi-window 0', 0xff2020, W, H, FRAMEGEN ? 'framegen' : 'plain');
@@ -206,7 +207,13 @@ if (!FRAMEGEN) {
   await settle([main], 3);
 }
 
-main.frameGen?.disable();
+if (main.frameGen) {
+  const before = main.frameGen.describe();
+  main.frameGen.disable();
+  const off = native.queryFrameGen();
+  check(!off.enabled && off.status === 'idle' && off.lastPresentedDelta === 0 && off.vramMB === 0 &&
+    off.presentedFrames === before.presentedFrames && off.reflex, 'disable clears the current sample, retaining presentation history and explicit Reflex');
+}
 main.pipeline?.dispose();
 await main.renderer.dispose();
 console.log(`[multi-window-check] ${failed ? 'FAILED' : 'ok'}`);

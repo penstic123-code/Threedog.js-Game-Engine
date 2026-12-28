@@ -5,7 +5,7 @@ export function worldPos({ cam }, o) { return o.getWorldPosition(cam.position.cl
 /** Lights the game added (not the engine's sun / hemisphere) whose range reaches the view. Casting a shadow does not exempt a light: a game's shadowed street lamp or torch that lights nothing or glares is measured like any other */
 export function lightsInReach(c) {
   const { e, scene, cam, mine } = c, cand = [], wp = o => worldPos(c, o);
-  scene.traverse(o => { if (o.isLight && !o.isAmbientLight && !o.isHemisphereLight && o.visible && o.intensity > 0 && !mine.has(o)) cand.push(o); });
+  scene.traverseVisible(o => { if (o.isLight && !o.isAmbientLight && !o.isHemisphereLight && o.intensity > 0 && !mine.has(o)) cand.push(o); });
   // a light "should show" when its range holds the camera or the point it looks at: a far lamp behind a wall or in fog changing nothing is no contradiction
   const focus = e.view.focus?.isVector3 ? e.view.focus : null;
   const reaches = o => o.isDirectionalLight || !o.distance || wp(o).distanceTo(cam.position) <= o.distance || (focus && wp(o).distanceTo(focus) <= o.distance * 0.7);
@@ -32,7 +32,7 @@ export function maxDiff(a, b) { let mx = 0; for (let i = 0; i < a.length; i++) m
 
 // the sun / moon, sky fill, ambient and environment at 0 for one render (a light that changes nothing may only be outshone by them)
 export function dimmed({ scene, mine }, fn) {
-  const fill = []; scene.traverse(o => { if (o.isLight && (mine.has(o) || o.isAmbientLight || o.isHemisphereLight)) fill.push([o, o.intensity]); });
+  const fill = []; scene.traverseVisible(o => { if (o.isLight && (mine.has(o) || o.isAmbientLight || o.isHemisphereLight)) fill.push([o, o.intensity]); });
   const envWas = scene.environmentIntensity; fill.forEach(([o]) => { o.intensity = 0; }); scene.environmentIntensity = 0;
   try { return fn(); } finally { fill.forEach(([o, v]) => { o.intensity = v; }); scene.environmentIntensity = envWas; }
 }
@@ -55,8 +55,8 @@ export function probeLight(c, o, glareOf, nClip, glare) {
 export function probeGlowGlare({ T, e, scene, cam, base, grab, out }, glareOf, nClip, glare) {
   const N = base.length;
   const fr = new T.Frustum().setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)), mats = new Map();
-  scene.traverse(o => {
-    if (!o.isMesh || !o.visible || !o.geometry || !fr.intersectsObject(o)) return;
+  scene.traverseVisible(o => {
+    if (!o.isMesh || !o.geometry || !fr.intersectsObject(o)) return;
     for (const m of [].concat(o.material)) if (m?.emissive && m.emissiveIntensity > 0 && Math.max(m.emissive.r, m.emissive.g, m.emissive.b) > 0) {
       const k = mats.get(m) ?? { m, meshes: 0 }; k.meshes++; mats.set(m, k);
     }

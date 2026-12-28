@@ -12,4 +12,7 @@ export function run({ check }) {
   check('a string holding CJK is not a comment', found('const s = "中文"; const t = \'// 中文\';') === '');
   check('English comments pass', found('// plain\n/** doc */\nconst a = 1;') === '');
   check('cjk-ok on the line allows a quoted sample', found('// sample "中文" // cjk-ok: quoted player text') === '');
+  check('apostrophes inside a comment are text', found("// don't use 中文, it's slow") === '1');
+  check('scan all comments and report each line once', found('/** doc */ x(); // 中文\n/* start\n end */ /* 中文\n 中文 */ // 中文') === '1,3,4');
+  check('template text is data, an interpolation can contain a comment', found('const x = `// 中文\n${a /* 中文 */}`;') === '2');
 }

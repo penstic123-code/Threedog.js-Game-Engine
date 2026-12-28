@@ -1,7 +1,7 @@
 // Guard for the class "the CLI started through a link path runs nothing": the tools entry decides whether it is the main module, and a plain
 // URL compare failed when argv[1] was a link (workspace / pnpm symlink, npm link, file: dependency) and printed nothing with exit 0.
 // Every way the command is started must print something; plus the engine forwarder's project-first lookup and its broken-install line.
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -25,8 +25,17 @@ export async function run({ check }) {
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-cli-link-'));
   try {
     // a directory link made here (a junction on Windows needs no admin rights): the same shape as npm link or pnpm's store links
-    symlinkSync(TOOLS, join(tmp, 'tools-link'), 'junction');
-    const r = cli(join(tmp, 'tools-link', 'bin', 'threedog.mjs'), ['help']);
+    let link = join(tmp, 'tools-link');
+    try { symlinkSync(TOOLS, link, 'junction'); }
+    catch (e) {
+      // Restricted Windows sessions can follow an npm junction but cannot create one.
+      // Require a real link to this checkout. A copied directory cannot exercise the guard.
+      const workspace = join(ROOT, 'node_modules/@threedog/tools');
+      if (process.platform !== 'win32' || e.code !== 'EPERM' || !existsSync(workspace)
+          || !lstatSync(workspace).isSymbolicLink() || realpathSync(workspace) !== realpathSync(TOOLS)) throw e;
+      link = workspace;
+    }
+    const r = cli(join(link, 'bin', 'threedog.mjs'), ['help']);
     check('the tools entry, started through a directory link, runs', ranHelp(r), r.out.slice(0, 200) || `exit ${r.code}, nothing printed`);
 
     // a project whose own node_modules has a tools package without its files: found before the engine-relative copy, and one repair line

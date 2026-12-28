@@ -42,8 +42,8 @@ export function srcOf(container, key) {
 export class IdCheck {
   constructor() { this.seen = new Map(); this.missing = []; }
   /** An authored id: format check, and an error if this load already used it @param {string} id @param {string} what e.g. "props[3] (template chest)" */
-  claim(id, what) {
-    if (typeof id === 'string' && /[#/]/.test(id)) throw codedError('content-id', fmt(STRINGS.badId, { id, what, fix: id.replace(/[#/]/g, '-') }));
+  claim(id, what, generated = false) {
+    if (!generated && typeof id === 'string' && /[#/]/.test(id)) throw codedError('content-id', fmt(STRINGS.badId, { id, what, fix: id.replace(/[#/]/g, '-') }));
     const a = this.seen.get(id);
     if (a) throw codedError('content-id', fmt(STRINGS.dup, { id, a, b: what }));
     this.seen.set(id, what);

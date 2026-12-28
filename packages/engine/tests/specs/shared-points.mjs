@@ -59,6 +59,13 @@ export const specs = [
         E.mod('shake.on', { owner: 'debug', set: true, layer: 'debug' });
         out.shakeDebug = S.get('shake.on').value();
         cut.remove();
+        let changes = 0;
+        const tier = S.define('trial.quality', { kind: 'value', levels: ['low', 'high'], onChange: () => changes++ }).point;
+        const choice = S('trial.quality', { owner: 'game', set: 'low' }), count = changes;
+        out.badLevel = err(() => choice.change('bogus'))?.code;
+        out.noChange = tier.value() === 'low' && changes === count;
+        out.recovered = choice.change('high') && tier.value() === 'high' && changes === count + 1;
+        out.protoLayer = err(() => E.mod('fog.far', { owner: 'x', mul: 2, layer: 'constructor' }));
         out.badLayer = err(() => E.mod('fog.far', { owner: 'x', mul: 2, layer: 'top' }));
         // a bad number value fails on the way in, on engine.mod and on handle.change alike, and the value never becomes NaN
         out.badClamp = [{ max: 'oops' }, { max: NaN }, { min: 20, max: 5 }].map(c => err(() => E.mod('fog.far', { owner: 'bad', clamp: c }))?.code);
@@ -88,7 +95,8 @@ export const specs = [
       check('settings cannot set a floor: clamp { min } throws, the fix names clamp { max }', r.floor?.code === 'shared-settings' && /clamp: { max/.test(r.floor.msg), JSON.stringify(r.floor));
       check("the player's off holds over a cutscene's system-layer on (writer settings, the cutscene listed hidden)", r.shakeCut === false && r.shakeRow?.writer === 'settings' && r.shakeRow.also.find(a => a.owner === 'cutscene')?.hidden === true, JSON.stringify(r.shakeRow));
       check('only the debug layer overrides the player', r.shakeDebug === true);
-      check('an unknown layer throws shared-layer', r.badLayer?.code === 'shared-layer', JSON.stringify(r.badLayer));
+      check('refused tier edits do not notify and can be corrected', r.badLevel === 'shared-value' && r.noChange && r.recovered, JSON.stringify(r));
+      check('an unknown layer throws shared-layer', r.badLayer?.code === 'shared-layer' && r.protoLayer?.code === 'shared-layer', JSON.stringify(r.badLayer));
       check('clamp max a string / NaN / min > max throw shared-value on engine.mod and on handle.change, and the value stays a number', r.badClamp.every(c => c === 'shared-value') && r.badChange.every(c => c === 'shared-value') && Number.isFinite(r.afterBad), JSON.stringify([r.badClamp, r.badChange, r.afterBad]));
       check('the old priority option is gone (only an unknown-option warning)', r.priorityGone);
     },

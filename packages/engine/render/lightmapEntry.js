@@ -18,9 +18,25 @@ export function createLightmap(e) {
    *  createEngine({ lightmap: false }) and handle.remove() are the off. It stays for the engine's life, as a directory loaded again reads the same setting @type {any} */
   let level = null;
   const levelPoint = () => (level ??= e.mod.define('gfx.lightmap', { levels: ['low', 'high'], switch: null }));
+  // Reserve ownership before the lazy import. Reads can finish in either order.
+  let generation = 0;
+  const mount = async (dir, opts) => {
+    const id = ++generation;
+    const assertCurrent = () => {
+      if (e.phase === 'disposed' || id !== generation) throw new DOMException('Lightmap load cancelled', 'AbortError');
+    };
+    try {
+      const module = await lib();
+      assertCurrent();
+      return await module.load(e, dir, opts, levelPoint(), assertCurrent);
+    } catch (err) {
+      assertCurrent();   // a rejected read can also arrive after another load or disposal
+      throw err;
+    }
+  };
   return {
     /** @param {string} dir directory with manifest.json @param {{ owner?: string, slots?: number }} [opts] @returns {Promise<import('../types/core').Lightmap>} */
-    load: async (dir, opts) => { called = true; return (await lib()).load(e, dir, opts, levelPoint()); },
+    load: (dir, opts) => { called = true; return mount(dir, opts); },
     /** @internal start(): read the directory createEngine({ lightmap }) names. Left alone when the game already called load (its set is the game's choice); the default
      * directory is read only when its manifest is there, so a game without a bake asks for nothing. One question, two ways to answer it: in the browser the build looked
      * (THREEDOG_LIGHTMAP, set by gameConfig from public/light/main/manifest.json), where the host can see the game's files it looks itself (host.hasFile, native) */
@@ -29,7 +45,11 @@ export function createLightmap(e) {
       if (want === false || called) return;
       // the build answers in the browser (vite sets THREEDOG_LIGHTMAP); with no build flag (native) the host looks for the folder
       if (want === undefined && !(LIGHTMAP_BAKED ?? e.host.hasFile?.(DEFAULT_DIR + 'manifest.json'))) return;
-      await (await lib()).load(e, want ?? DEFAULT_DIR, undefined, levelPoint());
+      try { await mount(want ?? DEFAULT_DIR, undefined); }
+      catch (err) {
+        // An explicit load takes precedence over the automatic directory during startup.
+        if (!called || e.phase === 'disposed' || /** @type {any} */ (err)?.name !== 'AbortError') throw err;
+      }
     },
   };
 }

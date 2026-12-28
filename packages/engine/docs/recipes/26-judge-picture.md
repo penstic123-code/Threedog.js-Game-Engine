@@ -10,6 +10,9 @@ A map for visual polish: the knobs, what each changes on screen and how to tell 
 A number comes from a physical measurement ("Physical anchors" below) or from the reference picture through the loop of §1; a value tuned once in some game is neither, so no recipe teaches it. Calls, parameters and who writes what: [recipe 21](21-picture-code.md); the plain three.js way: [THREE.md](../THREE.md); materials and lights in models: [20](20-models-assets.md).
 
 ## How to judge, in one loop: a shot that waits for background work and holds a key
+
+In Native use the same pose and tick. Compare a changed surface and one that should stay put. In a dev session pass the option `{ exposure: true }` to `capture.pixel` to separate scene light from exposure gain before output trim. Check `current.exposureReadSource` and the attribution limits. After a skipped draw request a fresh frame first. See `npm.cmd run --silent schema -- capture.pixel`.
+
 Change one knob, shoot (`threedog shot`, or `--live` on a running page), compare with the one before, keep or undo. A shot waits for `isReady` work (a decor chunk, a texture job; recipe 20 section 3), holds a key with `engine.input.simulate` (recipe 28), and needs a camera script to step aside for `--cam` (recipe 07). Shoot the times and weathers the game really shows (`--time`), not only noon. A knob is right when the wanted difference is visible and nothing else got worse; if you cannot say what it should change, leave it.
 
 Whether a picture reads as lit is mostly key (the sun or main light, casts the shadow) against fill (everything else: sky and ground light, environment). Shadowed surfaces see only the fill, so the balance sets shadow depth: less fill is harder, more is softer and more readable; there is no right ratio, only the game's (a clear noon measures about 4 : 1 to 5 : 1 sun to sky, "Physical anchors"). A warm key over a cool fill (or reverse) separates sides without more contrast. The shot's `light:` fact measures the ratio; judge it with a known-colored object in shadow. `threedog lib pull sun-and-key-light` shows three routes side by side.
@@ -17,12 +20,12 @@ Whether a picture reads as lit is mostly key (the sun or main light, casts the s
 ## The knobs
 | Knob | What it changes on screen | It is right when | How (details) |
 |---|---|---|---|
-| Sky gradient, horizon | the color from the top of the sky down to where it meets the ground | the horizon band and the fog agree where they meet; the top-to-horizon change matches the hour and mood; no visible seam | `engine.gfx.sky.top`, `engine.gfx.sky.horizon` ([18 §3](18-sky-weather-water.md#3-change-the-sky-colors-stars-and-the-horizon-fog-band-the-day-and-night-sky)); own shader: share `engine.gfx.uniforms.uSkyHorizon` / `uSkyTop` ([18](18-sky-weather-water.md#sky-color-for-my-shader-horizon-color-zenith-color)); own sky: `engine.gfx.sky.replace(mySky)` |
+| Sky gradient, horizon | the color from the top of the sky down to where it meets the ground | the horizon band and the fog agree where they meet; the top-to-horizon change matches the hour and mood; no visible seam | `engine.gfx.sky.set({ zenith, mid, horizon, glow, mie })` ([18 §3](18-sky-weather-water.md#3-change-the-sky-colors-stars-and-the-horizon-fog-band-the-day-and-night-sky)); own shader: share `engine.gfx.uniforms.uSkyHorizon` / `uSkyTop` ([18](18-sky-weather-water.md#sky-color-for-my-shader-horizon-color-zenith-color)); own sky: `engine.gfx.sky.replace(mySky)` |
 | Fog density / height falloff | how fast distant things fade | the play space stays clear, the world edge dissolves, landmarks still read | `fog({ density, height, falloff })` ([23 Fog](23-lighting.md#fog-the-fog-module-haze-and-mist-in-the-distance)) |
 | Fog color vs sky | whether the distance melts into the sky or into its own haze | distant hills fade toward the sky behind them; a fog color of its own is a named choice (smoke, mist) | `fog({ albedo, ambient })`; colour follows sky and sun ([23 Fog](23-lighting.md#fog-the-fog-module-haze-and-mist-in-the-distance)) |
 | Exposure | overall brightness after lighting | the brightest things you care about keep detail and the darkest still read; a night is dark because the lights are, not because exposure hides it | `engine.renderer.toneMappingExposure` ([34 Exposure](23-lighting.md#exposure-and-the-tone-curve)) |
 | Tone mapping curve | how highlights roll off and how saturated bright colors stay | bright colors keep their hue where the style wants color, highlights soften where it wants film; flat-color styles may want almost no curve | `engine.renderer.toneMapping = THREE.AgXToneMapping` (or ACESFilmic, Neutral, No) ([52 Who writes it](21-picture-code.md#who-writes-it-the-ownership-table)) |
-| Sun direction | where shadows fall and which faces are lit | shapes read from the camera (lit side and shaded side both visible), shadows point somewhere useful, the hour looks like the hour | time of day (`engine.calendar`, [02](02-time-events.md)); sun path: `engine.gfx.sky.orbit.tilt`; the lights do not move on their own: aim yours from `engine.gfx.uniforms.uSunDir` ([21](21-picture-code.md)) |
+| Sun direction | where shadows fall and which faces are lit | shapes read from the camera (lit side and shaded side both visible), shadows point somewhere useful, the hour looks like the hour | time of day (`engine.calendar`, [02](02-time-events.md)); sun path: `engine.gfx.sky.orbit.tilt`; `sky()` updates the engine sun while it owns it; aim an independently authored light from `engine.gfx.uniforms.uSunDir` if desired ([21](21-picture-code.md)) |
 | Sun color, intensity | the key light: color and strength of lit faces | lit and shaded sides separate; whites under the sun are the white the style wants (warm, neutral, cool) | your `picture/` code writes the light ([21](21-picture-code.md)) |
 | Ambient / hemisphere, environment | the fill: how bright and what color the shaded side is | shadows are as deep as the style wants and still show shape; up-facing and down-facing faces differ; metals have something to reflect | your `picture/` code writes the hemisphere light and `scene.environment`, `scene.environmentIntensity` ([23](23-lighting.md), [08 brightness](18-sky-weather-water.md#3-change-the-sky-colors-stars-and-the-horizon-fog-band-the-day-and-night-sky)) |
 | Shadow softness | hard or blurred shadow edges | edges match the light (crisp under a clear sun, soft under cloud or for a gentle style); no stair-steps or speckle | the shadow handle's `blur` (meters; `light.shadow.radius` on a light with no handle), `renderer.shadowMap.type` ([23](23-lighting.md)) |
@@ -34,8 +37,8 @@ Whether a picture reads as lit is mostly key (the sun or main light, casts the s
 | Color grading | contrast, saturation and warm / cool shift of the whole frame | the frame has the mood you named; skin, foliage and the player's colors still read | `engine.gfx.post.add(lut())` from `@threedog/post-effects`, or your own `node` ([52 Post chain](24-post.md#post-effect-chain-your-own-pass-extra-render-passes)) |
 | Cloud shadow | moving dark patches on the ground | the patches drift slowly enough to read as clouds, are as dark as the sky is cloudy, and do not hide gameplay | `engine.gfx.uniforms.uCloudShadow`, `uCloudShadowScale`, `uCloudShadowSpeed`; clouds in the sky: `uCloudCover`, `uSkyCloudScale`, `uSkyCloudSpeed` on the dome ([18](18-sky-weather-water.md)); your own: `engine.gfx.terms.overrideCloudShadow(spec)` ([21](21-picture-code.md)) |
 | Grain, vignette | film noise; darker frame corners | you notice the mood, not the effect; text and the HUD stay clean | `engine.gfx.post.add(grain())`, `engine.gfx.post.add(vignette())`; a pixel snippet: `engine.gfx.post.add({ name, node, slot: 'ldr' })` ([52 Post chain](24-post.md#post-effect-chain-your-own-pass-extra-render-passes)) |
-| Ambient occlusion | darker creases and contact corners | objects sit on the ground and corners have weight; no dark halo around thin things | on by default, `engine.gfx.post.get('ao').set({ radius })` ([52 Post chain](24-post.md#post-effect-chain-your-own-pass-extra-render-passes)) |
-| Outline | lines around shapes | lines help read shapes at play distance and match the style's line weight | `engine.gfx.post.add(outline())` ([52 Post chain](24-post.md#post-effect-chain-your-own-pass-extra-render-passes)), or three/addons `OutlinePass` |
+| Ambient occlusion | darker creases and contact corners | objects sit on the ground and corners have weight; no dark halo around thin things | depends on the profile and pipeline; if installed, `engine.gfx.post.get('ao')?.set({ radius })` ([52 Post chain](24-post.md#post-effect-chain-your-own-pass-extra-render-passes)) |
+| Outline | lines around shapes | lines help read shapes at play distance and match the style's line weight | `engine.gfx.post.add(outline())` ([52 Post chain](24-post.md#post-effect-chain-your-own-pass-extra-render-passes)) |
 | Surface shading | how light falls across a surface (smooth, banded, flat) | materials that should differ (wood, stone, metal, cloth) differ in response, not only in color | any three material (`MeshToonMaterial` included) or your own; `applyEffects(mat, { lighting })` ([22](22-shaders.md), [20](20-models-assets.md)) |
 | God rays, volumetric fog | light shafts, fog thick in the air | shafts come from where the light is and fade when it leaves the screen | `lightShaft`, `fog()` ([23](23-lighting.md)); haze by depth ([24](24-post.md)) |
 
@@ -46,7 +49,7 @@ The check printed after every shot states a fact and, where the engine has a fea
 |---|---|---|
 | one shadow texel covers X m | the size on the ground of one shadow map pixel, when shadows do not show | cascades: `engine.gfx.shadows.add({ kind: 'cascades', light: engine.gfx.lights.sun, count })` for the engine sun, `engine.gfx.shadows.add({ kind: 'cascades', light, count: 3 })` on your own light ([recipe 23](23-lighting.md)) |
 | over budget | lit point and spot lights, shadow maps, the largest map size, against `engine.dev.budget` | many lights: `ClusteredLighting`, shadow slots / dusk / cap: `engine.gfx.lightPool` ([recipe 23](23-lighting.md)); shadows: `castShadow`, `engine.gfx.shadows.setMapSize` from `engine.gfx.shadows.mapSizeForLevel()`, again in `engine.gfx.quality.watchRunning('gfx.shadows', fn)` |
-| shadows nearly black | how much the fill adds on the shadowed pixels themselves | `engine.gfx.probes.bake` ([recipe 23](23-lighting.md)) or a fill light |
+| shadows nearly black | check the intended shadow palette and isolate direct light, environment, AO and exposure | [lighting diagnosis](../LOOK.md#check-technical-causes) and [recipe 23](23-lighting.md) |
 | shadow stripes, stepped edges | the shadow alone, at canvas pixels: several thin bands side by side, or edges that move when only the shadow map's pixel grid moves | the bias, map size and shadow range it lists; stairs also the cascades above |
 | fog covers X% | how much of the picture is fog color; printed before a line about the night, since the fog comes first | `scene.fog` |
 
@@ -76,27 +79,12 @@ threedog picture compare art/reference/ref.png .threedog/shots/now.png --out sid
 No reference picture? Skip the measuring (step 2, `picture palette`, `picture compare` against a reference); judge each shot against DESIGN.md and
 its "Loved / Not for this game" list, and use the rest: the loop, the picture check after every shot and the picture questions.
 
-## The loop (every round, in this order): match the look of a reference image
-Numbers first, pictures last (reading images costs the most and fixes the least).
-1. **Measure the reference once** (step 2 below). Break the picture into
-   techniques (shading, one texture language, palette, edges) before choosing values.
-2. **Change one family of values** (colors, then materials, then post). After writing or changing a model, look at it alone
-   first: `threedog gallery --shots` (every model under three lights, `.threedog/gallery/index.html`) shows wrong scale, wrong facing, holes and missing
-   faces before the level hides them.
-3. **Shoot small, compare to the previous shot**: `threedog shot --size 480x270 --keep --compare <previous.png>` prints the pixel diff and picture differences (MCP `shot` is 480 px wide by default; `picture_compare` gives numbers).
-4. **Read the numbers first, then at most one image per round.** Name the biggest remaining difference and fix only that. With no reference, read the shot's hints (below). Then look at the image as a player would and judge it
-   against the picture DESIGN.md wants and its "Loved / Not for this game" list (never against a technique example): what would a player read as a
-   mistake (objects floating or cutting into each other, odd flat discs, glare, areas too dark or busy to read, placeholder shapes)? Fix what you find, or note it in
-   STATUS.md with why it stays. Before calling a picture done, go through the "Picture questions" below that matter for this game.
-5. **Wrong in a way the numbers do not explain?** Diagnose before guessing: `engine.dev.viewMode('albedo' | 'lighting' | 'shadow' | 'normals')` shows which
-   layer is off, and every value has one writer, a line in your `picture/` code. Nothing drawn: `threedog inspect scene --hidden` (reasons per mesh). One object not on screen, covered, unlit or without its shadow: `threedog inspect seen <name>`; keep it so with `threedog expect seen.<name>.<fact>` (recipe 28 §19).
-   Washed-out or too-dark textures, odd normals: `threedog inspect materials` (wrong color spaces first, sizes, who made each material).
-6. **If the biggest difference stops shrinking over a few rounds, change approach** (in this order) and tell the user which and why:
-   painted textures (`map`, `normalMap`) -> node inputs (`colorNode` ...) or TSL slot patches (recipe 22) -> a whole TSL node material of your own (recipe 22).
-   Never call it "close" to stop tuning.
-7. **Every few rounds show the user the shot and the numbers.**
+## The loop
 
-The loop is the same for every art direction; what you measure differs: flat (palette share, hard edges), painterly (soft edges, texture, low contrast), low-poly (few flat colors, faceted light), realistic (exposure, tone mapping, lighting, roughness).
+1. Choose a representative view and describe what the player should see. Inspect the image at play size. If there is a reference, identify the most important visible difference.
+2. Isolate the cause. Start with camera, silhouette and scale for composition issues. Check normals, material color space and light ownership for shading issues. Use `engine.dev.viewMode('albedo' | 'lighting' | 'shadow' | 'normals')` or `threedog inspect materials` where available.
+3. Change one relevant input. Compare matching views and budgets. For browser games `threedog shot --keep --compare <previous.png>` reports pixel changes. Only use small previews for questions they can answer. Check thin lines at output resolution and temporal effects in motion.
+4. Review the change against [the intended picture](../LOOK.md). Capture extra views only for unresolved questions. If the result stalls, revisit the cause before adding a shader or post effect.
 
 ## What picture code can change, and what it cannot
 Can change (all in `picture/`, plain three.js): colors (`picture/palette.js`, `scene.background`), every material, the engine's big parts through their `.material` and `.uniforms` (ground, plants, water, sky dome), lights, fog, `renderer.toneMapping` / `toneMappingExposure`, post passes (`@threedog/post-effects`), UI colors and fonts, procedural model colors.
@@ -111,14 +99,11 @@ Cannot: the **silhouette of models** (a new shape is a new asset: recipes `20-mo
    It reads pixels in a headless browser (png, jpg, webp, gif, svg). `--average` sets exposure and tint; the clusters pick the palette entries. A phone screenshot with a dark UI frame needs `--ignore-ui` or `--region x,y,w,h`; `--crop cut.png` saves exactly what was measured.
 3. **Write them down.** The colors you measured go in `picture/palette.js`, snapped to a few named ones (a reference usually has 5 to 8 that matter). Procedural
    models the picture needs go in the game's `art/` folder, registered with `engine.assets.manifest({ name: 'mygame', models })`.
-4. **Fill it in, in this order** (each step changes the picture most for the least work): sky colors and `scene.background` (light and mood), `renderer.toneMapping` and
-   exposure, the lights in `picture/lights.js`, the ground's colors, the materials in `picture/materials.js` (matte, banded, shiny, PBR, unlit), post, then UI.
-   If the first frame is far from the reference, fix sky, exposure, palette and material type before adding anything.
+4. Choose the cause that matches the visible problem. For busy silhouettes try the camera or geometry. For dull material response check the lighting environment separately from the background. Adjust post only when the image needs a display change.
 5. **Check.** `npm run check` type-checks `picture/`, and a misspelled option or a bad call fails on the page with a line in `.threedog/errors.log`.
 6. **Picture: the loop above.** Take pictures with the same arguments every round so only the picture differs, from named places (`shot --at <place>`), not free `--pos` shots.
    `picture compare` prints the differences as numbers and one sentence such as "the screenshot is darker and more broken up".
-   Dirty = lower saturation or an off hue, fragmented = fine detail ratio well above 1, dark or flat = brightness and contrast. Keep a change if its number moved toward
-   the reference and the picture looks better. A phone UI frame in the screenshot skews the numbers: compare a `--region`.
+   Saturation, fine detail, brightness and contrast describe different properties. Keep a change when it improves the intended picture. A phone UI frame in the screenshot skews the numbers: compare a `--region`.
    `--out side.png` (MCP `picture_compare` always writes `<shot>.compare.png`) is one image, reference left, screenshot right.
 7. **Stop** when the biggest remaining difference is a silhouette or a world rule: that is the assets or the game, not the picture code.
 
@@ -160,7 +145,7 @@ Pick the ones that matter, before calling a picture done and when a round stalls
   tone mapping chosen, not left at whatever was there.
 - **Readability of gameplay elements**: the player, interactables, hazards and pickups stand out by value or color from the ground at play distance and
   under every time of day / weather the game uses (shoot them at dusk and in rain too).
-- **Look principles**: the eight checks of [LOOK.md](../LOOK.md) (detail, style, values, focus, colors, light direction, scale, distance), shared with 3dog.native.
+- **Look principles**: the visual and technical questions in [LOOK.md](../LOOK.md), shared with 3dog.native.
 
 ## Physical anchors: numbers with a source
 The only numbers recipes give for light and materials. Use them when the picture should behave like the real world; everything else is matched to the reference in the loop of §1.

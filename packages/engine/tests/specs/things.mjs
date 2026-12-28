@@ -55,6 +55,15 @@ export const specs = [
         // two systems, one object: adding a world model throws; moving it by code is reported next frame
         const owned = err(() => engine.add(W.view('windmill-b')));
         engine.dev.step(1 / 60); W.view('windmill-b').position.x += 3; engine.dev.step(1 / 60);   // the first frame after a build only records where world put it
+        // §2.9 #02: rename + reparent keep stable identity; duplicate explicit id throws thing-id; delete+recreate rebinds
+        const parentBox = new __threedogThree.Group();
+        engine.scene.add(parentBox);
+        mill.name = 'RenamedWindmill';
+        parentBox.add(mill);
+        const afterReparent = engine.thing(mill).id;
+        engine.scene.add(mill);
+        parentBox.removeFromParent();
+        const dupStable = err(() => engine.add(new __threedogThree.Object3D(), { id: 'windmill-a' }));
         // ids are unique across engine.add and world records; engine internals are not game things
         const dupRec = err(() => engine.add(new __threedogThree.Object3D(), { id: 'windmill-b' }));
         const badId = err(() => engine.add(new __threedogThree.Object3D(), { id: 'a#1' }));
@@ -73,13 +82,14 @@ export const specs = [
         await engine.saves.save('things'); await engine.saves.flush();
         console.warn = warn;
         return { x, z, gameBefore, batchingOwner: (engine.scene.add(engine.gfx.batching.root), engine.thing(engine.gfx.batching.root).owner), a: { saved: a.saved, owner: a.owner, at: a.at, loses: a.loses, edit: a.edit, kind: a.kind },
-          b: { saved: b.saved, owner: b.owner, template: b.template, edit: b.edit }, hit: hit?.thing?.id ?? null, viaBlade, viaModel,
+          b: { saved: b.saved, owner: b.owner, template: b.template, edit: b.edit }, hit: hit?.thing?.id ?? null, viaBlade, viaModel, afterReparent, dupStable,
           at0, b0, moved, undone, rmParent: rmParent === null, back: mill.parent === engine.scene, unsavedWarn, owned, dupRec, badId, capped, gone, scene, dupNative, implicit,
           saved: engine.saves.collect().parts.scene, sessionFlag: await (async () => { let f = null; const h = engine.events.on('session:start', () => { f = T.setup; }); await engine.session.newGame(); h.remove(); return f; })() };   // a real new game: the window opens in session.js's start step, not on an emitted event
       }, build.toString());
       console.log('    game things at start:', r.gameBefore.join(' | '), '· windmill-a at', r.a.at);
       check('both doors answer engine.thing: native saved "code" (loses geometry / material), template saved "record"', r.a.saved === 'code' && r.a.owner === 'game' && r.a.loses.some(l => /geometry and material/.test(l)) && r.b.saved === 'record' && r.b.template === 'windmill', JSON.stringify([r.a, r.b]));
       check('hit.thing / thing(child) name the windmill: blade -> windmill-a, record model -> windmill-b', r.hit === 'windmill-a' && r.viaBlade === 'windmill-a' && r.viaModel === 'windmill-b', JSON.stringify([r.hit, r.viaBlade, r.viaModel]));
+      check('rename + reparent preserve stable id, and duplicate explicit id is refused', r.afterReparent === 'windmill-a' && /thing-id|already the id/.test(r.dupStable ?? ''), JSON.stringify([r.afterReparent, r.dupStable]));
       check('thing.set moves both (native transform, record position)', r.moved.a[0] === r.x + 5 && r.moved.a[2] === r.z + 2 && r.moved.b.x === r.x + 5 && r.moved.b.z === r.z - 2, JSON.stringify(r.moved));
       check('ops.undo puts both back (rotation too; no override left)', r.undone.a.every((v, i) => v === r.at0[i]) && r.undone.rotY === 0 && r.undone.b.x === r.b0.x && r.undone.b.z === r.b0.z && !r.undone.over, JSON.stringify([r.undone, r.at0, r.b0]));
       check('thing.remove detaches and keeps the object; undo puts it back', r.rmParent && r.back);

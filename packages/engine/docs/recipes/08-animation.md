@@ -1,11 +1,11 @@
 # Animation: skeleton clips, IK, mask layers
 
-> **Covers:** skeletal animation: clips mapped to game actions, 8-way 2D blend spaces, upper/lower bone-mask layers, IK (aim, slope feet, limb) and root motion.
+> **Covers:** skeletal animation: clips mapped to game actions, 8-way 2D blend spaces, override/additive bone-mask layers, IK (aim, slope feet, limb, FABRIK chains, spring bones), morph targets and root motion.
 > **Use when:** a model should move its body.
 > **Shortest:** `engine.assets.animate(model, config)`.
-> **Sections:** 1 The model · 2 Mapping: game action names -> whatever · 3 A character with a skinned model · 4 Procedural bodies are assets too (`model: · 5 Sprite characters: a 2D billboard or · 6 Which modules need an engine character, · 7 IK: heads that look, feet on · 8 Root motion (`rootMotion`, `rootDelta`) · 9 Bone-mask layers (`anim.addLayer`) · 10 Non-character objects (a dog, a windmill, · 11 Gameplay controls progress: `sync(state, t)` · 12 Verify
+> **Sections:** 1 The model · 2 Mapping: game action names -> whatever · 3 A character with a skinned model · 4 Procedural bodies are assets too (`model: · 5 Sprite characters: a 2D billboard or · 6 Which modules need an engine character, · 7 IK: heads that look, feet on · 8 Root motion (`rootMotion`, `rootDelta`) · 9 Bone-mask layers (`anim.addLayer`) · 10 Non-character objects (a dog, a windmill, · 11 Gameplay controls progress: `sync(state, t)` · 12 Verify · 13 VRM avatars (@threedog/characters-ext)
 
-There is a single entry point: `engine.assets.animate(model, config)` -> Animator (advanced every frame by the engine; never call mixer.update yourself).
+For engine-managed animation, `engine.assets.animate(model, config)` returns an Animator advanced by the engine; do not also update that mixer's time. An AnimationMixer you create yourself remains yours to update and dispose.
 For characters (player, NPCs), passing `model` builds the Animator automatically and switches clips by character state (idle walk run swim jump fall drive).
 
 ## 1. The model
@@ -45,6 +45,7 @@ A character's default names (`Idle`, `Walk`...) never shadow a mapped state, and
   with no clips says so.
 - Several states may share one clip (they share one AnimationAction, so switching between them does not cross-fade).
 - Bone names: GLTFLoader drops dots, so `Wrist.R` becomes `WristR` in `model.getObjectByName`.
+- **Offline rigged character checklist** (exports from MPFB2, UniRig, Mesh2Motion, or Blender into `art/models/*.glb`): keep scale at `1 unit = 1 m`, origin at the feet (`y = 0`), facing `+Z`; use standard humanoid names (`Hips`/`Pelvis`, `Spine`, `Chest`, `Neck`, `Head`, `UpperArm.L/R`, `LowerArm.L/R`, `Wrist.R`/`Hand.R`, `UpperLeg.L/R`, `LowerLeg.L/R`, `Foot.L/R`, `Toe.L/R`) so `addFeet()`, `addLayer('upper')`, and `rootMotion` auto-detect them. Run `threedog assets check` to validate skin count, dotted/clashing bone names, declared manifest `animation.states` clips, grounding, and facing before optimizing.
 
 ## 3. A character with a skinned model (most common)
 ```js
@@ -178,6 +179,13 @@ const grip = engine.players.local.character.anim.addLimb({ limb: 'leftArm', targ
 - `addAim`: `weights` splits the turn across spine/neck/head; `forward: [x, y, z]` overrides bind-pose forward.
 - `addFeet`: tilts ankles onto sloped terrain within `maxTilt` degrees while rejecting stair drop-offs; `legs: [[upper, lower, foot], ...]` names custom rigs.
 - `addLimb`: `limb: 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'` or `bones: [upper, mid, end]`, optional `pole` and `alignRotation` (`true` matches target `Object3D` rotation).
+- `addChain`: multi-bone FABRIK solver for N >= 2 bones (tails, tentacles, spines, robotic arms) with optional `pole`, `iterations` (default `8`) and `tolerance` (default `0.005` m).
+- `addSpring`: Verlet damped spring-bone dynamics for hair, capes and ribbons (`stiffness`, `damping`, `gravity`, `drag`, `maxAngle`); `reset()` snaps tips back after teleports and `hold()` pauses updates cleanly.
+```js fragment
+const tail = npc.anim.addChain({ bones: ['Tail.001', 'Tail.002', 'Tail.003', 'Tail.004'], target: [0.5, 1.2, 0.5] });
+const cape = npc.anim.addSpring({ bones: ['Cape.001', 'Cape.002', 'Cape.003'], stiffness: 20, damping: 0.35, maxAngle: 55 });
+tail.set({ weight: 0.5 }); cape.reset();
+```
 
 Many animated models (a crowd, animals): `animate(model, { lod: { near: 30, far: 80 } })` is the default: beyond `near` metres the mixer runs 30 times a second, beyond `far` 15, an undrawn model 7.5, each time with the summed dt (clip time stays exact). The rate is per second, so 30 and 144 fps look and cost alike; the metres are on the default 50° lens, so a zoomed-in camera keeps a far model at the near rate (the same measure as `assets.lod`). `lod: false` keeps every frame; `describe().animLod` shows the models per tier and the seconds between updates (`intervals`).
 
@@ -210,7 +218,17 @@ upper.go('aim');          // loop on upper body; upper.go(null) crossfades back 
 upper.action('slash');    // one-shot on upper body (or upper.sync('slash', t) from onFixed)
 upper.remove();           // restores unmasked pose cleanly
 ```
-`mask` accepts `'upper'`, `'lower'`, a bone name / array of names (includes their subtree by default), or `{ include, exclude, subtree }`. Layers run after base locomotion and before IK, so `addAim` / `addLimb` compose on top of the masked pose.
+`mask` accepts `'upper'`, `'lower'`, a bone name / array of names (includes their subtree by default), or `{ include, exclude, subtree }`. Pass `blendMode: 'additive'` to stack bind-relative rotation/position deltas (breathing, recoil, hit flinch) on top of base locomotion without overriding it. Layers run after base locomotion and before IK, so `addAim` / `addLimb` / `addChain` / `addSpring` compose on top of the masked pose.
+
+**Morph targets (facial expressions / blendshapes):** drive matching meshes under the model by name with smooth fades, release back to clip/baseline with `null`, and inspect available names with `morphNames()`:
+```js fragment
+const recoil = engine.players.local.character.anim.addLayer({ mask: ['Spine'], blendMode: 'additive', states: { kick: { clip: 'Recoil', loop: false } } });
+recoil.action('kick');
+engine.players.local.character.anim.setMorph('smile', 0.8, { fade: 0.2 });
+engine.players.local.character.anim.getMorph('smile');
+engine.players.local.character.anim.morphNames();
+engine.players.local.character.anim.setMorph('smile', null);
+```
 
 ## 10. Non-character objects (a dog, a windmill, a door)
 ```js
@@ -228,7 +246,8 @@ anim.go('idle');
 anim.set('speed', 3); anim.go('move');  // just set the speed every frame
 anim.action('bark');
 engine.events.on('anim:end', ({ root, state }) => { if (root === dog) console.log(state, 'finished'); });
-anim.dispose();  // no longer needed: stop per-frame updates (call this when deleting the model)
+// Later, on teardown: anim.dispose() stops its per-frame updates.
+// engine.remove(dog) also disposes the Animator registered for that model.
 ```
 **Gameplay timing never reads the animation**: the mixer advances per frame and `anim:end` is emitted per frame, so dropped frames, fast-forward
 (step's frameEvery) and a model being torn down when it is far away all make it drift from game time. When an attack lands, cooldowns, recovery and
@@ -286,3 +305,13 @@ applied (clips or procedural rig); `h.remove()` stops it. Presentation only.
   clip weights sum to 1).
 - Characters: `describe().player.state` (idle/walk/run...) matches `engine.players.local.character.anim.state`.
 - `anim.check([...actions])` is `[]`.
+
+## 13. VRM avatars (@threedog/characters-ext)
+`@threedog/characters-ext` (workspace pkg; external: `npm i @threedog/characters-ext`) loads VRM 0.x/1.0 avatars with WebGPU-native `MToonNodeMaterial` (`loadVrm`, bridging `Animator`, facial expressions, `VRMSpringBone`, and `lookAtTarget` with zero GLSL `ShaderMaterial`). For original bodies use the procedural route in section 4.
+```js fragment
+import { loadVrm } from '@threedog/characters-ext';
+
+const avatar = await loadVrm('/models/hero.vrm', { engine, position: [0, 0, 0], castShadow: true });
+avatar.setExpression('happy', 0.8);
+avatar.lookAtTarget(engine.camera);
+```

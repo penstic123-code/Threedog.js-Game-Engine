@@ -5,8 +5,7 @@
 // with the layer option / tile property `oneWay`: a platform that blocks only a box falling onto it from above.
 // An upright layer (tiles.upright, an oblique map's walls and trees) is drawn as stacks standing on their bottom cell, the foot (stack()); only the foot blocks,
 // with the flags of every tile in its stack folded onto it: a house front three cells tall blocks the one row it stands on, and the player walks behind its upper rows.
-// Only whole cells (no slopes or half cells), and the lattice is the default one (origin + i * cell along x, + j * cellDepth along the second axis): a replaced
-// grids.add({ mapping }) is not read here.
+// Whole cells only. Box sweeps use grid axes. XZ cell walls and picking also support rigid mappings.
 import * as THREE from 'three/webgpu';
 import { locateGid } from './tileset.js';
 import { follows } from '../../core/base/follows.js';
@@ -127,12 +126,41 @@ function boxHit(o, d, min, max, far) {
   return { t: t0, axis, sign };
 }
 
+// A fixed rectangular mapping determines one rigid frame. Other lattices
+// have no rectangular cell shape in the mapping contract.
+function wallFrame(g) {
+  if (!g._customMapping || g.plane !== 'xz') return null;
+  const [cols, rows] = g.size ?? [Infinity, Infinity];
+  if (cols < 2 && rows < 2) return null;
+  const [x, z] = g._map.center([0, 0]);
+  // A single strip still determines the yaw. Express either step as the unit +i axis.
+  const step = cols >= 2 ? g._map.center([1, 0]) : g._map.center([0, 1]);
+  const dx = step[0] - x, dz = step[1] - z;
+  const length = cols >= 2 ? g.cell : g.cellDepth;
+  if (!(Math.abs(Math.hypot(dx, dz) / length - 1) < EPS)) return null;
+  const yaw = cols >= 2 ? Math.atan2(-dz, dx) : Math.atan2(dx, dz);
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  if (cols >= 2 && rows >= 2) {
+    const [jx, jz] = g._map.center([0, 1]);
+    if (!(Math.hypot((jx - x) / g.cellDepth - sin, (jz - z) / g.cellDepth - cos) < EPS)) return null;
+  }
+  return { x, z, yaw, cos, sin };
+}
+
 /** Ray provider of one grid: DDA through the cells the ray crosses in the plane, the first solid cell the ray really touches is the hit @internal */
-function castCells(e, g, origin, dir, far) {
+function castCells(e, g, origin, dir, far, frame) {
   const xy = g.plane === 'xy', c = g.cell, cd = g.cellDepth, ox = g.origin.x, oy = g.origin[g._v];
   // plane axes (a, b) and normal axis n, as indices into [x, y, z]
   const A = 0, B = xy ? 1 : 2, N = xy ? 2 : 1;
   const o = [origin.x, origin.y, origin.z], d = [dir.x, dir.y, dir.z];
+  // The DDA and slab test stay in grid axes. A rotation preserves ray distances.
+  if (frame) {
+    const { x, z, cos, sin } = frame;
+    o[0] = ox + c / 2 + (origin.x - x) * cos - (origin.z - z) * sin;
+    o[2] = oy + cd / 2 + (origin.x - x) * sin + (origin.z - z) * cos;
+    d[0] = dir.x * cos - dir.z * sin;
+    d[2] = dir.x * sin + dir.z * cos;
+  }
   const max = Number.isFinite(far) ? far : Infinity;
   let i = Math.floor((o[A] - ox) / c), j = Math.floor((o[B] - oy) / cd);
   const stepI = Math.sign(d[A]), stepJ = Math.sign(d[B]);
@@ -147,8 +175,13 @@ function castCells(e, g, origin, dir, far) {
       if (xy) { min3[N] = -c / 2; max3[N] = c / 2; } else { const [cx, cz] = g._map.center([i, j]); min3[N] = g.y ?? e.ground.height(cx, cz); max3[N] = min3[N] + c; }
       const h = boxHit(o, d, min3, max3, max);
       if (h) {
-        const normal = new THREE.Vector3(); if (h.axis >= 0) normal.setComponent(h.axis, h.sign); else normal.copy(dir).negate();
-        return { point: new THREE.Vector3(o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t), distance: h.t, normal, object: null, face: null, kind: 'cell', cell: [i, j], grid: g.name };
+        const normal = new THREE.Vector3();
+        if (h.axis < 0) normal.copy(dir).negate();
+        else {
+          normal.setComponent(h.axis, h.sign);
+          if (frame) normal.set(normal.x * frame.cos + normal.z * frame.sin, normal.y, normal.z * frame.cos - normal.x * frame.sin);
+        }
+        return { point: new THREE.Vector3().copy(origin).addScaledVector(dir, h.t), distance: h.t, normal, object: null, face: null, kind: 'cell', cell: [i, j], grid: g.name };
       }
     }
     const t = Math.min(tI, tJ);
@@ -166,34 +199,44 @@ function castCells(e, g, origin, dir, far) {
  */
 export function hookCells(e, ctx, g, layer) {
   if (!g._solidHook) {
-    // rays is core; collision is optional and may come later or go: follow it instead of reading it once
-    const col = follows(() => e.colliders ?? null);
+    // Native can omit rays. Collision may attach or detach after the layer is created.
+    const active = () => e.world.inZone(g);
+    const source = () => g.plane === 'xz' && active() ? e.colliders : null;
+    const col = follows(source);
     const walls = new Map();   // 'i,j' -> colliders.add handle of a solid cell (xz only)
     const clearWalls = () => { for (const h of walls.values()) h.remove(); walls.clear(); };
     const c = g.cell, cd = g.cellDepth, ox = g.origin.x, oz = g.origin.z;
+    // A data-only layer must not invoke game mapping callbacks at creation.
+    let basis;
+    const getFrame = () => basis === undefined ? (basis = wallFrame(g)) : basis;
     // make the cell's wall match flagged(): add it, take it away, or leave it
     const refresh = (i, j) => {
       const k = i + ',' + j, has = walls.get(k), want = !!flagged(g, [i, j], 'solid');
       if (has && !want) { has.remove(); walls.delete(k); }
-      else if (!has && want) walls.set(k, e.colliders.add({ shape: 'box', position: [ox + (i + 0.5) * c, 0, oz + (j + 0.5) * cd], size: [c, c, cd], y: g.y, rays: false }));
+      else if (!has && want) {
+        const frame = getFrame();
+        const x = frame ? frame.x + i * c * frame.cos + j * cd * frame.sin : ox + (i + 0.5) * c;
+        const z = frame ? frame.z - i * c * frame.sin + j * cd * frame.cos : oz + (j + 0.5) * cd;
+        walls.set(k, e.colliders.add({ shape: 'box', position: [x, 0, z], rotation: frame?.yaw ?? 0, size: [c, c, cd], y: g.y, rays: false }));
+      }
     };
     const attach = () => {
       clearWalls();
-      if (!e.colliders || g.plane !== 'xz') return;
+      if (!source()) return;
       for (const l of g._layers.values()) for (const k of l._cells.keys()) { const [i, j] = k.split(',').map(Number); refresh(i, j); }
     };
-    const ray = ctx.track(e.rays.addProvider((o, dir, far) => castCells(e, g, o, dir, far)));
+    const ray = e.rays && ctx.track(e.rays.addProvider((o, dir, far) => active() ? castCells(e, g, o, dir, far, getFrame()) : null));
     g._solidHook = {
       sync() { col.sync(attach); },
       /** a layer cell changed (null: anywhere). An upright stack's foot carries the flags, so the cells of its column run change with it */
       changed(l, i, j) {
-        if (!e.colliders || g.plane !== 'xz') return;
+        if (col.sync(attach) || !source()) return;
         if (i == null) { attach(); return; }
         refresh(i, j);
         if (isUpright(l)) { for (let k = j + 1; l._cells.has(i + ',' + k); k++) refresh(i, k); for (let k = j - 1; l._cells.has(i + ',' + k); k--) refresh(i, k); }
       },
     };
-    g._cleanups.push(() => { ray.remove(); clearWalls(); g._solidHook = null; });
+    g._cleanups.push(() => { ray?.remove(); clearWalls(); g._solidHook = null; });
     g._solidHook.sync();
   } else g._solidHook.changed(layer, null);   // a layer made later may already hold cells (a save loaded before it)
   layer._watch.add((i, j) => g._solidHook?.changed(layer, i, j));

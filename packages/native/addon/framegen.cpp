@@ -44,6 +44,13 @@ static sl::DLSSGStatus g_lastStatus = sl::DLSSGStatus::eOk;
 static double g_lastVramMB = 0;
 static bool g_hasPresentSample = false;
 
+static void clearPresentSample() {
+    g_lastPresentedDelta = 0;
+    g_lastStatus = sl::DLSSGStatus::eOk;
+    g_lastVramMB = 0;
+    g_hasPresentSample = false;
+}
+
 bool frameGenActive() { return g_fgEnabled; }
 
 // 一帧只有一个 SL 帧令牌：帧生成 / Reflex 开着时由 frameGenBeginFrame 拿，同一帧的 DLSS 也用它（DLSS-G 要求同一帧的功能共用令牌）。
@@ -73,13 +80,20 @@ static void loadFeatureFns() {
     if (!g_slPCLSetMarker && g_slGetFeatureFunction(sl::kFeaturePCL, "slPCLSetMarker", fn) == sl::Result::eOk) g_slPCLSetMarker = (PFun_slPCLSetMarker*)fn;
 }
 
+// An unavailable host cannot be fixed by restarting it with another vendor flag.
+static const char* unsupportedHost() {
+    if (!hasSwapChain()) return "headless mode has no swapchain";
+    if (g_isSoftware) return "WARP software adapter does not support DLSS Frame Generation";
+    return nullptr;
+}
+
+static bool frameGenNeedsRestart() {
+    return !unsupportedHost() && (!g_slProxyRequested || !g_slFrameGenLoaded);
+}
+
 static bool querySupport(std::string& reason) {
-    if (!hasSwapChain()) {
-        reason = "headless mode has no swapchain";
-        return false;
-    }
-    if (g_isSoftware) {
-        reason = "WARP software adapter does not support DLSS Frame Generation";
+    if (const char* why = unsupportedHost()) {
+        reason = why;
         return false;
     }
     if (g_fgQueried) {
@@ -143,7 +157,7 @@ static void applyReflex(bool on, bool boost) {
     opts.frameLimitUs = 0;
     opts.useMarkersToOptimize = false;
     sl::Result res = g_slReflexSetOptions(opts);
-    if (res != sl::Result::eOk && on) {
+    if (res != sl::Result::eOk) {
         fail("framegen-reflex-failed: " + slResultReason(res));
     }
     g_reflexEnabled = on;
@@ -204,10 +218,7 @@ void shutdownFrameGen() {
     g_fgReason.clear();
     g_fgToken = nullptr;
     g_totalPresented = 0;
-    g_lastPresentedDelta = 0;
-    g_lastStatus = sl::DLSSGStatus::eOk;
-    g_lastVramMB = 0;
-    g_hasPresentSample = false;
+    clearPresentSample();
     g_slDLSSGSetOptions = nullptr;
     g_slDLSSGGetState = nullptr;
     g_slReflexSetOptions = nullptr;
@@ -217,18 +228,50 @@ void shutdownFrameGen() {
 }
 
 static Napi::Value QueryFrameGen(const Napi::CallbackInfo& i) {
+    auto env = i.Env();
+    bool probe = i.Length() > 0 && i[0].IsBoolean() && i[0].As<Napi::Boolean>().Value();
     std::string reason;
+    bool hasSc = hasSwapChain();
+    const bool requiresRestart = frameGenNeedsRestart();
+    auto out = Napi::Object::New(env);
+
+    // Read-only snapshot mode: never bind or initialize Streamline unless probe=true or already queried.
+    if (!probe && !g_fgQueried) {
+        const char* unavailable = unsupportedHost();
+        if (unavailable) reason = unavailable;
+        else if (requiresRestart) reason = "Streamline proxy swapchain or DLSS-G not initialized; restart with frameGen: true";
+        else reason = "not probed";
+        out.Set("supported", unavailable ? Napi::Value(Napi::Boolean::New(env, false)) : Napi::Value(Napi::String::New(env, "unknown")));
+        out.Set("probed", Napi::Boolean::New(env, false));
+        out.Set("requiresRestart", Napi::Boolean::New(env, requiresRestart));
+        out.Set("reason", Napi::String::New(env, reason));
+        out.Set("adapter", Napi::String::New(env, g_adapterName));
+        out.Set("hasSwapChain", Napi::Boolean::New(env, hasSc));
+        out.Set("enabled", Napi::Boolean::New(env, g_fgEnabled));
+        out.Set("frames", Napi::Number::New(env, g_fgFrames));
+        out.Set("maxFrames", Napi::Number::New(env, 1));
+        out.Set("reflex", Napi::Boolean::New(env, g_reflexEnabled));
+        out.Set("reflexAvailable", Napi::Boolean::New(env, g_reflexAvailable));
+        out.Set("status", Napi::String::New(env, unavailable ? "unsupported" : "unprobed"));
+        out.Set("statusCode", Napi::Number::New(env, 0));
+        out.Set("presentedFrames", Napi::Number::New(env, (double)g_totalPresented));
+        out.Set("lastPresentedDelta", Napi::Number::New(env, g_lastPresentedDelta));
+        out.Set("vramMB", Napi::Number::New(env, g_lastVramMB));
+        return out;
+    }
+
     bool sup = querySupport(reason);
-    auto out = Napi::Object::New(i.Env());
-    out.Set("supported", Napi::Boolean::New(i.Env(), sup));
-    out.Set("reason", Napi::String::New(i.Env(), reason));
-    out.Set("adapter", Napi::String::New(i.Env(), g_adapterName));
-    out.Set("hasSwapChain", Napi::Boolean::New(i.Env(), hasSwapChain()));
-    out.Set("enabled", Napi::Boolean::New(i.Env(), g_fgEnabled));
-    out.Set("frames", Napi::Number::New(i.Env(), g_fgFrames));
-    out.Set("maxFrames", Napi::Number::New(i.Env(), sup ? g_fgMaxFrames : 1));
-    out.Set("reflex", Napi::Boolean::New(i.Env(), g_reflexEnabled));
-    out.Set("reflexAvailable", Napi::Boolean::New(i.Env(), g_reflexAvailable));
+    out.Set("supported", Napi::Boolean::New(env, sup));
+    out.Set("probed", Napi::Boolean::New(env, true));
+    out.Set("requiresRestart", Napi::Boolean::New(env, requiresRestart));
+    out.Set("reason", Napi::String::New(env, reason));
+    out.Set("adapter", Napi::String::New(env, g_adapterName));
+    out.Set("hasSwapChain", Napi::Boolean::New(env, hasSc));
+    out.Set("enabled", Napi::Boolean::New(env, g_fgEnabled));
+    out.Set("frames", Napi::Number::New(env, g_fgFrames));
+    out.Set("maxFrames", Napi::Number::New(env, sup ? g_fgMaxFrames : 1));
+    out.Set("reflex", Napi::Boolean::New(env, g_reflexEnabled));
+    out.Set("reflexAvailable", Napi::Boolean::New(env, g_reflexAvailable));
 
     std::string status = sup ? "idle" : "unsupported";
     uint32_t statusCode = 0;
@@ -237,7 +280,7 @@ static Napi::Value QueryFrameGen(const Napi::CallbackInfo& i) {
     if (sup && g_hasPresentSample) {
         statusCode = (uint32_t)g_lastStatus;
         status = dlssgStatusStr(g_lastStatus);
-    } else if (sup && g_slDLSSGGetState) {
+    } else if (sup && g_fgEnabled && g_slDLSSGGetState) {
         sl::ViewportHandle vp{ 0 };
         sl::DLSSGState state{};
         if (g_slDLSSGGetState(vp, state, nullptr) == sl::Result::eOk) {
@@ -268,11 +311,17 @@ static Napi::Value SetFrameGen(const Napi::CallbackInfo& i) {
             sl::ViewportHandle vp{ 0 };
             sl::DLSSGOptions opts{};
             opts.mode = sl::DLSSGMode::eOff;
-            g_slDLSSGSetOptions(vp, opts);
+            const auto result = g_slDLSSGSetOptions(vp, opts);
+            if (result != sl::Result::eOk) fail("framegen-unsupported: disable failed: " + slResultReason(result));
         }
+        clearPresentSample();
         g_fgEnabled = false;
         g_fgFrames = 1;
         return QueryFrameGen(i);
+    }
+
+    if (frameGenNeedsRestart()) {
+        fail("framegen-requires-restart: frameGen requires creating the engine with { frameGen: true } (restart/recreate device to install DXGI proxy swapchain and load DLSS-G)");
     }
 
     std::string reason;
@@ -291,9 +340,6 @@ static Napi::Value SetFrameGen(const Napi::CallbackInfo& i) {
              "x, supported 2x.." + std::to_string(g_fgMaxFrames) + "x)");
     }
 
-    // DLSS-G requires Reflex active
-    applyReflex(true, true);
-
     sl::ViewportHandle vp{ 0 };
     sl::DLSSGOptions opts{};
     opts.mode = sl::DLSSGMode::eOn;
@@ -305,10 +351,15 @@ static Napi::Value SetFrameGen(const Napi::CallbackInfo& i) {
     opts.mvecDepthHeight = mvecH;
     opts.colorBufferFormat = d3d12DxgiFormatBgra8Unorm();
 
+    // Preserve an explicit Reflex mode, including low latency without boost.
+    const bool startReflex = !g_reflexEnabled;
+    if (startReflex) applyReflex(true, true);
     sl::Result res = g_slDLSSGSetOptions(vp, opts);
     if (res != sl::Result::eOk) {
+        if (startReflex) applyReflex(false, false);
         fail("framegen-unsupported: " + g_adapterName + " (slDLSSGSetOptions failed: " + slResultReason(res) + ")");
     }
+    clearPresentSample();
     g_fgEnabled = true;
     g_fgFrames = frames;
     return QueryFrameGen(i);
@@ -329,8 +380,7 @@ static Napi::Value SetReflex(const Napi::CallbackInfo& i) {
 
 static Napi::Value FrameGenBeginFrame(const Napi::CallbackInfo& i) {
     if (!g_slDeviceBound || !g_slInitialized || (!g_fgEnabled && !g_reflexEnabled)) return i.Env().Undefined();
-    uint32_t frameIdx = (uint32_t)num(i[0]);   // renderer.info.frame：和超分（upscale_dlss.cpp）同一个帧号
-    if (g_slGetNewFrameToken(g_fgToken, &frameIdx) != sl::Result::eOk || !g_fgToken) { g_fgToken = nullptr; return i.Env().Undefined(); }
+    if (g_slGetNewFrameToken(g_fgToken, nullptr) != sl::Result::eOk || !g_fgToken) { g_fgToken = nullptr; return i.Env().Undefined(); }
     if (g_reflexEnabled && g_slReflexSleep) g_slReflexSleep(*g_fgToken);
     if (g_slPCLSetMarker) g_slPCLSetMarker(sl::PCLMarker::eSimulationStart, *g_fgToken);
     return i.Env().Undefined();

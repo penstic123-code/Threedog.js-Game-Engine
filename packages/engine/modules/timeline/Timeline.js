@@ -6,8 +6,8 @@
 //       { tween: { target: door, to: { 'rotation.y': 1.6 }, duration: 1, ease: 'outBack' } },
 //       { path: { object: npc, points: [[0,0,0], [4,0,2], [8,0,0]], duration: 3, lookAhead: 0.05, ground: true } },
 //     ] },
-//     { say: { speaker: '老渔夫', text: '你来了。' } },      // needs the dialogue module; waits for the dialogue to end
-//     { say: { speaker: '路人', text: '看那边！', channel: 'bubble', at: npc.root } },   // a bubble over the speaker (input stays free); waits for it too
+//     { say: { speaker: 'Old Fisher', text: 'You made it.' } },      // needs the dialogue module; waits for the dialogue to end
+//     { say: { speaker: 'Passerby', text: 'Look over there!', channel: 'bubble', at: npc.root } },   // a bubble over the speaker (input stays free); waits for it too
 //     { wait: 0.5 },                                         // wait 0.5 seconds
 //     { waitFor: 'quest:done' },                             // wait for an event
 //     { do: engine => engine.events.emit('door:open') },     // run code (may be async)
@@ -112,14 +112,19 @@ export class Timeline {
   async play(steps, opts = {}) {
     readParams('timeline.play()', keysSchema(['skippable', 'letterbox', 'actors']), opts);
     const { skippable = true, letterbox = false } = opts, e = this.engine;
-    const actors = opts.actors ?? (e.players.local?.character ? [e.players.local.character] : []);
+    const actors = opts.actors ?? (e.players?.local?.character ? [e.players.local.character] : []);
     if (!Array.isArray(actors)) throw codedError('module-params', `timeline.play(steps, { actors }): actors is a list of characters (or ids) the cutscene drives, e.g. [engine.players.local.character, guard]; [] drives nobody. Got ${typeof actors}`);
-    const run = { id: ++this._runSeq, skippable, letterbox, ending: null, error: null, cancels: new Set(), cam: null, actors: new Set(), ctx: null, line: false, faded: false, loadTurn: e.saves.loadTurn, release: null };
+    const run = { id: ++this._runSeq, skippable, letterbox, ending: null, error: null, cancels: new Set(), cam: null, actors: new Set(), ctx: null, line: false, faded: false, loadTurn: e.saves?.loadTurn ?? null, release: null };
     // a dropped or failed run lets go at once (_stop): a step may wait on something the load removed (a do step awaiting a play-time timer) and never settle.
     // Whatever such a step does later is ignored: gone() stops the steps after it
     const released = new Promise(res => { run.release = res; });
     // a bad or remote actor throws: the ones already taken go back, or the player stays in the cutscene with no run left to end it
-    try { for (const a of actors) this._take(run, a); } catch (err) { this._give(run); throw err; }
+    try {
+      for (const a of actors) this._take(run, a);
+      // Local player possessing a non-character body (e.g. a vehicle) has no character control slot,
+      // so default cutscene runs still push 'cutscene' to block gameplay keys unless actors was given explicitly.
+      if (opts.actors === undefined && e.players?.local?.body && !run.ctx) run.ctx = e.input.pushOwn('cutscene');
+    } catch (err) { this._give(run); throw err; }
     // enter the UI focus stack: skippable cutscenes skip on Esc, unskippable ones swallow Esc (so it does not open the settings menu)
     run.focus = uiFocus(e).push('timeline', { cancel: skippable ? () => this.skip(run) : null });
     this.runs.add(run);

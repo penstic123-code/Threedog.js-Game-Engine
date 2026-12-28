@@ -1,7 +1,7 @@
 {
   "name": "threedog",
-  "version": "3.2.2",
-  "description": "Web 3D game engine on three.js, built to be driven by an AI. Start: npm install threedog three && npm install -D @threedog/tools && npx threedog init (writes the game, AGENTS.md and CLAUDE.md). No built-in art",
+  "version": "4.0.0",
+  "description": "Web 3D game engine on three.js, built to be driven by an AI. Start: npm install threedog three && npm install -D @threedog/tools && npx threedog init (writes the game and AGENTS.md). No built-in art",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -29,10 +29,36 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
+    "./core": {
+      "types": "./types/core-entry.d.ts",
+      "default": "./core-entry.js"
+    },
+    "./internal/kits-rpg": {
+      "types": "./types/kits-rpg-internal.d.ts",
+      "default": "./kits-rpg-internal.js"
+    },
+    "./internal/kits-open-world": {
+      "types": "./types/kits-open-world-internal.d.ts",
+      "default": "./kits-open-world-internal.js"
+    },
+    "./internal/kits-weather-state": {
+      "types": "./types/generated/modules/weather/Weather.d.ts",
+      "default": "./modules/weather/Weather.js"
+    },
+    "./internal/kits-photo": {
+      "types": "./types/kits-photo-internal.d.ts",
+      "default": "./kits-photo-internal.js"
+    },
+    "./internal/kits-presets": {
+      "types": "./types/kits-presets-internal.d.ts",
+      "default": "./kits-presets-internal.js"
+    },
     "./error-hints": "./core/base/errorHints.js",
     "./spelling": "./core/base/spelling.js",
+    "./internal/generated-parts": "./core/assets/generatedParts.js",
     "./model-needs": "./core/assets/modelNeeds.js",
     "./metadata": "./core/inspect/metadata.generated.js",
+    "./section-homes": "./core/inspect/sectionHomes.generated.js",
     "./grid": "./core/scene/grid.js",
     "./draw-only": "./core/scene/drawOnly.js",
     "./layers": "./render/layers.js",
@@ -61,6 +87,11 @@
     "bin",
     "index.js",
     "index.d.ts",
+    "core-entry.js",
+    "kits-rpg-internal.js",
+    "kits-open-world-internal.js",
+    "kits-photo-internal.js",
+    "kits-presets-internal.js",
     "presets.js",
     "core",
     "modules",
@@ -75,9 +106,11 @@
     "examples/oblique2d",
     "CHANGELOG.md",
     "MIGRATING-3.2.0.md",
+    "MIGRATING-4.0.md",
     "llms.txt"
   ],
   "sideEffects": [
+    "./kits-rpg-internal.js",
     "./core/assets/assetLod.js",
     "./core/stream/Batching.js",
     "./core/engine/Engine.js",
@@ -114,7 +147,7 @@
     "map": "threedog map"
   },
   "peerDependencies": {
-    "three": "^0.187.0"
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "vite": "^8.3.5"
@@ -125,7 +158,9 @@
     "@recast-navigation/core": "^0.44.0",
     "@recast-navigation/generators": "^0.44.0",
     "@recast-navigation/three": "^0.44.0",
-    "@types/three": "~0.187.0",
+    "@types/three": "~0.188.0",
+    "@webgpu/types": "0.1.74",
+    "ktx-parse": "^1.1.0",
     "three-mesh-bvh": "^0.9.17"
   }
 }

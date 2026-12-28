@@ -12,7 +12,7 @@ import { isShown } from '../core/base/util.js';
 import { moduleOwnerOf } from '../core/scene/things.js';
 import { checkVertexInputs } from './vertexInputs.js';
 import { checkBindingLimits } from './bindingLimits.js';
-import { nodeFrameOf, startRendererAnimation, canvasViewportOf } from './threeCompat.js';
+import { canvasViewportOf } from './threeCompat.js';
 import { whyNoWebGPU, addWebGPURule, webglOnlyOn } from './backendCheck.js';
 
 export { whyNoWebGPU, addWebGPURule, webglOnlyOn };
@@ -21,10 +21,11 @@ export { whyNoWebGPU, addWebGPURule, webglOnlyOn };
 export const MSAA_SAMPLES = 4;
 
 /**
- * The backend actually drawing: 'webgpu' or 'webgl2' (WebGPURenderer on its WebGL2 backend). Read after init().
- * @param {any} r @returns {'webgpu' | 'webgl2'}
+ * Runtime identity for reports. Native shares Three's WebGPU node and texture conventions
+ * (isWebGPUBackend) while drawing through D3D12. Use the flag for those conventions.
+ * @param {any} r @returns {'webgpu' | 'webgl2' | 'native-d3d12'}
  */
-export const backendName = r => r?.backend?.isWebGPUBackend ? 'webgpu' : 'webgl2';
+export const backendName = r => r?.backend?.isNativeBackend ? 'native-d3d12' : r?.backend?.isWebGPUBackend ? 'webgpu' : 'webgl2';
 /** The device's largest 2D texture side: WebGPU maxTextureDimension2D, WebGL2 MAX_TEXTURE_SIZE (spec minimum 2048, commonly 4096-16384); the WebGPU default 8192 when it cannot be read
  * @param {any} r @returns {number} */
 export const maxTextureSize = r => r?.backend?.device?.limits?.maxTextureDimension2D ?? r?.backend?.gl?.getParameter(r.backend.gl.MAX_TEXTURE_SIZE) ?? 8192;
@@ -295,9 +296,8 @@ function gpuName(r) {
  * @param {any} r @returns {{ gpu: string | null, tsl: boolean, compute: 'compute-shaders' | 'transform-feedback' }}
  */
 export function backendFacts(r) {
-  const name = backendName(r);
   return { gpu: gpuName(r) || null, tsl: true,
-    compute: name === 'webgpu' ? 'compute-shaders' : 'transform-feedback' };
+    compute: r.backend?.isWebGPUBackend ? 'compute-shaders' : 'transform-feedback' };
 }
 
 /** @param {any} gl @returns {string} */
@@ -334,16 +334,12 @@ const drawnIn = new WeakMap();
 /**
  * Start a new node frame when the current one was already drawn in, without claiming it: what the engine's frame (core/engine/loop.js _render) does first, so
  * everything in that frame (a before hook's own draw, nodes that update once per frame) shares one id.
- * @param {any} r @returns {any} the node frame (null before init())
+ * @param {any} r
  */
 export function advanceFrame(r) {
-  const f = nodeFrameOf(r);   // available after init(); before it nothing has been drawn
-  if (!f) return null;
-  // three's first render() starts that tick, and starting it runs one tick at once: left to render(), the id moves inside the first draw, after the
-  // line below noted it, so the next draw took the id for new and its scene pass, already done in that id, showed the first draw's picture again
-  startRendererAnimation(r);
-  if (drawnIn.get(r) === f.frameId) { f.update(); r.info.frame = f.frameId; }
-  return f;
+  if (!r?.initialized || !r.updateFrame) return;
+  // A borrowed renderer may have advanced with its animation loop. Do not count it twice.
+  if (r.info.frame === 0 || drawnIn.get(r) === r.info.frame) r.updateFrame();
 }
 
 /**
@@ -351,8 +347,8 @@ export function advanceFrame(r) {
  * @param {any} r
  */
 export function freshFrame(r) {
-  const f = advanceFrame(r);
-  if (f) drawnIn.set(r, f.frameId);
+  advanceFrame(r);
+  if (r?.initialized && r.updateFrame) drawnIn.set(r, r.info.frame);
 }
 
 /**
@@ -375,13 +371,22 @@ export function rebuildShadow(light) { light.dispatchEvent({ type: 'dispose' });
  * @param {any} cam @param {any} cache @returns {boolean}
  */
 export function syncProjection(cam, cache) {
-  if (cam.isPerspectiveCamera) {
-    if (cache.p === true && cache.lens === cam.fov && cache.aspect === cam.aspect && cache.near === cam.near && cache.far === cam.far && cache.zoom === cam.zoom) return false;
-    cache.p = true; cache.lens = cam.fov; cache.aspect = cam.aspect; cache.near = cam.near; cache.far = cam.far; cache.zoom = cam.zoom;
-    return true;
+  // Track lens inputs, not the temporary projection jitter written by temporal passes.
+  const p = !!cam.isPerspectiveCamera, v = cam.view?.enabled ? cam.view : null;
+  const shift = p && cam.filmOffset ? cam.filmOffset / cam.getFilmWidth() : 0;
+  const same = cache.p === p && cache.near === cam.near && cache.far === cam.far && cache.zoom === cam.zoom
+    && (p ? cache.lens === cam.fov && cache.aspect === cam.aspect && cache.shift === shift
+      : cache.left === cam.left && cache.right === cam.right && cache.top === cam.top && cache.bottom === cam.bottom);
+  if (same && cache.cropped === !!v && (!v || (cache.fullWidth === v.fullWidth && cache.fullHeight === v.fullHeight
+    && cache.offsetX === v.offsetX && cache.offsetY === v.offsetY && cache.width === v.width && cache.height === v.height))) return false;
+  cache.p = p; cache.near = cam.near; cache.far = cam.far; cache.zoom = cam.zoom;
+  if (p) { cache.lens = cam.fov; cache.aspect = cam.aspect; cache.shift = shift; }
+  else { cache.left = cam.left; cache.right = cam.right; cache.top = cam.top; cache.bottom = cam.bottom; }
+  cache.cropped = !!v;
+  if (v) {
+    cache.fullWidth = v.fullWidth; cache.fullHeight = v.fullHeight;
+    cache.offsetX = v.offsetX; cache.offsetY = v.offsetY; cache.width = v.width; cache.height = v.height;
   }
-  if (cache.p === false && cache.left === cam.left && cache.right === cam.right && cache.top === cam.top && cache.bottom === cam.bottom && cache.near === cam.near && cache.far === cam.far && cache.zoom === cam.zoom) return false;
-  cache.p = false; cache.left = cam.left; cache.right = cam.right; cache.top = cam.top; cache.bottom = cam.bottom; cache.near = cam.near; cache.far = cam.far; cache.zoom = cam.zoom;
   return true;
 }
 
@@ -463,7 +468,7 @@ function putBackState(s, r, scene, camera) {
 }
 
 /** On WebGPURenderer's WebGL2 backend a render target's rows are stored bottom-up (three flips y when a node shader reads one); on WebGPU (and native) top-down */
-const rowsBottomUp = r => backendName(r) !== 'webgpu';
+const rowsBottomUp = r => !r?.backend?.isWebGPUBackend;
 
 /**
  * The stored row of a data texture (height h) that copyRegion puts at shader row `row` of a render target: the one place that knows a data texture goes in upside down

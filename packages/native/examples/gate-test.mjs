@@ -82,6 +82,13 @@ try {
   if (frame.describe().culled.length) fail('culled not empty after turning B back on');
   if (meanDiff(back, on) !== 0) fail(`back on: picture differs from before by ${meanDiff(back, on)}`);
   if (compiles !== c0) fail(`${compiles - c0} shader compiles while gating (materials must not recompile)`);
+  frame.gate(B, false, { standIn: 'white' });
+  draw(4);
+  if (!frame.describe().culled.some(c => c.name === 'pre')) fail('release needs an auto-pruned producer');
+  frame.release(B);
+  if (meanDiff(draw(3), on) !== 0 || frame.describe().culled.length) fail('release left upstream output pruned');
+  if (compiles !== c0) fail('release recompiled shaders');
+  if (frame.describe().memory.aliasViolations) fail('resource alias violation');
   pipeline.dispose();
 } finally {
   await renderer.dispose();

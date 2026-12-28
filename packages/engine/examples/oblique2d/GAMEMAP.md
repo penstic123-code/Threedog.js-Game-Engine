@@ -5,6 +5,18 @@
 
 Content: none (no content/ folder)
 
+## Engine choices
+
+- Limit: when terrain() is mounted: vegetation() options [chunkSize, viewDistance, area, seed] rejected (vegetation-option); use viewDistance -> terrain({ viewDistance })
+- Manifest packages: (none declared)
+- Static module call hints: characters(), colliders(), grids(), hud(), interactions(), settings(), world()
+- Unconfirmed statically: manifest packages: none declared for threedog; runtime mounts and dynamic options: unconfirmed statically
+- threedog: colliders, decals, flow, gen, grids, hlod, level, lightPool, music, nav, net, particles, rigid, swarm, timeline, world
+- @threedog/kits/open-world: ambience, calendar, debug, fog, settings, sky, terrain*, vegetation*, water, weather*
+- @threedog/kits/rpg: characters, content, dialogue, hud, interactions, inventory, pickups, quests, triggers
+- @threedog/kits/photo: photo
+- Lookup: `npx threedog how --card <id>` (add `--full` for all params) · `npx threedog how --browse`
+
 ## Design decisions (hand-written, from DESIGN.md)
 
 None yet, write them in `DESIGN.md` (why it is designed this way, what not to change).
@@ -44,7 +56,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 | File | Lines | Description |
 |---|---|---|
 | game/style.js | 32 | @ts-check The one switch of this start: which of the two oblique looks the game has. Change the def… |
-| main.js | 47 | @ts-check oblique2d: an oblique 2D example (--example oblique2d): a tile map from Tiled seen at an … |
+| main.js | 51 | @ts-check oblique2d: an oblique 2D example (--example oblique2d): a tile map from Tiled seen at an … |
 | picture/hero.js | 31 | @ts-check The hero: a pixel sprite from public/art/hero.png (picture/tileArt.mjs draws it); rows of… |
 | picture/tileArt.mjs | 93 | The gray placeholder art of this game, drawn in code (no third-party art): `node picture/tileArt.mj… |
 | picture/tiles.js | 10 | @ts-check How the tiles look on screen: an unlit material, the atlas is shown exactly as drawn (pic… |
@@ -75,7 +87,7 @@ content/*.js is content data: how to write it in `node_modules/threedog/docs/rec
 
 Code that breaks saves or manages world models: none (rule R33).
 
-## Key actions defined by the game (the engine's own are in node_modules/threedog/docs/CODEMAP.md)
+## Key actions defined by the game (built-in engine actions: node_modules/threedog/docs/api/input.md)
 
 (none)
 
@@ -85,7 +97,7 @@ Code that breaks saves or manages world models: none (rule R33).
 
 ## Saves
 
-- Save prefix saveKey: threedog-oblique2d
+- Save prefix saveKey: set at runtime (see createEngine)
 - Autosave: every 0.5 minutes
 - Saved parts of the engine modules (vars, inventory, quests, timers, world...): `threedog catalog` (saves per module)
 

@@ -67,10 +67,10 @@ export function rapierMover(c, fallback) {
     else if (grounded && !wasGrounded && c.vy <= 0) land(c, -c.vy);
     else if (!grounded && wasGrounded && c.vy <= 0) leaveGround(c);   // walked off an edge
     else c.grounded = grounded;
-    if (m.body !== r.playerBody) m.body.setNextKinematicTranslation({ x: p.x, y: p.y, z: p.z });
     if (exact) c._finishExact();
     else finish(c, dt);
     endMove(c, dt, hit && Math.abs(ground - p.y) < 0.1 ? hit : null, 'collider');   // a support counts when the capsule stands on its top
+    if (m.body !== r.playerBody) m.body.setNextKinematicTranslation({ x: p.x, y: p.y, z: p.z });
   }
 
   const m = {

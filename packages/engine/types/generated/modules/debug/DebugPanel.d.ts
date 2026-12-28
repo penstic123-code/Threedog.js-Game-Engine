@@ -8,12 +8,12 @@
 export function debug(opts?: {
     open?: boolean;
 }): ModuleDef<DebugPanel>;
-/** @import { ModuleDef } from '../../../core' */
+/** @import { ModuleDef } from '../../../core.js' */
 /** engine.dev.panel (the debug panel) */
 export class DebugPanel {
     /** Panel root element @type {HTMLElement} */
     el: HTMLElement;
     /** The time and weather controls (lil-gui) */ gui: GUI;
 }
-import type { ModuleDef } from '../../../core';
+import type { ModuleDef } from '../../../core.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';

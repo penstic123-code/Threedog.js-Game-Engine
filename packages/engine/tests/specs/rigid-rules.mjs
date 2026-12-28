@@ -4,6 +4,90 @@ const J = o => JSON.stringify(o);
 
 export const specs = [
   {
+    name: '[guard] rigid transforms: vehicle exits use metres and writeback follows a moved parent before rendering',
+    url: THREADS,
+    async run({ check, ev }) {
+      const out = await ev(async () => {
+        const { all: T, mk, createEngine, THREE } = threedogThreads;
+        const E = mk(createEngine, 'rigid-transforms', {});
+        E.use(T.colliders(), T.rigid());
+        await E.start();
+        const parent = new THREE.Group(), car = new THREE.Group();
+        const shell = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 4));
+        shell.position.set(0.5, 1, -0.25);
+        car.add(shell); parent.add(car); parent.scale.setScalar(2); E.add(parent);
+        const build = seats => E.rigid.addWheeled(car, { seats, wheels: [{ position: [0, 0, 0], radius: 0.3 }] });
+        const v = build();
+        const center = v.seatPosition().toArray(), door = v.exitPosition().toArray();
+        v.remove();
+        const seat = build([[0.75, 1.3, 0.6]]);
+        const explicit = seat.seatPosition().toArray(), side = seat.exitPosition().toArray();
+        seat.remove();
+        const root = new THREE.Group(), m = new THREE.Mesh(new THREE.BoxGeometry());
+        root.add(m); E.add(root);
+        const b = E.rigid.add(m);
+        root.position.x = 10; root.rotation.y = Math.PI / 2;
+        b.body.setTranslation({ x: 4, y: 2, z: -3 }, true);
+        E.dev.step(1 / 60, { render: false, describe: false });
+        const t = b.body.translation(), q = b.body.rotation();
+        const dist = m.getWorldPosition(new THREE.Vector3()).distanceTo(t);
+        const angle = m.getWorldQuaternion(new THREE.Quaternion()).angleTo(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+        E.dispose();
+        return { center, door, explicit, side, dist, angle };
+      });
+      const near = (point, target) => point.every((x, i) => Math.abs(x - target[i]) < 1e-5);
+      check('an offset chassis and door clearance scale once', near(out.center, [1, 2, -0.5]) && near(out.door, [3.8, 2, -0.5]), J(out));
+      check('an explicit local seat selects the near side', near(out.explicit, [1.5, 2.6, 1.2]) && near(out.side, [3.8, 2, 1.2]), J(out));
+      check('position and orientation use the same current parent', out.dist < 1e-4 && out.angle < 1e-4, J(out));
+    },
+  },
+  {
+    name: '[guard] rigid creation rolls back poses, controllers, model ownership and pending saves',
+    url: THREADS,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { all: T, mk, createEngine, THREE } = threedogThreads;
+        const E = mk(createEngine, 'rigid-construction', {});
+        E.use(T.colliders(), T.rigid());
+        await E.start();
+        const R = E.rigid, w = R.world, m = new THREE.Mesh(new THREE.BoxGeometry());
+        const counts = () => [w.bodies.len(), w.colliders.len(), w.vehicleControllers.size, R._bodies.length, R.vehicles.length].join();
+        const before = counts(), fails = fn => { try { fn(); return false; } catch { return true; } };
+        const clean = () => !E._poses.map.has(m) && !m.parent && !E._things?.byObj.has(m) && counts() === before;
+        const fail = () => { throw new Error('injected failure'); };
+        const collider = w.createCollider;
+        w.createCollider = fail;
+        const early = fails(() => R.add(m)) && clean();
+        w.createCollider = collider;
+        m.addEventListener('added', fail);
+        const late = fails(() => R.add(m)) && clean();
+        m.removeEventListener('added', fail);
+        R.add(m).remove();
+        E.remove(m);
+        const wheel = Object.freeze({ position: [0, 0, 0], radius: 0.3, object: new THREE.Group() });
+        const chassis = new THREE.Mesh(new THREE.BoxGeometry());
+        chassis.add(wheel.object);
+        const car = seats => R.addWheeled(chassis, { wheels: [wheel], seats });
+        const invalid = fails(() => car([[NaN, 0, 0]])) && !chassis.parent && counts() === before;
+        const handle = R.observeVehicles(fail);
+        R._loadState({ vehicle1: [12, 2, 3, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, false] });
+        const refused = fails(() => car()) && !chassis.parent && !E._things?.byObj.has(chassis) && counts() === before && chassis.position.x === 0;
+        handle.remove();
+        const v = car();
+        const restored = v.id === 'vehicle1' && chassis.position.x === 12 && v.body.linvel().x === 4;
+        v.remove();
+        const external = R.observeVehicles(fail);
+        const retained = fails(() => car()) && chassis.parent === E.scene && counts() === before;
+        external.remove();
+        E.dispose();
+        return { early, late, invalid, refused, restored, retained };
+      });
+      check('collider and scene failures release the body and registration', r.early && r.late, J(r));
+      check('wheel input stays immutable and failed seat setup leaves no vehicle', r.invalid && r.refused, J(r));
+      check('retry takes the saved id, pose and velocity; a pre-attached model stays', r.restored && r.retained, J(r));
+    },
+  },
+  {
     // Rule F: engine.remove is the one way out, whatever the path to the body: the model itself, a parent, a vehicle. The other direction stays: entry.remove leaves the model
     name: '[guard] a body follows its model: engine.remove of the model or of any parent takes it, and a model keeps its place when only the body goes',
     url: THREADS,

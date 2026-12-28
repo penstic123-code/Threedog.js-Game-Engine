@@ -1,7 +1,11 @@
 // The composite game the chaos driver plays: one small world built only through the public API, with every system the driver touches in it at once, because
 // the bugs worth finding sit between systems. Level, player, NPCs, a car, templates with bodies, solid and tilted props, content, inventory, quests, a
 // camera with shots, post effects, particles, weather and sky. Everything is code-built, so no run waits on a file.
-import { createEngine, presets, THREE, world, content, sky, weather, colliders, rigid, followRig, characters, inventory, pickups, quests, triggers, particles, interactions, dialogue, timeline, settings, photo } from '../../index.js';
+import { createEngine, THREE, world, colliders, rigid, followRig, particles, timeline } from '../../index.js';
+import { content, characters, inventory, pickups, quests, triggers, interactions, dialogue } from '@threedog/kits/rpg';
+import { sky, weather, settings } from '@threedog/kits/open-world';
+import { photo } from '@threedog/kits/photo';
+import { presets } from '@threedog/kits/presets';
 import { level } from '../../modules/level/index.js';
 import { nav } from '../../modules/nav/index.js';
 import { MOD_COUNT } from './plan.js';

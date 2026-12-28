@@ -13,7 +13,7 @@ import { dof } from '../../../post-effects/dof.js';
 import { ao } from '../../render/fx/ao.tsl.js';
 import { lightPool } from '../../modules/lights/index.js';
 
-function mockTslRecorder() {
+function mockTslRecorder(takeBranch = true) {
   const calls = { fn: 0, if: 0, level0: 0 };
   const makeNode = (tag = 'n') => {
     const proxy = new Proxy(() => proxy, {
@@ -32,7 +32,7 @@ function mockTslRecorder() {
   const T = new Proxy({}, {
     get(_, prop) {
       if (prop === 'Fn') return fn => () => { calls.fn++; return fn(); };
-      if (prop === 'If') return (cond, body) => { calls.if++; body(); return node; };
+      if (prop === 'If') return (cond, body) => { calls.if++; if (takeBranch) body(); return node; };
       if (prop === 'screenUV' || prop === 'screenSize' || prop === 'time') return node;
       return (...args) => {
         if (prop === 'uniform') {
@@ -76,7 +76,7 @@ export const specs = [
       const nbDepth = outDepth.needsBuffers(outDepth.params);
       const nbNormal = outNormal.needsBuffers(outNormal.params);
       const nbBoth = outBoth.needsBuffers(outBoth.params);
-      const { T, node } = mockTslRecorder();
+      const { T, node } = mockTslRecorder(false);
       let extraPassCount = 0, mrtSamples = 0;
       const mrtNormalTex = { sample: () => { mrtSamples++; return node; } };
       const mkCtx = () => ({
@@ -88,9 +88,12 @@ export const specs = [
         params: outNormal.params, p: new Proxy({}, { get: () => node }), borrowRenderer: (_, fn) => fn(),
       });
       outNormal.node(node, mkCtx());
+      const innerSamples = mrtSamples;
+      outNormal.node(node, { ...mkCtx(), tsl: mockTslRecorder().T });
+      const fractionalSamples = mrtSamples - innerSamples;
       check('outline declares functional needsBuffers and reuses MRT normal without extra scene pass',
-        nbDepth === undefined && nbNormal?.join() === 'normal' && nbBoth?.join() === 'normal' && extraPassCount === 0 && mrtSamples === 5,
-        JSON.stringify({ nbDepth, nbNormal, nbBoth, extraPassCount, mrtSamples }));
+        nbDepth === undefined && nbNormal?.join() === 'normal' && nbBoth?.join() === 'normal' && extraPassCount === 0 && innerSamples === 5 && fractionalSamples === 10,
+        JSON.stringify({ nbDepth, nbNormal, nbBoth, extraPassCount, innerSamples, fractionalSamples }));
 
       // 4. WebGPU dof() uses Fn + If dynamic branch early-out and level(0) texture sampling
       const recDof = mockTslRecorder();
@@ -147,6 +150,21 @@ export const specs = [
       const oFirst = syncProjection(orthoCam, pCache), oSame = syncProjection(orthoCam, pCache);
       orthoCam.top = 8;
       const oMoved = syncProjection(orthoCam, pCache);
+      for (const camera of [cam, orthoCam]) {
+        const cache = {}, changed = () => syncProjection(camera, cache);
+        changed();
+        if (camera.isPerspectiveCamera) {
+          camera.filmOffset = 2; const offset = changed();
+          camera.filmGauge = 50;
+          check('film shift includes the effective film width', offset && changed() && !changed());
+        }
+        camera.setViewOffset(1600, 800, 200, 100, 800, 400); const crop = changed();
+        camera.setViewOffset(1600, 800, 201, 100, 800, 400); const pan = changed();
+        camera.clearViewOffset(); const clear = changed();
+        camera.projectionMatrix.elements[8] += 0.001;
+        check(`${camera.type} tracks a crop, pan and removal but ignores temporary jitter`, crop && pan && clear && !changed());
+        camera.updateProjectionMatrix();
+      }
 
       // WebGPU CascadeNode scaling: widths 10, 30, 120 -> factors 1, 3, 8 (capped at 8)
       const scScene = new THREE.Scene(), setWidth = (l, w) => { l.shadow.camera.left = -w / 2; l.shadow.camera.right = w / 2; };

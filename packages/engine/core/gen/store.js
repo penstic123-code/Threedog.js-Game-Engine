@@ -256,8 +256,8 @@ export class GenStore {
   async load(outHash) {
     if (this.pack?.has(outHash)) {
       const buf = await this.pack.blob(outHash);
-      try { if (buf) { this.stats.reads++; return decodeBin(buf); } } catch { /* a cut file: made again */ }
-      return null;
+      // A region index can outlive its bytes. Only a decoded hit outranks the cache for this same output hash.
+      try { if (buf) { this.stats.reads++; return decodeBin(buf); } } catch { /* try the local or dev copy below */ }
     }
     if (this.local) {
       const buf = await this.local.get('o' + outHash);

@@ -1,8 +1,8 @@
 // World modules: terrain, vegetation, sky, weather, water.
-import type { Object3D, Vector3, Color, Material, BufferGeometry, ColorLike, Handle, PositionLike, Loose } from './common';
+import type { Object3D, Vector3, Color, Material, BufferGeometry, ColorLike, Handle, PositionLike, Loose } from './common.js';
 import type { Mesh, InstancedMesh } from 'three';
-import type { Engine, ModuleDef } from './core';
-import type { ShaderPatch } from './generated/render/patches';
+import type { Engine, ModuleDef } from './core.js';
+import type { ShaderPatch } from './generated/render/patches.js';
 
 // ======================================================================
 // Terrain terrain()
@@ -259,8 +259,7 @@ export interface TerrainDraw {
 export interface VegetationDraw {
   /**
    * The shared default material: species with no material or model of their own draw it, as given, planted ones too; null gives the neutral default
-   * back. Until set, reading gives the neutral source of each species' own copy (only .color written there reaches them all). Throws when a game
-   * Per species: define(name, { material })
+   * back. Until set, reading gives the neutral source of each species' own copy (only .color written there reaches them all). Use vegetation.define(name, { material }) to override it for one species.
    */
   material: Material | null;
   /** The engine's plant patches (season tint, sway with one amplitude, vegetation.setColor() code) for applyEffects(myMaterial, { patches }) */
@@ -377,7 +376,7 @@ export interface VegetationOptions {
   geometry?: BufferGeometry;
   /**
    * A model name from an asset pack ('pine', or ['flower', color] for a generator with params), resolved as content resolves it (file or generator,
-   * cache, bake; add then returns a Promise of the species), or a multi-material Object3D (one material per mesh, e.g. bark trunk + leaf cards);
+   * cache, bake; await the definition handle's ready promise), or a multi-material Object3D (one material per mesh, e.g. bark trunk + leaf cards);
    * still one InstancedMesh per species. Its materials are cloned
    */
   model?: Object3D | string | [string, ...any[]];
@@ -400,7 +399,7 @@ export interface VegetationOptions {
    */
   densityMap?: ((x: number, z: number) => number) | { url?: string; data?: ArrayLike<number>; width?: number; height?: number; size: number[]; center?: number[]; outside?: number };
   /** Wind sway amplitude, 0 = still; or this species' own sway: { amplitude, tsl, uniforms }, which vegetation.setSway() leaves alone (recipes/17) */
-  wind?: number | { amplitude: number; tsl?: (ctx: any) => any; uniforms?: Record<string, any> };
+  wind?: number | { amplitude: number; tsl: (ctx: any) => any; uniforms?: Record<string, any> };
   /** Only generated near the player (grass, flowers) */
   nearOnly?: boolean;
   /** No longer drawn beyond this many rings */
@@ -467,7 +466,7 @@ export interface Vegetation {
    * followed automatically
    */
   rebuild(): void;
-  /** Define a kind of vegetation (a model name in model / lodGeometry: resolves first, so the result is a Promise of the species) */
+  /** Returns a handle immediately. Await handle.ready for named models in model or lodGeometry to finish loading. */
   define(name: string, opts: VegetationOptions): { name: string; remove(): void; ready: Promise<void> };
   get(name: string): Species | undefined;
   list(): Species[];
@@ -496,11 +495,27 @@ export interface SkyEnvironmentInfo { source: string, intensity: number, rotatio
 /** Parameters of sky({...}). The sky is the light environment: a physical atmosphere that gives the sun light, the dome, scene.environment and the signals from the time of day (fog stays the game's).
  *  Picture values are start values here: after install the numbers are engine.gfx.sky.uniforms (write .value), the rest engine.gfx.sky fields and calls (override, atmosphere, clouds, layer, replace, backdrop, top, horizon, orbit, dim) */
 export interface SkyOptions extends Pick<SkyPictureOptions, 'clouds' | 'backdrop' | 'moonColor' | 'moonBrightness' | 'starDensity' | 'dim'> {
+  /** Sky lighting mode: 'stylized' (default: normalized 0..4 PBR space, 0 ms startup, 3-band + Mie gradient) or 'physical' (Hillaire 2020 physical atmosphere; automatically chosen when `atmosphere` is passed) */
+  mode?: 'stylized' | 'physical';
+  /** Stylized zenith color override (omit for analytic day/dusk/night curve) */
+  zenith?: ColorLike;
+  /** Stylized 3-band mid-sky color override */
+  mid?: ColorLike;
+  /** Stylized horizon color override */
+  horizon?: ColorLike;
+  /** Stylized directional Mie sun/moon glow tint override */
+  glow?: ColorLike;
+  /** Stylized directional Mie sun-glow strength (0..2) */
+  mie?: number;
+  /** Stylized sun/moon directional light intensity override (default analytic curve ~2.6 noon, ~2.1 dusk, ~0.28 night) */
+  sunIntensity?: number;
+  /** Stylized sky/PMREM bounce scale in normalized 0..4 space (default 0.85) */
+  ambient?: number;
   /** Planet of the atmosphere: fields of modules/sky/atmosphere.js EARTH (bottomRadius, height in km, groundAlbedo, sunIlluminance in lux ...). Default earth. Live: engine.gfx.sky.atmosphere = {...} */
   atmosphere?: Record<string, any>;
   /**
    * The fixed time of day drawn while no calendar() is installed: 'HH:MM' or 0–1 (0.5 noon), default 0.33 (a sunset arena: sky({ time: '18:30' })).
-   * With calendar() the sky draws engine.calendar.timeOfDay and this option throws (start the day with calendar({ time }))
+   * With calendar() the sky draws engine.calendar.timeOfDay (seeding it if calendar received no explicit time).
    */
   time?: string | number;
 }
@@ -585,9 +600,21 @@ export interface SkyCloudOptions {
   /**
    * 'plane' (default): cheap, 3 noise samples, cells shrink and crowd towards the horizon.
    * 'cumulus': 8 noise samples per cloudy pixel, flatter projection (clouds fill the whole sky), sun-side light and shaded undersides.
-   * Both are one 2D pass, no ray marching.
+   * 'volumetric': built-in 3D raymarched clouds with Beer-Lambert self-shadowing, Henyey-Greenstein silver lining, and automatic ground cloud shadows.
    */
-  kind?: Loose<'plane' | 'cumulus'>;
+  kind?: Loose<'plane' | 'cumulus' | 'volumetric'>;
+  /** 'volumetric' only: cloud layer base altitude in meters (default 340) */
+  altitude?: number;
+  /** 'volumetric' only: cloud layer thickness in meters (default 210) */
+  thickness?: number;
+  /** 'volumetric' only: 3D density multiplier (default 0.85) */
+  density?: number;
+  /** 'volumetric' only: Beer-Lambert absorption coefficient (default 0.012) */
+  absorption?: number;
+  /** 'volumetric' only: Henyey-Greenstein forward scattering silver-lining anisotropy (default 0.75) */
+  silverLining?: number;
+  /** 'volumetric' only: ground cloud shadow strength driven onto uCloudShadow (default 0.58) */
+  shadow?: number;
   /** Added to dir.y in the plane projection: smaller = stronger crowding at the horizon (plane 0.08, cumulus 0.5) */
   horizon?: number;
   /** Horizon fade [from, to] in dir.y: clouds are invisible below `from` and full above `to` (plane [0, 0.18], cumulus [0, 0.12]) */
@@ -680,10 +707,10 @@ export interface CalendarBetweenOptions {
 }
 
 // Sky (engine.gfx.sky) is generated from the JSDoc in modules/sky/Sky.js (npm run map); only the types are re-exported here
-import type { Sky } from './generated/modules/sky/Sky';
+import type { Sky } from './generated/modules/sky/Sky.js';
 export type { Sky };
 // Calendar (engine.calendar) is generated from the JSDoc in modules/calendar/Calendar.js
-import type { Calendar } from './generated/modules/calendar/Calendar';
+import type { Calendar } from './generated/modules/calendar/Calendar.js';
 export type { Calendar };
 
 // ======================================================================
@@ -794,10 +821,10 @@ export interface WeatherParticleSystem {
 }
 
 // Weather (engine.weather) is generated from the JSDoc in modules/weather/Weather.js (npm run map); only the types are re-exported here
-import type { Weather } from './generated/modules/weather/Weather';
+import type { Weather } from './generated/modules/weather/Weather.js';
 export type { Weather };
 // the drawing half of weather() (engine.gfx.weather): particles, flash, picture effects; generated from modules/weather/weatherDraw.js
-import type { WeatherDraw } from './generated/modules/weather/weatherDraw';
+import type { WeatherDraw } from './generated/modules/weather/weatherDraw.js';
 export type { WeatherDraw };
 
 // ======================================================================
@@ -859,16 +886,18 @@ export interface WaterShaderOptions {
   /** The wave's peak height: foam and depthColor 'wave' divide by it (default 0.29); null = built-in */
   wave?: { waveMax?: number } | null;
   /**
-   * Water color from the view angle (by 'view', default: shallow looking down, deep at grazing angles) or the wave height (by 'wave': shallow on
-   * crests); replaces the material color. curve shapes the blend (default 1). A color left out is a neutral gray
+   * Replaces the material color. 'view' (default) is shallow looking down, 'wave' is shallow on crests,
+   * and 'scene' uses the current view-ray distance to the depth drawn behind transparent water.
+   * In 'scene' mode maxDistance is the distance in meters for deep color (default 4); a clear pixel uses deep.
+   * curve shapes the blend (default 1). A color left out is a neutral gray.
    */
-  depthColor?: { shallow?: ColorLike; deep?: ColorLike; by?: 'view' | 'wave'; curve?: number } | null;
+  depthColor?: { shallow?: ColorLike; deep?: ColorLike; by?: 'view' | 'wave' | 'scene'; curve?: number; maxDistance?: number } | null;
   /** Crest foam from the wave height (start / end: fraction of waveMax where foam begins / is full, default 0.55 / 0.85); true = defaults. Shore foam needs depth: recipes/18 */
   foam?: { color?: ColorLike; start?: number; end?: number; opacity?: number } | true | null;
 }
 
 // Water (engine.gfx.water) is generated from the JSDoc in modules/water/Water.js (npm run map); only the types are re-exported here
-import type { Water } from './generated/modules/water/Water';
+import type { Water } from './generated/modules/water/Water.js';
 export type { Water };
 
 // ======================================================================
@@ -1085,7 +1114,7 @@ export interface BudgetTagStat { tag: string; drawCalls: number; triangles: numb
 /** Budget report: ok means everything is within budget */
 export interface BudgetReport { ok: boolean; over: BudgetOver[] }
 // Budget (engine.dev.budget) is generated from the JSDoc in core/inspect/Budget.js (npm run map); only the types are re-exported here
-import type { Budget } from './generated/core/inspect/Budget';
+import type { Budget } from './generated/core/inspect/Budget.js';
 export type { Budget };
 
 export type TerrainModule = ModuleDef<Terrain>;

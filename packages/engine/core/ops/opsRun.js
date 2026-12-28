@@ -1,11 +1,10 @@
 // ops.run itself (split out of Ops.js). Order: can -> log -> [snapshot if atomic] -> run -> commit (revision + 1, after hook) or fail (rollback if atomic).
 // A run that returns or throws a structured failure { ok: false, code, facts?, nextActions? } counts as failed, like a can that said no (see opsFail.js).
 import { DEV, fmt, syncOnly } from '../base/validate.js';
-import { devError, argRange } from './opsCheck.js';
+import { devError, argRange, opArgs } from './opsCheck.js';
 import { reportError } from '../base/errors.js';
 import { failure, isRunFailure, opsBlocked } from './opsFail.js';
 import { snapshot, rollback, markRolledBack } from './opsAtomic.js';
-import { withDefaults } from '../base/params.js';
 
 const MAX_DEPTH = 16;
 const RUN_STRINGS = {
@@ -24,7 +23,7 @@ function undoWrites(ops, e, snap, name, where, seq, depth) {
 export function runOp(ops, name, args, opts) {
   const e = ops.engine, d = ops._def(name);
   if (!d) return ops._res(failure('unknownOp'));
-  args = withDefaults(d.defaults, args);
+  args = opArgs(d, args);
   if (ops._inCan) throw devError(fmt(RUN_STRINGS.canRun, { name: ops._inCan, inner: name }));
   if (ops._stack.length >= MAX_DEPTH) throw devError(fmt(RUN_STRINGS.loop, { chain: ops._stack.concat(name).join(' -> ') }));
   if (ops._route) { const r = ops._route(d, args, opts); if (r) return r; }   // net client: requests go to the host (also from inside a net: 'local' op)
@@ -60,7 +59,10 @@ export function runOp(ops, name, args, opts) {
     ops.revision++;
     if (d.after) {
       const hook = () => { try { syncOnly(d.after(e, args, value, ctx), where + ' after'); } catch (err) { reportError(e, err, where + ' after'); } };
-      if (ops._txDepth > 0) ops._txAfter.push(() => ops._as(name, ctx, hook)); else hook();   // in or inside an atomic run: queue, so hooks run in commit order (nested first) when the outermost one ends; off the stack by then, so with its ctx
+      const after = () => ops._as(name, ctx, hook);
+      if (ops._txDepth > 0) ops._txAfter.push(after);
+      else if (e._runtime.busy) e._runtime.afterCommit(after);
+      else hook();
     }
     return { ok: true, value, revision: ops.revision };
   } catch (err) {
@@ -71,12 +73,12 @@ export function runOp(ops, name, args, opts) {
     if (err?.code === 'bad-position' && Object.values(args ?? {}).includes(err.value)) return failed(failure({ code: 'badPosition', facts: { message: err.message } }), h?.seq === seq ? h : null);
     if (h?.seq === seq) { h.ok = false; h.code = 'error'; } else ops._log(name, args, ctx, false, 'error', depth);
     reportError(e, err, where);
-    if (e.dev.error?.where === where && !e.dev.error.ops) e.dev.error.ops = ops.recent().slice(-5).map(r => `${r.name}${r.ok ? '' : ' x ' + r.code}`);
+    if (e.dev?.error?.where === where && !e.dev.error.ops) e.dev.error.ops = ops.recent().slice(-5).map(r => `${r.name}${r.ok ? '' : ' x ' + r.code}`);
     if (ev.traceSize > 0) ev.note('op:' + name, { code: 'error' });
     return ops._res(failure('error'));
   } finally {
     ops._stack.pop(); ops._last = prevCtx; ev._cur = prevCause;
-    if (atomic && --ops._txDepth === 0) { const q = ops._txAfter.splice(0); for (const f of q) f(); }   // outermost atomic op ended: its queued after hooks run now (empty after a rollback)
+    if (atomic && --ops._txDepth === 0) { const q = ops._txAfter.splice(0); for (const f of q) e._runtime.afterCommit(f); }   // outermost atomic op ended: its queued after hooks run now (empty after a rollback)
     ops._drainRolled();   // op:rolledBack, now that nothing of the failed run is left
   }
 }

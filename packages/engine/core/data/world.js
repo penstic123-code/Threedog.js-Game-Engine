@@ -2,7 +2,7 @@
 // Reuses Commits directly (no DOM or engine dependencies: its error hooks default to plain exceptions).
 // Execution targets are injected, so this file imports no acorn and no Node module (a browser game that only uses `rows` systems carries neither):
 //   createWorld({ compile })  core/data/compile.js compileSystem: needed for restricted-subset systems (js / native / gpu), not for `rows: true` ones
-//   createWorld({ native })   a native target object (packages/native): print / compileAsync / compileSync / load / exec / unload / isCollecting
+//   createWorld({ native })   a native target object or a function loading it (packages/native): print / compileAsync / compileSync / load / exec / unload / isCollecting
 //   world.setGpu({ renderer, tsl })
 // Entity rule: an entity born during a tick (by spawn, also from inside a system) is first run by the next tick, on every target.
 // Mask words: word 0 (world.mask) holds ALIVE, NEW and the first 30 components; each later word is its own Int32Array column of 32 components, made when the
@@ -18,6 +18,9 @@ import { buildTslCompute, usedColumns, TSL_COL_TYPES } from './tslCompiler.js';
 import { scheduleSystems } from './schedule.js';
 import { ALIVE, NEW } from './mask.js';
 import { checkComputeStorage } from '../../render/bindingLimits.js';
+
+/** @internal Only the host's state replacement turn may edit live component definitions. */
+export const EDIT_SYSTEMS = Symbol('edit data systems');
 
 const TYPES = {
   f32: Float32Array,
@@ -51,13 +54,38 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   const components = new Map();
   const columns = Object.create(null);
   const Mem = sharedMemory() ? SharedArrayBuffer : ArrayBuffer; // an ordinary page (not cross-origin isolated) has no SharedArrayBuffer to share
-  const mask = new Int32Array(new Mem(capacity * 4));
-  const maskWords = [mask];   // [k] = mask word k; higher words are added by define.component and kept until dispose (their arrays are captured by compiled systems)
+  // No column storage in a game using only plain JS. A published mask never changes identity.
+  const maskWords = [];
+  const ensureWord = k => maskWords[k] ??= new Int32Array(new Mem(capacity * 4));
   const bornThisTick = []; // ids spawned since the last step started: their NEW bit is cleared when the next step starts
-  const free = new Int32Array(capacity);
+  let free;
   let freeN = 0;
   let highWater = 0;
   let entityCount = 0;
+  // Slot identity, reuse order and snapshot highWater stay stable. Execution only needs the occupied prefix.
+  // In a very sparse JS world, share one ascending index across all systems. No index for ordinary dense worlds.
+  let scanEnd = 0, occupied = null, liveIds = null, liveDirty = false;
+
+  function liveSlots(mask) {
+    if (scanEnd < AUTO_SMALL || entityCount * 6 >= scanEnd) return null;
+    if (!occupied) {
+      occupied = new Uint32Array(Math.ceil(capacity / 32));
+      for (let id = 0; id < scanEnd; id++) if (mask[id] & ALIVE) occupied[id >>> 5] |= 1 << (id & 31);
+      liveDirty = true;
+    }
+    if (!liveDirty) return liveIds;
+    if (!liveIds || liveIds.length < entityCount) liveIds = new Uint32Array(Math.max(32, entityCount * 2));
+    let n = 0;
+    for (let j = 0; j * 32 < scanEnd; j++) {
+      let bits = occupied[j];
+      while (bits) {
+        liveIds[n++] = j * 32 + 31 - Math.clz32(bits & -bits);
+        bits &= bits - 1;
+      }
+    }
+    liveDirty = false;
+    return liveIds;
+  }
 
   const host = { time: { tick: 0 }, _hookErrors: new Set(), events: { emit() {} } };
   const readTick = () => (time ? time.tick : host.time.tick);
@@ -66,22 +94,28 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   let systems = [];
   let ordered = [];
   let nextReg = 0;
+  let edit = null;
   let gpu = null;
   const maskGpuNodes = [];   // [k] = GPU copy of mask word k, made when a GPU system first reads that word
   let maskDirty = false;
   let readbackCount = 0;
   let disposed = false;
 
+  // Resource failures must not stop other releases or interrupt restoration of data and handles.
+  function releaseResource(release) {
+    try { release(); } catch (error) { warnOnce(coded('data-world', `Data system resource release failed: ${error?.message ?? error}. Check the compiler and device cleanup callbacks.`)); }
+  }
+
   function freeSystem(s) {
     s.removed = true;
-    s.compileJob?.cancel();
+    if (s.compileJob) releaseResource(() => s.compileJob.cancel());
     s.compileJob = null;
     if (s.nativeHandle !== null) {
-      native.unload(s.nativeHandle);
+      releaseResource(() => native.unload(s.nativeHandle));
       s.nativeHandle = null;
     }
     if (s.gpuState) {
-      s.gpuState.computeNode.dispose();
+      releaseResource(() => s.gpuState.computeNode.dispose());
       s.gpuState = null;
     }
   }
@@ -105,8 +139,12 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
 
   // Over the device's storage-buffer limit three only says the pipeline layout is invalid: count first and name the system.
   function buildGpu(s) {
-    checkComputeStorage(s.name, { columns: usedColumns(s.ir), maskWords: 1 + s.high.length }, gpu.renderer);
-    return buildTslCompute(s.name, s.ir, s.colSpecs, getMaskGpuNode(), gpuColumn, gpu.tsl, s.paramNames, s.high.map(h => ({ node: getMaskGpuNode(h.word), req: h.req })));
+    const { used, written } = usedColumns(s.ir);
+    checkComputeStorage(s.name, { columns: used.size, maskWords: 1 + s.high.length }, gpu.renderer);
+    const bound = s.colSpecs.filter(c => used.has(c.varName));
+    const state = buildTslCompute(s.name, s.ir, bound, getMaskGpuNode(), gpuColumn, gpu.tsl, s.paramNames, s.high.map(h => ({ node: getMaskGpuNode(h.word), req: h.req })));
+    state.outputs = bound.filter(c => written.has(c.varName));
+    return state;
   }
 
   function gpuColumn(compName, field) {
@@ -135,18 +173,80 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       if (comp.where !== 'gpu') continue;
       requireGpu('world.sync');
       if (highWater > 0) {
-        for (const [field, arr] of Object.entries(comp.columns)) {
-          const node = comp.gpuNodes[field];
-          if (node) {
-            readbackCount++;
-            promises.push(gpu.renderer.getArrayBufferAsync(node.value, arr.buffer, 0, highWater * arr.BYTES_PER_ELEMENT));
-          }
+        for (const field of comp.gpuWrites) {
+          const arr = comp.columns[field];
+          readbackCount++;
+          promises.push(gpu.renderer.getArrayBufferAsync(comp.gpuNodes[field].value, arr.buffer, 0, highWater * arr.BYTES_PER_ELEMENT));
         }
       }
       synced.push(comp);
     }
     if (promises.length > 0) await Promise.all(promises);
     for (const comp of synced) comp.where = 'cpu';
+  }
+
+  // Installers can write through existing typed array references before defining a component.
+  // Copy the used prefix once at entry, preserving slot order, birth flags and array identity.
+  function checkpointData() {
+    const end = highWater, count = entityCount, scan = scanEnd, tick = readTick();
+    const slots = freeN ? free.slice(0, freeN) : null;
+    const masks = maskWords.map(w => w.slice(0, end)), values = new Map();
+    for (const comp of components.values()) {
+      if (comp.where === 'gpu') throw codedError('data-world-gpu', 'Sync data before editing systems');
+      for (const arr of Object.values(comp.columns)) values.set(arr, arr.slice(0, end));
+    }
+    return () => {
+      for (const [arr, data] of values) arr.set(data);
+      for (let i = 0; i < maskWords.length; i++) {
+        const word = maskWords[i];
+        word.fill(0, 0, Math.max(end, highWater));
+        if (masks[i]) word.set(masks[i]);
+      }
+      for (const comp of components.values()) comp.where = 'cpu';
+      highWater = end; scanEnd = scan; entityCount = count;
+      occupied = liveIds = null;
+      freeN = slots?.length ?? 0;
+      if (slots) free.set(slots);
+      bornThisTick.length = 0;
+      // NEW already records the live births. Rebuild this index only on abort.
+      for (let id = 0; id < end; id++) if (masks[0][id] & NEW) bornThisTick.push(id);
+      if (!time) host.time.tick = tick;
+      maskDirty = true;
+    };
+  }
+
+  function editSystems(install) {
+    if (disposed || edit) throw codedError('data-world', 'Cannot edit a closed or already changing data world');
+    const previous = systems, order = ordered;
+    const tx = { original: new Map(), retired: new Map(), firstReg: nextReg, restore: checkpointData() };
+    edit = tx;
+    systems = previous.slice();
+    try {
+      install(tx.retired);
+    } catch (err) {
+      for (const s of systems) if (s.reg >= tx.firstReg) freeSystem(s);
+      systems = previous;
+      ordered = order;
+      for (const [name, old] of tx.original) {
+        const comp = components.get(name);
+        for (const [key, node] of Object.entries(comp.gpuNodes)) {
+          if (node !== old?.nodes[key]) releaseResource(() => node.value.dispose());
+        }
+        if (old) {
+          comp.schema = old.schema;
+          comp.columns = old.cols;
+          comp.gpuNodes = old.nodes;
+          Object.defineProperty(columns, name, old.descriptor);
+        } else {
+          components.delete(name);
+          delete columns[name];
+        }
+      }
+      tx.restore();
+      throw err;
+    } finally { edit = null; }
+    for (const s of tx.retired.values()) freeSystem(s);
+    return tx.original.size > 0;
   }
 
   const define = {
@@ -156,24 +256,34 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
         const prevKeys = Object.keys(existing.schema);
         const nextKeys = Object.keys(schema);
         if (prevKeys.length === nextKeys.length && prevKeys.every(k => existing.schema[k] === schema[k])) return;
-        throw codedError('schema-changed', `component '${name}' schema changed`);
+        if (!edit) throw codedError('schema-changed', `component '${name}' schema changed`);
+        for (const field of prevKeys) {
+          if (Object.hasOwn(schema, field) && schema[field] === existing.schema[field]) continue;
+          // Undo a newly added empty column. A live value, retained reader or
+          // different storage type needs an explicit migration in project code.
+          const used = systems.some(s => s.readSet.has(name) || s.writeSet.has(name));
+          if (Object.hasOwn(schema, field) || used || existing.gpuNodes[field] ||
+              existing.columns[field].subarray(0, highWater).some((v, i) => v !== 0 && (maskWords[existing.word][i] & existing.bit))) {
+            throw codedError('schema-changed', `Cannot replace live column '${name}.${field}'. Keep its type and values or migrate explicitly before restarting.`);
+          }
+        }
       }
-      const { word, bit } = maskPlace(components.size);
-      while (maskWords.length <= word) maskWords.push(new Int32Array(new Mem(capacity * 4)));
+      const { word, bit } = existing ?? maskPlace(components.size);
+      ensureWord(word);
       const cols = Object.create(null);
       for (const [field, type] of Object.entries(schema)) {
+        if (!Object.hasOwn(TYPES, type)) throw codedError('data-world', `component '${name}.${field}': unknown column type '${type}'`);
         const Ctor = TYPES[type];
-        cols[field] = new Ctor(new Mem(capacity * Ctor.BYTES_PER_ELEMENT));
+        cols[field] = existing?.columns[field] ?? new Ctor(new Mem(capacity * Ctor.BYTES_PER_ELEMENT));
       }
-      const comp = {
-        name,
-        schema: { ...schema },
-        word,
-        bit,
-        columns: cols,
-        gpuNodes: Object.create(null),
-        where: 'cpu',
-      };
+      if (edit) {
+        if (edit.original.has(name)) throw codedError('schema-changed', `Inconsistent definitions of '${name}' in one edit`);
+        edit.original.set(name, existing && { schema: existing.schema, cols: existing.columns,
+          nodes: { ...existing.gpuNodes }, descriptor: Object.getOwnPropertyDescriptor(columns, name) });
+      }
+      const comp = existing ?? { name, word, bit, gpuNodes: Object.create(null), gpuWrites: new Set(), where: 'cpu' };
+      comp.schema = { ...schema };
+      comp.columns = cols;
       components.set(name, comp);
       const pubCols = Object.create(null);
       for (const field of Object.keys(schema)) {
@@ -203,8 +313,11 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   };
 
   function spawn(init = {}) {
-    for (const compName of Object.keys(init)) {
+    const entries = Object.entries(init);
+    for (const [compName, values] of entries) {
       const comp = components.get(compName);
+      if (!comp) throw codedError('data-world', `world.spawn: unknown component '${compName}'`);
+      if (!values || typeof values !== 'object') throw codedError('data-world', `world.spawn: '${compName}' needs a field object`);
       if (comp.where === 'gpu') {
         throw codedError('data-world-gpu', `world.spawn: component '${compName}' is latest on GPU; call await world.sync('${compName}') first`);
       }
@@ -212,18 +325,24 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     if (freeN === 0 && highWater >= capacity) {
       throw codedError('world-full', `world.spawn: the world is full (capacity ${capacity}); create it with a larger createWorld({ capacity }), or despawn first`);
     }
-    const id = freeN > 0 ? free[--freeN] : highWater++;
-    let m = ALIVE | NEW;
-    for (const [compName, values] of Object.entries(init)) {
+    const mask = ensureWord(0);
+    // Finish all fallible field conversions before publishing or consuming the slot.
+    const id = freeN > 0 ? free[freeN - 1] : highWater;
+    for (const [compName, values] of entries) {
       const comp = components.get(compName);
-      if (comp.word === 0) m |= comp.bit;
-      else maskWords[comp.word][id] |= comp.bit;   // a free slot's higher words were cleared by despawn
       for (const [field, arr] of Object.entries(comp.columns)) {
         arr[id] = values[field] ?? 0;
       }
       comp.where = 'cpu';
     }
-    mask[id] = m;
+    for (const [name] of entries) {
+      const comp = components.get(name);
+      maskWords[comp.word][id] |= comp.bit;
+    }
+    mask[id] |= ALIVE | NEW;
+    if (freeN) freeN--; else highWater++;
+    if (id >= scanEnd) scanEnd = id + 1;
+    if (occupied) { occupied[id >>> 5] |= 1 << (id & 31); liveDirty = true; }
     bornThisTick.push(id);
     maskDirty = true;
     entityCount++;
@@ -231,11 +350,12 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   }
 
   function despawn(id) {
-    if (!(mask[id] & ALIVE)) return;
+    if (!(maskWords[0]?.[id] & ALIVE)) return;
     for (const w of maskWords) w[id] = 0;
     maskDirty = true;
-    free[freeN++] = id;
+    (free ??= new Int32Array(capacity))[freeN++] = id;
     entityCount--;
+    if (occupied) { occupied[id >>> 5] &= ~(1 << (id & 31)); liveDirty = true; }
   }
 
   function loadNativeInto(entry, dllPath) {
@@ -244,13 +364,16 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   }
 
   function system(name, { reads = [], writes = [], target: sysTarget = worldTarget, params: paramDefaults = {}, helpers = {}, rows = false, skip = null }, fn) {
+    if (!['js', 'auto', 'native', 'gpu'].includes(sysTarget)) throw codedError('data-world', `system '${name}': unknown target '${sysTarget}'`);
     const writeSet = new Set(writes);
     const readSet = new Set(reads);
     const compNames = [...writes, ...reads.filter(r => !writeSet.has(r))];
     let reqMask = ALIVE;
+    ensureWord(0);
     const highReq = new Map();   // mask word (1+) -> the bits this system needs in it
     for (const c of compNames) {
       const comp = components.get(c);
+      if (!comp) throw codedError('data-world', `system '${name}': unknown component '${c}'`);
       if (comp.word === 0) reqMask |= comp.bit;
       else highReq.set(comp.word, (highReq.get(comp.word) ?? 0) | comp.bit);
     }
@@ -280,14 +403,29 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
           const need = req | NEW;
           for (let i = 0; i < n; i++) if ((m[i] & need) === req && high.every(h => (h.arr[i] & h.req) === h.req)) call(i, dt);
         };
-      compiled = { runJs: runRows, colArrays: [], colSpecs: [], ir: null, nativeReason: 'a rows system runs on js only' };
+      const runSparse = (m, req, n, dt, _p, _seed, _tick, ids) => {
+        const need = req | NEW;
+        for (let k = 0; k < n; k++) {
+          const i = ids[k];
+          if ((m[i] & need) === req && (!high.length || high.every(h => (h.arr[i] & h.req) === h.req))) call(i, dt);
+        }
+      };
+      compiled = { runJs: runRows, runSparse, colArrays: [], colSpecs: [], ir: null, nativeReason: 'a rows system runs on js only' };
     } else {
       if (!compile) {
         throw codedError('compile-missing', `system '${name}': this world has no compiler. Pass createWorld({ compile }) with compileSystem from core/data/compile.js, or register the system with rows: true`);
       }
       compiled = compile(fn, compNames, components, { paramNames, helpers, high });
       // the native source is printed from the same IR the js loop came from; no native target = no candidate
-      compiled.cpp = compiled.ir && native ? native.print(compiled.ir, compiled.colSpecs, paramNames, high.length) : null;
+      if (compiled.ir && native && (sysTarget === 'native' || sysTarget === 'auto')) {
+        try {
+          if (typeof native === 'function') native = native();
+          compiled.cpp = native.print(compiled.ir, compiled.colSpecs, paramNames, high.length);
+        } catch (err) {
+          if (sysTarget !== 'auto') throw err;
+          compiled.nativeReason = err.message;
+        }
+      }
       if (!native && !compiled.nativeReason) compiled.nativeReason = 'no native target (createWorld({ native }) was not given)';
     }
     const entry = {
@@ -299,6 +437,8 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       reqMask,
       reg: nextReg++,
       runJs: compiled.runJs,
+      runSparse: compiled.runSparse,
+      trialJs: compiled.trialJs,
       paramValues,
       colArrays: compiled.colArrays,
       // native reads the higher mask words as extra read-only columns after the component columns
@@ -322,7 +462,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     let ready = Promise.resolve();
 
     // pack prewarm: an 'auto' system's native build normally compiles only once it is evaluated; while prewarming it compiles now, so the pack collects all of them
-    if (native?.isCollecting() && compiled.cpp && (sysTarget === 'native' || sysTarget === 'auto')) native.compileSync(compiled.cpp);
+    if (compiled.cpp && native.isCollecting()) native.compileSync(compiled.cpp);
 
     if (sysTarget === 'gpu') {
       if (!gpu) {
@@ -348,7 +488,8 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     }
 
     const next = [...systems, entry];
-    ordered = scheduleSystems(next, name);
+    try { ordered = scheduleSystems(next, name); }
+    catch (err) { freeSystem(entry); throw err; }
     systems = next;
 
     // Runtime-changeable params: writing one only changes the Float64Array every target reads each tick (no recompile).
@@ -358,18 +499,20 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     });
     Object.preventExtensions(params);
 
-    return {
+    const handle = {
       name,
       ready,
       params,
       remove() {
-        freeSystem(entry);
         const idx = systems.indexOf(entry);
         if (idx === -1) return;
+        if (edit && entry.reg < edit.firstReg) edit.retired.set(handle, entry);
+        else freeSystem(entry);
         systems.splice(idx, 1);
         ordered = scheduleSystems(systems, name);
       },
     };
+    return handle;
   }
 
   function prepareGpuSystem(s, dt) {
@@ -385,15 +528,18 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       if (comp.where === 'cpu') {
         for (const node of Object.values(comp.gpuNodes)) node.value.needsUpdate = true;
       }
+      if (comp.where !== 'gpu') comp.gpuWrites.clear();
       comp.where = 'gpu';
     }
     const gs = s.gpuState;
+    // Accumulate only bindings of dispatched systems until CPU ownership resumes.
+    for (const c of gs.outputs) components.get(c.compName).gpuWrites.add(c.field);
     gs.uReq.value = s.reqMask;
     gs.uDt.value = dt;
     gs.uSeed.value = worldSeed;
     gs.uTick.value = readTick();
     s.paramValues.forEach((v, i) => { if (gs.uParams[i]) gs.uParams[i].value = v; });
-    gs.computeNode.count = highWater;
+    gs.computeNode.count = scanEnd;
   }
 
   // ---- target 'auto' -------------------------------------------------------------------------------------------
@@ -416,7 +562,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
 
   function startEval(s) {
     const a = s.auto;
-    const n = highWater;
+    const n = entityCount;
     a.started = true; a.pinned = false; a.n = n; a.evals++;
     a.hold = s.target; a.cur = null; a.results = {}; a.excluded = {}; a.queue = [];
     if (n < AUTO_SMALL) return pin(s, 'js', `${n} entities < ${AUTO_SMALL}: native/GPU dispatch overhead exceeds the work, not measured`);
@@ -426,6 +572,8 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     if (!gpu) a.excluded.gpu = 'no GPU context';
     else if (!s.ir) a.excluded.gpu = s.nativeReason || 'not compilable';
     else a.queue.push('gpu');
+    // With many rows, establish a fast baseline before risking a full CPU trial.
+    if (n >= 65536 && a.queue.includes('gpu')) a.queue.reverse();
     a.queue.push('js');
   }
 
@@ -434,29 +582,63 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     s.target = target; a.pinned = true; a.cur = null; a.reason = reason;
   }
 
+  const score = (r, c) => r.msPerTick + (c === 'gpu' ? r.compileMs / AUTO_AMORT_TICKS : 0);
+
+  // Compare only pure numeric kernels, never callbacks. Screen obvious CPU losses on private copies.
+  // The selected target still advances every live slot exactly once on this tick.
+  function screenCpu(s, dt) {
+    const a = s.auto;
+    const candidate = a.cur;
+    const best = a.results[a.hold];
+    if (!best || !s.trialJs || entityCount < 65536 || scanEnd > entityCount * 2) return false;
+    const n = candidate === 'js' ? AUTO_SMALL : 8 * AUTO_SMALL;
+    const src = candidate === 'js' ? s.colArrays : s.nativeCols;
+    const cols = src.map(arr => arr.slice(0, n));
+    const run = candidate === 'js' ? s.trialJs : (...args) => native.exec(s.nativeHandle, ...args);
+    let fastest = Infinity;
+    for (let pass = 0; pass < 3; pass++) {
+      if (pass) for (let j = 0; j < src.length; j++) cols[j].set(src[j].subarray(0, n));
+      const t = performance.now(); // measure
+      run(cols, maskWords[0], s.reqMask, n, dt, s.paramValues, worldSeed, readTick());
+      fastest = Math.min(fastest, performance.now() - t); // measure
+      if (fastest * entityCount / n < Math.max(2 * AUTO_CUT_MS, 5 * score(best, a.hold))) return false;
+      if (fastest > AUTO_CUT_MS) break;
+    }
+    a.excluded[candidate] = `screened on ${n} scratch slots (${fastest.toFixed(3)}ms), full trial skipped`;
+    a.cur = a.t0 = null;
+    s.target = a.hold;
+    return true;
+  }
+
   function finalizeEval(s) {
     const a = s.auto;
     // Native compiles on a background thread and never delays a frame, so only its run time scores; a GPU pipeline is built on the frame thread, so its compile time is amortized.
-    const score = (r, c) => r.msPerTick + (c === 'gpu' ? r.compileMs / AUTO_AMORT_TICKS : 0);
-    const js = score(a.results.js, 'js');
+    const js = a.results.js ? score(a.results.js, 'js') : Infinity;
     let best = 'js', bestScore = js;
     for (const [c, r] of Object.entries(a.results)) {
       if (c !== 'js' && score(r, c) < js * AUTO_MIN_GAIN && score(r, c) < bestScore) { best = c; bestScore = score(r, c); }
     }
     const fmt = Object.entries(a.results).map(([c, r]) => `${c} ${r.msPerTick.toFixed(3)}ms/tick (+${r.compileMs.toFixed(0)}ms compile)`).join(', ');
-    pin(s, best, `${a.n} entities, best of ${AUTO_TRIAL_TICKS - 1} ticks: ${fmt}`);
+    pin(s, best, `${a.n} entities, median of up to ${AUTO_TRIAL_TICKS - 1} ticks: ${fmt}`);
   }
 
   // Called at the top of each step: decides which target this system runs on this tick (a candidate being timed, else the pin).
   function autoPick(s) {
     const a = s.auto;
-    if (a.pinned && highWater <= a.n * AUTO_REEVAL && highWater * AUTO_REEVAL >= a.n) return s.target;
-    if (a.pinned || !a.started) startEval(s);
+    const small = entityCount < AUTO_SMALL;
+    if (a.pinned && (small && a.n < AUTO_SMALL || !small && a.n >= AUTO_SMALL &&
+        entityCount <= a.n * AUTO_REEVAL && entityCount * AUTO_REEVAL >= a.n)) return s.target;
+    if (a.pinned || !a.started || small) startEval(s);
     while (!a.pinned && a.cur === null) {
       if (a.queue.length === 0) { finalizeEval(s); break; }
       const c = a.queue[0];
       if (c === 'native' && s.nativeHandle === null) {
-        if (s.pendingDllPath) { const p = s.pendingDllPath; s.pendingDllPath = null; loadNativeInto(s, p); }
+        if (s.pendingDllPath) {
+          const p = s.pendingDllPath;
+          s.pendingDllPath = null;
+          try { loadNativeInto(s, p); }
+          catch (err) { a.nativeFailed = s.nativeReason = err.message; continue; }
+        }
         else if (a.nativeFailed) { a.excluded.native = a.nativeFailed; a.queue.shift(); continue; }
         else if (a.queue.length === 1) return a.hold; // still compiling: keep running the old target, never block the tick
         else { a.queue.push(a.queue.shift()); continue; }
@@ -479,12 +661,14 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     const bestSoFar = Math.min(Infinity, ...Object.values(a.results).map(r => r.msPerTick));
     const hopeless = (a.cur !== 'gpu' || a.samples.length > 1) && ms > Math.max(AUTO_CUT_MS, 10 * bestSoFar);
     if (a.samples.length < AUTO_TRIAL_TICKS && !hopeless) return;
-    // min, not mean: timing noise (GC, scheduling, readback latency spikes) only ever adds time
-    const mean = Math.min(...(a.samples.length > 1 ? a.samples.slice(1) : a.samples));
+    // Exclude warm-up. A single unusually fast or stalled tick should not select the backend.
+    const trials = (a.samples.length > 1 ? a.samples.slice(1) : a.samples).sort((l, r) => l - r);
+    const median = trials[Math.floor(trials.length / 2)];
     let compileMs = 0;
     if (a.cur === 'native') compileMs = a.nativeMs;
-    else if (a.cur === 'gpu') compileMs = Math.max(0, a.samples[0] - mean);
-    a.results[a.cur] = { msPerTick: mean, compileMs };
+    else if (a.cur === 'gpu') compileMs = Math.max(0, a.samples[0] - median);
+    a.results[a.cur] = { msPerTick: median, compileMs };
+    if (!a.results[a.hold] || score(a.results[a.cur], a.cur) < score(a.results[a.hold], a.hold)) a.hold = a.cur;
     a.cur = null;
   }
 
@@ -492,7 +676,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   // system is never waited on), so the GPU is slightly under-rated; syncing the written columns to the CPU is added
   // when another system that is not on the GPU touches them.
   async function finishGpuTrial(s, t0) {
-    const node = s.writes.length > 0 ? gpuColumn(s.writes[0], Object.keys(components.get(s.writes[0]).columns)[0]) : getMaskGpuNode();
+    const node = getMaskGpuNode(); // Every dispatch binds the entity mask, even if its first field is unused.
     const probe = () => gpu.renderer.getArrayBufferAsync(node.value, new ArrayBuffer(4), 0, 4);
     await probe();
     if (disposed || s.removed) return;
@@ -507,13 +691,18 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   }
 
   function step(dt = 1 / tickRate) {
-    if (disposed) return undefined;
+    if (disposed || (time && !ordered.length && !bornThisTick.length)) return undefined;
+    const mask = maskWords[0];
     // Entities born since the last step become runnable now; the ones this step spawns stay NEW until the next step starts.
     if (bornThisTick.length > 0) {
       for (const id of bornThisTick) mask[id] &= ~NEW;
       bornThisTick.length = 0;
       maskDirty = true;
     }
+    if (!entityCount) scanEnd = 0;
+    while (scanEnd && !(mask[scanEnd - 1] & ALIVE)) scanEnd--;
+    const count = entityCount;
+    const ids = ordered.some(s => s.runSparse && (s.target === 'js' || s.auto)) ? liveSlots(mask) : null;
     // Route system execution through Commits so results land at the tick boundary.
     let stepPromise;
     for (const s of ordered) if (s.auto) s.target = autoPick(s);
@@ -532,7 +721,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
             const g = ordered[i];
             if (g.removed) { i++; continue; }
             if (g.auto?.cur && batch.length > 0) break; // a system being timed runs alone so its cost is its own
-            if (highWater > 0) {
+            if (scanEnd > 0) {
               prepareGpuSystem(g, dt);
               batch.push(g.gpuState.computeNode);
             }
@@ -556,10 +745,13 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
         if (needSync.length > 0) {
           return sync(...needSync).then(() => runFrom(i));
         }
+        if (s.auto?.cur && !s.auto.samples.length && screenCpu(s, dt)) continue;
         if (s.target === 'native') {
-          native.exec(s.nativeHandle, s.nativeCols, mask, s.reqMask, highWater, dt, s.paramValues, worldSeed, readTick());
+          native.exec(s.nativeHandle, s.nativeCols, mask, s.reqMask, scanEnd, dt, s.paramValues, worldSeed, readTick());
+        } else if (ids && s.runSparse) {
+          s.runSparse(mask, s.reqMask, count, dt, s.paramValues, worldSeed, readTick(), ids);
         } else {
-          s.runJs(mask, s.reqMask, highWater, dt, s.paramValues, worldSeed, readTick());
+          s.runJs(mask, s.reqMask, scanEnd, dt, s.paramValues, worldSeed, readTick());
         }
         for (const c of s.writes) components.get(c).where = 'cpu';
         if (s.auto?.cur) recordSample(s, performance.now() - s.auto.t0); // measure
@@ -635,7 +827,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     }
     const entities = [];
     for (let id = 0; id < highWater; id++) {
-      const m = mask[id];
+      const m = maskWords[0][id];
       if (!(m & ALIVE)) continue;
       const comps = {};
       for (const [name, comp] of components) {
@@ -704,8 +896,10 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     for (const w of maskWords) w.fill(0);
     bornThisTick.length = 0;
     freeN = 0;
-    highWater = snap.highWater || 0;
+    scanEnd = highWater = snap.highWater || 0;
+    occupied = liveIds = null;
     entityCount = 0;
+    const mask = highWater || snap.entities?.length ? ensureWord(0) : null;
     const aliveIds = new Set();
     for (const ent of snap.entities || []) {
       const id = ent.id;
@@ -724,14 +918,16 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       aliveIds.add(id);
       entityCount++;
     }
+    scanEnd = highWater;
     for (let id = 0; id < highWater; id++) {
-      if (!aliveIds.has(id)) free[freeN++] = id;
+      if (!aliveIds.has(id)) (free ??= new Int32Array(capacity))[freeN++] = id;
     }
     for (const comp of components.values()) comp.where = 'cpu'; // CPU now newest: re-upload before next GPU system
     maskDirty = true;
   }
 
   function reset() {
+    if (edit) throw codedError('data-world', 'Cannot reset the world from a system replacement');
     dispose();
     disposed = false;   // reset keeps the world reusable for a new scene
     systems = [];
@@ -741,7 +937,8 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     for (const w of maskWords) w.fill(0);
     bornThisTick.length = 0;
     freeN = 0;
-    highWater = 0;
+    scanEnd = highWater = 0;
+    occupied = liveIds = null;
     entityCount = 0;
   }
 
@@ -754,5 +951,9 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
    */
   function skip(dt, done) { for (const s of ordered) s.skip?.(dt, done); }
 
-  return { define, spawn, despawn, system, step, skip, sync, hasGpuColumns, gpuColumn, dispose, describe, setGpu, get evaluating() { return evaluating(); }, columns, commits, snapshot, restore, reset, mask, get capacity() { return capacity; }, get highWater() { return highWater; }, get count() { return entityCount; } };
+  const world = { define, spawn, despawn, system, step, skip, sync, hasGpuColumns, gpuColumn, dispose, describe, setGpu, get evaluating() { return evaluating(); }, columns, commits, snapshot, restore, reset, get mask() { return ensureWord(0); }, get capacity() { return capacity; }, get highWater() { return highWater; }, get count() { return entityCount; } };
+  // The host hook is private. Keep it out of object spreads and inferred
+  // declarations of public consumers such as Swarm.
+  Object.defineProperty(world, EDIT_SYSTEMS, { value: editSystems });
+  return world;
 }

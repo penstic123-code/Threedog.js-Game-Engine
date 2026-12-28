@@ -19,7 +19,7 @@ export class NetClient {
     this.actor = null;        // this client's actor id on the host (e.g. 'guest-1'); here it is called 'player'
     this.n = -1; this.synced = false; this.since = 0;
     this.inbox = []; this.pending = new Map(); this.seq = 0;
-    this.glides = new Map(); this.every = o.syncEvery; this.lastPos = '';
+    this.glides = new Map(); this.every = o.syncEvery;
     this.map = idMap(null);
     this.stats = { in: 0, out: 0, diffs: 0, snapshots: 0, gaps: 0 };
     this.connected = false;
@@ -33,7 +33,7 @@ export class NetClient {
     for (const s of this.subs || []) s.remove();
     this.t?.close?.();
     this.t = t; this.connected = false; this.synced = false; this.n = -1; this.inbox.length = 0;
-    this._steps = 0; this.since = 0;
+    this._steps = 0; this.since = 0; this.lastPos = ''; this.lastSent = 0;
     this.pending.clear(); this.glides.clear();
     this.subs = [
       t.on('open', () => { this.connected = true; this.since = this._steps; this.e.events.emit('net:open', {}); }),
@@ -80,7 +80,7 @@ export class NetClient {
     if (m.t === 's') {
       if (!Number.isSafeInteger(m.n)) return;
       this.actor = m.you; this.map = idMap(m.you);
-      if (typeof m.every === 'number' && Number.isFinite(m.every) && m.every > 0) this.every = m.every;
+      if (Number.isSafeInteger(m.every) && m.every > 0) this.every = m.every;
       this.glides.clear();
       this.apply(m.parts, true);
       this.n = m.n; this.synced = true; this.stats.snapshots++;
@@ -109,7 +109,7 @@ export class NetClient {
       toLocal: this.map.toLocal, actorFields: o.actorFields, avatarFields: o.avatarFields,
       smooth: rec => o.interpolate.includes(rec.kind),
       glide: (id, to) => this.glides.set(id, { from: { ...this.e.world.get(id).position }, to: { ...to }, t: 0, dur: this.every * STEP }),
-      gone: id => this.glides.delete(id),   // a removed or recreated record glides no more; its net hold went with it (control forgets a removed record)
+      stopGlide: id => this.glides.delete(id),
     };
     for (const key in parts) {
       if (key !== 'world' && key !== 'vars' && key !== 'containers' && this.e.saves.providers.get(key)?.scope !== 'world') continue;   // a local part is this machine's own, whatever the host sends
@@ -137,8 +137,8 @@ export class NetClient {
     const p = rec.position, f = {};
     for (const k of this.o.avatarFields) if (k in rec) f[k] = rec[k];
     const key = `${p.x},${p.y},${p.z},${JSON.stringify(f)}`;
-    if (key === this.lastPos && this.e.time.tick % 60) return;   // unchanged: resend once a second anyway, in case the last one was lost
-    this.lastPos = key;
+    if (key === this.lastPos && this._steps - this.lastSent < 60) return;   // unchanged: resend once a second anyway, in case the last one was lost
+    this.lastPos = key; this.lastSent = this._steps;
     this.send({ t: 'p', p: [p.x, p.y, p.z], f });
   }
 

@@ -1,7 +1,7 @@
 // Shot page for lit particles (recipes/25 "Lit particles"): a smoke column with `lit: true` over a ground plane, a wall whose shadow crosses half
 // of it, under one of four lights picked by ?light=day|dusk|lamp|off. Judged by numbers and by an independent look, not taste:
 //   node packages/tools/real-webgpu.mjs --urls=/tests/lit-dust/index.html?light=day,... --shots=out/dir   one picture per light
-//   window.litMeasure(frames)   CPU ms of particles.update and GPU ms of the render per frame (three's trackTimestamp), for ?n=2000
+//   window.litMeasure(frames)   CPU ms of particles.update and GPU ms of the render per frame (Three GPUTimer), for ?n=2000
 // ?n= particle count (default 400), ?move=1 lets the smoke rise, ?shadow=0 keeps shadows off the smoke (the flicker check's reference). Seeded scatter: the same cloud every load.
 import { createEngine, particles, THREE } from '../../index.js';
 
@@ -58,8 +58,9 @@ window.litMeasure = async (frames = 120) => {
   const r = engine.renderer, P = engine.gfx.particles, cpu = [], gpu = [];
   for (let i = 0; i < frames + 10; i++) {
     const t0 = performance.now(); P.update(1 / 60); const t1 = performance.now();
+    const timer = new THREE.GPUTimer(r); timer.begin();
     r.render(S, engine.camera);
-    const g = r.backend.trackTimestamp ? await r.resolveTimestampsAsync('render') : null;
+    const g = (await timer.end())?.delta;
     if (i >= 10) { cpu.push(t1 - t0); if (typeof g === 'number') gpu.push(g); }   // the first frames compile and upload
   }
   const med = a => a.length ? +[...a].sort((x, y) => x - y)[a.length >> 1].toFixed(3) : null;

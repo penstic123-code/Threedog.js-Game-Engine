@@ -9,6 +9,50 @@ const run = (name, body, extra = []) => ({
 });
 
 export const specs = [
+  {
+    name: 'group T: calendar day predicate errors do not skip unrelated events',
+    url: PAGE,
+    async run({ check }) {
+      const { Schedule } = await import('../../modules/calendar/schedule.js');
+      const events = [], errors = [], engine = { _runtime: {}, _hookErrors: new Set(),
+        events: { on: () => ({ remove() {} }), emit: (_, e) => errors.push(e.where) } };
+      const cal = { engine, totalDays: 0, hoursPerDay: 24, timeOfDay: 0 }, s = new Schedule(cal);
+      s.rebase();
+      s.at('06:00', d => events.push('a' + d), { days: d => { if (d === 2) throw Error('day'); return true; }, catchUp: 'all' });
+      s.at('10:00', d => events.push('b' + d), { days: [1, 2, 3], catchUp: 'all' });
+      const season = s.onSeason('winter', () => {});
+      check('season handlers count while registered', s.size === 3);
+      season.remove();
+      const was = console.error;
+      try {
+        console.error = () => {};
+        for (const t of [2.6, 2.6, 3.6]) { cal.totalDays = t; s.tick(); }
+      } finally { console.error = was; }
+      check('one predicate failure skips only its day and reports once', s.size === 2 && errors.join() === 'calendar timer' && events.join() === 'a1,a3,b1,b2,b3,a4', JSON.stringify({ events, errors }));
+    },
+  },
+  {
+    name: 'group T: ambience owns overlapping one-shots and replaces packs atomically',
+    url: PAGE,
+    async run({ check }) {
+      const { Ambience } = await import('../../modules/ambience/Ambience.js');
+      const voices = [], rule = { sound: 'bird', every: [0.1, 0.1] };
+      const audio = { config: {}, running: true, matches: () => true, volumeOf: () => 1, reverbPlace() {},
+        playSfxOwn(_, opts) {
+          const v = { playing: true, opts, stop() { this.playing = false; } };
+          voices.push(v); return v;
+        } };
+      const amb = new Ambience({ audio, view: { focus: { x: 0, z: 0 } } });
+      const pack = { ambience: [rule] };
+      amb._onPack('birds', pack); amb.update(1); amb.update(1);
+      let rejected = false;
+      try { amb._onPack('birds', { ambience: [rule, { filter: 3 }] }); } catch { rejected = true; }
+      amb._onPack('birds', pack);
+      check('rollback keeps live one-shots without duplicating rules', rejected && amb.info.length === 1 && voices.length === 2 && voices.every(v => v.playing && v.opts.loop === false));
+      amb._onPack('birds', { ambience: [] });
+      check('replacing a pack stops every owned voice', !amb.info.length && voices.every(v => !v.playing));
+    },
+  },
   run('a dropped cutscene leaves tween values where they are; only a skip completes them', async () => {
     const { mk } = threedogThreads, T = threedogThreads.all, E = mk(T.createEngine, 'gt-drop'); E.use(T.world(), T.timeline()); await E.start();
     const a = { x: 0 }, b = { x: 0 }, out = {};

@@ -2,10 +2,11 @@
 // at run time (cut in the build worker), then more colliders than the first obstacle pool holds (the mesh is cut again with twice the room). Prints one JSON line.
 //   node bin/run.mjs examples/nav-game --headless --frames 0        (NAV_THREADS=0: no workers, the cut runs on the main thread)
 import * as THREE from 'three';
-import { createEngine, world, colliders, characters, level, nav } from 'threedog';
+import { createEngine, world, colliders, level, nav } from 'threedog';
+import { characters } from '@threedog/kits/rpg';
 
-const threads = process.env.NAV_THREADS === undefined ? undefined : Number(process.env.NAV_THREADS);
-const E = createEngine({ saveKey: 'nav-game', ...(threads === undefined ? {} : { threads }) });
+const threads = Number(process.env.NAV_THREADS ?? 2);
+const E = createEngine({ saveKey: 'nav-game', threads, tools: true, gameplay: true, streaming: true });
 const mat = new THREE.MeshBasicMaterial(), g = new THREE.Group();
 // a big floor (Recast's cut is long enough to see) with a wall across z = 0: a 1.2 m gap at x = -10, a 4 m one at x = 10
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(240, 240, 120, 120).rotateX(-Math.PI / 2), mat); floor.name = 'floor'; g.add(floor);

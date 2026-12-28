@@ -99,6 +99,22 @@ for (const kind of ['3d', '3d-half', '2d', 'array']) {
     if (!upload) console.log(fresh === 4 ? 'info three 已经盯灯里的贴图了：giPool.js writeIndex 的 initTexture 可以删' : `info 不上传时 4 轮里 ${fresh} 轮读到新值（three 不盯只被灯读的贴图，见上）`);
   }
 }
+// An omitted source box is the selected mip extent, not the full base image.
+{
+  const src = new THREE.DataTexture(new Uint8Array(8 * 8 * 4).fill(255), 8, 8);
+  src.generateMipmaps = true;
+  src.minFilter = THREE.LinearMipmapLinearFilter;
+  src.needsUpdate = true;
+  const dst = new THREE.RenderTarget(4, 4);
+  renderer.initTexture(src);
+  renderer.initRenderTarget(dst);
+  renderer.copyTextureToTexture(src, dst.texture, null, null, 1);
+  const pixels = await renderer.readRenderTargetPixelsAsync(dst, 0, 0, 4, 4);
+  const ok = pixels.length === 64 && pixels.every(v => v === 255);
+  if (!ok) failed = true;
+  console.log(ok ? 'ok   mip 1 copies all 4x4 pixels' : 'FAIL mip 1 copy');
+  dst.dispose(); src.dispose();
+}
 renderer.dispose();
 if (failed) { console.error('FAIL data texture update'); process.exit(1); }
 console.log('ok   data textures re-upload after needsUpdate');

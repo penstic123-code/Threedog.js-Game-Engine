@@ -14,17 +14,20 @@ const KEYS = ['tsl', 'uniforms', 'order', 'blend', 'name'];   // name: the layer
 
 /**
  * Check the layer list (engine.gfx.sky.layer's entries) and return { uniforms, layers } ({ tsl, blend, where } in draw order) for the node dome.
- * @param {any[]} list @param {{ names?: string[] }} [o]
+ * @param {any[]} list @param {{ names?: string[], uniforms?: Record<string, any> }} [o]
  */
-export function resolveDomeLayers(list, { names } = {}) {
-  const uniforms = {}, layers = [];
+export function resolveDomeLayers(list, { names, uniforms = {} } = {}) {
+  const layers = [];
   list.map((l, i) => ({ l, i })).sort((a, b) => (a.l?.order ?? 0) - (b.l?.order ?? 0) || a.i - b.i).forEach(({ l, i }) => {
     const where = names?.[i] != null ? `engine.gfx.sky.layer('${names[i]}')` : `dome layer ${i}`;
     if (isOptions(l)) readParams(where, keysSchema(KEYS), l);
     if (l?.tsl != null && typeof l.tsl !== 'function') throw codedError('sky-option', `${where}.tsl must be (ctx) => vec4 node; see modules/sky/domeLayers.js`);
     const blend = l.blend ?? 'mix';
     if (blend !== 'mix' && blend !== 'add') throw codedError('sky-option', `${where}.blend must be 'mix' or 'add'; got '${blend}'`);
-    Object.assign(uniforms, uniformValues(`${where}.uniforms`, l.uniforms));
+    for (const [key, u] of Object.entries(uniformValues(`${where}.uniforms`, l.uniforms))) {
+      if (key in uniforms) throw codedError('sky-option', `${where}: uniform '${key}' is already defined. Read the existing uniform or use a different name.`);
+      uniforms[key] = u;
+    }
     layers.push({ tsl: l.tsl, blend, where });
   });
   return { uniforms, layers };

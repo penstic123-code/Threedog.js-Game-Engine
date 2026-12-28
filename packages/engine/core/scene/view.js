@@ -4,8 +4,9 @@
 import * as THREE from 'three/webgpu';
 import { codedError } from '../base/errorHints.js';
 import { defineOwned, manualVerb } from '../ops/owned.js';
-import { askRatio, askPixelSize, unscale, topRatio } from './pixelRatio.js';
-import { lensFov } from './cameras.js';
+import { askRatio, askPixelSize, ratioOwnerChanged } from './pixelRatio.js';
+/** @internal A selected orthographic rig may stand in for the original perspective lens. */
+export const lensFov = e => e.camera.fov ?? e.cameras?._home?.fov;
 
 /**
  * What engine.camera accepts: exactly THREE.PerspectiveCamera or THREE.OrthographicCamera. Exactly, because a subclass (ArrayCamera, a game's own) may draw by rules the engine's
@@ -45,18 +46,17 @@ export function perspectiveFor(e, fov = null) {
 /**
  * engine.renderer.toneMapping as one owned value.
  * @param {any} e
- * @param {{ owned: boolean }} o owned: false when the game passed its own renderer
+ * @param {{ owned: boolean, toneMapping?: any }} o owned: false when the game passed its own renderer
  */
-export function defineTone(e, { owned }) {
+export function defineTone(e, { owned, toneMapping = THREE.AgXToneMapping }) {
   // who writes tone mapping now is one owned record like every other picture value (core/ops/owned.js),
   // not a comparison against a remembered creation value here: a direct renderer.toneMapping write yields it ('three (engine yielded)'), quietly (once),
   // because that write is the documented way to change the curve. A game-supplied renderer (owned false) starts manual: the engine never wrote it
   e._oTone = defineOwned(e, { id: 'toneMapping', part: 'tone', key: 'toneMapping', read: () => e.renderer.toneMapping, objects: [e.renderer], once: true, scope: 'game',
     write: v => { e.renderer.toneMapping = v; }, levels: { manual: 'engine.renderer.toneMapping = THREE.AgXToneMapping' } });
-  // The engine's own renderer starts on Khronos PBR Neutral, not three's none (which clips every light above 1 to white). Picked by measurement on path-traced
-  // reference scenes (docs: CHANGELOG, recipe 23 "Exposure and the tone curve"): no clipped pixels, and bright colours keep their hue and saturation, where AgX greys them.
+  // The engine's own renderer starts on AgX by default (or the chosen renderProfile's tone curve), not three's none (which clips every light above 1 to white).
   // A game picks another curve the way three does, by writing renderer.toneMapping
-  if (owned) { e.renderer.toneMapping = THREE.NeutralToneMapping; e._oTone.mark(); } else e._oTone.manual(true, 'game renderer');
+  if (owned) { e.renderer.toneMapping = toneMapping; e._oTone.mark(); } else e._oTone.manual(true, 'game renderer');
 }
 
 /** @param {any} e */
@@ -70,11 +70,11 @@ export function defineView(e) {
   // the property would keep the game's number until the view range or the slider next moved, so the hand-back writes the shared value's current one at once
   const backTo = name => o => { if (o.on && e.mod.has(name)) o.drive(e.mod.get(name).value()); };
   e._oFar = defineOwned(e, { id: 'view.far', part: 'view', key: 'far', read: () => cam().far, objects: [e.camera],
-    write: v => { if ((lens() || e.cameras.isRigCamera(cam())) && cam().far !== v) { cam().far = v; cam().updateProjectionMatrix(); } }, onChange: backTo('view.far.base'), levels: { manual: "engine.view.manual('far')" } });
+    write: v => { if ((lens() || e.cameras?.isRigCamera(cam())) && cam().far !== v) { cam().far = v; cam().updateProjectionMatrix(); } }, onChange: backTo('view.far.base'), levels: { manual: "engine.view.manual('far')" } });
   // read stays the renderer's own ratio (the buffer): it notices an outside write. Taken by the game, the buffer is the game's and the scene is not scaled (unscale)
   e._oPixelRatio = defineOwned(e, { id: 'view.pixelRatio', part: 'view', key: 'pixelRatio', read: () => e.renderer.getPixelRatio(), objects: [e.renderer], scope: 'game',
     // taken by the game: the buffer is the game's and s goes back to 1; handed back: the ratio is the engine's again, so it splits again (a game's setPixelRatio under the whole ratio left s at 1)
-    onChange: o => { if (!o.on) unscale(e); else if (e.view?.adaptive) topRatio(e); },
+    onChange: o => ratioOwnerChanged(e, o.on),
     levels: { manual: "engine.view.manual('pixelRatio')", set: 'engine.view.setPixelRatio(1.5)' } });
   // fov: the settings menu slider, the live camera's own fov and the game all go through the shared value view.fov.base, whose watcher is the one write to camera.fov,
   // so a game that sets camera.fov itself (a zoom) is not undone by the next camera switch.
@@ -100,18 +100,18 @@ export function defineView(e) {
     /** The adaptive resolution state (on, target, min, max, steps, lowered): set up by createEngine, see core/scene/adaptive.js @type {any} */
     adaptive: null,
     /**
-     * Stop the engine changing a camera or drawing-buffer value: the value is yours until you hand it back. A direct write takes it too; this says so on purpose,
+     * Stop the engine changing a camera, sun or drawing-buffer value: the value is yours until you hand it back. A direct write takes it too; this says so on purpose,
      * with no warning. 'camera' hands the pose back after a direct write (add a camera with engine.cameras.add(shotRig(...)) instead).
      * @example
      * const mine = engine.view.manual('far');
      * engine.camera.far = 5000;
      * mine.remove();
-     * @param {'far' | 'fov' | 'aspect' | 'pixelRatio' | 'sunDir' | 'camera'} key
+     * @param {'far' | 'fov' | 'aspect' | 'pixelRatio' | 'sunDir' | 'sunLight' | 'camera'} key
      * @param {boolean} [on] false hands it back
      * @returns {{ remove(): void }} remove() hands it back
      */
     manual(key, on = true) {
-      if (typeof key !== 'string') throw codedError('owned-misuse', `engine.view.manual(key): key must be 'far', 'fov', 'aspect', 'pixelRatio', 'sunDir' or 'camera'; got ${JSON.stringify(key)}`);
+      if (typeof key !== 'string') throw codedError('owned-misuse', `engine.view.manual(key): key must be 'far', 'fov', 'aspect', 'pixelRatio', 'sunDir', 'sunLight' or 'camera'; got ${JSON.stringify(key)}`);
       // the camera's ownership record is made with the first camera handle: a game with no rig (an editor's orbit over a plain scene) takes it all the same
       if (key === 'camera') e.cameras?._own();
       return manualVerb(e, 'view', key, on);

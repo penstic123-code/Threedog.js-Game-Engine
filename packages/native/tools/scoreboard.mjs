@@ -3,11 +3,12 @@
 // Renders each example in Chrome (reference, cached) and in threedog-native (isolated child process),
 // compares pixels with the same threshold as bin/compare.mjs, classifies results, and writes
 // out/scoreboard/report.json and out/scoreboard/report.md.
-//   npm run scoreboard -- [--filter <substr>] [--jobs N] [--frames N] [--timeout ms] [--warp] [--refresh-ref]
+//   npm run scoreboard -- [--filter <substr>] [--jobs N] [--frames N] [--timeout ms] [--warp] [--refresh-ref] [--strict]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { ensureChromeReferences, loadSharp } from './scoreboard-ref.mjs';
 
@@ -21,6 +22,9 @@ const nativeDir = join(outBase, 'native');
 
 // CLI args (also check npm_config_* so PowerShell's `--` stripping does not eat --filter/--jobs)
 const argv = process.argv.slice(2);
+const strict = argv.includes('--strict');
+const binary = join(root, 'build/threedog_native.node');
+const addonSha256 = existsSync(binary) ? createHash('sha256').update(readFileSync(binary)).digest('hex') : null;
 let filter = (process.env.npm_config_filter || '').toLowerCase();
 let jobs = Math.max(1, Number(process.env.npm_config_jobs || 4));
 let frames = Math.max(1, Number(process.env.npm_config_frames || 5));
@@ -229,7 +233,7 @@ const needNative = [];
 for (const name of needChrome) {
   const r = refResults.get(name);
   if (!r || !r.ok) {
-    entries.set(name, { name, status: 'skip', reason: r?.reason || 'chrome: unknown failure' });
+    entries.set(name, { name, status: 'referenceFailure', reason: r?.reason || 'chrome: unknown failure' });
   } else {
     needNative.push(name);
   }
@@ -260,6 +264,7 @@ async function worker() {
         rec = { name, status: 'crash', ms: res.ms, error: firstErrorLine(rawErr) };
       }
     }
+    rec.cached = !!refResults.get(name).cached;
     entries.set(name, rec);
     doneCount++;
     const tag = rec.status === 'pass' ? 'PASS' : rec.status === 'wrong' ? `WRONG(mad=${rec.compare?.maxMad},far=${rec.compare?.pixelsOver8of255})` : rec.status === 'unimplemented' ? `UNIMPL(${rec.item})` : `CRASH(${rec.error.slice(0, 60)})`;
@@ -270,7 +275,7 @@ await Promise.all(Array.from({ length: Math.min(jobs, Math.max(1, needNative.len
 
 // Step 4: Aggregate & rank
 const list = allNames.map(n => entries.get(n));
-const counts = { total: list.length, pass: 0, wrong: 0, unimplemented: 0, crash: 0, skip: 0 };
+const counts = { total: list.length, pass: 0, wrong: 0, unimplemented: 0, crash: 0, referenceFailure: 0, skip: 0 };
 const unimplMap = new Map();
 const crashMap = new Map();
 
@@ -299,7 +304,7 @@ const crashRank = [...crashMap.entries()]
 const report = {
   generatedAt: new Date().toISOString(),
   threeVersion: JSON.parse(readFileSync(join(threeDir, 'package.json'), 'utf8')).version,
-  filter: filter || null,
+  filter: filter || null, warp, refreshRef, addonSha256, strict,
   frames,
   size: { width: 640, height: 360 },
   summary: { ...counts, effectiveTotal: denom, coveragePercent: coverage },
@@ -308,7 +313,9 @@ const report = {
   results: list,
 };
 
-writeFileSync(join(outBase, 'report.json'), JSON.stringify(report, null, 2));
+const stem = filter ? 'report-filtered' : 'report';
+if (strict && (!denom || counts.pass !== denom)) process.exitCode = 1;
+writeFileSync(join(outBase, stem + '.json'), JSON.stringify(report, null, 2));
 
 const md = [];
 md.push(`# three.js WebGPU 示例覆盖率记分板（three ${report.threeVersion}）`);
@@ -325,6 +332,7 @@ md.push(`| pass | ${counts.pass} |`);
 md.push(`| wrong | ${counts.wrong} |`);
 md.push(`| unimplemented | ${counts.unimplemented} |`);
 md.push(`| crash | ${counts.crash} |`);
+md.push(`| referenceFailure | ${counts.referenceFailure} |`);
 md.push(`| skip | ${counts.skip} |`);
 md.push(`| **覆盖率（pass / (总数 − skip)）** | **${coverage}% (${counts.pass} / ${denom})** |`);
 md.push('');
@@ -375,6 +383,7 @@ md.push('');
 md.push(passList.length ? passList.map(p => p.name).join(', ') : '_无_');
 md.push('');
 
+for (const r of list) if (r.status === 'referenceFailure') md.push(`- Reference failed for ${r.name} — ${r.reason}`);
 const skipList = list.filter(r => r.status === 'skip');
 md.push(`## skip（${skipList.length}）`);
 md.push('');
@@ -389,6 +398,6 @@ if (skipList.length === 0) {
 }
 md.push('');
 
-writeFileSync(join(outBase, 'report.md'), md.join('\n'));
-console.log(`\nDone: pass=${counts.pass} wrong=${counts.wrong} unimplemented=${counts.unimplemented} crash=${counts.crash} skip=${counts.skip} | coverage=${coverage}% (${counts.pass}/${denom})`);
-console.log(`Reports: ${resolve(outBase, 'report.json')}, ${resolve(outBase, 'report.md')}`);
+writeFileSync(join(outBase, stem + '.md'), md.join('\n'));
+console.log(`\nDone: pass=${counts.pass} wrong=${counts.wrong} unimplemented=${counts.unimplemented} crash=${counts.crash} referenceFailure=${counts.referenceFailure} skip=${counts.skip} | coverage=${coverage}% (${counts.pass}/${denom})`);
+console.log(`Reports: ${resolve(outBase, stem + '.json')}, ${resolve(outBase, stem + '.md')}`);

@@ -34,6 +34,11 @@ export const specs = [
         engine.dev.step(0.1, { render: false });
         out.noBoatBag = engine.inventory.of('boat_1').count('fish');
         h.remove();
+        const earlier = me.possess('boat_1', { drive: () => { steered++; } });
+        me.possess(me.home);
+        const latest = me.possess('boat_1');
+        earlier.remove(); out.ignored = me.body;
+        latest.remove(); out.walk = me._drive === null;
         out.back = me.body; out.charHoldBack = engine.control.of(c)?.owner; out.bagBack = engine.inventory.of().count('fish');
         engine.ops.allow(() => { engine.inventory.of().change('fish', -2); W.remove('boat_1'); });
         engine.dev._unhalt();
@@ -43,6 +48,7 @@ export const specs = [
       check('possessing a record: body is the boat, there is no character, the old body is released', r.body === 'boat_1' && r.character === null && r.charHold === null, J);
       check('[guard] the bag stays: inventory.of(player), inventory.of().count and the default bag are the same before and on the boat', r.bagOfMe === 2 && r.bag === 2 && r.bagId === 'player' && r.noBoatBag === 0, J);
       check('position and ctx.actor: where the boat is, but the actor is still the person', Math.abs(r.boatX) < 0.01 && r.actor === 'player', J);
+      check('a previous ride cannot end a later ride, returning restores the walking drive', r.ignored === 'boat_1' && r.walk, J);
       check('h.remove() goes back to the body before and gives its keys back', r.back === 'player' && r.charHoldBack === 'player-input' && r.bagBack === 2, J);
     },
   },
@@ -105,6 +111,15 @@ export const specs = [
         out.p2 = [I.of(two).count('gem'), I.of(two).count('coin')]; out.p1 = [I.of().count('gem'), I.of().count('coin')];
         out.bodies = [engine.players.get('player').body, two.body]; out.record = engine.world.get('p2')?.kind;
         out.pos = engine.control.position('p2') === two.character.position;
+        const first = engine.players.local, previous = first.character;
+        for (const body of ['missing-body', { water: 'bad' }]) {
+          try { engine.players.add({ id: first.id, body }); }
+          catch { out.kept = (out.kept ?? true) && engine.players.local === first && first.character === previous && engine.control.of(previous)?.owner === 'player-input'; }
+        }
+        try { engine.players.add({ id: 'third', body: { id: 'p2' } }); }
+        catch (err) { out.clash = err.code; }
+        const next = engine.players.add({ id: first.id, body: first.body });
+        out.stillLocal = engine.players.local === next && next.character === previous && two.character != null;
         two.remove(); seat.remove();
         out.afterRemove = [engine.players.list().length, engine.world.get('p2') ?? null, engine.players.local.id];
         engine.ops.allow(() => { I.of('p2').change('gem', -1); I.of('player').change('coin', -3); });
@@ -112,6 +127,7 @@ export const specs = [
         return out;
       });
       const J = JSON.stringify(r);
+      check('a rejected replacement keeps the first player and reusing a body keeps the local seat', r.kept && r.clash === 'player-body' && r.stillLocal, J);
       check('two players, the first stays local; both act as local actors', r.ids === 'player,p2' && r.local === 'player' && r.actors === 'player,p2', J);
       check('[guard] each person has its own bag; the local default bag is the first player\'s', r.p2.join() === '1,0' && r.p1.join() === '0,3', J);
       check('each has its own body record and position', r.bodies.join() === 'player,p2' && r.record === 'player' && r.pos, J);
@@ -191,6 +207,49 @@ export const specs = [
       const J = JSON.stringify(r);
       check('[guard] the save loads while no players part exists', r.ok === true, J);
       check('the players data is kept, not dropped, and the part defined later is handed it: the player is in the saved body', r.kept === 'boat_5' && r.body === 'boat_5', J);
+    },
+  },
+  {
+    name: 'players ops-guard: players.add and remove emit no ops-guard warning; raw world.add still warns and players.add inside op can() still throws',
+    url: '/?cutscene=skip',
+    async run({ check, ev }) {
+      const r = await ev(() => {
+        engine.dev.halt();
+        const warns = [], orig = console.warn;
+        console.warn = (...a) => { warns.push(String(a[0])); };
+        const guardWarns = () => warns.filter(w => w.includes('outside a fixed step or an op'));
+        let addRemoveWarns = -1, rawWarns = -1, canErr = null, leakedPlayer = false, leakedBody = false;
+        try {
+          const seat = engine.input.addSeat({ keys: { jump: 'KeyU' } });
+          const p = engine.players.add({ id: 'p_guard', input: seat, body: { spawn: { x: 2, z: 2 } } });
+          p.remove();
+          seat.remove();
+          addRemoveWarns = guardWarns().length;
+
+          // Raw world mutation outside fixed/op/allow must still emit ops-guard
+          engine.world.add({ id: 'raw_guard_crate', kind: 'crate', position: [0, 0, 0] }, { save: false });
+          rawWarns = guardWarns().length - addRemoveWarns;
+          engine.ops.allow(() => engine.world.remove('raw_guard_crate'));
+
+          // players.add inside an op can() must still throw canWrote without leaking state
+          const h = engine.ops.define('test.canAddPlayer', {
+            can: e => { e.players.add({ id: 'p_can', body: { spawn: { x: 4, z: 4 } } }); return true; },
+            run() {},
+          });
+          try { engine.ops.run('test.canAddPlayer'); } catch (err) { canErr = err.message; } finally { h.remove(); }
+          leakedPlayer = !!engine.players.get('p_can');
+          leakedBody = !!engine.world.get('p_can') || !!engine.control.characterOf('p_can');
+        } finally {
+          console.warn = orig;
+          engine.dev._unhalt();
+        }
+        return { addRemoveWarns, rawWarns, canErr, leakedPlayer, leakedBody };
+      });
+      const J = JSON.stringify(r);
+      check('[guard] players.add and player.remove after start emit 0 ops-guard warnings', r.addRemoveWarns === 0, J);
+      check('[guard] raw engine.world.add outside fixed/op/allow still triggers ops-guard', r.rawWarns === 1, J);
+      check('[guard] players.add inside op can() still throws canWrote without leaking player or record',
+        /can changed state \(world\.add\)/.test(r.canErr || '') && !r.leakedPlayer && !r.leakedBody, J);
     },
   },
 ];

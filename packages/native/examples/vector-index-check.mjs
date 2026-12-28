@@ -30,6 +30,7 @@ const kernel = Fn(() => {
 try {
   renderer.compute(kernel);
   const got = new Float32Array(await renderer.getArrayBufferAsync(out.value));
+  check(got.length === N * 4, 'readback includes exactly four floats per invocation');
   for (let i = 0; i < N; i++) {
     const r = got.subarray(i * 4, i * 4 + 4);
     const want = [10 * (Math.min(i, 3) + 1), Math.min(i, 2) + 1, 1, i >= 3 ? 1 : 0];

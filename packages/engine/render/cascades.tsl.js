@@ -37,12 +37,14 @@ export class CascadeNode extends CSMShadowNode {
     this._pos = { x: 0, y: 0, z: 0 };
     this._aim = new Object3D();   // the light's target in world space, for three's node (updateBefore)
     this._proj = {};
+    this._compactEnd = 0;
     this._blur = S.blur ?? DEFAULT_BLUR;   // meters at every cascade (each has its own texel), or undefined: the light's own radius in texels is copied (a game wrote it)
     this._bias = S.bias;   // { depth, normal } meters at the nearest cascade, or undefined: half a texel of each cascade
     const sc = light.shadow.camera;
     this._box = { near: sc.near, far: sc.far };   // Only depth changes on the original. Keep game edits to the lateral bounds on drop().
     Object.assign(sc, { near: 1, far: S.lightMargin + 2 * S.maxFar }); sc.updateProjectionMatrix();
     dropShadowFade(light);   // the engine's fading single-map node gives way (disposed, not left orphaned); it is mounted again once the cascades leave
+    this.isEngineCascade = true;
     light.shadow.shadowNode = this;
     rebuildShadow(light);
     this.shadowParams();
@@ -73,6 +75,32 @@ export class CascadeNode extends CSMShadowNode {
     this._aim.position.setFromMatrixPosition(target.matrixWorld);
     light.target = this._aim;
     try { return super.updateBefore(frame); } finally { light.target = target; }
+  }
+  // Refit the existing maps. Two maps can fit a compact set of casters
+  // without reducing reach. Extended ranges retain their first practical split.
+  setReach(far, base, compact = 0) {
+    if (far === this.maxFar && compact === this._compactEnd) return;
+    this._compactEnd = compact;
+    if (!this._originalSplit) this._originalSplit = [this.mode, this.customSplitsCallback];
+    this.maxFar = far;
+    if (compact) {
+      this.mode = 'custom';
+      this.customSplitsCallback = (_n, _near, end, out) => { out.push(compact / end, 1); };
+    } else if (far > base) {
+      this.mode = 'custom';
+      this.customSplitsCallback = (n, near, end, out) => {
+        const first = .5 * (near + (base - near) / n + near * (base / near) ** (1 / n));
+        for (let i = 0; i < n - 1; i++) out.push((first / end) ** (1 - i / (n - 1)));
+        out.push(1);
+      };
+    } else [this.mode, this.customSplitsCallback] = this._originalSplit;
+    for (const light of [this.light, ...this.lights]) {
+      const camera = light.shadow.camera;
+      camera.far = this.lightMargin + 2 * far;
+      camera.updateProjectionMatrix();
+    }
+    if (this.camera) this.updateFrustums();
+    redrawLightShadow(this.light);
   }
   /** @param {{ depth?: number, normal?: number } | undefined} b meters at the nearest cascade */
   setBias(b) { this._bias = b; }
@@ -118,7 +146,7 @@ export class CascadeNode extends CSMShadowNode {
    *  does not redraw by itself, autoUpdate false or a frame budget, must not keep the picture from before the cascades) */
   drop() {
     const light = /** @type {any} */ (this.light), sc = light.shadow.camera;
-    delete light.shadow.shadowNode;   // three tests `!== undefined`: null would count as a node
+    if (light.shadow.shadowNode === this) light.shadow.shadowNode = null;
     this.free();
     Object.assign(sc, this._box); sc.updateProjectionMatrix();
     rebuildShadow(light);

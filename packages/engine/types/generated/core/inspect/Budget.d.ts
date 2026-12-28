@@ -88,7 +88,7 @@ export class Budget {
     */
     byTag(): BudgetTagStat[];
 }
-import type { BudgetLimits } from '../../../world';
+import type { BudgetLimits } from '../../../world.js';
 /**
  * engine.dev.budget.cost: where the main thread pays for background results (terrain chunks, vegetation, colliders, stream builds), split in stages.
  * Always on (a few performance.now() calls per applied result). Stages: transit = worker round trip minus the worker's own compute (queueing,
@@ -115,7 +115,7 @@ declare class ApplyCost {
     /** Forget what was counted so far (to measure one scene on its own) */
     reset(): void;
 }
-import type { Handle } from '../../../common';
-import type { BudgetReport } from '../../../world';
-import type { BudgetTagStat } from '../../../world';
+import type { Handle } from '../../../common.js';
+import type { BudgetReport } from '../../../world.js';
+import type { BudgetTagStat } from '../../../world.js';
 export {};

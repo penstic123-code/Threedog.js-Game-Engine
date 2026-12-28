@@ -11,7 +11,7 @@ import { run, options } from './commands.mjs';
 import { parseOptions } from '../lib/cli-args.mjs';
 import { COMMANDS, EXTRA } from './command-table.mjs';
 import { bridgeDriver, devServer, errorText } from './connect.mjs';
-import { diagnose } from './diagnose.mjs';
+import { diagnose, startupFailure } from './diagnose.mjs';
 import { readRuntime, trailer, NONE } from './runtime.mjs';
 import { errorMark, errorsSince } from './errorlog.mjs';
 import { oneLine } from '../lib/oneline.mjs';
@@ -26,7 +26,7 @@ const CHECK_NEW_ERRORS = new Set(['step', 'press', 'op', 'state', 'skip', 'shot'
  * Failures of the bridge itself (not of the command) get the five-cause diagnosis. connect.mjs marks its own with `bridge`; a page that never got ready can
  * only be told by its words, because they reach here as the text of an answer (pageFns READY / ATTACHED, wait-engine.mjs, vite-threedog-bridge.js ask)
  */
-const PAGE_NOT_READY = /the engine stopped before it was ready|timed out waiting for the engine|no ready engine|no engine in the page|did not respond for \d+ minutes/;
+const PAGE_NOT_READY = /timed out waiting for the engine|no ready engine|no engine in the page|did not respond for \d+ minutes/;
 
 /** Output that a caller parses (JSON, a bare value): no state line appended. Arguments run() rejects are already an error answer here, so a parse failure just means "not plain" */
 const plain = (cmd, args) => {
@@ -71,7 +71,7 @@ export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
     runtime = r.runtime ?? null;
     if (r.image) onShot?.(r.image);   // shot --live: the picture the caller should see (it may be smaller than the saved file)
   } catch (e) {
-    const dx = e.bridge || PAGE_NOT_READY.test(String(e.message)) ? await diagnose(dir, e).catch(() => null) : null;
+    const dx = e.bridge || startupFailure.test(e.message) || PAGE_NOT_READY.test(String(e.message)) ? await diagnose(dir, e).catch(() => null) : null;
     thrown = true;
     code = dx ? dx.kind : 'command-error';
     r = { ok: false, text: dx?.text ?? '✗ ' + errorText(e), data: dx ? { cause: dx.kind } : null };

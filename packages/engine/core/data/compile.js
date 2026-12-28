@@ -74,7 +74,13 @@ function buildUnrestrictedJsBody(wrapped, fnNode, compParamFields) {
       return;
     }
     if (node.type === 'ReturnStatement' && !inNestedFn) {
-      edits.push({ start: node.start, end: node.end, text: 'continue _ent;' });
+      if (node.argument) {
+        edits.push({ start: node.start, end: node.argument.start, text: '{ (' });
+        walk(node.argument, shadowed, inNestedFn);
+        edits.push({ start: node.argument.end, end: node.end, text: '); continue _ent; }' });
+      } else {
+        edits.push({ start: node.start, end: node.end, text: 'continue _ent;' });
+      }
       return;
     }
     if (
@@ -102,7 +108,7 @@ function buildUnrestrictedJsBody(wrapped, fnNode, compParamFields) {
   walk(body, new Set(), false);
   const sliceStart = body.type === 'BlockStatement' ? body.start + 1 : body.start;
   const sliceEnd = body.type === 'BlockStatement' ? body.end - 1 : body.end;
-  edits.sort((a, b) => a.start - b.start);
+  edits.sort((a, b) => a.start - b.start || a.end - b.end);
   let out = '';
   let cur = sliceStart;
   for (const e of edits) {
@@ -160,7 +166,7 @@ function unifyInt(l, r) {
   return [l, r];
 }
 
-const hasEffect = n => !!n && typeof n === 'object'
+export const hasEffect = n => !!n && typeof n === 'object'
   && (n.op === 'assign' || n.op === 'update' || Object.values(n).some(v => (Array.isArray(v) ? v.some(hasEffect) : hasEffect(v))));
 
 // Single-pass AST validation and lowering into target-agnostic IR (iterated until local types settle).
@@ -321,7 +327,8 @@ function lower(fnNode, dtParam, compParamFields, ctx = {}) {
         }
         case 'LogicalExpression': {
           if (node.operator !== '&&' && node.operator !== '||') fail(node, `unsupported logical operator '${node.operator}'`);
-          return { op: 'logical', operator: node.operator, left: lowerExpr(node.left, scope), right: lowerExpr(node.right, scope), t: 'b' };
+          const [left, right] = unifyInt(lowerExpr(node.left, scope), lowerExpr(node.right, scope));
+          return { op: 'logical', operator: node.operator, left, right, t: left.t === right.t ? left.t : 'f' };
         }
         case 'ConditionalExpression': {
           const test = lowerExpr(node.test, scope);
@@ -525,7 +532,7 @@ export function emitIR(stmts, target, baseIndent = '    ') {
         if (op === '%') return target.mod(l, r);
         return `(${l} ${target.eqOp(op)} ${r})`;
       }
-      case 'logical': return `(${emitExpr(e.left)} ${e.operator} ${emitExpr(e.right)})`;
+      case 'logical': return target.logical(e.operator, cv(e.left, e.t), cv(e.right, e.t), e.t);
       case 'cond': return `(${emitExpr(e.test)} ? ${cv(e.cons, e.t)} : ${cv(e.alt, e.t)})`;
       case 'assign': {
         const right = e.operator === '=' ? (e.left.op === 'local' ? cv(e.right, e.left.t) : emitExpr(e.right)) : cv(e.right, 'f');
@@ -604,6 +611,7 @@ function makeJsTarget(dtParam) {
     mathConst: n => `Math.${n}`,
     mod: (l, r) => `(${l} % ${r})`,
     eqOp: op => op,
+    logical: (op, l, r) => '(' + l + ' ' + op + ' ' + r + ')',
     cast: code => code, // JS operators already apply ToInt32/ToUint32/ToNumber themselves
     bitop: (op, l, r) => `(${l} ${op} ${r})`,
     imul: (a, b) => `Math.imul(${a}, ${b})`,
@@ -678,16 +686,35 @@ export function compileSystem(fn, compNames, components, { paramNames = [], help
 
   const highNames = high.flatMap((_, k) => [`_hm${k}`, `_hr${k}`]);
   const highTests = high.map((_, k) => `\n  if ((_hm${k}[_i] & _hr${k}) !== _hr${k}) continue;`).join('');
-  const source = `"use strict";\n${prelude}\n_ent: for (let _i = 0; _i < _n; _i++) {\n  if ((_mask[_i] & (_req | ${NEW})) !== _req) continue;${highTests}\n${jsBody}\n}`;
-  const loop = new Function('_mask', '_req', '_n', dtParam, '_p', '_seed', '_tick', '_rand', ...colNames, ...helperNames, ...highNames, source);
+  const header = `"use strict";\n${prelude}\n_ent: `;
+  const body = `\n  if ((_mask[_i] & (_req | ${NEW})) !== _req) continue;${highTests}\n${jsBody}\n}`;
+  const source = header + 'for (let _i = 0; _i < _n; _i++) {' + body;
+  const args = ['_mask', '_req', '_n', dtParam, '_p', '_seed', '_tick', '_rand', ...colNames, ...helperNames, ...highNames];
+  const loop = new Function(...args, source);
   const highArgs = high.flatMap(h => [h.arr, h.req]);
   // two closures, not one with an empty spread: a system without higher words calls its loop with no extra arguments
   const runJs = high.length === 0
     ? (mask, req, n, dt, p, seed, tick) => loop(mask, req, n, dt, p, seed, tick, jsRand, ...colArrays, ...helperArgs)
     : (mask, req, n, dt, p, seed, tick) => loop(mask, req, n, dt, p, seed, tick, jsRand, ...colArrays, ...helperArgs, ...highArgs);
 
+  // Only build the indexed version if a large world actually becomes sparse. _i stays the original slot (including rand).
+  let sparse;
+  function runSparse(mask, req, n, dt, p, seed, tick, slots) {
+    if (!sparse) {
+      let key = '$live';
+      while (source.includes(key) || args.some(n => n.includes(key))) key += '$';
+      const scan = `for (let ${key}K = 0; ${key}K < _n; ${key}K++) { const _i = ${key}[${key}K];`;
+      sparse = new Function(...args, key, header + scan + body);
+    }
+    sparse(mask, req, n, dt, p, seed, tick, jsRand, ...colArrays, ...helperArgs, ...highArgs, slots);
+  }
+
   return {
     runJs,
+    runSparse,
+    // Restricted code never calls project callbacks. A short timing run writes only the supplied scratch columns.
+    trialJs: lowered.ok ? (cols, mask, req, n, dt, p, seed, tick) =>
+      loop(mask, req, n, dt, p, seed, tick, jsRand, ...cols, ...helperArgs, ...highArgs) : null,
     source,
     colArrays,
     colSpecs,

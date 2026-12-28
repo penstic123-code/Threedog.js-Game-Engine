@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startRays } from './ray-path.mjs';
 // ReSTIR 的缓冲按 prepare 时的窗口定：窗口长大超出后，局部灯交回分簇（describe 看得见），缩回去再开。需要 DLSS-RR 的真 GPU，没有就跳过。
 import '../src/register.js';
 import { pathToFileURL } from 'node:url';
@@ -9,13 +10,13 @@ const { build } = await import(pathToFileURL(resolve(import.meta.dirname, '../sc
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = await (async () => {
-  const e = createEngine({ headless: true, lights: false, width: 640, height: 360, quality: { preset: 'high', log: false, restir: 'on' } });
-  await e.start();
-  return e;
-})().catch(e => { console.log(`skip: no high tier here (${e.message.split('\n')[0]})`); return null; });
-if (!engine) process.exit(0);
+const engine = createEngine({ headless: true, lights: false, width: 640, height: 360, quality: { preset: 'high', rt: true, log: false, restir: 'on' } });
 try {
+  if (await startRays(engine)) await checkSize();
+} finally { await engine.dispose(); }
+process.exitCode = failed ? 1 : 0;
+
+async function checkSize() {
   const m = build({ lights: 40 });
   await m.beforeRender?.(engine.renderer);
   engine.scene = m.scene; engine.camera = m.camera;
@@ -24,6 +25,9 @@ try {
   const frame = () => q.render(engine.scene, engine.camera);
   engine.renderer.beginFrame(); frame();
   check(q.describe().restir.active === true && q.describe().restir.fits, 'ReSTIR active at the prepare size');
+  engine.renderer.setSize(360, 640, false);
+  engine.renderer.beginFrame(); frame();
+  check(!q.describe().restir.fits && !q.describe().restir.active, 'a portrait frame with equal area exceeds the prepared height');
   engine.renderer.setSize(2560, 1440, false);
   engine.renderer.beginFrame(); frame();
   const d = q.describe();
@@ -31,5 +35,4 @@ try {
   engine.renderer.setSize(640, 360, false);
   engine.renderer.beginFrame(); frame();
   check(q.describe().restir.active === true, 'back at the small size ReSTIR is on again');
-} finally { await engine.dispose(); }
-process.exit(failed ? 1 : 0);
+}

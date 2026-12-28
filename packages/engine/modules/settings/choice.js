@@ -28,9 +28,13 @@ export function presetValues(s, name) {
   return out;
 }
 /** What the player chose: the preset, then the rows moved after it */
-export function pickedOf(s) {
-  const { quality, ...rows } = s._changed;
+function visibleChoices(s) {
+  const rows = { ...s._changed };
   for (const k of s._omit) delete rows[k];
+  return rows;
+}
+export function pickedOf(s) {
+  const { quality, ...rows } = visibleChoices(s);
   return { ...presetValues(s, quality), ...rows };
 }
 /**
@@ -40,10 +44,11 @@ export function pickedOf(s) {
  * Reads what was asked (_values), not what runs: auto quality is not the player picking 'custom'
  */
 export function matchPreset(s) {
-  const sw = s._switchKeys(), pinned = Object.keys(s._changed).filter(k => presetRow(k) || (sw.includes(k) && s._changed[k] === false) || (s._isMethod(k) && s._changed[k] != null));   // a switch back on is the game's own again
-  const chosen = s._changed.quality ?? 'auto';
-  if (chosen === 'auto' && !pinned.length) return 'auto';
-  if (sw.some(k => s._changed[k] === false) || Object.keys(s._changed).some(k => s._isMethod(k) && s._changed[k] != null)) return 'custom';
+  const sw = s._switchKeys(), changes = visibleChoices(s);
+  const chosen = changes.quality ?? 'auto';
+  const keys = Object.keys(changes);
+  if (sw.some(k => changes[k] === false) || keys.some(k => s._isMethod(k) && changes[k] != null)) return 'custom';
+  if (chosen === 'auto' && !keys.some(presetRow)) return 'auto';
   const v = s._values, names = Object.keys(s.presets);
   for (const name of [...names.filter(n => n === chosen), ...names.filter(n => n !== chosen)]) if (Object.entries(presetValues(s, name)).every(([k, val]) => v[k] === val)) return name;
   return 'custom';
@@ -54,7 +59,7 @@ export function matchPreset(s) {
  */
 export function pointsChanged(s, name, came) {
   const picked = pickedOf(s);
-  // no name: the install call, every effect defined before settings (the engine's own ao, shadows ...) gets the stored choice now; followPoints only tells of later ones
+  // no name: the install call, every effect defined before settings (the engine's own ao, shadows ...) gets the stored choice now; watchPoints only tells of later ones
   for (const r of name === undefined ? gfxRows(s.engine) : came ? gfxRows(s.engine).filter(r => r.name === name) : []) {
     // a switch that comes after install (a post effect, GI, the probes) needs its default too: reset() puts a row back to it, and none would read as 'off'
     if (r.switchKey && !(r.switchKey in s._defaults)) s._defaults[r.switchKey] = s._values[r.switchKey] = allowed(s.engine, r.switchPoint);

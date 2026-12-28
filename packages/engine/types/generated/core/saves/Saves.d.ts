@@ -10,7 +10,8 @@ export class Saves extends SaveWriter {
      * shape.
      * A save whose part is newer than this build's version is refused as a whole (load returns false, the save is kept).
      * load(data, turn): turn is this replacement's identity. Pass it on, level.load(x, { turn }) or content.load(x, { turn }): those wait for a running load to end, except with its turn.
-     * A part registered after a save was loaded (a module installed later) is handed its data from that save: at once when idle, else right after the replacement under way.
+     * Register before start() to capture the opening value. With restart enabled, a new part added later needs initial data (a value or synchronous factory).
+     * A late part also receives any saved data for its key, immediately when idle or after the active replacement.
      * atomic: true joins this part to atomic ops: it is copied before an atomic op runs and put back if the op fails (plain data only; afterLoad does not run on rollback; load synchronous: an async function is refused here).
      * checkNewGame(data): dev only, called once start() finished with this part's data in the new-game state, to warn about what should not be there yet
      * (world: records placed by code instead of content). The part knows its own format; core only hands the data over.
@@ -18,23 +19,23 @@ export class Saves extends SaveWriter {
      * Returns a handle: remove() takes the part out and keeps its data as unattached data (it rides in later saves and goes back to a part registered under
      * the key later), without holding on to the part's closures. remove({ keep: false }) gives back only what the part took over at register: for a part that never ran.
      * @param {string} key
-     * @param {SaveProvider} provider
+     * @param {SavePart} provider Use { state } for a mutable JSON record. Loads replace its fields, keeping the root object.
      * @returns {{ remove(o?: { keep?: boolean }): void }}
      * @example
+     * const state = { score: 0, items: [] };
+     * engine.saves.define('round', { state });
      * engine.saves.define('garden', { save: () => garden.toJSON(), load: d => garden.fromJSON(d) });
      * // later the format gains beds: version 2, and a step that upgrades version-1 data
      * engine.saves.define('garden', { version: 2, migrate: { 1: d => ({ ...d, beds: [] }) }, save: () => garden.toJSON(), load: d => garden.fromJSON(d) });
      */
-    define(key: string, provider: SaveProvider): {
+    define(key: string, provider: SavePart): {
         remove(o?: {
             keep?: boolean;
         }): void;
     };
-    /**
-     * The save versions this build reads, per part: { world: 1, clock: 1, ... }. A save whose part is newer is refused; an older one is migrated.
-     * @returns {Record<string, number>}
-     */
-    get versions(): Record<string, number>;
+    get versions(): {
+        [k: string]: any;
+    };
     /**
      * Store a binary attachment outside the world save (a photo, a replay). It rides in the queue of save writes, so flush() waits for it, and exportFile() carries it.
      * Pass a function to make the bytes when the write runs: flush() then waits for that too. Without IndexedDB it is not kept: it rejects with save-write.
@@ -109,7 +110,7 @@ export class Saves extends SaveWriter {
      * data cannot be copied makes apply refuse (false) before anything changes.
      * The state changes synchronously unless a part's load is async; only the result is a Promise.
      * One replacement runs at a time: asked for while a load, newGame or quit is under way, this waits its turn, then reads the data and takes its
-     * rollback point. On the line after a synchronous apply it is not waiting on anything yet, so it applies at once and takes over the afterLoad.
+     * rollback point. When idle the synchronous parts run immediately. The next apply waits for hooks and publication.
      * Inside a part's load() or an afterLoad it starts after they return, so do not await it there.
      * On success 'save:loaded' fires with slot, as for saves.load: what the game does not save (a walk) ends on it, and derived state rebuilds.
      * @param {any} data
@@ -129,23 +130,30 @@ export class Saves extends SaveWriter {
      * If any part's save() throws, or its data holds NaN or Infinity at any depth (the message names the part and the path), nothing is written and the slot keeps its previous save (false). A failed write keeps the previous save too.
      * Deleting the slot (erase) before the parts are taken wins: this save writes nothing and resolves false, without a toast.
      * Show "saved" only after the result is true.
-     * @param {string} [slot]
+     * @param {string} slot
      * @returns {Promise<boolean>}
      * @example if (await engine.saves.save('slot1')) toast(engine, 'Saved');   // on false the engine already showed why
      */
-    save(slot?: string): Promise<boolean>;
+    save(slot: string): Promise<boolean>;
+    /**
+     * The slot the next autosave writes: the one place that says which slots are autosaves. 'auto' while the autosave keeps 1 (the default, also with no autosave
+     * running); with keep > 1 the first of 'auto-1'..'auto-<keep>' that holds nothing, else the oldest (a save still being written is the newest). The autosave hook, time.skip({ save: true }), the flow
+     * module's autosave and a native fatal-error save all write here, so no autosave replaces a slot the rotation still counts on.
+     * @returns {string}
+     */
+    autoSlot(): string;
     /**
      * Load a slot onto the running playthrough (a quick load: what the game added during play stays) and resolve true on success; 'save:loaded' and then 'session:start' { kind: 'quick', slot }
      * fire on success.
      * A missing slot resolves false; a corrupt / too new / unmigratable save resolves false with a toast and changes nothing; a part whose load throws rolls the
      * game back.
      * To continue or retry with nothing of the current playthrough left over, use engine.session.load(slot).
-     * @param {string} [slot]
+     * @param {string} slot
      * @param {{ turn?: object }} [o]  turn: the running request's own. From a module's applyState (a request that is not replacing state) the call runs inside it. Inside a running load (a save part's load(), an afterLoad) a whole new replacement starts after that load ends, so two never interleave: do not await it there, it would wait for itself (dev names it, save-nested). level.load / content.load with the turn do run inside the load
      * @returns {Promise<boolean>}
      * @example if (!(await engine.saves.load('quick'))) toast(engine, 'No quick save');
      */
-    load(slot?: string, { turn }?: {
+    load(slot: string, { turn }?: {
         turn?: object;
     }): Promise<boolean>;
     /**
@@ -179,13 +187,13 @@ export class Saves extends SaveWriter {
     /**
      * Download a save file (.json): the save plus every binary attachment (as data: text, so the file is larger; { files: false } exports the save only).
      * Restores everything when browser data is wiped on a phone. Returns Promise<boolean>.
-     * @param {string} [slot]
+     * @param {string} slot
      * @param {{ files?: boolean }} [opts]
      * @returns {Promise<boolean>}
      * @example engine.saves.exportFile('slot1');
      * @experimental
      */
-    exportFile(slot?: string, opts?: {
+    exportFile(slot: string, opts?: {
         files?: boolean;
     }): Promise<boolean>;
     /**
@@ -218,4 +226,4 @@ export class Saves extends SaveWriter {
     };
 }
 import { SaveWriter } from './saveWriter.js';
-import type { SaveProvider } from '../../../core';
+import type { SavePart } from '../../../core.js';

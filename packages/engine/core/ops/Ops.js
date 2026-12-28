@@ -1,3 +1,4 @@
+import { DEFAULT_PLAYER_ID } from '../scene/viewDefaults.js';
 // One entry point for actions: engine.ops. An op is one discrete thing an actor (player, NPC, network peer) decides to do:
 // buy, talk, attack, roll, fire, craft, build. Continuous input (stick, look) and simulation (hunger, growth, burning) are not ops;
 // they stay in fixed / world.define(kind, { simulate }).
@@ -12,13 +13,13 @@
 // is reported (see recipes/03-shared-ops.md). Dev argument checks live in opsCheck.js.
 import { DEV, fmt, missingText, warnOnce, syncOnly } from '../base/validate.js';
 import { checkTypeRule, asModule } from '../engine/moduleTypes.js';
-import { checkDef, checkArgs, devError, SOURCES } from './opsCheck.js';
+import { checkDef, checkArgs, opArgs, argRange, devError, SOURCES } from './opsCheck.js';
 import { coded, codedError } from '../base/errorHints.js';
 import { guardWrite } from './opsGuard.js';
 import { failure, isStructured, opsBlocked } from './opsFail.js';
 import { runOp } from './opsRun.js';
 import { newRing, logEntry, recentEntries } from './opsHistory.js';
-import { defaultsOf, withDefaults } from '../base/params.js';
+import { defaultsOf } from '../base/params.js';
 import { reportError } from '../base/errors.js';
 
 const STRINGS = {
@@ -64,7 +65,7 @@ export class Ops {
    * Code that changes state outside an op's own ctx (an item event, a content effect) names its actor with this, so it is never assumed to be the local player.
    * @type {string}
    */
-  get actor() { return this._stack.length && this._last ? this._last.actor : this.engine.players.localId; }
+  get actor() { return this._stack.length && this._last ? this._last.actor : this.engine.players?.localId ?? DEFAULT_PLAYER_ID; }
 
   /** History entries kept (ring, default 256); setting it clears the history */
   get historySize() { return this._ring.length; }
@@ -82,7 +83,7 @@ export class Ops {
    * owner (optional, checked by net() for peer requests): args => world record id whose `owner` field must equal the requesting actor.
    * @param {string} name
    * targets (optional): the thing ids, kinds or template names this op is for; engine.explain({ thing: id }).ops lists it ('*' = any thing).
-   * @param {{ run: (e: any, args: any, ctx: OpContext) => any, can?: (e: any, args: any, ctx: OpContext) => true | string | { code: string, facts?: object, nextActions?: { op: string, args?: object }[] }, targets?: string | string[], args?: Record<string, string | { type: string, default?: any, min?: number, max?: number, values?: any[], desc?: string, optional?: boolean }>, offers?: (e: any, ctx: OpContext) => object[], reasons?: Record<string, string>, desc?: string, undo?: (e: any, args: any, value: any) => void, net?: 'peer' | 'local', owner?: (args: any) => string, atomic?: boolean, after?: (e: any, args: any, value: any, ctx: OpContext) => void }} def
+   * @param {{ run: (e: any, args: any, ctx: OpContext) => any, can?: (e: any, args: any, ctx: OpContext) => true | string | { code: string, facts?: object, nextActions?: { op: string, args?: object }[] }, canUndo?: (e: any, args: any, value: any, ctx: OpContext) => true | string | { code: string, facts?: object, nextActions?: { op: string, args?: object }[] }, targets?: string | string[], args?: Record<string, string | { type: string, default?: any, min?: number, max?: number, values?: any[], desc?: string, optional?: boolean }>, offers?: (e: any, ctx: OpContext) => object[], reasons?: Record<string, string>, desc?: string, undo?: (e: any, args: any, value: any) => void, net?: 'peer' | 'local', owner?: (args: any) => string, atomic?: boolean, after?: (e: any, args: any, value: any, ctx: OpContext) => void }} def
    * @returns {{ remove(): void }}
    * @example
    * const PRICE = { bread: 5 };
@@ -105,6 +106,7 @@ export class Ops {
   define(name, def) {
     checkTypeRule(this.engine, 'ops.define', `defined op ${name}`);
     if (this.defs.has(name)) throw devError(fmt(STRINGS.dup, { name }));
+    if (def?.atomic && !this.engine.saves) throw devError('An atomic action needs a registered write set. Use state: {files:false, restart:false} and define the affected parts.');
     const shape = checkDef(name, def);
     const d = { name, ...def, shape, defaults: defaultsOf(shape) };
     this.defs.set(name, d);
@@ -132,7 +134,7 @@ export class Ops {
 
   /**
    * Reverse a finished op with the undo(e, args, value) its definition declared: pass the same args and the value run returned.
-   * canUndo(e, args, value) in the definition answers like can (true, a reason, a structured failure) when the world may have moved on so far that it cannot be reversed.
+   * canUndo(e, args, value, ctx) in the definition answers like can (true, a reason, a structured failure) when the world may have moved on so far that it cannot be reversed.
    * Returns { ok: true }, or { ok: false, code: 'noUndo', facts: { op }, nextActions } when the op did not declare undo. The undo runs as an op write (the dev guard stays quiet).
    * @example const r = engine.ops.run('inventory.trade', { take: 'rusty_key', give: 'gold_key' }); engine.ops.undo('inventory.trade', { take: 'rusty_key', give: 'gold_key' }, r.value);
    * @param {string} name
@@ -149,10 +151,12 @@ export class Ops {
     if (blocked) return this._res(failure(blocked));
     // as run: a broken op is reported and answered, a thrown error is not the caller's to catch
     const broke = err => { if (err?.opsDevError) throw err; reportError(this.engine, err, `ops.undo('${name}')`); return this._res(failure('error')); };
+    // A deleted target may be exactly why canUndo refuses. Validate args only after it agrees.
+    const ctx = this._ctx(name, null, opts, this._stack.length ? this._last : null);
     let no;
-    try { no = d.canUndo?.(this.engine, args, value) ?? true; } catch (err) { return broke(err); }
+    try { no = d.canUndo?.(this.engine, args, value, ctx) ?? true; } catch (err) { return broke(err); }
     if (no !== true) return this._res(failure(no));   // as can: answered, and nothing changed, so the revision stays
-    const ctx = this._ctx(name, args, opts, this._stack.length ? this._last : null);
+    if (DEV && args != null) checkArgs(this.engine, d, args);
     this._allowDepth++;
     try {
       // the op's code is the defining module's, not the caller's (run)
@@ -193,10 +197,11 @@ export class Ops {
     args ??= {};
     const d = this._def(name);
     if (!d) return this._res(failure('unknownOp'));
-    args = withDefaults(d.defaults, args);
+    args = opArgs(d, args);
     const ctx = this._ctx(name, args, opts, this._stack.length ? this._last : null);
     const blocked = opsBlocked(this.engine);
     if (blocked) return this._res(failure(blocked));
+    if (!DEV) { const bad = argRange(this.engine, d, args); if (bad) return this._res(failure(bad)); }
     let res;
     try { res = this._can(d, args, ctx); } catch (err) {
       if (err?.opsDevError) throw err;
@@ -223,7 +228,14 @@ export class Ops {
       let sets;
       // A broken offers / an offered arg set that fails its own args check is the game's bug, but describe() reads this list every call: one bad
       // op must not make describe throw (that hid every other fact). It shows up as an entry with the error instead, so the AI still sees it.
-      try { sets = d.offers ? d.offers(this.engine, ctx) : d.shape ? [] : [{}]; }
+      try {
+        const offered = d.offers ? d.offers(this.engine, ctx) : d.shape ? [] : [{}];
+        if (offered?.then) {
+          void Promise.allSettled([offered]);   // the offersFailed result below reports this unsupported async offer
+          throw codedError('engine-misuse', `ops.list: ${d.name}.offers must return a synchronous iterable, not a Promise`);
+        }
+        sets = [...(offered ?? [])];
+      }
       catch (err) { out.push({ name: d.name, args: null, ...failure({ code: 'offersFailed', facts: { op: d.name, error: String(err?.message || err) } }) }); continue; }
       for (const args of sets || []) {
         let r;
@@ -237,7 +249,7 @@ export class Ops {
 
   /**
    * Recent history (old -> new), optionally of one op: { seq, tick, phase: 'fixed' | 'between', name, args, source, actor, ok, code, depth, count }.
-   * Consecutive identical failures (same actor, op and code) merge into one entry with count.
+   * Consecutive failures with the same actor, op, code, source, phase, depth and flat arguments share a count and the last tick.
    * @param {string} [name]
    * @returns {{ seq: number, tick: number, phase: string, name: string, args: any, source: string, actor: string, ok: boolean, code: string | null, depth: number, count: number }[]}
    * @example engine.ops.recent('shop.buy').at(-1);   // { tick: 812, phase: 'between', ok: false, code: 'noMoney', ... }
@@ -298,12 +310,18 @@ export class Ops {
    */
   allow(fn) {
     this._allowDepth++;
-    let r;
-    try { r = fn(); } catch (err) { this._allowDepth--; this.revision++; throw err; }   // a write through allow() is a state change like an op's: revision moves (a live save takes its parts again when it does)
-    if (r && typeof r.then === 'function') return /** @type {any} */ (r.finally(() => { this._allowDepth--; this.revision++; }));
-    this._allowDepth--;
-    this.revision++;
-    return r;
+    const finish = () => { this._allowDepth--; this.revision++; };
+    let async = false;
+    try {
+      const r = fn(), then = r?.then;
+      if (typeof then !== 'function') return r;
+      // Capture then once. Foreign thenables need not implement finally.
+      const pending = new Promise((resolve, reject) => then.call(r, resolve, reject));
+      async = true;
+      return /** @type {any} */ (pending.finally(finish));
+    } finally {
+      if (!async) finish();
+    }
   }
 
   /** @internal */
@@ -320,9 +338,9 @@ export class Ops {
     let source = opts?.source ?? parent?.source ?? (e._inFixed ? 'game' : 'player');
     if (DEV) {
       if (!SOURCES.includes(source)) throw devError(fmt(STRINGS.badSource, { name, source }));
-      if (args) checkArgs(e, this.defs.get(name), args);
+      if (args != null) checkArgs(e, this.defs.get(name), args);
     }
-    return { source, actor: opts?.actor ?? parent?.actor ?? e.players.localId, tick: e.time.tick, frozen: e.time.frozen, session: parent?.session ?? e.session.id };
+    return { source, actor: opts?.actor ?? parent?.actor ?? e.players?.localId ?? DEFAULT_PLAYER_ID, tick: e.time.tick, frozen: e.time.frozen, session: parent?.session ?? e.session?.id ?? 0 };
   }
   /** @internal returns true or a reason string */
   _can(d, args, ctx) {
@@ -336,7 +354,7 @@ export class Ops {
     warnOnce(coded('op-misuse', msg));   // release: denied, said once
     return 'denied';
   }
-  /** @internal write a history entry in place (no allocation); consecutive identical failures merge */
+  /** @internal write a history entry in place; consecutive identical failures merge */
   _log(name, args, ctx, ok, reason, depth) {
     return logEntry(this, name, args, ctx, ok, reason, depth);
   }

@@ -12,6 +12,8 @@ const W = new THREE.Vector3();
 const O = new THREE.Vector3();
 const D = new THREE.Vector3();
 const Q = new THREE.Vector3();
+const aimRay = new THREE.Ray(O, D);
+const top = new THREE.Vector3();
 const NONE = Object.freeze({});
 
 // a plain-value part setting of the kind may be a function of the record (a door's reach by its size)
@@ -148,13 +150,11 @@ export const interactionScan = {
 
   /** @internal 'aim': meters from the camera ray (O, D) to the object's vertical segment; Infinity when behind the camera or too far off */
   _offRay(q, h) {
-    const t = (q.x - O.x) * D.x + (q.y - O.y) * D.y + (q.z - O.z) * D.z;
-    if (t <= 0) return Infinity;
-    const rx = O.x + D.x * t;
-    const ry = O.y + D.y * t;
-    const rz = O.z + D.z * t;
-    const off = Math.hypot(rx - q.x, ry - Math.min(Math.max(ry, q.y), q.y + h), rz - q.z);
-    return off <= AIM_WIDTH ? off : Infinity;
+    const base = top.subVectors(q, O).dot(D);
+    if (Math.max(base, base + h * D.y) <= 0) return Infinity;
+    top.copy(q).y += h;
+    const offSq = aimRay.distanceSqToSegment(q, top);
+    return offSq <= AIM_WIDTH * AIM_WIDTH ? Math.max(0, offSq) : Infinity;
   },
 
   /** @internal A game's pick function gets the enabled ones in range, nearest first */

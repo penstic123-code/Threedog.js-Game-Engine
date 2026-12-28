@@ -1,9 +1,9 @@
 # WebGPU and your own TSL materials; patching materials with TSL effects
 
-> **Covers:** WebGPURenderer and TSL: writing your own node materials, engine values as nodes, TSL functions, sky/fog/post nodes; adding TSL shader effects and named slot patches to existing three.js materials (`applyEffects`, `detail`, `lighting`, `season`).
+> **Covers:** WebGPURenderer and TSL: writing your own node materials, engine values as nodes, TSL functions (`detailBump`, `toonBand`, `quantizeColor`, `orderedDither`, `paperGrain`), sky/fog/post nodes; adding TSL shader effects and named slot patches to existing three.js materials (`applyEffects`, `detail`, `lighting`, `season`); `@threedog/shaders` (§2).
 > **Use when:** a game needs its own shaders or node materials. Or: you want to layer wind, cloud shadows, surface detail, light shaping, or your own TSL patch onto a built-in or module material (to build a whole TSL material of your own from scratch, see [recipe 22](22-shaders.md)).
 > **Shortest:** `applyEffects(mat, { patches: [{ name: 'tint', slot: 'color', tsl: ({ color }) => color.mul(0.9) }] })`.
-> **Sections:** WebGPU and WebGL2 · Turning it on · A minimal TSL material · The engine's values are nodes: `engine.gfx.uniforms`, · The engine's shader functions: `threedog/tsl` (`detailBump`: · Patches with a `tsl` field (optional · Blending and fog in linear light · Sky and fog hooks: replace the · Post effects as nodes · Textures from nodes: bake with `rtt`, · A consistent style · Dropping a mesh whose material lives · Mistakes, each with the fix · Drawn wrong without a thrown error · GLSL to TSL · 1 Patching materials with TSL effects · Patching a material: a toon shader or any other shader of your own · Patch a slot: your own TSL · Ready-made effects: `detail`, light shaping, seasons
+> **Sections:** WebGPU and WebGL2 · Turning it on · A minimal TSL material · The engine's values are nodes: `engine.gfx.uniforms`, · The engine's shader functions: `threedog/tsl` (`detailBump`, `toonBand`, `quantizeColor`, `orderedDither`, `paperGrain`) · Patches with a `tsl` field (optional · Blending and fog in linear light · Sky and fog hooks: replace the · Post effects as nodes · Textures from nodes: bake with `rtt`, · A consistent style · Dropping a mesh whose material lives · Mistakes, each with the fix · Drawn wrong without a thrown error · GLSL to TSL · 1 Patching materials with TSL effects · Patching a material: a toon shader or any other shader of your own · Patch a slot: your own TSL · Ready-made effects: `detail`, light shaping, seasons · 2 Procedural shaders, textures and 3D LUT (@threedog/shaders)
 
 On the WebGPU route a game draws with three.js node materials (`MeshStandardNodeMaterial` ...) and writes shaders in TSL, three's shading
 language in JavaScript. Learn TSL from three: the [TSL guide](https://github.com/mrdoob/three.js/wiki/Three.js-Shading-Language) and
@@ -14,7 +14,7 @@ Rules (correctness, not taste): a node material is all you need; GLSL does not r
 `onBeforeCompile`, three.js `Pass` objects), and each one fails by name instead of drawing nothing.
 
 ## WebGPU and WebGL2
-Every game runs on three's `WebGPURenderer` with TSL (nothing to import first: `createEngine` brings it; classic `WebGLRenderer` / `renderer: 'webgl'` has been removed and throws `[renderer-webgl-removed]`). Without browser WebGPU, `WebGPURenderer` runs on its WebGL2 backend automatically (`engine.describe().renderer` says which backend is active and why), so your TSL materials and node effects keep working everywhere.
+Browser games run on three's `WebGPURenderer` with TSL (nothing to import first: `createEngine` brings it; classic `WebGLRenderer` / `renderer: 'webgl'` has been removed and throws `[renderer-webgl-removed]`). Without browser WebGPU, `WebGPURenderer` runs on its WebGL2 backend automatically (`engine.describe().renderer` says which backend is active and why), for supported TSL materials and effects. Compute and backend-specific features still need capability checks. Native uses its Direct3D backend, not this browser fallback.
 - Measure on the hardware you care about (`threedog inspect perf`): on an integrated GPU the WebGL2 backend can be slower than native WebGPU, with a later first frame while shaders compile.
 
 ## Turning it on
@@ -66,7 +66,7 @@ lantern.emissiveNode = color(0xffa040).mul(night.mul(glow)).mul(sin(u.uTime.mul(
 engine.add(new THREE.Mesh(new THREE.OctahedronGeometry(0.3), lantern));
 ```
 
-## The engine's shader functions: `threedog/tsl` (`detailBump`: a bumped normal from a procedural height, where `bumpMap` needs a texture)
+## The engine's shader functions: `threedog/tsl` (`detailBump`, `toonBand`, `quantizeColor`, `orderedDither`, `paperGrain`)
 Each is a TSL `Fn` reading the same `engine.gfx.uniforms`; full signatures are
 in the package's `types/tsl.d.ts`. Call them on nodes, put the result where it belongs:
 
@@ -80,6 +80,7 @@ in the package's `types/tsl.d.ts`. Call them on nodes, put the result where it b
 | `detailNoise(p, kind, octaves)` / `detailBump(...)` | gray noise + height / a bumped normal | breaking up flat color; `normalNode` |
 | `wrapDiffuse`, `shadowTint`, `rim` | light to add | inside a lighting hook (next section) |
 | `waterWave`, `waterSurface(spec)`, `waterFresnel` | wave height / surface color / fresnel blend | a water material of your own |
+| `toonBand`, `quantizeColor`, `orderedDither`, `paperGrain` | cel bands / quantized RGB / 4x4 Bayer offset / paper-textured RGB | stylized `colorNode` or `output` slot |
 
 ```js
 import * as THREE from 'three';
@@ -93,6 +94,19 @@ flag.positionNode = positionLocal.add(wind(positionGeometry, objectOrigin(), flo
 const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.8, 12, 8).translate(0.6, 2.2, 0), flag);
 mesh.castShadow = true;
 engine.add(mesh);
+```
+Stylized primitives compose without uniforms on any backend:
+```js
+import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { color, screenCoordinate, uv } from 'three/tsl';
+import { toonBand, quantizeColor, orderedDither, paperGrain } from 'threedog/tsl';
+
+const card = new MeshBasicNodeMaterial();
+const cel = color(0xc8a47c).mul(toonBand(uv().x, 3, 0.08));
+const grained = paperGrain(cel, uv(), 0.35, 8);
+card.colorNode = quantizeColor(grained, 4, orderedDither(screenCoordinate.xy));
+engine.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), card));
 ```
 three's shadow pass draws with the material's `positionNode`, so the shadow moves too. On an `InstancedMesh` with rotated or scaled instances the offset must turn with each (`instanceOffset`, or the patch form below).
 
@@ -380,7 +394,7 @@ Slots (the one table is `render/slots.js`; the engine's own wind, clouds, season
 | `normal` | inside `setupNormal` | ctx.normal (vec3, view space), faceDirection, positionView | the shading normal (bump, detail) after normal / bump maps |
 | `roughness` | `roughnessNode` | ctx.roughness (float); MeshStandard / MeshPhysical only | roughness after the roughness map |
 | `emissive` | `emissiveNode` | ctx.emissive (vec3), diffuseColor | emitted light after the emissive map |
-| `lighting` | inside `setupLightingModel` | hooks { start, light, direct, after }: light(L, ctx) tints one light before shading, direct(L, ctx) runs per light, after(ctx) shapes summed light | shape lighting: cloud shadows, wrap, shadow tint, rim, translucency |
+| `lighting` | inside `setupLightingModel` | start, light(L, ctx) tints each light, diffuseResponse(cosine) and indirectResponse(rgb) shape diffuse, surfaceResponse(input) replaces their sum, direct(L, ctx) runs per light, after(ctx) shapes totals | shape lighting: cloud shadows, wrap, shadow tint, rim, translucency |
 | `output` | inside `setupOutput` | ctx.output (vec4, linear lit color, before fog and tone mapping) | the final lit color, before fog and tone mapping |
 <!-- slots:end -->
 
@@ -457,3 +471,25 @@ applyEffects(material, { patches: [rimAndTint] });
 Limits: the ready-made form shapes one directional light (point and spot lights are untouched; cloud shadows do not count as shadow). Live numbers go in the patch's `uniforms`.
 
 **Seasons**: `applyEffects(material, { season: 'foliage' })` (or `'ground'`) tints with the `uFoliageTint` / `uGroundTint` signals: `uFoliageMix` / `uGroundMix` 0 multiplies the tint on, above 0 moves the surface that far toward it.
+
+## 2. Procedural shaders, textures and 3D LUT (@threedog/shaders)
+`@threedog/shaders` (monorepo workspace; standalone: `npm i @threedog/shaders`) ships pure-TSL building blocks compatible with both WebGPU and WebGL2 backends: normalized `tsl-textures` (`tslTextures`, `createProceduralMaterial`, `listProceduralTextures`), 8 reusable TSL FX nodes (`voronoiNoise`, `curlNoise`, `triplanarMap`, `hologram`, `forceField`, `caustics`, `kuwahara`), and `.cube` 3D LUT color grading (`parseCubeLut`, `createLut3DTexture`, `lut3d`).
+
+- Also includes `dissolve` (`@threedog/shaders/fx`) and subpaths `@threedog/shaders/textures`, `@threedog/shaders/lut`, and `@threedog/shaders/clouds` (volumetric 3D clouds: recipe 18 §8).
+```js fragment
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import { color, positionWorld } from 'three/tsl';
+import { createProceduralMaterial, voronoiNoise, dissolve, hologram, forceField, caustics, createLut3DTexture, lut3d } from '@threedog/shaders';
+
+const marbleMat = createProceduralMaterial('marble', { scale: 2.5, roughness: 0.35 });
+const fxMat = new MeshStandardNodeMaterial({ transparent: true });
+const cut = dissolve(color(0x50c8ff), voronoiNoise(positionWorld.mul(2)), 0.35, 0.08, 0xffaa33);
+fxMat.colorNode = cut.color.add(caustics(positionWorld, engine.gfx.uniforms.uTime, { intensity: 0.25 }));
+fxMat.opacityNode = cut.alpha;
+const shieldMat = new MeshStandardNodeMaterial({ transparent: true });
+shieldMat.colorNode = forceField(0x44ccff, engine.gfx.uniforms.uTime, { opacity: 0.65 });
+const holoMat = new MeshStandardNodeMaterial({ transparent: true });
+holoMat.colorNode = hologram(0x33ffee, engine.gfx.uniforms.uTime, { scanlineDensity: 80 });
+const lutTex = createLut3DTexture('LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n');
+engine.gfx.post.add({ name: 'filmLut', slot: 'ldr', node: input => lut3d(input, lutTex, 0.85) });
+```

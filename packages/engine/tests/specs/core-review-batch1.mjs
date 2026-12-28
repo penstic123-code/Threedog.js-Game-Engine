@@ -243,13 +243,13 @@ export const specs = [
         const keptKey = E.input.keys.has('KeyX@undefined');
         E.input._keyUp('KeyX@undefined');
 
-        // 3. control.take overwrite and forget() clean up session._tracked
-        const t0 = E.session._tracked.size;
+        // 3. control.take overwrite and forget() clean up _runtime.scope
+        const t0 = E._runtime.scope.size;
         E.control.take('npc_a', { owner: 'ai', layer: 'script' });
         E.control.take('npc_a', { owner: 'ai', layer: 'script' });
-        const tAfterOverwrite = E.session._tracked.size;
+        const tAfterOverwrite = E._runtime.scope.size;
         E.control.forget('npc_a');
-        const tAfterForget = E.session._tracked.size;
+        const tAfterForget = E._runtime.scope.size;
 
         // 4. ops.guardClientAllowed allows local writes on routed client while ops.guard warns
         const route = E.ops.route(() => ({ ok: true }));
@@ -276,7 +276,7 @@ export const specs = [
       });
       check('BASIC_KEYS action keeps numeric users count and survives another owner removing it', r.usersWhile === 2 && r.usersAfter === 1 && r.stillHasBasic, JSON.stringify(r));
       check('keyboard-only seat remove() does not release unrelated @undefined keys', r.keptKey === true, JSON.stringify(r));
-      check('control.take overwrite and forget() untrack stale holds from session._tracked', r.tAfterOverwrite === r.t0 + 1 && r.tAfterForget === r.t0, JSON.stringify(r));
+      check('control.take overwrite and forget() untrack stale holds from _runtime.scope', r.tAfterOverwrite === r.t0 + 1 && r.tAfterForget === r.t0, JSON.stringify(r));
       check('ops.guardClientAllowed stays silent on routed client while ops.guard warns', !r.clientWarns.some(w => w.includes('cb1.move')) && r.clientWarns.some(w => w.includes('cb1.write')), JSON.stringify(r.clientWarns));
       check('localActors lists every player, seats included; liveActorPosition returns null without player', r.actors.join(',') === 'player,p2' && r.liveNull === null && r.hasFallback === true, JSON.stringify(r));
       check('atomic op explain detail includes atomic note', /atomic:.*roll back if run fails/.test(r.atomDetail), JSON.stringify(r));

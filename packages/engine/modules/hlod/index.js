@@ -25,7 +25,7 @@
 // Those meshes stay as they are (always drawn) and keep their own sway. Mirrored meshes (negative scale) stay out of the proxies the same way.
 // After install, engine.gfx.hlod: add() returns a handle { cells, ready (boolean: all proxies merged), whenReady (Promise), remove() }; each cell is { key, proxy, originals, center, far }.
 import * as THREE from 'three/webgpu';
-import { mergeCommon } from '../../render/mergeCommon.js';
+import { mergeCommon, cloneTransformedGeometry } from '../../render/mergeCommon.js';
 
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { movesVertices } from '../../render/patches.js';
@@ -140,7 +140,7 @@ export function hlod(opts = {}) {
             const byMat = new Map();
             for (const m of c.sources) (byMat.get(m.material) || byMat.set(m.material, []).get(m.material)).push(m);
             for (const [mat, ms] of byMat) {
-              const p = new THREE.Mesh(mergeCommon(ms.map(m => (farOf.get(m) ?? m.geometry).clone().applyMatrix4(m.matrixWorld))), mat);
+              const p = new THREE.Mesh(mergeCommon(ms.map(m => cloneTransformedGeometry(farOf.get(m) ?? m.geometry, m.matrixWorld))), mat);
               p.name = 'hlod_' + c.key; p.castShadow = castShadow; p.receiveShadow = true;
               p.matrixAutoUpdate = false; p.visible = false; p.raycast = noRaycast;
               group.add(p); c.proxy.push(p);
@@ -155,6 +155,7 @@ export function hlod(opts = {}) {
         })),
         /** Unregister: restore originals, release proxies */
         remove() {
+          if (h.removed) return;
           h.removed = true; handles.delete(h);
           prep.then(() => { for (const f of held.values()) f.then(r => r?.release()); held.clear(); });   // the levels it merged from
           for (const c of list) { setFar(c, false); c.watch?.remove(); for (const p of c.proxy) p.geometry.dispose(); for (const m of c.originals) { delete m.userData.hlod; e.gfx.batching?.refresh(m); } }   // unmarked: batching may take them again (as add() re-checks)
@@ -180,7 +181,7 @@ export function hlod(opts = {}) {
 
   const addLevel = root => { levelHandle?.remove(); levelHandle = root ? api.add(root) : null; };
   return {
-    name: 'hlod', skipKind: 'none', type: 'picture', mount: 'gfx.hlod', params: HLOD_PARAMS, options: opts, label: 'HLOD', optional: ['level'],
+    name: 'hlod', requires: ['@streaming'], skipKind: 'none', type: 'picture', mount: 'gfx.hlod', params: HLOD_PARAMS, options: opts, label: 'HLOD', optional: ['level'],
     install(engine, ctx) {
       e = engine;
       stand = new StandInCells(e);

@@ -47,7 +47,7 @@ window.shadowCache = async () => {
   const r = { backend: backendName(engine.renderer) };
   await shot();   // the first frame compiles
   const plain = await shot();
-  r.off = { node: sun.shadow.shadowNode === undefined, patch: threePatches.list().some(p => p.id === 'shadow-cache'), still: dark(plain, still), mover: dark(plain, mover), lit: spot(plain, 0, 12) };
+  r.off = { node: sun.shadow.shadowNode === null, patch: threePatches.list().some(p => p.id === 'shadow-cache'), still: dark(plain, still), mover: dark(plain, mover), lit: spot(plain, 0, 12) };
   // off: both redraw as ever
   still.position.z = 9; mover.position.z = -9;
   const moved = await shot();
@@ -90,7 +90,7 @@ window.shadowCache = async () => {
   kept.remove();
   await shot();
   const back = await shot();
-  r.removed = { node: sun.shadow.shadowNode === undefined, changed: diff(plain, back) };
+  r.removed = { node: sun.shadow.shadowNode === null, changed: diff(plain, back) };
   // a batch hangs under the batching root, not under what the game named static: it answers for its originals, and its instance version keeps the kept map honest
   const row = new THREE.Group();
   for (let i = 0; i < 24; i++) { const m = new THREE.Mesh(geo, boxMat); m.position.set(-12 + i, 0, -13); m.castShadow = true; row.add(m); }

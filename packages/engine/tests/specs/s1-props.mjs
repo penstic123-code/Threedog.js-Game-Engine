@@ -111,7 +111,7 @@ export const specs = [
     name: 'vegetation: with only openWorld() installed, chopped trees are saved, stay chopped after load, and regrow on time (open world)',
     url: '/?cutscene=skip',
     async run({ check, ev }) {
-      const r = await ev(() => {
+      const r = await ev(async () => {
         engine.dev.halt();
         const V = engine.vegetation, t = V.instanceAt(engine.players.local.character.position, { radius: 60 });
         if (!t) return { none: true };
@@ -122,13 +122,14 @@ export const specs = [
         const out = { hasWorldEdits: !!engine.worldEdits, inSave: typeof saved.parts.vegetation?.removed?.[k] === 'number' };
         V.regrow(t.species, t.cx, t.cz, t.id);
         out.restored = !gone();
-        engine.saves.apply(saved);
+        await engine.saves.apply(saved);
         out.afterLoad = gone();
         // drawn: the felled slot is drawn at zero scale in the picture's mesh
         const c = engine.terrain.chunks.get(t.cx + ',' + t.cz);
         const drawnGone = () => { const im = engine.gfx.vegetation.mesh(c, t.species), i = im.userData.plants.ids.indexOf(t.id); return im.instanceMatrix.array.subarray(i * 16, i * 16 + 12).every(v => v === 0); };
         out.hiddenInView = c.hidden?.[t.species]?.size > 0 && drawnGone();
-        engine.dev.step(40, { render: false });   // regrows after 30 calendar seconds
+        await engine.dev.step(40, { render: false });   // regrows after 30 calendar seconds
+        out.state = { speed: engine.time.speed, phase: engine.phase, calendar: engine.time.now('calendar'), until: saved.parts.vegetation.removed[k], gone: gone(), hidden: c.hidden?.[t.species]?.size, zero: drawnGone(), current: c === engine.terrain.chunks.get(t.cx + ',' + t.cz) };
         out.regrown = !gone() && !c.hidden?.[t.species] && !drawnGone();
         return out;
       });

@@ -1,5 +1,5 @@
-// The "Already here" table of a new game's CLAUDE.md is not written twice: its rows are cut from the same rows as AI.md (apidoc/tables.mjs, from the @task / @recipe tags of the
-// engine types), and `npm run map` writes the table into templates/game/CLAUDE.md. KEYS picks the rows by the start of their task: the systems blind tests and field runs wrote by
+// The "Already here" table of a new game's AGENTS.md is not written twice: its rows are cut from the same rows as AI.md (apidoc/tables.mjs, from the @task / @recipe tags of the
+// engine types), and `npm run map` writes the table into templates/game/AGENTS.md. KEYS picks the rows by the start of their task: the systems blind tests and field runs wrote by
 // hand although the engine had them (2026-11-04 island run: dialogue, quests, interaction, terrain, water), plus the start every game takes. A key that matches no row (a task was
 // reworded) is a `check` error (R22).
 // Why each key names hint kinds: `check` warns about hand-rolled systems from each module's `export const handRolled` (R40). The table read before writing and the
@@ -19,6 +19,9 @@ export const OFF_TABLE = {
   loading: 'wired already: createEngine({ ui: { loading } }) in main.js', animation: 'per model, found by how (recipe 08)', grid: 'a helper function, found by how (recipe 16)',
   ready: 'a wait on the way into a shot, found by check and by how (a module isReady)', tween: 'found by how (recipe 08)', bump: 'a shader call, found by how (recipe 22)',
   vertexao: 'a helper function (bakeVertexAO), found by how (recipe 17 "Parts you can use alone", THREE.md)',
+  synthSfx: 'optional add-on @threedog/synth, found by how (recipe 12 §11)',
+  floraTree: 'optional add-on @threedog/flora, found by how (recipe 17 §14)',
+  shaderNoise: 'optional add-on @threedog/shaders, found by how (recipe 22 §2)',
 };
 
 /** The install calls of the modules (followCamera, settings...), aliases too: what a hint names besides engine.<name>. @param {Record<string, { call?: string, aliases?: { call: string }[] }>} modules */
@@ -27,7 +30,7 @@ export const installCalls = modules => Object.values(modules).flatMap(m => [m.ca
 /** The words a row says about itself: its task, its members and its recipe pointers */
 const rowText = r => [r.task, ...r.use, ...r.recipes].join(' ');
 
-/** { table, missing, rows }: the markdown table for CLAUDE.md, the keys no row starts with, and each found row with its key. rs = apidoc/tables.mjs rows(items) */
+/** { table, missing, rows }: the markdown table for AGENTS.md, the keys no row starts with, and each found row with its key. rs = apidoc/tables.mjs rows(items) */
 export function defaultLayer(rs) {
   const missing = [], rows = [], out = ['| Needs | Use | Recipe |', '|---|---|---|'];
   for (const k of KEYS) {

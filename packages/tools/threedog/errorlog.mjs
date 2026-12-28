@@ -10,30 +10,59 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { hintFor } from 'threedog/error-hints';
 import { oneLine } from '../lib/oneline.mjs';
-import { recordsCut } from '../vite/vite-error-relay.js';
 
-const HEAD = /^\[browser ([^\]×]+?)(?: ×(\d+), (\d+) total)?\] (\d\d:\d\d:\d\d)(?: tick (\d+))?/;
+const CUT = /^# …earlier content truncated, (\d+) records(?:, (\d+) errors)?/m;
+export const recordsCut = text => Number(CUT.exec(text)?.[1] ?? 0);
+const errorsCut = text => Number(CUT.exec(text)?.[2] ?? 0);
 
-/** Log text → [{ id, kind, time, tick, page, code, message, source, count, hint }] (a "same as above" line adds to the count of its record) */
-function parseErrors(text) {
-  const out = [], first = recordsCut(text);
-  for (const block of text.split(/\n(?=\[browser)/).map(s => s.trim()).filter(s => s.startsWith('[browser'))) {
-    const [head, ...rest] = block.split('\n'), m = HEAD.exec(head);
+const HEAD = /^\[browser ([^\]×]+?)(?: ×(\d+), (\d+) total)?\] (\d\d:\d\d:\d\d)(?: tick (\d+))?(?: E(\d+))?/;
+
+// Walk in arrival order. A summary advances the occurrence counter, never the record id.
+function parseErrors(text, visit) {
+  const out = new Map();
+  let id = recordsCut(text);
+  for (const match of text.matchAll(/^\[browser [\s\S]*?(?=\n\[browser |(?![\s\S]))/gm)) {
+    const [head, ...rest] = match[0].split('\n'), m = HEAD.exec(head);
     if (!m) continue;
-    const [, kind, repeat, , time, tick] = m;
-    if (repeat) {   // the relay's summary of repeats: "… same as above: <message> (<source>)"
-      const msg = head.split('same as above: ')[1] ?? '';
-      const prev = [...out].reverse().find(r => r.kind === kind && msg.startsWith(oneLine(r.message).slice(0, 100)));
+    const [, kind, repeat, total, time, tick, ref] = m;
+    if (repeat) {
+      const msg = head.slice(head.indexOf('same as above: ') + 'same as above: '.length);
+      let prev = ref ? out.get(+ref) : [...out.values()].reverse().find(r => r.kind === kind && msg.startsWith(oneLine(r.message).slice(0, 100)));
       if (prev) prev.count += Number(repeat);
+      else if (ref) {
+        // The first report was cut. The summary still has its original identity and cumulative count.
+        prev = { id: +ref, kind, time, tick: null, page: '', code: null, message: msg, source: '', count: +total, hint: null };
+        out.set(prev.id, prev);
+      }
+      visit?.(match, kind, +repeat, prev?.id, ref);
       continue;
     }
+    visit?.(match, kind, 0, id + 1);
     const page = rest.filter(l => l.startsWith('page| ')).map(l => l.slice(6));
     const end = page.findIndex((l, i) => i > 0 && /^\s*at /.test(l)), message = page.slice(1, end < 0 ? undefined : end).join('\n');
     const h = hintFor(message.replace(/\n\s*(Possible cause|Read):.*/g, ''));
-    out.push({ id: first + out.length + 1, kind, time, tick: tick === undefined ? null : Number(tick), page: page[0] ?? '', code: h?.id ?? null,
+    out.set(++id, { id, kind, time, tick: tick === undefined ? null : Number(tick), page: page[0] ?? '', code: h?.id ?? null,
       message, source: end < 0 ? '' : page[end].trim().replace(/^at /, ''), count: 1, hint: h ? `Possible cause: ${h.cause} Read: ${h.docs.join(', ')}` : null });
   }
-  return out;
+  return [...out.values()].sort((a, b) => a.id - b.id);
+}
+
+// A kept summary may reference a record outside the retained suffix. Tag it before dropping the original.
+export function cutLog(text, keep) {
+  const from = text.indexOf('\n[browser ', Math.max(0, text.length - keep));
+  if (from < 0) return text;
+  let gone = recordsCut(text), errors = errorsCut(text);
+  const kept = [];
+  parseErrors(text, (match, kind, repeat, id, ref) => {
+    if (match.index < from) {
+      if (!repeat) gone++;
+      if (kind !== 'warning') errors += repeat || 1;
+    } else {
+      const block = match[0];
+      kept.push(repeat && id <= gone && !ref ? block.replace(' same as above:', ' E' + id + ' same as above:') : block);
+    }
+  });
+  return text.split('\n', 1)[0] + '\n# …earlier content truncated, ' + gone + ' records, ' + errors + ' errors\n' + kept.join('\n');
 }
 
 const logFile = dir => join(dir, '.threedog/errors.log'), cursorFile = dir => join(dir, '.threedog/errors.cursor');
@@ -46,7 +75,7 @@ const allErrors = dir => parseErrors(readLog(dir));
 export const isError = r => r.kind !== 'warning';
 
 /** A position in the log: the last id, and the counts of the records that have repeated */
-const markOf = list => ({ id: list.at(-1)?.id ?? 0, counts: Object.fromEntries(list.filter(r => r.count > 1).map(r => [r.id, r.count])) });
+const markOf = (list, text) => ({ id: Math.max(recordsCut(text), list.at(-1)?.id ?? 0), counts: Object.fromEntries(list.filter(r => r.count > 1).map(r => [r.id, r.count])) });
 /** Records that appeared or repeated after a position */
 const after = (list, { id, counts }) => list.filter(r => r.id > id || r.count > (counts[r.id] ?? 1));
 
@@ -55,7 +84,7 @@ const reloadFile = dir => join(dir, '.threedog/errors-reload');
 export function markReload(dir) {
   const text = readLog(dir);
   mkdirSync(join(dir, '.threedog'), { recursive: true });
-  writeFileSync(reloadFile(dir), JSON.stringify({ epoch: epochOf(text), ...markOf(parseErrors(text)) }));
+  writeFileSync(reloadFile(dir), JSON.stringify({ epoch: epochOf(text), ...markOf(parseErrors(text), text) }));
 }
 /** The errors of the page running now: those after the last reload, or all of them when the log has restarted since */
 export function currentErrors(dir) {
@@ -68,41 +97,37 @@ export function currentErrors(dir) {
 
 /** Fast count of error occurrences (warnings excluded) in .threedog/errors.log; 0 when absent or clean */
 export function errorCount(dir) {
-  const f = logFile(dir);
-  if (!existsSync(f)) return 0;
-  const text = readFileSync(f, 'utf8');
-  if (!/\[browser (?!warning\b)/.test(text)) return 0;
-  return recordsCut(text) + parseErrors(text).filter(isError).reduce((n, r) => n + r.count, 0);
+  const text = readLog(dir);
+  let total = errorsCut(text);
+  parseErrors(text, (_, kind, repeat) => { if (kind !== 'warning') total += repeat || 1; });
+  return total;
 }
 /** The position before a run */
-export const errorMark = dir => markOf(allErrors(dir));
+export function errorMark(dir) {
+  const text = readLog(dir);
+  return markOf(parseErrors(text), text);
+}
 /** Errors that appeared (or repeated) since errorMark(dir) or errorCount(dir) */
 export function errorsSince(dir, mark) {
   if (typeof mark === 'number') {
-    const f = logFile(dir);
-    if (!existsSync(f)) return [];
-    const text = readFileSync(f, 'utf8');
-    if (!/\[browser (?!warning\b)/.test(text)) return [];
-    const list = parseErrors(text).filter(isError);
-    const total = recordsCut(text) + list.reduce((n, r) => n + r.count, 0);
-    if (total <= mark) return [];
-    let need = total - mark;
-    const out = [];
-    for (let i = list.length - 1; i >= 0 && need > 0; i--) {
-      out.push(list[i]);
-      need -= list[i].count;
-    }
-    return out.reverse();
+    const text = readLog(dir), changed = new Set();
+    let total = errorsCut(text);
+    const list = parseErrors(text, (_, kind, repeat, id) => {
+      if (kind === 'warning') return;
+      total += repeat || 1;
+      if (total > mark) changed.add(id);
+    });
+    return list.filter(r => changed.has(r.id));
   }
   return after(allErrors(dir), mark).filter(isError);
 }
 
 /** Records after the saved read position; saves the new position */
 function newErrors(dir) {
-  const text = readLog(dir), list = parseErrors(text), epoch = epochOf(text);
+  const text = readLog(dir), list = parseErrors(text), epoch = epochOf(text), mark = markOf(list, text);
   let from = { id: 0, counts: {} };
-  try { const c = JSON.parse(readFileSync(cursorFile(dir), 'utf8')); if (c.epoch === epoch && c.id <= (list.at(-1)?.id ?? 0)) from = c; } catch { /* no position yet */ }
-  if (existsSync(logFile(dir))) writeFileSync(cursorFile(dir), JSON.stringify({ ...markOf(list), epoch }));
+  try { const c = JSON.parse(readFileSync(cursorFile(dir), 'utf8')); if (c.epoch === epoch && c.id <= mark.id) from = c; } catch { /* no position yet */ }
+  if (existsSync(logFile(dir))) writeFileSync(cursorFile(dir), JSON.stringify({ ...mark, epoch }));
   return after(list, from);
 }
 
@@ -123,7 +148,7 @@ const one = r => (`${at(r)}${r.last ? ' … ' + at(r.last) : ''}${r.count > 1 ? 
 
 /** The errors command: { ok, text, data } for the dispatcher */
 export function errorsCommand(dir, rest, opt) {
-  const latest = rest[0] === 'latest', all = allErrors(dir), total = all.at(-1)?.id ?? 0;
+  const latest = rest[0] === 'latest', log = readLog(dir), all = parseErrors(log), total = Math.max(recordsCut(log), all.at(-1)?.id ?? 0);
   let list, label;
   if (opt.since !== undefined) {
     const n = Number(String(opt.since).replace(/^E/i, ''));

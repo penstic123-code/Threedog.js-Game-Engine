@@ -32,9 +32,15 @@ export const specs = [
           // 2. auto pickup walked into by a second taker
           engine.pickups.takers = e => [e.players.local.id, HELPER];
           W.add({ kind: 'pickup', position: [h.x, h.y, h.z], id: 'act-p3', pickup: { give: 'act-gem', auto: true, count: 2 } });
+          out.zone = W.zone;
+          W.zone = 'act-here';
+          W.add({ kind: 'pickup', zone: 'act-away', position: [h.x, h.y, h.z], id: 'act-away-gem', pickup: { give: 'act-gem', auto: true } });
+          out.refused = !engine.ops.run('pickup.take', { id: 'act-away-gem' }, { actor: HELPER }).ok;
           out.events = evs;
         });
         engine.dev.step(0.2, { render: false });
+        out.kept = !!W.get('act-away-gem');
+        W.zone = out.zone;
         out.afterAuto = { helper: I.of(HELPER).count('act-gem'), player: I.of().count('act-gem'), gone: !W.get('act-p3') };
         out.eventsAfter = engine.events.recent('pickup:take').map(x => x.data).filter(x => String(x?.pickup).startsWith('act-')).map(x => `${x.pickup}/${x.actor}`);
         // 3. interactions: onUse / enabled / label are called with the actor that asks
@@ -65,6 +71,7 @@ export const specs = [
         W.remove(HELPER); engine.dev._unhalt();
         return out;
       });
+      check('overlapping pickup in another zone stays put after direct and automatic takes', r.refused && r.kept);
       check('pickup.take as a second actor: the item lands in that actor\'s container, not the player\'s', r.take.ok && r.afterTake.helper === 1 && r.afterTake.player === 0, JSON.stringify(r));
       check('reach is measured from the actor that takes it (the far player is refused)', r.playerFar === 'tooFar', r.playerFar);
       check('[guard] tooFar names the distance, the radius and where the thing is', r.farFacts?.distance > r.farFacts?.radius && typeof r.farFacts?.at?.x === 'number', JSON.stringify(r.farFacts));
@@ -169,12 +176,20 @@ export const specs = [
         });
         go(300);
         // A walks its own avatar onto the auto pickup (client-driven movement, sent to the host)
-        A.ops.allow(() => A.world.move('player', { x: 9, y: 0, z: 0 }));
-        go(1200);
+        // Walk at 10 m/s. A single 18 m jump is clamped even after a long idle.
+        const walk = (from, to) => {
+          const step = Math.sign(to - from) * 0.5;
+          for (let x = from; x !== to; x += step) {
+            A.ops.allow(() => A.world.move('player', { x: x + step, y: 0, z: 0 }));
+            go(50);
+          }
+          go(300);
+          if (Math.abs(H.world.get(ga).position.x - to) > 0.01) throw Error('The peer did not reach the pickup on the host');
+        };
+        walk(0, 9);
         const afterAuto = { host: H.inventory.of(ga).count('apple'), hostOwn: H.inventory.of().count('apple'), aSees: A.inventory.of().count('apple'), b: B.inventory.of().count('apple'), gone: !H.world.get('np-auto') };
         // A presses for the key pickup next to it: the client run is a pending request, the host runs it as A
-        A.ops.allow(() => A.world.move('player', { x: -9, y: 0, z: 0 }));
-        go(2500);
+        walk(9, -9);
         const press = A.ops.run('pickup.take', { id: 'np-key' });
         go(600);
         const out = { ga, afterAuto, press, bread: { host: H.inventory.of(ga).count('bread'), a: A.inventory.of().count('bread'), b: B.inventory.of().count('bread') },

@@ -3,25 +3,26 @@
 > **Covers:** weather, sky colors, sun and stars, clouds, sky layers, a flat backdrop; water (depth color, foam, reflections) and rain or snow hooks.
 > **Use when:** the sky or the weather should change. Or: a game has water or weather on surfaces.
 > **Shortest:** `engine.use(sky({ clouds: { coverage: 0.6 } }), weather())`. Or: `engine.use(water({ level: 2 }))`.
-> **Sections:** 1 Switching weather: rain, clouds and automatic weather (main.js) · 2 The game's own weather table (example: · 3 Change the sky colors, sun glow · 4 Time and brightness (game code) · 5 Verify · 6 Day and night in game logic · 7 Wet roads and puddles after rain · 8 Clouds: `sky({ clouds })` · 9 Extra sky layers: rainbow, aurora, color · 10 Flat backdrop: no horizon at all · 11 Water and rain/snow: depth color, foam, · Water: material and uniforms (sea, lake · Water: depth color and crest foam · Water: custom surface shading (TSL) · Water: normal map · Water: your own material (reflections, refraction) · Water: your own meshes (three's `Water` · Weather particles: rain and snow parameters · Weather particles: custom TSL particle system · Snow that settles: `weather({ snow: { · Lightning picture · Particles of the game's own weather
+> **Sections:** 1 Switching weather: rain, clouds and automatic weather (main.js) · 2 The game's own weather table (example: · 3 Change the sky colors, sun glow · 4 Time and brightness (game code) · 5 Verify · 6 Day and night in game logic · 7 Wet roads and puddles after rain · 8 Clouds: `sky({ clouds })` & 3D volumetric clouds (@threedog/shaders/clouds) · 9 Extra sky layers: rainbow, aurora, color · 10 Flat backdrop: no horizon at all · 11 Water and rain/snow: depth color, foam, · Water: material and uniforms (sea, lake · Water: depth color and crest foam · Water: custom surface shading (TSL) · Water: normal map · Water: your own material (reflections, refraction) · Water: your own meshes (three's `Water` · Weather particles: rain and snow parameters · Weather particles: custom TSL particle system · Snow that settles: `weather({ snow: { · Lightning picture · Particles of the game's own weather
 
 Modules: `sky()` (the physical light environment: from `engine.calendar`'s time it draws the dome, writes the sun's `DirectionalLight` colour and intensity (`engine.gfx.lights.sun`), builds `scene.environment` (replacing the engine's default ambient map) and computes the signals; fog is not written; auto exposure is on by default; the time itself is `calendar()`, recipe 02), `weather()` (the game's weather types, smooth transitions, rain and snow;
-their picture is `weather({ rain, snow })`, recipe 18). With no sky module the engine has only its neutral placeholder lights.
+their picture is `weather({ rain, snow })`, recipe 18). Without this module, lighting depends on the entry and its options: the Native `runGame` entry from `threedog-native/core` with default options supplies daylight and a sun-responsive environment, while low-level Native `createEngine({})` adds no lights. Author-supplied lights and environments have their own ownership rules.
 
-**Physical by default, stylized by override.** Values are scene units (1.0 = 1000 lux / 1000 cd per m2, `render/units.js`): a noon sun is about 110, a clear zenith 2-5. The sun's colour and illuminance come from the atmosphere (Hillaire 2020, `modules/sky/atmosphere.js`) by the sun's elevation; the scene or the calendar only gives the time and the direction. `engine.gfx.sky.override({ name, sun: { color, illuminance, dir }, sky: { tint, gain }, radiance })` puts your values over the model's (the rest stays the model's); `handle.remove()` gives the model back; `engine.describe().sky` shows every value with its source (`model` or `override:<name>`). `engine.gfx.sky.atmosphere = { bottomRadius, ... }` sets another planet. The sky-view table is rebuilt when the sun moved 0.25 degrees, a few rows per frame (describe().sky.cost says what it costs). A game that writes `engine.gfx.lights.sun` or `scene.environment` itself takes it from the sky (`describe().owned`). A game made with `createEngine({ lights: false })` lights its own world: the sky builds no environment map there until `engine.gfx.sky.addEnvironment({ into: engine.scene })` asks for it.
+**Normalized PBR by default (`mode: 'stylized'`), physical atmosphere opt-in (`mode: 'physical'`).** Default `sky()` uses an analytic 3-band + Mie gradient in normalized `0..4` PBR space so normal `THREE.PointLight` intensities (2..8), `emissiveIntensity` (1..3), and `bloom({ threshold: 1.05 })` work out of the box. Override palette/night knobs at startup (`sky({ zenith, mid, horizon, glow, mie, sunIntensity, ambient, starDensity, clouds: { kind: 'volumetric' } })`) or live via `engine.gfx.sky.set({ ... })` (`null` restores the time-of-day curve). Opt into Hillaire 2020 physical atmosphere (`UNIT = 1000 lux`) with `sky({ mode: 'physical' })` or `sky({ atmosphere })`. Use `engine.gfx.sky.override({ name, sun, sky, radiance, keyframes })` for custom overrides (`handle.remove()` restores); `engine.describe().sky` lists sources. Direct writes to `engine.gfx.lights.sun` or `scene.environment` take ownership (`describe().owned`); under `createEngine({ lights: false })`, call `engine.gfx.sky.addEnvironment({ into: engine.scene })` when you want the sky map.
 
 ```js fragment
-engine.use(sky({ clouds: { coverage: 0.6 }, dim: { stars: false } }));  // start values: the physical sky
-const toon = engine.gfx.sky.override({ name: 'toon', sun: { color: 0xffe0b0, illuminance: 3 }, sky: { gain: 0.6 } });  // stylized: your values over the model; toon.remove() gives it back
-engine.gfx.sky.uniforms.uCloudCover.value = 0.8;  // moon, star, gradient and dome cloud numbers: engine.gfx.sky.uniforms, the one place they live, on both renderers; also uMoonSize uMoonBrightness uMoonColor uStars uStarScale uSkyCurve uSkyCloudScale uSkyCloudSpeed uCloudOpacity uCloudSoft uCloudColor uCloudShade
-engine.gfx.sky.top = boss ? '#400' : null;  // plain fields, read each frame: top, horizon (color over the sky, null = the sky), orbit.tilt / sway, dim.tint / stars
+engine.use(sky({ time: '17:15', clouds: { kind: 'volumetric', coverage: 0.5 }, dim: { stars: false } }));  // default normalized PBR sky + built-in 3D volumetric clouds
+engine.gfx.sky.set({ zenith: 0x0a1020, mid: 0x18253a, horizon: 0x2a3b52, starDensity: 0.008 });  // live palette/star/moon tuning (pass null to restore automatic curve)
+// Alternative at startup: engine.use(sky({ mode: 'physical', time: '12:00' }));  // 1000 lux per unit
+const custom = engine.gfx.sky.override({ name: 'custom', sun: { color: 0xffe0b0, illuminance: 3 }, sky: { gain: 0.6 } });  // override sun/sky; custom.remove() gives it back
+engine.gfx.sky.uniforms.uCloudCover.value = 0.8;  // live dome uniforms: uCloudCover uMoonSize uMoonBrightness uMoonColor uStars uStarScale uSkyCurve uSkyCloudScale uSkyCloudSpeed uCloudOpacity uCloudSoft uCloudColor uCloudShade
 engine.gfx.sky.backdrop = 0x335577;  // one flat color in place of the dome; null gives the dome back
-const rows = engine.gfx.sky.override({ name: 'rows', keyframes: NIGHT_ROWS });  // the day's gradient rows as an override; rows.remove() = the atmosphere again
 engine.gfx.sky.clouds({ tsl });  // your cloud function; null = the built-in kind
 engine.gfx.sky.layer('aurora', { tsl, blend: 'add' });  // a named dome layer; null removes it
 const mySky = new THREE.Mesh(skyGeometry, skyMaterial);  // or a skybox name, a Texture
 engine.gfx.sky.replace(mySky);  // skybox name | Texture | CubeTexture | Object3D, never written; null gives the dome back, false draws no sky
-mySky.material.colorNode = mix(color(0x0b1a33), color(0x87b5e0), engine.gfx.uniforms.uDaylight);  // engine.gfx.uniforms are TSL nodes the sky writes every frame
+mySky.material.colorNode = mix(color(0x0b1a33), color(0x87b5e0), engine.gfx.uniforms.uDaylight);
+bulb.colorNode = engine.gfx.sky.radianceColor(0xffd27a, { mode: 'emissive' });  // unlit TSL bulb follows the horizon
 ```
 
 The sky dome is a TSL node material (recipe 22). Hooks take `{ tsl: (ctx) => vec4 }` ([21](21-picture-code.md#tsl-forms)); a hook without `tsl` throws `[sky-option]`. Own sky: three's `SkyMesh` via `engine.gfx.sky.replace`, or a dome of your own with a `MeshBasicNodeMaterial` (`side: THREE.BackSide`, `fog: false`, `depthWrite: false`, `depthTest: false`) and a `colorNode` built on the view direction (`positionWorld.sub(cameraPosition).normalize()`), on a sphere that follows the camera.
@@ -55,6 +56,8 @@ engine.gfx.sky.replace(sky);
 Time of day still reaches it through `engine.gfx.uniforms` (`uSunDir`, `uDaylight`, `uTimeOfDay` ...), TSL nodes put into `mat` as they are.
 
 ## 1. Switching weather: rain, clouds and automatic weather (main.js)
+
+For custom rain or simulation only, import `weatherState` from `@threedog/kits/weather-state` and call `engine.use(weatherState({ types: { clear: {}, wet: { rain: 1 } } }))` in place of `weather()`. Transitions, saves and weather signals still work. No particle renderer is imported by this entry. Use `engine.unuse('weather')` to stop it.
 ```js
 engine.weather.set('rain', { seconds: 20 });  // transition to rain over 20 seconds (a type of the game's table, see 2)
 engine.weather.set('storm', { seconds: 0 });  // at once: the full storm before the next step (a screenshot or test right after the call)
@@ -71,7 +74,9 @@ for a picture: `engine.weather.set('clear')`, or a shot's `--weather clear` (it 
 Left-out fields are calm (no cloud, rain, snow, grey; sun, fog, wind 1). There is no patch option for one field
 of a preset type: spread that one type, `const T = presets.weather.temperate.types; weather({ types: { ...T, rain: { ...T.rain, fog: 0.5 } } })`.
 ```js
-import { createEngine, presets, sky, weather } from 'threedog';
+import { createEngine } from 'threedog';
+import { sky, weather } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 engine.use(sky(), weather({
   types: { clear: { cloud: 0.1 }, dust: { cloud: 0.5, sun: 0.6, fog: 0.35, wind: 2.2, grey: 0.4, heat: 1 } },  // heat: a field of the game's own, blends too
   autoPool: ['clear', 'clear', 'dust'],  // candidates for automatic weather (repeats = higher probability; default: each type once)
@@ -98,7 +103,7 @@ The default sky is the atmosphere (top of this page); to restyle it put an overr
 
 ### Sky color for my shader (horizon color, zenith color)
 A shader of your own that should meet the sky (a sea fading to the horizon, distant cards) reads the colors the sky draws this frame,
-the nodes `engine.gfx.uniforms.uSkyHorizon` and `uSkyTop` (linear: keyframes, `engine.gfx.sky.top` / `horizon`, the weather's grey tint; with a
+the nodes `engine.gfx.uniforms.uSkyHorizon` and `uSkyTop` (linear: `engine.gfx.sky.set({ zenith, horizon })`, keyframes, the weather's grey tint; with a
 backdrop the horizon is its color). A fog of yours copies `engine.gfx.uniforms.uSkyHorizon.value` in `engine.onRender`
 (recipe 23), not `onFrame`, which runs before the sky updates.
 ```js
@@ -112,7 +117,6 @@ const fresnel = pow(dot(normalWorld, viewDir).clamp(0, 1).oneMinus(), 4);
 sea.colorNode = mix(color(0x16425b), u.uSkyHorizon, fresnel);
 engine.gfx.uniforms.uSkyHorizon.value.getHexString();  // read it in JS too (game logic, a HUD swatch)
 ```
-`engine.gfx.sky.horizon` is the colour a game set over the sky (`null` = the sky's own), not the drawn color.
 
 ## 4. Time and brightness (game code)
 ```js
@@ -151,6 +155,8 @@ The engine gives the rain (`engine.weather.current.rain`, 0-1), not the wet look
 and `roughness`); darker alone reads as dirt or shadow. Gloss only shows when there is something bright to reflect: the sky by day, at night
 the lamps and windows as long streaks. A puddle needs a soft-rimmed mask; a hard cut-off makes opaque discs that read as holes. Judge it at noon and at night, in rain and after. One way to compare with: `threedog lib pull wet-road`.
 
+For a moving reflection of nearby objects see the planar mirror below. In Native inspect `npm.cmd run --silent schema -- material.reflection`. Share one view across coplanar patches at the same height. It costs another scene draw. For highlights alone use `material.finish`.
+
 ## 8. Clouds: `sky({ clouds })`
 Keys and defaults are `SkyCloudOptions` in `types/world.d.ts`; at run time the numbers are the `engine.gfx.sky.uniforms` of the block at the top of this page.
 `coverage` multiplies the weather's cloud amount. A `sky()` without `clouds` starts with the cover at 0: write `uCloudCover` to show any.
@@ -171,6 +177,7 @@ sky: { clouds: { kind: 'cumulus', coverage: 1, scale: 0.45, color: 0xfff4e4, sha
 `ctx.dir` is the unit view direction (`dir.y > 0`), `sunDir` points at the sun (the moon is opposite), `night` runs 0 to 1, `lit` / `shade` are `clouds.color` / `clouds.shade`, `cover` is the weather's cloud amount times `clouds.coverage`, `clouds` is what the built-in kind draws. Return the final color (dim it at night yourself) and the opacity (apply your own horizon fade).
 In scope: `ctx.tsl` (three/tsl: `mx_noise_float(vec2, 1, 0.5)` is smooth noise 0 to 1, `hash(seed)` a random number from an integer seed), `ctx.fx` (the engine's functions), `ctx.uniforms` (the built-in cloud uniforms `uSkyCloudScale`, `uSkyCloudSpeed`, `uCloudHorizon`, `uCloudFade`... and the patch's own `uniforms`: number, `THREE.Color`, `THREE.Vector2/3/4`, array of 2-4 numbers, or `THREE.Texture`). Change one later
 with `engine.gfx.sky.uniforms.uEdge.value = 0.1`. A bad `kind`, a `tsl` that is not a function, or an unsupported uniform value throws with the fix.
+Declare each custom uniform once across clouds and layers. Other hooks can read it through `ctx.uniforms`. Remove those readers before removing the provider. Replacing the same layer keeps its uniform handles. Built-in names are reserved.
 Flat painted cloud blobs with a hard edge, multiplied by a texture:
 ```js fragment
 // sky({ clouds: { color: 0xfff1dc, shade: 0x9aa8c4 } }) gives lit and shade; the function goes through the hook
@@ -183,6 +190,17 @@ engine.gfx.sky.clouds({ uniforms: { uEdge: 0.06 },  // paperTexture: any THREE.T
     const c = T.mix(shade, lit, up).mul(T.texture(paperTexture, p.mul(3)).rgb).mul(T.float(1).sub(night).mul(0.65).add(0.35));
     return T.vec4(c, a.mul(T.smoothstep(0, 0.1, dir.y)));
   } });
+```
+
+### Volumetric 3D clouds: built-in `sky({ clouds: { kind: 'volumetric' } })` vs `@threedog/shaders/clouds`
+- **Default:** `sky({ clouds: { kind: 'volumetric', coverage: 0.5, altitude: 340, thickness: 210, silverLining: 0.75, shadow: 0.58 } })` renders 3D clouds and drives `uCloudShadow` with zero extra imports.
+- **Custom TSL (`@threedog/shaders/clouds`):** import `volumetricCloudsNode`, `beerCloudShadowNode`, or `attachVolumetricClouds` only for custom raymarch step counts or standalone ground shadow shaders:
+```js fragment
+import { attachVolumetricClouds, volumetricCloudsNode, beerCloudShadowNode } from '@threedog/shaders/clouds';
+
+const clouds = attachVolumetricClouds(engine, { steps: 24, coverage: 0.55, shadowStrength: 0.7 });
+clouds.uniforms.uCloudDensity.value = 1.1;  // live uniform tuning; clouds.shadowAt(pos) or beerCloudShadowNode()
+clouds.remove();  // restores the built-in dome clouds and cloud shadow term
 ```
 
 ## 9. Extra sky layers: rainbow, aurora, color bands
@@ -212,6 +230,8 @@ engine.gfx.sky.backdrop = engine.gfx.sky.isDay ? 0xefebe4 : 0x2c3346;  // live, 
 - While a backdrop is on it wins over a skybox given to `engine.gfx.sky.replace`: set it to `null` first.
 
 ## 11. Water and rain/snow: depth color, foam, reflections, particles, snow cover
+Assign your own Three material to `engine.gfx.water.material`. Set it to `null` to restore the original surface. The project owns the replacement.
+
 ```js
 engine.use(water({ level: 2 }));
 engine.gfx.water.material.color.set(0x3070a0);  // the water's picture is a plain three.js material
@@ -227,15 +247,16 @@ none of `depthColor`, `foam` keeps the plain shader and pays nothing. Three exit
 uniform, or your own material.
 
 ## Water: material and uniforms (sea, lake or river around an island: `engine.gfx.water`)
-`engine.gfx.water.material` is shared by every water mesh and is a `MeshLambertMaterial` by default: color, opacity and anything else three.js has on it are
-plain writes. Lambert has no highlight; for `shininess` / `specular` set your own Phong material (below). `engine.gfx.water.uniforms` are `{ value }` objects:
-`uWave` multiplies the wave function (0 = flat), `uWaveScale` scales the world position fed to it, `uWaveSpeed` the time; all three default to 1. A game's own wave function should use time rates that are multiples of 0.1: the wave phase wraps every 20 pi (about 63 s at speed 1), and any other rate jumps once per wrap. `uFresnel` (default 0.5, 0 = off) blends grazing angles toward the fog color, or the sky's horizon with no fog.
+All water meshes share `engine.gfx.water.material`. The default `MeshPhysicalMaterial` uses IOR 1.333 and roughness 0.18.
+Edit its Three properties directly. For `shininess` and `specular` assign a Phong material (below). `engine.gfx.water.uniforms` are `{ value }` objects:
+`uWave` multiplies the wave function (0 = flat), `uWaveScale` scales the world position fed to it, `uWaveSpeed` the time; all three default to 1. A game's own wave function should use time rates that are multiples of 0.1 because the wave phase wraps every 20 pi (about 63 s at speed 1), and any other rate jumps once per wrap. Without a scene environment or a material envMap, `uFresnel` (default 0.5, 0 = off) blends grazing angles toward the fog color, or the sky's horizon with no fog.
 - **Interactive ripples**: `engine.gfx.water.ripple(position, { strength: 1, speed: 2.6, duration: 2.2 })` spawns an expanding concentric ring packet across the sea and water bodies (both renderers, 8 pooled slots). While `water({ ripples: true })` (default) is on, wading characters and rain (`uRain`) emit wakes automatically.
 
 ## Water: depth color and crest foam
 ```js fragment
 engine.gfx.water.setShader({ depthColor: { shallow: 0x55ddcc, deep: 0x082040 } });  // by 'view' (default): shallow looking down, deep at grazing angles
 engine.gfx.water.setShader({ depthColor: { shallow: 0x7fe0d0, deep: 0x0a3050, by: 'wave', curve: 1.5 } });  // shallow on the crests, deep in the troughs
+engine.gfx.water.setShader({ depthColor: { by: 'scene', shallow: 0x7fe0d0, deep: 0x0a3050, maxDistance: 4 } });
 engine.gfx.water.setShader({ foam: { color: 0xffffff, start: 0.55, end: 0.85, opacity: 1 } });  // white on the wave tops; foam: true = these defaults
 ```
 - `setShader()` decides which shader parts exist, so each call is one recompile: a scene change, not a frame. What it keeps and refreshes: `../api/water.md`.
@@ -248,7 +269,7 @@ engine.gfx.water.setShader({ foam: { color: 0xffffff, start: 0.55, end: 0.85, op
   Do it with your own material: render the scene's depth to a target before the water draws (`material.onBeforeRender`), pass it as a uniform, and compare it with this fragment's depth, both in meters through three's
   `perspectiveDepthToViewZ` (`#include <packing>`). A cheap fake: `engine.ground.addWater` lakes have known radii, so a patch of your own can foam the
   ring `length(worldPos.xz - center) > radius - 1.0`.
-- A look that changes with real depth (tint, opacity) reads depth as the water level minus `engine.ground.height(x, z)`: once per vertex of a subdivided plane, or baked into an attribute a material reads.
+- `by: 'scene'` tints by distance in meters along the current camera ray from the water surface to the depth drawn behind it. `maxDistance` defaults to 4 and sets where the deep color is reached. Clear pixels use the deep color. Use transparent water with depth writing disabled to keep surfaces out of each other's samples. Use `engine.ground.height(x, z)` when your project needs vertical depth or off-screen terrain data.
 
 ## Water: custom surface shading (TSL)
 ```js
@@ -257,7 +278,7 @@ engine.gfx.water.setShader({
   foam: { color: 0xffffff, start: 0.55, end: 0.85, opacity: 0.9 },
 });
 ```
-- Built-in waves, `depthColor` (`'view'` or `'wave'`) and `foam` all run as TSL patches on WebGPURenderer; every number is a live uniform in `engine.gfx.water.uniforms`.
+- Built-in waves, `depthColor` (`'view'`, `'wave'` or `'scene'`) and `foam` all run as TSL patches on WebGPURenderer; every number is a live uniform in `engine.gfx.water.uniforms`.
 - For a completely custom wave or surface shader, assign your own `THREE.MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` to `engine.gfx.water.material` (next section) and optionally carry `engine.gfx.water.patches` with `applyEffects(mat, { patches: engine.gfx.water.patches })`.
 
 ## Water: normal map
@@ -275,22 +296,43 @@ stay (pick from the list by `name` for only some: `waves`, `waterSurface`, `wate
 patch your material again; the engine only rebuilds its own. Your material can read `engine.gfx.water.uniforms` (or `waterWave` / `waterSurface` / `waterRipple` / `waterFresnel` from `threedog/tsl`), and the engine still
 builds the meshes, snaps the sea to the focus and scrolls the normal map. Reflections and refraction are not built in (each one renders the scene a
 second time). Classic `Reflector` / `Refractor` addons use `ShaderMaterial` and fail on `WebGPURenderer`; use three's `reflector` node (`three/tsl`) instead. It draws the scene into a texture the material samples by screen position, so the mesh
-geometry does not matter. The mirror is the XY plane of `target` (normal +Z): turn it flat, put it at the water level. Plain three.js, not run in this repo's tests.
+geometry does not matter. The mirror is the XY plane of `target` (normal +Z): turn it flat, put it at the water level. Native checks horizontal mirrors with moving geometry and reversed depth.
 
 ```js
 import * as THREE from 'three/webgpu';
 import { reflector, mix, color } from 'three/tsl';
 
-const mirror = reflector({ resolutionScale: 0.5 });  // half-size render target
+const mirror = reflector({ resolutionScale: 0.5 });  // half width and height
 mirror.target.rotateX(-Math.PI / 2);  // XY plane -> flat, normal up
 mirror.target.position.y = 0;  // the water level
 engine.scene.add(mirror.target);  // must be in the scene
 const m = new THREE.MeshBasicNodeMaterial();
 m.colorNode = mix(color(0x2a5a7a), mirror, 0.6);  // 0 = water color, 1 = pure reflection
-engine.gfx.water.material = m;
+engine.gfx.water.material = m;   // when retired, remove mirror.target and dispose mirror and m
 ```
 - Cost: the whole scene drawn once more per frame per water mesh at `resolutionScale` (shadows are not re-rendered). Use a smaller scale on phones; at the `low` level of your own water row keep the default material instead (`engine.gfx.quality.get('water')`, followed with `watchRunning`).
 - One mirror plane: the material is shared, so water bodies at other levels need `water({ sea: false })` or their own mirror. To add waves or fog, build on `MeshStandardNodeMaterial` with `applyEffects(m, { patches: engine.gfx.water.patches })`.
+
+### Native mirror worlds and reflection layers
+
+Use the same mirror node as above. Keep its target in the main scene. A second scene supplies its own objects, lights and environment.
+
+```js
+import { setReflectionView } from 'threedog-native';
+const layers = new THREE.Layers();  // starts with layer 0
+layers.enable(1);
+const exclude = new Set();
+setReflectionView(mirror, { scene: echo, layers, exclude });
+exclude.add(group);    // skip this whole subtree in the reflection
+exclude.delete(group);
+setReflectionView(mirror);  // reset to the current frame scene and camera layers
+```
+
+Each call replaces the options. Omit any field to use its default. The layer mask and exclusion set are read on the next draw.
+Changing the main camera layers also updates cached mirror cameras unless you supply separate layers.
+An exclusion uses the standard recursive projection path in the built-in Native drawing pipeline. Prefer layers for large scenes.
+Exclusion works on draw objects, so use a separate mesh if only part of a batch should disappear. It does not remove baked lighting or shadows.
+The game owns the alternate scene and its resources. Reset before retiring a borrowed scene, then dispose the mirror as usual.
 
 ## Water: your own meshes (three's `Water` addon, your own geometry)
 The water module's material is yours to swap, its meshes are not. For water drawn entirely your way, leave `water()` out and draw it in plain
@@ -309,7 +351,7 @@ weather({ types,
   // snow: { texture: 'flake' },  // a sprite image replaces the shape
 });
 ```
-The keys and defaults are `WeatherParticles` in `types/world.d.ts`. `density` decides how many particles show at a weather amount; opacity follows the amount as well. Coverage is `weather({ area })`.
+The keys and defaults are `WeatherParticles` in `types/world.d.ts`. `density` decides how many particles show at a weather amount; opacity follows the amount as well. Coverage is `weather({ area })`. Holding `weather.enabled` off (`engine.mod('weather.enabled', { owner: 'game', set: false })`) hides rain/snow particles only while keeping weather state, `sky.tint`, and audio conditions active (to remove weather completely, call `engine.unuse('weatherDraw')` then `engine.unuse('weather')`).
 
 **Roofs stop the weather.** Rain, snow and every `defineField` system stop at the first static surface overhead: a streak goes once its lower tip reaches a roof, an eave, a bridge or a trunk, a flake under one is not drawn, so none falls inside a house and a doorway still shows the rain outside. What counts is what the sun's shadow sees: static meshes with `castShadow` (the same height map as the fog's sky cover and the GI's cover, `render/heightField.js`); leaf cards (`alphaTest`), characters, instanced crowds and ground vegetation do not stop it. The map is 256 x 256 texels over the particle box plus a margin (64 m at the default `area: 40`, a quarter metre a texel), drawn when the camera moves `area / 2` metres, when a static caster enters or leaves the scene inside it, and when the weather shows again; nothing while no weather shows. `engine.describe().weatherDraw.overhead` gives its size, centre, draws and the last draw's CPU ms. A static mesh moved or hidden in place shows only at the next draw.
 

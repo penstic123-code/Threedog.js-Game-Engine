@@ -3,7 +3,8 @@
 // forceWebGL: true is what ordinary runs get (WebGPURenderer's WebGL2 backend); packages/tools/real-webgpu.mjs rewrites it to real WebGPU.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { lightShaft, fog } from 'threedog';
+import { lightShaft } from 'threedog';
+import { fog } from '@threedog/kits/open-world';
 import { createEngine } from '../../index.js';
 import { backendName } from '../../render/backend.js';
 import { bloom } from '@threedog/post-effects';
@@ -95,6 +96,10 @@ window.shaftRun = async () => {
   // engine.remove frees geometry and material (nothing else was made)
   const freed = [];
   follow.geometry.addEventListener('dispose', () => freed.push('geometry')); follow.material.addEventListener('dispose', () => freed.push('material'));
+  spot.distance = 9; spot.angle = 0.5;
+  follow.onBeforeRender();
+  const pos = follow.geometry.attributes.position, last = pos.count - 1;
+  out.resized = [pos.getY(last), Math.hypot(pos.getX(last), pos.getZ(last))];
   engine.remove(follow); engine.scene.remove(spot, spot.target);
   out.freed = freed;
   engine.remove(beam);

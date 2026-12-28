@@ -21,7 +21,19 @@ export const specs = [
         S.replace(null);
         const real = E.assets.useTexture; let late = null;
         E.assets.useTexture = (n, f) => { late = f; };
-        S.replace('pano'); S.replace(null); late(tex); E.assets.useTexture = real;
+        S.replace('pano'); const stale = late;
+        const shared = new THREE.Texture();
+        S.replace('pano'); stale(shared); out.stale = s.background !== shared && S.skybox === null;
+        late(shared); const copy = s.background; let freed = 0;
+        copy.addEventListener('dispose', () => freed++);
+        out.mapped = shared.mapping === THREE.UVMapping && copy !== shared && copy.mapping === THREE.EquirectangularReflectionMapping;
+        S.replace(null); out.freed = freed;
+        S.replace('pano'); S.replace(null); late(tex);
+        const field = E.gfx.weather.defineField('rain', { shape: 'round', texture: 'snow' });
+        const old = E.gfx.weather.systems.get('rain');
+        field.remove(); late(shared);
+        out.dropped = old.uniforms.uUseMap.value === 0;
+        E.assets.useTexture = real;
         out.late = s.background === null && S.skybox === null && S.dome.visible;
         S.seasonTints = { wet: { foliage: 0xff0000 }, dry: { foliage: 0xff0000 } }; E.dev.step(0.05);
         const tinted = E.gfx.uniforms.uFoliageTint.value.getHex();
@@ -47,6 +59,9 @@ export const specs = [
         out.ghostUpload = ghost.aAlpha.updateRanges.at(-1)?.count;
         // what each picture module added leaves with it
         const sea = E.gfx.water.sea, drop = E.gfx.weather.systems.get('rain').object;
+        const original = sea.material, game = new THREE.MeshBasicMaterial();
+        E.gfx.water.material = game; out.water = sea.material === game;
+        E.gfx.water.material = null; out.water &&= sea.material === original; game.dispose();
         E.gfx.particles.define('puff'); E.gfx.particles.emit('puff', { x: 0, y: 0, z: 0 }); const puff = E.gfx.particles.effects.get('puff').points;
         let stopped = false; E.audio.ambience.add({ sound: 'hum' }); E.audio.ambience._rules[0].voice = { stop() { stopped = true; } };
         for (const n of ['water', 'weatherDraw', 'particles', 'ambience']) E._unuse(n);
@@ -60,10 +75,17 @@ export const specs = [
         B.use(T.sky()); B.dev.step(0.05);
         const own = new THREE.Object3D(); B.gfx.sky.replace(own); B._unuse('sky'); out.ownGone = own.parent === null;
         const c = new THREE.Color(0x123456); B.use(T.sky()); B.scene.background = c; B.dev.step(0.05); B._unuse('sky'); out.gameBg = B.scene.background === c;
-        B.dispose();
+        const N = THREE.TSL, makeFog = c => N.fog(N.color(c), N.rangeFogFactor(2, 50));
+        const first = makeFog(0xffaa22), second = makeFog(0x2288ff);
+        B.scene.fogNode = first; B.use(T.fog()); B._unuse('fog'); out.restoreFog = B.scene.fogNode === first;
+        B.use(T.fog()); B.scene.fogNode = second; B._unuse('fog'); out.keepFog = B.scene.fogNode === second;
+        B.scene.fogNode = null; B.dispose();
         return out;
       });
       const s = JSON.stringify(r);
+      check('sky protects shared mapping, ignores stale requests and frees only its clone', r.stale && r.mapped && r.freed === 1, s);
+      check('retired weather fields ignore late texture loads', r.dropped, s);
+      check('water restores its surface and fog restores the previous node unless the game replaced it', r.water && r.restoreFog && r.keepFog, s);
       check('a texture replaces a backdrop sky; backdrop null after replace(false) keeps the base background', r.texture && r.noSky, s);
       check('a panorama that loads after replace(null) stays out', r.late, s);
       check('a skybox dimmed by the hour leaves no dim on what shows next', r.dimmed && r.undimmed, s);
@@ -101,12 +123,18 @@ export const specs = [
         out.layerBad = err(() => S.layer('x', 'nope')); out.nameBad = err(() => S.layer('', null)); out.nameFree = err(() => S.layer('极光 一', null));
         S.layer('aurora', null); out.layerBack = S.uniforms.uK === undefined;
         const KF = [[0, 0x102030, 0x203040, 0x6080ff, 1], [1, 0x102030, 0x203040, 0x6080ff, 1]];
-        S.override({ name: 'rows', keyframes: KF }); S.update(E.view.focus); out.kf = hex(U.uSkyTop.value);
+        const rows = S.override({ name: 'rows', keyframes: KF }); S.update(E.view.focus); out.kf = hex(U.uSkyTop.value);
         out.sun = [hex(U.uSunColor.value), D.uSunColor === U.uSunColor];
         out.kfSix = err(() => S.override({ keyframes: [[0, 0x102030, 0x203040, 0x808080, 1, 1], [1, 0x102030, 0x203040, 0x808080, 1, 1]] }));   // the old rows: their 5th column must not be read as ambient
         out.kfBad = err(() => S.override({ keyframes: [[0.5, 0, 0, 0, 1, 1]] })); S.update(E.view.focus); out.kfKept = hex(U.uSkyTop.value);
-        S.top = 0x336699; S.horizon = '#112233'; S.update(E.view.focus); out.over = [hex(U.uSkyTop.value), hex(U.uSkyHorizon.value)];
-        S.top = S.horizon = null; S.update(E.view.focus); out.overBack = hex(U.uSkyTop.value);
+        const over = S.override({ name: 'palette', keyframes: KF.map(([t, , , sun, ambient]) => [t, 0x336699, '#112233', sun, ambient]) });
+        S.update(E.view.focus); out.over = [hex(U.uSkyTop.value), hex(U.uSkyHorizon.value)];
+        over.remove(); S.update(E.view.focus); out.overBack = hex(U.uSkyTop.value);
+        rows.remove(); S.update(E.view.focus);
+        const palette = () => [hex(U.uSkyTop.value), hex(U.uSkyHorizon.value)];
+        out.auto = palette();
+        S.set({ zenith: 0x336699, horizon: '#112233' }); S.update(E.view.focus); out.palette = palette();
+        S.set({ zenith: null, horizon: null }); S.update(E.view.focus); out.reset = palette();
         const y0 = S.sunDir.z; S.orbit.tilt = 2; S.update(E.view.focus); out.orbit = S.sunDir.z !== y0;
         S.dim.stars = false; S.update(E.view.focus); out.dim = D.uStarCloudDim.value;
         out.gone = !('look' in E);
@@ -120,7 +148,8 @@ export const specs = [
       check("uSunColor is the sun colour (keyframes' own while they are given, normalised to luminance 1) and the dome's own object (one object: the WebGL dome, the TSL dome and a game's shader read the same value)", r.sun[0] !== 'ffffff' && r.sun[1], JSON.stringify(r.sun));
       check('rows with the old intensity column throw instead of shifting the ambient', /sunColor, ambientIntensity/.test(r.kfSix), r.kfSix);
       check('override({ keyframes }) moves the signals; bad rows throw and change nothing', r.kf === r.kfKept && r.kf !== '000000' && /keyframes/.test(r.kfBad), JSON.stringify([r.kf, r.kfKept, r.kfBad]));
-      check('top / horizon are plain fields over the keyframes; null hands back', r.over[0] === '336699' && r.over[1] === '112233' && r.overBack === r.kf, JSON.stringify([r.over, r.overBack]));
+      check('set changes the stylized palette and null restores both automatic colors', r.palette.join() === '336699,112233' && r.reset.join() === r.auto.join(), JSON.stringify([r.auto, r.palette, r.reset]));
+      check('a second keyframe override hands the sky back on removal', r.over[0] === '336699' && r.over[1] === '112233' && r.overBack === r.kf, JSON.stringify([r.over, r.overBack]));
       check('orbit and dim are plain fields the frame reads', r.orbit && r.dim === 0, JSON.stringify([r.orbit, r.dim]));
       check('look.sky is gone', r.gone);
     },

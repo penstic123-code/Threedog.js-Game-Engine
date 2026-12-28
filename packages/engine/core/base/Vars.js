@@ -12,7 +12,7 @@ export class Vars {
     this.engine = engine;
     /** every named value; no prototype: a value named 'constructor' is unset like any other name */
     this.values = Object.create(null);
-    engine.saves.define('vars', {
+    engine.saves?.define('vars', {
       atomic: true,
       save: () => ({ values: { ...this.values } }),   // copy: save data must not share objects with the live state
       // a save without `values` (the earlier flags / counters form) is not read: its story state comes back as a new game's, which is empty
@@ -28,7 +28,11 @@ export class Vars {
    * Write a value (true when none is given: a flag)
    * @param {string} key @param {any} [value]
    */
-  set(key, value = true) { DEV && this.engine.ops.guard('vars.set'); this.values[key] = value; }
+  set(key, value = true) {
+    DEV && this.engine.ops.guard('vars.set');
+    this.values[key] = value;
+    if (this.engine.events?.traceSize > 0) this.engine.events.note('var:' + String(key), { code: 'set' });
+  }
   /**
    * Add `by` (default 1) to a number value, from 0 when it was never set, and return the new value
    * @param {string} key @param {number} [by] @returns {number}
@@ -38,7 +42,9 @@ export class Vars {
     if (!Number.isFinite(by)) throw codedError('engine-misuse', `vars.change('${key}', by): by must be a finite number, got ${String(by)}`);
     const was = this.values[key] ?? 0;
     if (typeof was !== 'number') throw codedError('engine-misuse', `vars.change('${key}', ${by}): '${key}' holds ${JSON.stringify(was)}, not a number. Use vars.set to write it first`);
-    return (this.values[key] = was + by);
+    const value = (this.values[key] = was + by);
+    if (this.engine.events?.traceSize > 0) this.engine.events.note('var:' + String(key), { code: 'change' });
+    return value;
   }
   /** @internal Replace wholesale (for loading and net sync) */
   replace(values) {
@@ -48,5 +54,6 @@ export class Vars {
     if (o === values) return;
     for (const k of Object.keys(o)) delete o[k];
     for (const k of Object.keys(values || {})) if (k !== '__proto__') o[k] = values[k];
+    if (this.engine.events?.traceSize > 0) this.engine.events.note('vars:replace', { code: 'replace' });
   }
 }

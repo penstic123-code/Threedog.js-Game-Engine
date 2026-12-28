@@ -1,44 +1,45 @@
+/// <reference types="@webgpu/types" />
 // Engine core: the Engine class, events, input, i18n, saves, assets, audio, the ground interface, module definitions.
-import type { Object3D, Vector3, Vector2, Color, Texture, BufferGeometry, Handle, PositionLike, Vec3Like, ColorLike, Material } from './common';
+import type { Object3D, Vector3, Vector2, Color, Texture, BufferGeometry, Handle, PositionLike, Vec3Like, ColorLike, Material } from './common.js';
 import type {
   Terrain, TerrainDraw, Vegetation, VegetationDraw, Sky, Calendar, Weather, WeatherDraw, Water, WaterBody, WaterBodyOptions, VegetationRemoveEvent, Hlod, LightPool, Budget, BudgetLimits, BudgetReport,
-} from './world';
-import type { World } from './generated/modules/world/World';
-import type { Fog } from './generated/modules/fog/index';
-import type { Net } from './generated/modules/net/Net';
-import type { Gen } from './generated/modules/gen/Gen';
-import type { PostEffect } from './generated/render/PostFX';
-import type { Grids } from './generated/modules/grid/index';
-import type { Colliders, RigidBodies, Cameras, CameraShotEvent, Animator, AnimatorOptions, Vehicle, Rideable } from './physics';
-import type { Nav, LinkCrossing } from './nav';
-import type { Stream } from './generated/core/stream/Stream';
-import type { Batching } from './generated/core/stream/Batching';
-import type { Rays } from './generated/core/scene/Rays';
-import type { Control } from './generated/core/ops/control';
-import type { Players } from './generated/core/ops/players';
-import type { I18n } from './generated/core/base/I18n';
-import type { Audio } from './generated/core/audio/Audio';
-import type { Input } from './generated/core/input/Input';
-import type { Saves } from './generated/core/saves/Saves';
-import type { Session } from './generated/core/saves/session';
-import type { Page } from './generated/core/engine/page';
-import type { Events } from './generated/core/base/Events';
-import type { Commits } from './generated/core/threads/Commits';
-import type { Threads } from './generated/core/threads/Threads';
-import type { Ops } from './generated/core/ops/Ops';
-import type { Dev } from './generated/core/inspect/dev';
-import type { Jobs } from './generated/core/threads/Jobs';
-import type { Random } from './generated/core/base/Random';
-import type { PostFX } from './generated/render/PostFX';
-import type { Occlusion } from './generated/render/occlusion';
-import type { Areas } from './generated/render/areas';
-import type { Gi } from './generated/render/gi';
+} from './world.js';
+import type { World } from './generated/modules/world/World.js';
+import type { Fog } from './generated/modules/fog/index.js';
+import type { Net } from './generated/modules/net/Net.js';
+import type { Gen } from './generated/modules/gen/Gen.js';
+import type { PostEffect } from './generated/render/PostFX.js';
+import type { Grids } from './generated/modules/grid/index.js';
+import type { Colliders, RigidBodies, Cameras, CameraShotEvent, Animator, AnimatorOptions, Vehicle, Rideable } from './physics.js';
+import type { Nav, LinkCrossing } from './nav.js';
+import type { Stream } from './generated/core/stream/Stream.js';
+import type { Batching } from './generated/core/stream/Batching.js';
+import type { Rays } from './generated/core/scene/Rays.js';
+import type { Control } from './generated/core/ops/control.js';
+import type { Players } from './generated/core/ops/players.js';
+import type { I18n } from './generated/core/base/I18n.js';
+import type { Audio } from './generated/core/audio/Audio.js';
+import type { Input } from './generated/core/input/Input.js';
+import type { Saves } from './generated/core/saves/Saves.js';
+import type { Session } from './generated/core/saves/session.js';
+import type { Page } from './generated/core/engine/page.js';
+import type { Events } from './generated/core/base/Events.js';
+import type { Commits } from './generated/core/threads/Commits.js';
+import type { Threads } from './generated/core/threads/Threads.js';
+import type { Ops } from './generated/core/ops/Ops.js';
+import type { Dev } from './generated/core/inspect/dev.js';
+import type { Jobs } from './generated/core/threads/Jobs.js';
+import type { Random } from './generated/core/base/Random.js';
+import type { PostFX } from './generated/render/PostFX.js';
+import type { Occlusion } from './generated/render/occlusion.js';
+import type { Areas } from './generated/render/areas.js';
+import type { Gi } from './generated/render/gi.js';
 import type {
   Timeline, Level, LevelLoadedEvent, LevelLoadingEvent, LevelFailedEvent, LevelPlayableEvent, LevelUnloadedEvent, Triggers, TriggerEvent, TemplateStageEvent,
   Particles, Decals, SwarmMaker, Settings, Music, MusicChangeEvent, CharactersApi, NPCManager, Character,
   Interactions, Dialogue, Inventory, ItemEvent, ItemUseEvent, PickupEvent, Pickups, PickupsOptions, Quests, Photo, PhotoShot, Ambience, DebugPanel,
   Vars, Content, Flow, Hud,
-} from './gameplay';
+} from './gameplay.js';
 
 // ======================================================================
 // Events
@@ -306,6 +307,10 @@ export interface EngineUniforms {
   uWavePhase: UniformNode<number>;
   /** Wind strength multiplier (weather) */
   uWind: UniformNode<number>;
+  /** Horizontal world direction, normalized when sampled. Set (0, 0) for calm. @example engine.gfx.uniforms.uWindDir.value.set(0, -1) */
+  uWindDir: UniformNode<import('three').Vector2>;
+  /** Extra downwind gust amplitude relative to wind strength, default 0. Uses the ambient sway phase. */
+  uWindGust: UniformNode<number>;
   /** Sway frequency multiplier */
   uWindFreq: UniformNode<number>;
   /** Sway amplitude multiplier: every wind patch's amplitude is scaled by it */
@@ -338,7 +343,7 @@ export interface EngineUniforms {
   uNight: UniformNode<number>;
   /** Time of day 0-1 the sky draws (calendar time, or the sky's fixed time) */
   uTimeOfDay: UniformNode<number>;
-  /** Zenith color the sky draws this frame (keyframes, engine.gfx.sky.top, weather tint, lightning); linear, like every THREE.Color */
+  /** Zenith color the sky draws this frame (sky.set, keyframes, weather tint, lightning); linear, like every THREE.Color */
   uSkyTop: UniformNode<Color>;
   /** Horizon color the sky draws this frame (or the backdrop color). Read it for a shader that should meet the sky */
   uSkyHorizon: UniformNode<Color>;
@@ -386,6 +391,9 @@ export type StringTables = Record<string, Record<string, string>>;
 
 /** Which state replacement a call belongs to: handed to a part's load(data, ctx) and a module's afterLoad(engine, ctx). An identity token only: pass it as `{ turn: ctx }` to `saves.load`, `level.load`, `content.load`, `session.newGame` and the like to run inside this replacement. */
 export interface SaveTurn {}
+
+/** A mutable plain JSON record or a custom codec. A load keeps the root record and replaces its fields. */
+export type SavePart = { initial?: unknown | (() => unknown) } & (SaveProvider | (Omit<SaveProvider, 'save' | 'load'> & { state: Record<string, any>; save?: never; load?: never }));
 
 /** Save provider: save() returns JSON-able data, load(data) reads it back (may return a Promise, e.g. for changing level;
  *  later parts wait for it to finish before loading).
@@ -627,7 +635,7 @@ export interface AssetReport {
 }
 
 /** Phase of a loading task */
-export type LoadingPhase = 'queued' | 'download' | 'decode' | 'upload' | 'build' | 'done' | 'failed';
+export type LoadingPhase = 'queued' | 'download' | 'decode' | 'upload' | 'build' | 'reading' | 'baking' | 'streaming' | 'done' | 'failed';
 /** One loading task (engine.loading.get / list) */
 export interface LoadingTask {
   name: string;
@@ -684,7 +692,7 @@ export interface Loading {
 /** Built-in bus names; a game adds its own with createEngine({ audio: { levels: { voice: 1 } } }) or audio.addBus */
 export type AudioBus = 'master' | 'music' | 'sfx' | 'ambience' | 'ui' | (string & {});
 /** A playing sound (returned by audio.sfx / audio.play): stop(fade), fade(to, seconds), setPosition(at) */
-import type { SoundHandle } from './generated/core/audio/audioVoice';
+import type { SoundHandle } from './generated/core/audio/audioVoice.js';
 export type { SoundHandle };
 /**
  * One sounds rule in full form: how a sound plays, never what it is made of (that is the asset manifest's: a file or a synth function).
@@ -728,11 +736,11 @@ export interface AmbienceRule {
   sound?: string;
   when?: AudioCondition;
   /** Instead of a sound: the reverb's wet (0-1, or the volume forms) while `when` holds; the highest holding one wins, none gives engine.audio.reverb's own wet back. May combine with filter; not with sound / volume / every / bus @experimental */
-  reverb?: number | AudioVolumeData | ((e: Engine, ambience: import('./gameplay').Ambience) => number);
+  reverb?: number | AudioVolumeData | ((e: Engine, ambience: import('./gameplay.js').Ambience) => number);
   /** Instead of a sound: low-pass filter cutoff Hz (80..20000 for sfx / ambience / music, or bus -> Hz map) while `when` holds; the lowest cutoff per bus wins, none restores 20000 Hz. May combine with reverb; not with sound / volume / every / bus @experimental */
-  filter?: number | Record<string, number> | ((e: Engine, ambience: import('./gameplay').Ambience) => number | Record<string, number>);
+  filter?: number | Record<string, number> | ((e: Engine, ambience: import('./gameplay.js').Ambience) => number | Record<string, number>);
   /** 0-1, data { base, add: { measure: factor }, min, max }, or a function of the moment (e, ambience) => 0-1 (code only) */
-  volume?: number | AudioVolumeData | ((e: Engine, ambience: import('./gameplay').Ambience) => number);
+  volume?: number | AudioVolumeData | ((e: Engine, ambience: import('./gameplay.js').Ambience) => number);
   /** Fade seconds when the rule turns on / off (1) */
   fade?: number;
   /** One-shot: [shortest, longest] seconds between plays */
@@ -753,7 +761,7 @@ export type SynthFn = (audio: Audio, params: Record<string, any>, out: any) => n
 export interface ContentAudio {
   sounds?: Record<string, SoundSource>;
   ambience?: AmbienceRule[];
-  music?: { tracks?: Record<string, import('./gameplay').MusicTrack>; rules?: import('./gameplay').MusicRule[] };
+  music?: { tracks?: Record<string, import('./gameplay.js').MusicTrack>; rules?: import('./gameplay.js').MusicRule[] };
   footsteps?: Record<string, string>;
 }
 /** The game's sound config: createEngine({ audio }), merged with content packs' ContentAudio. */
@@ -764,13 +772,52 @@ export interface AudioConfig {
   ambience?: AmbienceRule[];
   /** music() defaults: tracks, rules, fade seconds, duckDialogue (how low the music bus ducks during dialogue; default false = no duck) */
   music?: {
-    tracks?: Record<string, import('./gameplay').MusicTrack>; rules?: import('./gameplay').MusicRule[];
+    tracks?: Record<string, import('./gameplay.js').MusicTrack>; rules?: import('./gameplay.js').MusicRule[];
     fade?: number; duckDialogue?: number | false; duckFade?: number; hold?: number; interval?: number;
   };
   /** Ground type (terrain groundType or level material name) -> sound name; 'water' while swimming; default for unmapped types (else 'footstep') */
   footsteps?: Record<string, string>;
   /** Volume per bus 0-1, default { master: 0.8, music: 0.5, sfx: 0.8, ambience: 0.7, ui: 0.8 }; an extra key adds a bus */
   levels?: Record<string, number>;
+}
+/** Supported lightweight Web Audio DSP node kinds for `engine.audio.addDsp()` @experimental */
+export type DspKind = 'lowpass' | 'highpass' | 'bandpass' | 'lowshelf' | 'highshelf' | 'peaking' | 'compressor' | 'gain';
+/** Declarative parameters for `engine.audio.addDsp(bus, spec)` @experimental */
+export interface DspOptions {
+  kind: DspKind;
+  /** Biquad cutoff / center frequency in Hz (20..20000, default 1000) */
+  frequency?: number;
+  /** Biquad quality factor (0.0001..1000, default 0.7071) */
+  q?: number;
+  /** Biquad gain in dB (-40..40, default 0) or gain node linear multiplier (0..4, default 1) */
+  gain?: number;
+  /** Biquad detune in cents (-4800..4800, default 0) */
+  detune?: number;
+  /** Compressor threshold in dB (-100..0, default -24) */
+  threshold?: number;
+  /** Compressor knee in dB (0..40, default 30) */
+  knee?: number;
+  /** Compressor ratio (1..20, default 12) */
+  ratio?: number;
+  /** Compressor attack in seconds (0..1, default 0.003) */
+  attack?: number;
+  /** Compressor release in seconds (0..1, default 0.25) */
+  release?: number;
+  /** Start bypassed (detached from the bus chain without losing parameters; default false) */
+  bypassed?: boolean;
+}
+/** Handle returned by `engine.audio.addDsp()` @experimental */
+export interface DspHandle extends Handle {
+  readonly kind: DspKind;
+  readonly bus: string;
+  readonly bypassed: boolean;
+  readonly params: Record<string, number>;
+  /** Smoothly update one or more DSP parameters (`fade` seconds >= 0, default 0) */
+  set(patch: Partial<Omit<DspOptions, 'kind' | 'bypassed'>>, opts?: { fade?: number }): void;
+  /** Detach (`true`, default) or re-attach (`false`) this DSP node in its bus chain without losing parameters */
+  bypass(on?: boolean): void;
+  /** Idempotently remove and disconnect this DSP node from its bus */
+  remove(): void;
 }
 
 
@@ -1256,7 +1303,7 @@ export interface ModuleCtx {
    * engine.mod with this module as the owner, tracked: the change goes when the module goes. Passing owner throws (use engine.mod for another name).
    * @example ctx.mod('time.world', { mul: 0.8, layer: 'effect' })
    */
-  mod(point: string, opts: Omit<import('./gameplay').ModOptions, 'owner'>): import('./gameplay').ModHandle;
+  mod(point: string, opts: Omit<import('./gameplay.js').ModOptions, 'owner'>): import('./gameplay.js').ModHandle;
   /**
    * engine.control with this module as the default owner, tracked: every character the module holds is handed back when the module goes.
    * @example const h = ctx.control.take(guard, { layer: 'script', step: (dt, ch) => ({ x: 1, z: 0 }) })
@@ -1280,10 +1327,11 @@ export interface ModuleCtx {
    * @example ctx.feeds('colliders', () => addMyWalls());
    */
   feeds(capability: string, fn: () => void): void;
-  /** Declare / bind actions owned by this module (removed when the module goes) */
+  /** Declare / bind actions and touch buttons owned by this module (removed when the module goes) */
   input: {
     define(name: string, o?: Omit<Parameters<Input['define']>[1], 'owner'>): ReturnType<Input['define']>;
-    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[]): ReturnType<Input['bind']>;
+    bind(name: string | Readonly<Record<string, string | readonly string[]>>, keys?: string | readonly string[] | null, opts?: Parameters<Input['bind']>[2]): ReturnType<Input['bind']>;
+    addTouchButton(action: string, labelKey: string): ReturnType<Input['addTouchButton']>;
   };
   /** Define or read a replaceable module rule backed by a shared point */
   rule(name: string, def: any, names?: string[] | null): { name: string; value(id?: string): any; decide(id: string | undefined | null, facts?: any): any };
@@ -1291,10 +1339,26 @@ export interface ModuleCtx {
   ops: { define: Ops['define'] };
   /** engine.saves.define, owned: the part goes when the module goes and its data stays in the save as unattached data, handed back to a later install */
   saves: {
-    define(key: string, provider: SaveProvider): Handle;
+    define(key: string, provider: SavePart): Handle;
   };
-  /** engine.ui.define, owned: the part is closed and its definition goes when the module goes */
-  ui: { define(name: string, factory: UIPartFactory, def?: UIPartDef): Handle };
+  /** engine.cameras.add / addOwn, owned: removed when the module goes */
+  cameras: {
+    add: Cameras['add'];
+    addOwn(rig: any, opts?: Parameters<Cameras['add']>[1]): ReturnType<Cameras['add']>;
+  };
+  /** Register module built-in synth sounds, owned: removed when the module goes unless overwritten by the game */
+  assets: {
+    builtInSounds(sounds: Record<string, any>, opts?: { bus?: string }): Handle;
+  };
+  /** engine.events.on, owned: the listener is removed when the module goes */
+  events: {
+    on: Events['on'];
+  };
+  /** engine.ui.define / addTitleItem, owned: the part is closed and its definition or title item goes when the module goes */
+  ui: {
+    define(name: string, factory: UIPartFactory, def?: UIPartDef): Handle;
+    addTitleItem(id: string, item: { label: string | ((engine: Engine) => string); run(engine: Engine): any }): Handle;
+  };
   /** engine.stream.addReadyCheck, owned */
   stream: { addReadyCheck(name: string, fn: (source: any) => boolean): Handle };
   /** engine.dev.budget.metric, owned */
@@ -1474,6 +1538,8 @@ export interface EngineHost {
   memoryGB(): number;
   /** The WebGPURenderer the engine owns, on `canvas` (undefined: the host makes one) */
   renderer(canvas: any, o: { alpha?: boolean; trackTimestamp?: boolean; forceWebGL?: boolean }): EngineRenderer;
+  /** Optional host-provided GI volume manager (browserHost creates legacy brick Gi; Native defaults to noop facade unless brickGi is opted in) */
+  createGi?(engine: any): any;
   /** The frame clock: request(fn) calls fn(nowMs) at the next frame and returns an id for cancel */
   frames: { request(fn: (now: number) => void): number; cancel(id: number): void };
   /** Deliver the host's events (a window's input, resize, close), once per frame at its start and once per frame-hook cycle of dev.step */
@@ -1551,6 +1617,10 @@ export interface EngineHost {
 }
 
 export interface EngineOptions {
+  /** Use this tree directly. Keep its background, fog and lighting unless explicitly requested. */
+  scene?: import('three').Scene;
+  /** Start from this camera and lens. The surface controls the aspect by default. */
+  camera?: import('three').PerspectiveCamera | import('three').OrthographicCamera;
   /** Canvas element (required unless renderer is given), e.g. document.getElementById('view') */
   canvas?: HTMLCanvasElement | HTMLElement;
   /** 'webgpu' (default): the engine builds three's WebGPURenderer (with automatic WebGL2 fallback when WebGPU is unavailable) and start() awaits its init().
@@ -1647,8 +1717,8 @@ export interface EngineOptions {
    */
   movement?: Partial<MovementProfile>;
   /**
-   * Worker pool size for engine.threads: 'auto' (default: cores - 1, at most 4), a worker count, or false (all on the main thread, same results, no
-   * workers created) @experimental
+   * Worker pool size for engine.threads: 'auto' (default: cores - 1, at most 4), a worker count, or false for local lane execution.
+   * Decoders and Native host workers can still use threads. @experimental
    */
   threads?: 'auto' | number | false;
   /** Gameplay waits while the window is in the background or the tab is hidden; default true (engine.page). Drawing is separate: an unfocused window keeps drawing, a hidden tab or minimised native window draws nothing (recipe 05 section 7) */
@@ -1659,6 +1729,17 @@ export interface EngineOptions {
   lights?: boolean;
   /** false: the game draws the whole picture (the one switch for it). The engine adds no default lights, no default environment, no scene.background, no auto exposure and no FXAA; loop, input and saves stay. describe().render.picture is 'game'. lights: false is the light-only part of it. Default true */
   picture?: boolean;
+  /**
+   * Declarative render pipeline preset applied when creating the engine (default 'pbr-daylight'; conflicts with picture: false).
+   * - 'pbr-daylight': default PBR Neutral tone curve, auto exposure, GTAO, placeholder sun/ambient, shadows, neutral gray background.
+   * - 'unlit-flat': NoToneMapping, fixed exposure (autoExposure: false), ao: false, lights: false, shadows: false, antialias: false, no placeholder background (exact flat palette pass-through).
+   * - 'stylized-toon': PBR Neutral tone curve, fixed exposure (autoExposure: false), ao: false, placeholder sun/ambient, shadows, neutral gray background.
+   * - custom object: overrides any subset of { lighting, sun, ambient, fog, exposure, compensation, ao, toneMapping, shadows, antialias, background } on top of 'pbr-daylight'.
+   * Explicit top-level options (lights, autoExposure, ao, antialias) override the profile defaults.
+   */
+  renderProfile?: 'pbr-daylight' | 'unlit-flat' | 'stylized-toon' | RenderProfileOptions;
+  /** Graphics quality preset ('auto' | 'low' | 'medium' | 'high' | 'ultra') or options object { preset, rt, ddgi, upscaler, ... } (native-only keys are accepted on Web) */
+  quality?: 'auto' | 'low' | 'medium' | 'high' | 'ultra' | Record<string, any>;
   /** Automatic instancing of repeated static models the engine places (engine.gfx.batching; your own meshes opt in with userData.batch = true): false turns it off; default { minCount: 8, cell: 4 * engine.stream.cellSize } */
   batching?: false | BatchingOptions;
 }
@@ -1791,6 +1872,32 @@ export interface HitThing {
 }
 /** A module merging in hits: (origin, direction, max distance) => hit or null */
 export type RayProvider = (origin: Vector3, dir: Vector3, far: number) => RayHit | null;
+
+/** Custom object form of createEngine({ renderProfile }) */
+export interface RenderProfileOptions {
+  /** 'default' keeps the engine placeholder sun and sky-ground environment; 'none' omits them */
+  lighting?: 'default' | 'none';
+  /** Existing shadow sun. sRGB 0xRRGGBB, intensity 1.85 by default, direction from the surface toward the sun. */
+  sun?: { color?: number; intensity?: number; direction?: readonly [number, number, number] };
+  /** Fallback environment for diffuse and reflections, independent of background. sRGB upper/lower colors, intensity 0.95. A sky or custom environment replaces it. */
+  ambient?: { sky?: number; ground?: number; intensity?: number };
+  /** Scene depth fog. Omit color to follow sky radiance until manually changed. Otherwise sRGB 0xRRGGBB. Depths in metres, 0 <= near < far. */
+  fog?: { color?: number; near: number; far: number };
+  /** 'auto' enables auto exposure in the post chain; 'fixed' omits it */
+  exposure?: 'auto' | 'fixed';
+  /** Exposure compensation in EV stops applied on top of auto exposure (default 0) */
+  compensation?: number;
+  /** Ambient occlusion (GTAO) in the post chain */
+  ao?: boolean;
+  /** Renderer tone mapping curve */
+  toneMapping?: 'none' | 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral';
+  /** Initial renderer.shadowMap.enabled state */
+  shadows?: boolean;
+  /** Initial antialias setting */
+  antialias?: boolean;
+  /** Whether to apply the engine neutral gray scene.background */
+  background?: boolean;
+}
 
 /** createEngine({ batching }) options */
 export interface BatchingOptions {
@@ -2031,6 +2138,12 @@ export interface TermSpec {
 }
 /** engine.gfx.terms */
 export interface Terms {
+  /** Map direct light cosine and combined indirect diffuse RGB on assets.model and applyEffects materials. A local response overrides only its supplied channels. */
+  overrideDiffuseResponse(curve: NonNullable<import('./generated/render/lighting.js').LightingOptions['diffuseResponse']>): { remove(): void };
+  /** Isolate a mesh or subtree, including whole instance and batch draws. false opts out until remove().
+   * shade adds diffuse fill from the specified directional light or the first in Three's lighting loop.
+   * No matching light means no fill. Without received shadows only the normal controls the mask. */
+  overrideDiffuseResponse(curve: NonNullable<import('./generated/render/lighting.js').LightingOptions['diffuseResponse']> | false, scope: { mesh: import('three/webgpu').Mesh } | { root: import('three/webgpu').Object3D }): { remove(): void };
   /**
    * Your own cloud shadow in place of the engine's on engine materials and on what you passed to applyEffects, built before the call too; false takes it off them
    * all. ctx.uniforms (uWeatherCloud, uCloudShadow*, uTime) and ctx.fx.cloudShadow(worldPos) are in scope. remove() gives the engine's back.
@@ -2051,11 +2164,11 @@ export interface View {
   /** Automatic resolution state */
   adaptive: AdaptiveState;
   /**
-   * Stop the engine changing a camera or drawing-buffer value: it is yours until you hand it back (a direct write takes it too; this says so on purpose, with no
+   * Stop the engine changing a camera, sun or drawing-buffer value: it is yours until you hand it back (a direct write takes it too; this says so on purpose, with no
    * warning). 'camera' hands the pose back after a direct write (add a camera with engine.cameras.add(shotRig(...)) instead). Pass false to hand back; remove() does the same.
    * @example const mine = engine.view.manual('far'); engine.camera.far = 5000; mine.remove();
    */
-  manual(key: 'far' | 'fov' | 'aspect' | 'pixelRatio' | 'sunDir' | 'camera', on?: boolean): { remove(): void };
+  manual(key: 'far' | 'fov' | 'aspect' | 'pixelRatio' | 'sunDir' | 'sunLight' | 'camera', on?: boolean): { remove(): void };
   /** Render resolution, and the top adaptive resolution climbs back to. A ratio the player chose in settings below the device default caps it. Throws while pixelSize is on */
   setPixelRatio(p: number): void;
   /**
@@ -2259,7 +2372,7 @@ export declare class Engine {
    * @task A value several systems change: slow motion, bullet time on enemies, speed up
    * @recipe 03-shared-ops.md §"The rules in full", 02-time-events.md §"Time channels"
    */
-  mod: ((name: string, opts: import('./gameplay').ModOptions) => import('./gameplay').ModHandle) & import('./gameplay').Stacks;
+  mod: ((name: string, opts: import('./gameplay.js').ModOptions) => import('./gameplay.js').ModHandle) & import('./gameplay.js').Stacks;
   /**
    * Who decides where each character goes: one holder in charge per character, layers base < script < cutscene < physics < net; a higher one pauses the
    * lower until it ends. engine.control.take(ch, { owner, layer, step }) / .of(ch). Recipe 06
@@ -2283,7 +2396,7 @@ export declare class Engine {
    * @task Events, random, each frame, after delay (timer), skip time
    * @recipe 02-time-events.md §1
    */
-  time: import('./gameplay').Time;
+  time: import('./gameplay.js').Time;
   /**
    * Story flags and counters (autosaved)
    * @task Save game, load game, autosave, flags, counters
@@ -2745,7 +2858,7 @@ export interface GameState {
    * combined, and everyone else who wants it (hidden: a set above hides theirs).
    * @example engine.describe().shared['fog.far']   // { value: 72, writer: 'cave', layer: 'game', how: 'cave 180 × storm 0.4', also: [{ owner: 'storm', layer: 'effect', op: 'mul', value: 0.4 }] }
    */
-  shared: Record<string, import('./gameplay').SharedRow>;
+  shared: Record<string, import('./gameplay.js').SharedRow>;
   /**
    * Player (null when there is no player), position in meters; ground is the ground type, groundName its display name
    * (i18n key ground.<type>, null if none)
@@ -2959,35 +3072,35 @@ export interface Gfx {
    * Post-processing: named effects in slots (add / get / enable / list)
    * @task Post passes: grading, bloom, outline, AO
    * @recipe 24-post.md §"Post effect chain"
-   * @why no ordered effect chain
+   * @why effect order
    */
   post: PostFX;
   /**
    * What every precision point ('gfx.<name>', one per effect) is at, read only: points, list, get, describe, switchOf, running, autoStep (an effect's cheap auto-quality step) and the preset table. The player and the presets move the points; auto quality moves only what each module's autoStep registers
    * @task Slow or low fps: spread work
    * @recipe 27-perf.md §1
-   * @why no levels
+   * @why budgets
    */
-  quality: import('../render/graphics.js').GfxQuality;
+  quality: import('./generated/render/graphics.js').GfxQuality;
   /**
    * Shadow engineering on lights you hand in: enabled, cascades, box, budget (recipes/23): core, always there
    * @task Shadows: cascades, box, budget, blur
    * @recipe 23-lighting.md
-   * @why no cascades
+   * @why cascade budgets
    */
   shadows: Shadows;
   /**
    * Occlusion culling of the engine's big things (hlod cells, batched groups) on both renderers. Off by default; it pays only when heavy things hide behind others (recipe 23)
    * @task Cull big hidden things
    * @recipe 23-lighting.md
-   * @why no merged-group culling
+   * @why group culling
    */
   occlusion: Occlusion;
   /**
    * Look data by place (the engine's post-process volume): add({ box, blend, exposure: { compensation, min, max }, ambient }) returns a handle (remove(), set(patch), weight); while the camera is inside the box the area applies, faded in over blend metres from its edge. The auto exposure reads the exposure part, the ambient factor scales scene.environmentIntensity (the engine's default ambient map included) and the lights you hand to scale(light)
    * @task Exposure by room
    * @recipe 23-lighting.md
-   * @why none in three
+   * @why area blending
    */
   areas: Areas;
   /**
@@ -2997,14 +3110,14 @@ export interface Gfx {
    * `npx threedog inspect gi` says which room in view needs one and suggests the box
    * @task GI volume per room
    * @recipe 23-lighting.md
-   * @why grids leak
+   * @why room blending
    */
   gi: Gi;
   /**
    * Automatic batching: the same static model the engine placed (world records, stream builds, level files) many times in a cell is drawn as one InstancedMesh; your own meshes only with userData.batch = true (createEngine({ batching }))
    * @task Many copies of a model: batching
    * @recipe 20-models-assets.md §4
-   * @why one draw per copy
+   * @why batch updates
    */
   batching: Batching;
   /**
@@ -3015,21 +3128,22 @@ export interface Gfx {
    * mat.colorNode = vec3(u.uTime.sin().mul(0.5).add(0.5), 0.4, 0.8);
    * @task Sun, sky and season signals, placeholder lights
    * @recipe 21-picture-code.md
-   * @why no shared sun, night, season
+   * @why sun and seasons
    */
   readonly uniforms: EngineUniforms;
   /**
    * Your own cloud shadow or season tint in place of the engine's (recipes/21): core, always there
    * @task Sun, sky and season signals, placeholder lights
    * @recipe 21-picture-code.md
-   * @why no shared sun, night, season
+   * @why sun and seasons
    */
   terms: Terms;
   /**
-   * Placeholder lights: neutral and still, nothing moves them (the sky only gives signals). createEngine({ lights: false }) leaves them out of the scene
+   * The default sun is still until sky() drives its position, color and intensity. With sky() active, engine.view.manual('sunLight') takes
+   * control of this light. Remove the returned handle to give it back. createEngine({ lights: false }) leaves the default sun out of the scene.
    * @task Sun, sky and season signals, placeholder lights
    * @recipe 21-picture-code.md
-   * @why no shared sun, night, season
+   * @why sun and seasons
    */
   lights: { sun: import('three').DirectionalLight };
   /**
@@ -3041,15 +3155,37 @@ export interface Gfx {
    * engine.gfx.renderOnce(rt, mapCamera);   // a minimap / thumbnail into your own render target
    * @task One picture now: minimap, thumbnail
    * @recipe 21-picture-code.md
-   * @why post into a target
+   * @why target output
    */
   renderOnce(target?: import('three').RenderTarget | null, camera?: import('three').Camera): void;
+  /**
+   * Chainable TSL shader effects (`wind`, `cloudShadow`, `toonBand`, `orderedDither`, `paperGrain`, `bumpNormal`, `sceneLinearDepth`, `sceneDepthGap`, `screenRefract`, `lightShaft`).
+   * @task Sun, sky and season signals, placeholder lights
+   * @recipe 21-picture-code.md
+   * @why sun and seasons
+   */
+  readonly fx: Record<string, (...args: any[]) => any>;
+  /**
+   * Apply effects to one material or an Object3D subtree in place. Groups edit each current Lambert, Phong, Standard or Physical mesh material once.
+   * Other slots are skipped. An empty selection throws. Shared materials affect other instances too. Pass { clouds: false } to enroll without adding clouds.
+   * @task Sun, sky and season signals, placeholder lights
+   * @recipe 21-picture-code.md
+   * @why sun and seasons
+   */
+  applyEffects<T extends object>(material: T, opts?: Parameters<typeof import('./generated/render/materials.js').applyEffects>[1]): T;
+  /**
+   * Exclude decorative/scatter geometry from DXR BLAS/TLAS (`false` marks `drawOnly`; `'shadow' | 'opaque' | true` sets declarative `userData.raytrace`).
+   * @task Slow or low fps: spread work
+   * @recipe 27-perf.md §1
+   * @why budgets
+   */
+  excludeFromRays<T extends object>(obj: T, mode?: boolean | 'shadow' | 'opaque'): T;
   /**
    * Ready new content before it is first drawn: its textures are uploaded and its materials the renderer has not seen are compiled off the frame, using the scene's own lights and environment. Resolves when `obj` may be added; materials already known (compiled at start, or by an earlier prepare) resolve at once. A shader error does not reject (the renderer reports it and the object draws as it would have); a texture upload that throws rejects, and a non-Object3D rejects with a TypeError. While the engine is still loading it resolves at once (`start()` compiles the scene then). `engine.stream` takes this same step for what it builds. The engine does not hook `scene.add`: that is three's, so you call this where you add a batch of new kinds of material while playing.
    * @example const wall = buildWall(); await engine.gfx.prepare(wall); engine.add(wall);   // not engine.add(wall) first: its first draw compiles every new material in that frame
    * @task Prepare new content
    * @recipe 27-perf.md §7
-   * @why compile hitch
+   * @why shader warmup
    */
   prepare(obj: import('three').Object3D): Promise<void>;
   /**
@@ -3065,7 +3201,7 @@ export interface Gfx {
    * @experimental
    * @task Baked light: lightmaps, probes
    * @recipe 23-lighting.md §"Environment maps"
-   * @why no baked light
+   * @why bake lifecycle
    */
   lightmap: {
     load(dir: string, opts?: { owner?: string; slots?: number }): Promise<Lightmap>;
@@ -3074,7 +3210,7 @@ export interface Gfx {
    * Light probes and reflection probes: bake a grid, load a baked one, capture a local reflection (recipes/23)
    * @task Baked light: lightmaps, probes
    * @recipe 23-lighting.md §"Environment maps"
-   * @why no baked light
+   * @why bake lifecycle
    */
   probes: {
     /**
@@ -3108,59 +3244,60 @@ export interface Gfx {
   };
   // ---------- Picture modules (undefined until installed; reading one that is not there is a named dev error, ask engine.has('<module>') first) ----------
   /**
-   * Sky dome and the sun / daylight / sky-color signals, from the calendar's time; it writes no light or fog (sky() module)
+   * Sky dome, sun and daylight signals. sky() drives the default sun and provides a PMREM environment when the sun is in the scene
+   * and no custom environment or environmentNode is set. With lights: false, call engine.gfx.sky.addEnvironment() to opt in.
    * @task Sky dome, sun, environment light, reflections
    * @recipe 18-sky-weather-water.md §1
-   * @why no clock sky
+   * @why sky clock
    */
   sky?: Sky;
   /**
    * Fog: exponential height fog with the sun's glow, the scene's one fogNode (fog() module); toEnd(dir) is the same fog along a direction, for a sky or background
    * @task Water, rain, snow, lightning
    * @recipe 18-sky-weather-water.md
-   * @why no depth color, foam, snow
+   * @why weather inputs
    */
   fog?: Fog;
   /**
    * Water surface (water() module)
    * @task Water, rain, snow, lightning
    * @recipe 18-sky-weather-water.md
-   * @why no depth color, foam, snow
+   * @why weather inputs
    */
   water?: Water;
   /**
    * Weather drawing (installed by weather(); sky is optional): rain / snow particle systems, lightning flash, the weather's effect on sun, fog and sky @experimental
    * @task Water, rain, snow, lightning
    * @recipe 18-sky-weather-water.md
-   * @why no depth color, foam, snow
+   * @why weather inputs
    */
   weather?: WeatherDraw;
   /**
    * engine.gfx.terrain: draws the terrain chunks (terrain()'s drawing module, slot 'terrain-draw'; undefined when a game replaced it) @experimental
    * @task Draw the ground and plants your way
    * @recipe 17-terrain-plants.md §8
-   * @why no chunked ground, wind plants
+   * @why chunk streaming
    */
   terrain?: TerrainDraw;
   /**
    * Draws the plants (vegetation()'s drawing module, slot 'vegetation-draw'; undefined when a game replaced it) @experimental
    * @task Draw the ground and plants your way
    * @recipe 17-terrain-plants.md §8
-   * @why no chunked ground, wind plants
+   * @why chunk streaming
    */
   vegetation?: VegetationDraw;
   /**
    * Particles (particles() module)
    * @task Dust, smoke, lit particles
    * @recipe 25-particles-decals.md
-   * @why no cheap lit emitters
+   * @why emitter cost
    */
   particles?: Particles;
   /**
    * Surface decals (decals() module)
    * @task Bullet holes, footprints
    * @recipe 25-particles-decals.md §"Surface decals"
-   * @why no projected decals
+   * @why decal lifetime
    */
   decals?: Decals;
   /**
@@ -3174,7 +3311,7 @@ export interface Gfx {
    * HLOD, merged distant geometry (hlod() module) @experimental
    * @task Far buildings as merged meshes
    * @recipe 27-perf.md
-   * @why no merged far geometry
+   * @why far LOD
    */
   hlod?: Hlod;
 }

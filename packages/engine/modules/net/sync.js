@@ -120,9 +120,9 @@ export function applyPart(e, key, part, full, opts) {
   if (GENERIC in set) e.saves.providers.get(key)?.load(set[GENERIC]);
 }
 
-function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smooth, glide, gone }) {
+function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smooth, glide, stopGlide }) {
   const W = e.world;
-  const drop = id => { W.remove(id); gone(id); };
+  const drop = id => { W.remove(id); stopGlide(id); };
   const local = rec => {
     const r = { ...rec, id: toLocal(rec.id) };
     for (const f of actorFields) if (typeof r[f] === 'string') r[f] = toLocal(r[f]);
@@ -150,7 +150,9 @@ function applyWorld(e, set, del, full, { toLocal, actorFields, avatarFields, smo
     if (changed) W.set(id, patch);
     if (own && !full) continue;   // own avatar: position stays local on incremental ticks; full snapshots apply the host's authoritative position
     const p = have.position;
-    if (!p || !position || (p.x === position.x && p.y === position.y && p.z === position.z)) continue;
+    if (!p || !position) continue;
+    // Two updates can arrive before a frame moves the record. The latest target supersedes the earlier one.
+    if (p.x === position.x && p.y === position.y && p.z === position.z) { stopGlide(id); continue; }
     if (!full && smooth(have)) glide(id, position); else W.move(id, position);
   }
 }

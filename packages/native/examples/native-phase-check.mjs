@@ -9,7 +9,7 @@ const { runFrames } = await import('../src/scripted.js');
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = createEngine({ title: 'native-phase', name: 'native-phase', width: 64, height: 64, headless: true, warp: true, draw: (s, c) => engine.renderer.render(s, c) });
+const engine = createEngine({ tools: true, state: { files: false, restart: true }, title: 'native-phase', name: 'native-phase', width: 64, height: 64, headless: true, warp: true, draw: (s, c) => engine.renderer.render(s, c) });
 try {
   await engine.start();
   check(engine.session._phase() === 'boot', `right after start() the phase is boot (${engine.session._phase()})`);

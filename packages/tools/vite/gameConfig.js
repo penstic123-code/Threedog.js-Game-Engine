@@ -14,6 +14,7 @@ import { defineConfig, mergeConfig } from 'vite';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { readdirSync, existsSync } from 'node:fs';
+import lightmapPublic from './vite-lightmap-public.js';
 import errorRelay from './vite-error-relay.js';
 import threedogBridge from './vite-threedog-bridge.js';
 import threedogCache, { threedogGen } from './vite-threedog-cache.js';
@@ -61,7 +62,7 @@ export function gameConfig(dir, extra = {}) {
   return defineConfig(mergeConfig({
     root: dir,
     cacheDir: resolve(dir, '.threedog/vite'),   // the dependency pre-bundle cache also goes in this workspace's .threedog/ (no node_modules is created in the game directory)
-    plugins: [...(three ? [three] : []), errorRelay(), threedogBridge(), threedogCache(), threedogGen(), threedogContentSrc(), threedogLive(), threedogPanel(), threedogMap(), threedogEditor(), threedogThree()],
+    plugins: [...(three ? [three] : []), lightmapPublic(), errorRelay(), threedogBridge(), threedogCache(), threedogGen(), threedogContentSrc(), threedogLive(), threedogPanel(), threedogMap(), threedogEditor(), threedogThree()],
     resolve: { dedupe: ['three', 'threedog'] },
     optimizeDeps: { exclude: ['@threedog/tools'] },   // the dev panel imports a virtual module of threedogPanel, which the dependency pre-bundler cannot see
     define: {

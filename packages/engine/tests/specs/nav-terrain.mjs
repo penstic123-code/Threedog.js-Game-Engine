@@ -6,6 +6,60 @@ const PAGE = '/tests/threads/';
 
 export const specs = [
   {
+    name: '[guard] nav terrain commit: requested tiles first, failed replacement preserves paths, collider swap invalidates',
+    url: PAGE, expectErrors: /Detour addTile failed/,
+    async run({ check, ev }) {
+      const r = await ev(async () => {
+        const { mk, all: T } = threedogThreads;
+        const E = mk(T.createEngine, 'nav-commit', { threads: false });
+        E.use(T.world(), T.terrain({ height: () => 0, viewDistance: 100 }), T.colliders(), T.characters({ npcs: false }), T.nav());
+        try {
+          await E.start(); E.dev.halt();
+          for (let i = 0; i < 100 && !E.nav.ready; i++) await new Promise(res => setTimeout(res, 50));
+          const tiles = E.nav.terrain, mesh = tiles.navMesh, out = {};
+          const pump = async done => {
+            for (let i = 0; i < 500 && !done(); i++) {
+              E.dev.step(1 / 60, { render: false, describe: false });
+              await new Promise(res => setTimeout(res, 1));
+            }
+            if (!done()) throw Error('Navigation tile did not settle: ' + JSON.stringify({ t, same: tiles === E.nav.terrain, tick: E.time.tick, out, busy: tiles.busy }));
+          };
+          const src = E.stream.addSource([0, 0, 0], { name: 'near' });
+          const x = 20 * tiles.W + 8, t = tiles.tile(20, 20);
+          tiles.need(x, x, x, x);
+          tiles.fixed();
+          out.first = t.busy;
+          src.remove();
+          await pump(() => t.built);
+          const ref = () => mesh.getTileRefAt(20, 20, 0), old = ref(), rev = t.rev;
+          const add = mesh.addTile;
+          mesh.addTile = (...args) => {
+            if (mesh.getTileRefAt(20, 20, 0)) return add.apply(mesh, args);
+            mesh.addTile = add;
+            return { status: 0x80000000, tileRef: 0 };
+          };
+          tiles.drop({ x0: x, x1: x, z0: x, z1: x });
+          await pump(() => t.retryAt > 0);
+          out.kept = !!old && ref() === old && t.rev === rev && tiles.need(x, x, x, x);
+          await pump(() => t.rev > rev);
+          out.replaced = !!ref() && ref() !== old && t.rev === rev + 1;
+          E.colliders.add({ shape: 'box', position: [x, 0, x], size: [2, 2, 2] });
+          tiles.syncColliders();
+          const mirror = tiles.obstacles, count = tiles.statics.size;
+          await pump(() => !t.dirty && !t.busy);
+          E.use(T.colliders(), { replaces: 'colliders' });
+          tiles.syncColliders();
+          out.swapped = count > 0 && mirror.size === 0 && tiles.obstacles !== mirror && !tiles.statics.size && t.dirty;
+          return out;
+        } finally { E.dispose(); }
+      });
+      check('a distant requested tile enters the first batch', r.first, JSON.stringify(r));
+      check('failed add restores the old reference without advancing the revision', r.kept, JSON.stringify(r));
+      check('a successful retry advances exactly once', r.replaced, JSON.stringify(r));
+      check('the old collision mirror releases its pieces and affected tiles are dirty', r.swapped, JSON.stringify(r));
+    },
+  },
+  {
     name: 'nav: nav terrain tile rebuild on edit -- a hill raised across the way re-cuts only its tiles and the next path goes round it (threads test page)',
     url: PAGE,
     async run({ check, ev }) {

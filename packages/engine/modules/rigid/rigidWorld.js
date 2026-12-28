@@ -13,6 +13,7 @@ export const _q = new THREE.Quaternion();
 export const _s = new THREE.Vector3();
 export const _pq = new THREE.Quaternion();
 
+const parentInverse = new THREE.Matrix4();
 const CHUNK_OFF = 524288;
 const CHUNK_MUL = 1048576;
 const inPackRange = (cx, cz) => cx >= -CHUNK_OFF && cx < CHUNK_OFF && cz >= -CHUNK_OFF && cz < CHUNK_OFF;
@@ -57,13 +58,15 @@ export class TerrainMap extends Map {
 /** Write world pose back into mesh local transform relative to its parent. @internal */
 export function setLocalPose(mesh, t, r, scene = null, sceneIdentity = false) {
   const P = mesh.parent;
-  if (!P || (sceneIdentity && P === scene) || P.matrixWorld.equals(_I)) {
+  // The step refreshes the scene once. Other parents may have moved since the last draw.
+  if (P && P !== scene) P.updateWorldMatrix(P.parent !== scene, false, true);
+  if (!P || (P === scene ? sceneIdentity : P.matrixWorld.equals(_I))) {
     mesh.position.set(t.x, t.y, t.z);
     mesh.quaternion.set(r.x, r.y, r.z, r.w);
     return;
   }
   P.matrixWorld.decompose(_p, _pq, _s);
-  mesh.position.copy(P.worldToLocal(_p.set(t.x, t.y, t.z)));
+  mesh.position.set(t.x, t.y, t.z).applyMatrix4(parentInverse.copy(P.matrixWorld).invert());
   mesh.quaternion.copy(_pq.invert().multiply(_q.set(r.x, r.y, r.z, r.w)));
 }
 
@@ -149,8 +152,7 @@ export const rigidWorld = {
     const old = this.world;
     const R = this.rapier;
     const hadJoints = old.impulseJoints.len() - (this._ragdolls?.jointCount() ?? 0);   // the game's: a ragdoll's own joints are rebuilt by ragdoll.js on rigid:rebuilt
-    this._newWorld();
-    carryWorld(old.integrationParameters, this.world.integrationParameters);   // solver settings are the game's, like what it wrote on a body
+    // Clear old-world collider maps BEFORE _newWorld() so solids rebuilt inside _newWorld() keep their entries in _layered and _solidColliders.
     this.terrain.clear();
     this.trees.clear();
     this.groundTrees.clear();
@@ -158,6 +160,8 @@ export const rigidWorld = {
     this._onGround.clear();
     this._layered.clear();
     this._solidColliders.clear();
+    this._newWorld();
+    carryWorld(old.integrationParameters, this.world.integrationParameters);   // solver settings are the game's, like what it wrote on a body
     this._level.reset();
     this._levelColliders = [];
     this._srcMemo = null;

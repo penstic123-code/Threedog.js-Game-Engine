@@ -66,7 +66,7 @@ export const specs = [
         // adaptive: every window counts as far over budget, so the ladder walks to its last step
         // (the controller is driven directly with a 50 ms frame cost: a headless page has no real frames to judge)
         const a = E.view.adaptive; a.on = true; a.lowered = false;
-        for (let i = 0; i < 60; i++) E._adapt(1, 50, false, false);
+        for (let i = 0; i < 60; i++) E._adapt(1, 50, false, 50);
         E.dev.step(0.1, { describe: false });
         out.lowest = { lowered: a.lowered, held: [...a.held.keys()], sun: E.gfx.lights.sun.castShadow, enabled: E.gfx.shadows.enabled, renderer: E.renderer.shadowMap.enabled, ratio: E.describe().render.scale.current /* buffer x scene scale: the resolution step moves s, not the buffer */, min: a.min };
         E.dispose();

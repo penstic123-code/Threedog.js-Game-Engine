@@ -15,9 +15,8 @@ export function pickTrack(m) {
 export function evaluateRules(m, immediate = false) {
   if (m._override !== undefined) return;
   const want = pickTrack(m);
-  if (want === undefined) return;                       // no rule matches: keep the current state
   const cur = m.current ?? null;
-  if (want === cur) { m._candidate = undefined; m._candidateT = 0; return; }
+  if (want === undefined || want === cur) { m._candidate = undefined; m._candidateT = 0; return; }
   const hold = m._ruleOpts.hold ?? m.opts.hold;
   if (want !== m._candidate) { m._candidate = want; m._candidateT = 0; }
   if (immediate || m._candidateT >= hold) {

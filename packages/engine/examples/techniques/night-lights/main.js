@@ -2,7 +2,9 @@
 // Night-lights demo (page /night-lights.html): a neutral gray street with lamps, lit windows and two signs, the technique of nightLights.js.
 // URL: ?time=HH:MM (the engine reads it) &halo=0 &bloom=0 &glare=1 (the classic mistakes all at once: decay 0, hot windows, low bloom threshold)
 // Test page for tests/specs/night-lights.mjs: window.nightLightsTest = { lights, picture, THREE, lampAt, between }. Shapes only here; the whole picture is picture/.
-import { createEngine, pageParams, calendar, sky, fixedRig, lightPool, presets, THREE } from 'threedog';
+import { createEngine, pageParams, fixedRig, lightPool, THREE } from 'threedog';
+import { calendar, sky } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';
 
 const url = pageParams();

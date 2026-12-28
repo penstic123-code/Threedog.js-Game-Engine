@@ -10,7 +10,7 @@ export const name = 'presets types: every presets.bindings map at runtime is dec
 
 export async function run({ check }) {
   const { presets } = await import(pathToFileURL(join(ENGINE, 'presets.js')).href);
-  const dts = readFileSync(join(ENGINE, 'index.d.ts'), 'utf8');
+  const dts = readFileSync(join(ENGINE, 'types', 'kits-presets-internal.d.ts'), 'utf8');
   const block = /readonly bindings: \{ readonly \[K in ([^\]]*)\]/.exec(dts)?.[1] ?? '';
   const declared = [...block.matchAll(/'(\w+)'/g)].map(m => m[1]).sort(), real = Object.keys(presets.bindings).sort();
   check('the presets.bindings type is found', declared.length > 0);

@@ -131,7 +131,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => ({ days: engine.calendar._ends[0], time: engine.calendar.timeOfDay, debug: !!engine.dev?.el, ambience: engine.has('ambience'), terrain: !!engine.terrain }));
       check('[guard] nested options reach the module: calendar daysPerSeason 28, time ~0.4; false parts are absent', r.days === 28 && Math.abs(r.time - 0.4) < 0.05 && !r.debug && !r.ambience && r.terrain, JSON.stringify(r));
-      const { openWorld } = await import('../../index.js');
+      const { openWorld } = await import('@threedog/kits/open-world');
       const names = o => openWorld(o).map(m => m.name).join(',');
       check('shorthand and full list: all parts, camera included; debug is left out of non-dev builds (node is not dev)',
         names({ seed: 3, time: 0.3, camera: 'follow' }) === 'world,terrain,terrainDraw,vegetation,vegetationDraw,calendar,sky,weather,weatherDraw,water,colliders,rigid,openWorldCamera,characters,ambience,settings', names({ seed: 3, camera: 'follow' }));

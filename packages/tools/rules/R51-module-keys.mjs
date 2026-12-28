@@ -10,10 +10,10 @@
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { metadata } from 'threedog/metadata';
-import { ts, read, parse, lineOf, visit, walk, rel, P } from './_lib.mjs';
+import { ts, hasProp, read, parse, lineOf, visit, walk, rel, P } from './_lib.mjs';
 
 // module function -> the action it reads when no action option is given: what the module declares without optional: true and with no key of its own
-const NEEDS = Object.fromEntries(Object.values(metadata.modules).flatMap(m => metadata.actions.filter(a => a.file === m.file && !a.optional && !a.hasKey).map(a => [m.call, a.action])));
+const NEEDS = Object.fromEntries(Object.values(metadata.modules).flatMap(m => metadata.actions.filter(a => a.file === m.file && !a.optional && !a.hasKey).map(a => [m.call, a])));
 const isPresetsBindings = n => ts.isPropertyAccessExpression(n) && /^presets\.bindings\.\w+$/.test(n.getText());
 
 /** What a bindings value binds: names into `bound`; anything unreadable sets bound.unknown. groups: presets.bindings */
@@ -28,11 +28,11 @@ function readBindings(n, bound, groups) {
 }
 const callName = c => ts.isIdentifier(c.expression) ? c.expression.text : ts.isPropertyAccessExpression(c.expression) ? c.expression.name.text : '';
 const inputCall = c => ts.isPropertyAccessExpression(c.expression) && /\binput$/.test(c.expression.expression.getText());
-/** The string given as `key:` in an object literal argument, else undefined */
+const option = (o, key) => o && ts.isObjectLiteralExpression(o)
+  ? o.properties.findLast(x => ts.isPropertyAssignment(x) && x.name.text === key)?.initializer : undefined;
 const literalOption = (o, key) => {
-  if (!o || !ts.isObjectLiteralExpression(o)) return undefined;
-  const p = o.properties.find(x => ts.isPropertyAssignment(x) && x.name.getText() === key);
-  return p && ts.isStringLiteralLike(p.initializer) ? p.initializer.text : undefined;
+  const value = option(o, key);
+  return value && ts.isStringLiteralLike(value) ? value.text : undefined;
 };
 
 // A template's placeholders (scaffold fills __RENDERER__ with "renderer: 'webgpu', " or nothing, so `__RENDERER__bindings:` is a bindings key) are dropped before parsing.
@@ -43,17 +43,23 @@ export function scanGame(files, groups, parseFile = parseTemplate) {
   for (const f of files) {
     const sf = parseFile(f), imported = new Set();
     for (const s of sf.statements) {
-      if (!ts.isImportDeclaration(s) || !/^threedog(\/|$)/.test(s.moduleSpecifier.text)) continue;
+      if (!ts.isImportDeclaration(s) || !/^(?:threedog|@threedog\/kits)(\/|$)/.test(s.moduleSpecifier.text)) continue;
       for (const b of s.importClause?.namedBindings?.elements ?? []) imported.add((b.propertyName ?? b.name).text);
     }
     visit(sf, n => {
       if (!ts.isCallExpression(n)) return;
       const name = callName(n), [a0, a1] = n.arguments;
-      if (ts.isIdentifier(n.expression) && NEEDS[name] && imported.has(name)) needs.push({ action: literalOption(a0, 'action') ?? NEEDS[name], file: f, line: lineOf(n), module: name });
-      else if (name === 'createEngine') { const b = a0 && ts.isObjectLiteralExpression(a0) && a0.properties.find(p => p.name?.getText() === 'bindings'); if (b) readBindings(ts.isShorthandPropertyAssignment(b) ? b.name : b.initializer, bound, groups); }
+      if (ts.isIdentifier(n.expression) && Object.hasOwn(NEEDS, name) && imported.has(name)) {
+        const { action, when } = NEEDS[name];
+        if (!when || option(a0, when)?.kind !== ts.SyntaxKind.FalseKeyword) needs.push({ action: literalOption(a0, 'action') ?? action, file: f, line: lineOf(n), module: name });
+      } else if (name === 'createEngine') { const b = a0 && ts.isObjectLiteralExpression(a0) && a0.properties.find(p => p.name?.getText() === 'bindings'); if (b) readBindings(ts.isShorthandPropertyAssignment(b) ? b.name : b.initializer, bound, groups); }
       else if (name === 'bind' && inputCall(n) && a0) { if (ts.isStringLiteralLike(a0)) bound.add(a0.text); else readBindings(a0, bound, groups); }
-      else if ((name === 'define' || name === 'action') && inputCall(n) && a0 && a1) { if (ts.isStringLiteralLike(a0)) bound.add(a0.text); else bound.unknown = true; }
-      else if ((name === 'add' || name === 'define') && /world$/.test(n.expression.expression?.getText() ?? '')) {
+      else if ((name === 'define' || name === 'action') && inputCall(n) && a0 && a1) {
+        const dynamic = !ts.isObjectLiteralExpression(a1) || a1.properties.some(p => ts.isSpreadAssignment(p) || (p.name && ts.isComputedPropertyName(p.name)));
+        if (!dynamic && (!hasProp(a1, 'keys') || option(a1, 'keys')?.getText() === 'undefined')) return;
+        // Unreadable options may bind this action, but cannot bind a different literal name.
+        if (ts.isStringLiteralLike(a0)) bound.add(a0.text); else bound.unknown = true;
+      } else if ((name === 'add' || name === 'define') && /world$/.test(n.expression.expression?.getText() ?? '')) {
         visit(n, m => { const action = ts.isPropertyAssignment(m) && m.name.getText() === 'interact' && ts.isObjectLiteralExpression(m.initializer) && literalOption(m.initializer, 'action'); if (action) needs.push({ action, file: f, line: lineOf(n), module: 'the interact part' }); });
       }
     });
@@ -88,11 +94,6 @@ export default {
   id: 'R51', title: 'A module that needs a key has one', game: true,
   async run() {
     const { presets } = await import(pathToFileURL(join(P.ENGINE, 'presets.js')).href), groups = presets.bindings;
-    return gameFolders().flatMap(files => findings(scanGame(files.filter(f => {
-      if (/(^|\/)(tests|dist|node_modules)\//.test(f)) return false;
-      if (/(^|\/)content\/actions\.js$/.test(f)) return true;
-      const src = read(f);
-      return src.includes('threedog') || /\b(input\.(bind|define|action)|createEngine)\b/.test(src);
-    }), groups), groups));
+    return gameFolders().flatMap(files => findings(scanGame(files.filter(f => !/(^|\/)(tests|dist|node_modules)\//.test(f)), groups), groups));
   },
 };

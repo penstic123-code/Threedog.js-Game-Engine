@@ -3,6 +3,7 @@
 // "Lost" means: the file has it, the scene does not (a normal map a material no longer has, a clip that did not load, a material replaced by another).
 // Color-space basis: three's color management manual. Color slots (map, emissiveMap) hold sRGB, data slots (normal, roughness, metalness, ao...) stay linear.
 import * as THREE from 'three/webgpu';
+import { clipNamesOf, findClip } from './clipLayer.js';
 import { sanitize } from '../base/spelling.js';
 
 // The one slot table: engine.assets.report and engine.dev.inspect.materials judge a texture by it. A lightMap holds light, not a color or a value: a linear bake and an sRGB
@@ -65,8 +66,16 @@ export function reportGltf(gltf, entry = {}, root = gltf.scene, renderer) {
     const names = new Set(nodes.map(sanitize)), gone = (json.nodes || []).map(n => sanitize(n.name)).filter(n => n && !names.has(n));
     if (root === gltf.scene && gone.length) flag('warn', 'node-lost', `file nodes missing from the scene: ${gone.slice(0, 8).join(', ')}${gone.length > 8 ? ', ...' : ''}`);
   }
-  const states = entry.opts?.animation?.states ?? {}, mapped = new Set(Object.values(states).map(s => s?.clip).filter(Boolean));
-  for (const [state, s] of Object.entries(states)) if (s?.clip && clips.length && !clips.some(c => c.name === s.clip)) flag('warn', 'clip-unmapped', `state "${state}" maps clip "${s.clip}", which the file does not have (clips: ${clips.map(c => c.name).join(', ') || 'none'})`);
+  const states = entry.opts?.animation?.states ?? {}, mapped = new Set();
+  for (const [state, def] of Object.entries(states)) {
+    if (!def || !clips.length) continue;
+    for (const name of clipNamesOf(def)) {
+      if (!name) continue;
+      const clip = findClip(gltf.animations, name);
+      mapped.add(clip?.name ?? name);
+      if (!clip) flag('warn', 'clip-unmapped', `state "${state}" maps clip "${name}", which the file does not have (clips: ${clips.map(c => c.name).join(', ')})`);
+    }
+  }
   if (mapped.size) for (const c of clips) if (!mapped.has(c.name)) flag('info', 'clip-unused', `clip "${c.name}" is in the file but no animation state uses it`);
   return {
     name: entry.name ?? null, url: entry.url ?? null, fromFile: !!json,

@@ -1,11 +1,13 @@
 // `threedog content stamp` and `set --source` (content-stamp.mjs), no browser.
 // Why these checks: the promises flat content rests on. A stamp is plain entries and a place, or nothing at all (a half-written stamp would leave
 // a place without its parts); a batch edit touches exactly the named part of every copy and says how many; a dry run writes nothing.
+import * as fs from 'node:fs';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { stamp, setBySource } from '../content-stamp.mjs';
+import { capture, stamp, setBySource, sourceMain } from '../content-stamp.mjs';
+import { indexPath, readIndex } from '../content-check/index-ids.mjs';
 import { scanGame } from '../rules/R52-captured-twice.mjs';
 
 export const name = 'content stamp: an arrangement becomes a place and plain entries or nothing; id clash; set --source edits every copy, --dry first';
@@ -28,20 +30,48 @@ export async function run({ check }) {
     const props = join(dir, 'content/props.js'), places = join(dir, 'content/places.js');
     const text = p => readFileSync(p, 'utf8');
 
-    // [guard] a write that throws (a locked file) mid-batch left the place written and its entries not: here the temp path of props.js is a folder, so its write fails on any system
-    writeFileSync(props, 'export default [\n];\n');
-    writeFileSync(places, 'export default {\n};\n');
-    mkdirSync(props + '.threedog-tmp');
-    const thrown = await stamp(dir, { arrangement: 'stall', id: 'stall-0', x: 1, z: 1 });
-    check('[guard] stamp: a thrown write undoes the batch and says so', !thrown.ok && text(places) === 'export default {\n};\n', JSON.stringify(thrown) + text(places));
-    rmSync(props + '.threedog-tmp', { recursive: true });
-    rmSync(props); rmSync(places);
+    const file = join(dir, 'content/arrangements/race.js');
+    const driver = { async evaluate() {
+      writeFileSync(file, STALL);
+      const pose = { x: 0, y: 0, z: 0, rot: 0, scale: [1, 1, 1] };
+      return { groups: [{ ...pose, children: [{ ...pose, model: 'post', visible: true }] }] };
+    } };
+    const cap = { group: 'g', as: 'race', driver };
+    const denied = await capture(dir, cap);
+    check('capture preserves a file created while the page was read', !denied.ok && /--force/.test(denied.error) && text(file) === STALL, denied.error);
+    const forced = await capture(dir, { ...cap, force: true });
+    check('capture --force replaces it', forced.ok && text(file) === forced.text && forced.text !== STALL, forced.error);
+
+    const saved = 'export default []; // saved by hand';
+    const compete = { ...fs, linkSync(src, dst) {
+      if (dst === props) writeFileSync(props, saved);
+      throw Object.assign(new Error('no hard links'), { code: 'ENOTSUP' });
+    } };
+    const race = await stamp(dir, { arrangement: 'stall', id: 'stall-1', x: 20, z: 5 }, { io: compete });
+    check('exclusive copy fallback keeps a competing file and rolls back the earlier creation',
+      !race.ok && text(props) === saved && !existsSync(places) && !existsSync(indexPath(dir)), race.error);
+    rmSync(props);
+
+    // Fail an actual publish, once when creating props and once after the first part was written.
+    for (const failAt of [1, 3]) {
+      let n = 0;
+      const guard = fn => (src, dst, ...args) => {
+        if (dst === props && ++n === failAt) throw new Error('locked props');
+        fn(src, dst, ...args);
+      };
+      const io = { ...fs, linkSync: guard(fs.linkSync), renameSync: guard(fs.renameSync) };
+      const thrown = await stamp(dir, { arrangement: 'stall', id: 'stall-1', x: 20, z: 5 }, { io });
+      check(`[guard] failed publish ${failAt} restores a new stamp, including initial empty files`,
+        !thrown.ok && /locked props/.test(thrown.error) && !existsSync(places) && !existsSync(props) && !existsSync(indexPath(dir)), JSON.stringify(thrown));
+    }
 
     // a game with no places.js and no props.js yet: stamp makes them
     const dry = await stamp(dir, { arrangement: 'stall', id: 'stall-1', x: 20, z: 5, rot: 1.6 }, { dry: true });
-    check('stamp --dry: shows the entries and writes nothing', dry.ok && dry.entries.length === 2 && !existsSync(props) && !existsSync(places), JSON.stringify(dry));
+    check('stamp --dry: shows the entries and writes nothing', dry.ok && dry.entries.length === 2 && !existsSync(props) && !existsSync(places) && !existsSync(indexPath(dir)), JSON.stringify(dry));
     const a = await stamp(dir, { arrangement: 'stall', id: 'stall-1', x: 20, z: 5, rot: 1.6 });
-    check('stamp: ok', a.ok, a.error);
+    const index = readIndex(dir);
+    check('stamp retry indexes both parts and their place', a.ok && index?.files['content/props.js']?.count === 2
+      && index.ids['stall-1']?.[0].file === 'content/places.js' && index.ids['stall-1-post']?.[0].file === 'content/props.js', a.error);
     const p1 = await importNow(places, 1), e1 = await importNow(props, 1);
     check('stamp: one place with its turn', JSON.stringify(p1) === '{"stall-1":{"x":20,"z":5,"rot":1.6}}', text(places));
     check('stamp: plain entries in the agreed form, ids <place>-<part>, source named, no part left',
@@ -69,6 +99,12 @@ export async function run({ check }) {
 
     // --source
     const unchanged = text(props);
+    const log = console.log;
+    try {
+      console.log = () => {};
+      const code = await sourceMain(['--dir', dir, '--source', 'stall', 'post', 'x=2', '--expect', 'x=[']);
+      check('a malformed --expect never drops the guard on a batch', code === 1 && text(props) === unchanged);
+    } finally { console.log = log; }
     const look = await setBySource(dir, { source: 'stall', part: 'post', fields: { y: 2.5 } }, { dry: true });
     check('set --source --dry: lists both copies, writes nothing', look.ok && look.dry && look.changed.length === 2 && unchanged === text(props), JSON.stringify(look));
     const set = await setBySource(dir, { source: 'stall', part: 'post', fields: { y: 2.5 } });

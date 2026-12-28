@@ -52,6 +52,52 @@ const WORKER_GLOBALS = new Set(('Math JSON Number String Boolean Array Object Sy
   + 'RangeError ReferenceError SyntaxError parseInt parseFloat isNaN isFinite Float32Array Float64Array Int8Array Int16Array Int32Array Uint8Array '
   + 'Uint8ClampedArray Uint16Array Uint32Array BigInt64Array BigUint64Array ArrayBuffer DataView structuredClone console encodeURIComponent '
   + 'decodeURIComponent atob btoa TextEncoder TextDecoder Intl').split(' '));
+// The source has already parsed. Hide literal text from the name scan but keep template expressions,
+// including nested templates. A slash after a value is division; a slash starting an expression is a regexp.
+function expressionText(src) {
+  let i = 0, code = '';
+  const word = /[A-Za-z_$][\w$]*/y;
+  function scan(template = false) {
+    let depth = 0, operand = true, member = false;
+    while (i < src.length) {
+      const c = src[i++], next = src[i];
+      if (c === '/' && (next === '/' || next === '*')) {
+        i++;
+        if (next === '/') { while (i < src.length && !/[\r\n]/.test(src[i])) i++; }
+        else { const end = src.indexOf('*/', i); i = end < 0 ? src.length : end + 2; }
+        code += ' ';
+      } else if (c === '"' || c === "'" || c === '`' || (c === '/' && operand)) {
+        let group = false;
+        while (i < src.length) {
+          const ch = src[i++];
+          if (ch === '\\') { i++; continue; }
+          if (c === '/' && ch === '[') group = true;
+          if (c === '/' && ch === ']') group = false;
+          if (c === '`' && ch === '$' && src[i] === '{') { i++; code += ' ( '; scan(true); code += ' ) '; }
+          if (ch === c && !group) break;
+        }
+        if (c === '/') while (i < src.length && /[a-z]/i.test(src[i])) i++;
+        code += ' 0 '; operand = member = false;
+      } else if (/[A-Za-z_$]/.test(c)) {
+        word.lastIndex = i - 1;
+        const token = word.exec(src)[0];
+        i = word.lastIndex; code += token;
+        operand = !member && /^(return|throw|case|typeof|void|delete|yield|in|instanceof|else|do)$/.test(token); member = false;
+      } else {
+        if (c === '}' && template && !depth) return;
+        if (c === '{') depth++;
+        if (c === '}') depth--;
+        code += c;
+        if (!/\s/.test(c)) member = c === '.';
+        if ((c === '+' || c === '-') && next === c) code += src[i++];
+        else if (!/\s/.test(c)) operand = /[({[,:;=?!&|+*/%~^<>-]/.test(c);
+      }
+    }
+  }
+  scan();
+  return code;
+}
+
 /**
  * Names a function's source reads that it neither declares nor gets from the worker-safe globals (a static scan: strings, comments and template text are
  * skipped;
@@ -59,8 +105,8 @@ const WORKER_GLOBALS = new Set(('Math JSON Number String Boolean Array Object Sy
  * @param {string} src
  */
 function freeNames(src) {
-  // numbers go too: the name scan below would read 'e9' out of 1e9 and 'xff' out of 0xff
-  const code = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, ' 0 ').replace(/(?<![\w$])\.?\d[\w.]*/g, ' 0 ');
+  const code = expressionText(src)
+    .replace(/(?<![\w$])\.?\d[\w.]*/g, ' 0 ');
   const declared = new Set(), add = s => { for (const m of s.matchAll(/[A-Za-z_$][\w$]*/g)) declared.add(m[0]); };
   // parameters (function, arrow, catch) and let / const / var / function / class names, destructuring included; default values are over-collected, which only hides names
   for (const m of code.matchAll(/function\b[^(]*\(([^)]*)\)|\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>|catch\s*\(([^)]*)\)/g)) add(m[1] ?? m[2] ?? m[3] ?? m[4] ?? '');

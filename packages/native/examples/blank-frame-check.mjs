@@ -11,7 +11,7 @@ await engine.start();
 // Worker replies must be able to arrive between two synchronous frames.
 let arrived = false;
 setImmediate(() => { arrived = true; });
-await runFrames({ dev: { halted: true, step() {} }, writePng() {
+await runFrames({ _runtime: { halted: true }, _step() {}, writePng() {
   if (!arrived) throw Error('capture starved the event loop');
 } }, 2, { shot: out });
 let code = null;

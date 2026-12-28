@@ -43,7 +43,7 @@ import { item, result, startJson } from './lib/result.mjs';
 import { waitEngine } from './wait-engine.mjs';
 import { scenarioSpecs } from './scenario.mjs';
 import { expectationSpecs } from './expect/spec.mjs';
-import { launchBrowser, SOFTWARE_RENDERER, forcedRender, newGamePage, buildAndPreview, withTimeout, collect, specContext } from './browser.mjs';
+import { launchBrowser, SOFTWARE_RENDERER, forcedRender, newGamePage, buildAndPreview, withTimeout, collect, specContext, installTestHelpers } from './browser.mjs';
 import { cpus } from 'node:os';
 import { nearest } from './lib/text.mjs';
 import { workspaceSpecs, toolTests as findToolTests, noDuplicateNames, timingVerdict } from './lib/specs.mjs';
@@ -67,7 +67,7 @@ const tSuite = Date.now();
 const guardSeen = new Map();
 
 /** Page-side test helpers (installed before any page script runs) */
-function pageHelpers() {
+function pageHelpers(waits) {
   const GUARD = /outside a fixed step or an op/;
   window.__t = {
     async warns(fn) {
@@ -88,12 +88,7 @@ function pageHelpers() {
       return { ...h, remove: () => { e.ops.allow(() => h.remove()); def.remove(); } };
     },
     seq: 0,
-    frames: (n = 2) => new Promise(r => { let k = 0; const h = window.engine.onFrame(() => { if (++k >= n) { h.remove(); r(); } }); }),
-    async until(cond, ms = 10000) {
-      const end = performance.now() + ms;
-      while (performance.now() < end) { const v = await cond(); if (v) return v; await new Promise(r => setTimeout(r, 20)); }
-      throw new Error(`__t.until: condition not met within ${ms} ms: ${String(cond).slice(0, 80)}`);
-    },
+    ...waits,
     /** The facts printed under a failed spec: who holds the input, the open dialogue, what the player tried and the engine refused */
     state() {
       const e = window.engine, out = [];
@@ -261,21 +256,20 @@ if (only.length && (unmatched.length || !expected)) {
 // Two browsers, started on first use. Default: every page on the hardware GPU; --software (or THREEDOG_RENDER=software) puts every page on SwiftShader.
 //   A GPU launch that fails or lands on a software renderer falls back to the software browser (launchBrowser prints one line why).
 const forced = forcedRender();
-let softP = null, gpuP = null, gpuFellBack = false, rendererSaid = false;
+let softP = null, gpuP = null, rendererSaid = false;
 /** Which GPU browser is current (bumped on a relaunch); generation -> time the device loss was first seen; the probe in flight; first item it showed in */
 let gpuGen = 0, probing = null, lostFirst = null, relaunches = 0;
 const lostAt = new Map(), lostReruns = new Map();   // item -> 'passed' | 'failed again'
-const softBrowser = () => (softP ??= launchBrowser({ prefer: 'software' }));
-const gpuBrowser = () => (gpuP ??= forced ? softBrowser() : launchBrowser({ prefer: 'gpu' }).then(async b => {
+const softBrowser = () => (softP ??= launchBrowser({ softwareOnly: true }));
+const gpuBrowser = () => (gpuP ??= launchBrowser({ prefer: 'gpu' }).then(async b => {
   if (b.render.kind === 'gpu') return b;
-  gpuFellBack = true;
-  await b.close().catch(() => {});   // fell back: use the one software browser instead of keeping two
-  return softBrowser();
+  if (!softP) softP = Promise.resolve(b);
+  else await b.close().catch(() => {});
+  return softP;
 }));
 /** The browser every spec runs in: the GPU one unless --software */
 const browserFor = () => (forced === 'software' ? softBrowser() : gpuBrowser());
-/** Whether pages render on SwiftShader (asked for, or the GPU launch fell back): they are slow, so fewer run at once */
-const onSoftware = () => forced === 'software' || gpuFellBack;
+const toolBrowser = () => forced === 'gpu' ? gpuBrowser() : softBrowser();
 
 /**
  * Whether the GPU browser still draws, asked from a fresh page on the test origin (Chromium blocks 3D per origin after a GPU reset, so about:blank
@@ -304,7 +298,7 @@ async function gpuDraws(browser, base) {
  */
 function suspectLost(gen, name, base) {
   const seen = Date.now();
-  if (onSoftware() || gen !== gpuGen || lostAt.has(gen) || probing || relaunches >= RELAUNCH_LIMIT) return;
+  if (gen !== gpuGen || lostAt.has(gen) || probing || relaunches >= RELAUNCH_LIMIT) return;
   probing = (async () => {
     if (await gpuDraws(await gpuP, base) || gen !== gpuGen) return;
     lostAt.set(gen, seen); lostFirst ??= name; relaunches++;
@@ -332,18 +326,18 @@ async function runSpecPage(spec, dir, server, gen) {
   // tests assert zh-CN strings; the engine default 'auto' follows this locale
   const page = await newGamePage(browser, { errors, locale: 'zh-CN' });
   // live, not at the end: the pages beside it keep failing (or hanging to their timeouts) until the browser is replaced
-  const sign = text => { if (!spec.software && LOST_SIGN.test(text)) suspectLost(gen, spec.name, server.base); };
+  const sign = text => { if (browser.render.kind === 'gpu' && LOST_SIGN.test(text)) suspectLost(gen, spec.name, server.base); };
   page.on('console', m => sign(m.text()));
   page.on('pageerror', e => sign(String(e)));
   page.on('crash', () => sign('page crashed (device lost?)'));
-  await page.addInitScript(pageHelpers);
+  await installTestHelpers(page, pageHelpers);
   page.on('console', m => {
     if (m.type() !== 'warning' || !m.text().includes('outside a fixed step or an op')) return;
     const k = m.text().split('\n')[0];
     // test scripts setting up state are not game code
     if (k.includes('eval at evaluate')) return;
-    const seen = guardSeen.get(dir) ?? guardSeen.set(dir, new Map()).get(dir);
-    if (!seen.has(k)) seen.set(k, spec.name);
+    const seen = guardSeen.get(dir);
+    (seen.get(k) ?? seen.set(k, new Set()).get(k)).add(spec.name);
   });
   const { results, check } = collect();
   const t0 = Date.now();
@@ -387,7 +381,8 @@ async function runSpecs(list, dir, server) {
   const done = new Array(list.length).fill(null), running = new Set(), retry = [], retryKind = new Map();
   const b = await browserFor();   // launched (or fallen back) before the first page, so the page limit below knows which renderer it is
   if (!rendererSaid) { rendererSaid = true; console.log(`Renderer: ${b.render.kind} (${b.render.renderer ?? 'SwiftShader'})`); }
-  const cap = onSoftware() && !jobsGiven ? Math.min(jobs, 2) : jobs;   // SwiftShader pages are heavy: two at a time unless --jobs says otherwise
+  guardSeen.set(dir, new Map());
+  const cap = b.render.kind === 'software' && !jobsGiven ? Math.min(jobs, 2) : jobs;   // SwiftShader pages are heavy: two at a time unless --jobs says otherwise
   let next = 0;   // next index to print
   const flush = () => { while (next < list.length && done[next]) { const k = next++, d = done[k]; report(d.name, d.results, d.t0, d.extra + (d.note ?? ''), d.state, failKind(d.results, list[k])); } };
   const idle = async () => { while (running.size) await Promise.race(running); };
@@ -446,7 +441,7 @@ async function runSpecs(list, dir, server) {
 
 try {
   const total = plan.reduce((n, [, l]) => n + l.length, 0);
-  if (total) console.log(`Running ${total} test pages, ${jobs} at a time${forced ? ` (all on ${forced} rendering, forced)` : ' (on the GPU; --software draws with SwiftShader)'}${toolTests.length ? `; then ${toolTests.length} tools tests` : ''}${verbose ? '' : ' (only failures are printed; --verbose prints every check)'}`);
+  if (total) console.log(`Running ${total} test pages, up to ${jobs} at a time${forced ? ` (${forced} requested)` : ' (on the GPU; --software draws with SwiftShader)'}${toolTests.length ? `; then ${toolTests.length} tools tests` : ''}${verbose ? '' : ' (only failures are printed; --verbose prints every check)'}`);
   for (const [dir, list] of plan) {
     if (!list.length) continue;
     process.env.THREEDOG_SNAP_DIR = join(dir, 'tests', 'snapshots');   // where this workspace's describe baselines live
@@ -460,7 +455,7 @@ try {
   for (const { name, run, timeout } of toolTests) {
     const { results, check } = collect(), t0 = Date.now();
     // the tools' own tests keep the software browser (render-paths and pixel tests assume it)
-    try { await withTimeout((async () => run({ check, browser: await softBrowser() }))(), timeout ?? TOOL_TIMEOUT, 'tools test'); } catch (e) { check('run error', false, String(e).split('\n')[0]); }
+    try { await withTimeout((async () => run({ check, browser: await toolBrowser() }))(), timeout ?? TOOL_TIMEOUT, 'tools test'); } catch (e) { check('run error', false, String(e).split('\n')[0]); }
     noChecks(results, check);
     report(name, results, t0);
   }
@@ -469,24 +464,26 @@ try {
     if (!match(label)) continue;
     endProgress(); console.log(`\n━━ ${rel(dir) || basename(dir)}: production build + serving dist…`);
     const t0 = Date.now();
-    const { name, results } = await withTimeout((async () => packTest(dir, await softBrowser()))(), PACK_TIMEOUT, 'pack test').catch(e => crashed(label, e, t0));
+    const { name, results } = await withTimeout((async () => packTest(dir, await toolBrowser()))(), PACK_TIMEOUT, 'pack test').catch(e => crashed(label, e, t0));
     report(name, results, t0);
   }
-} finally { await Promise.all([softP, gpuP].map(p => p?.then(b => b.close()).catch(() => {}))); }
+} finally {
+  const browsers = await Promise.all([softP, gpuP].map(p => p?.catch(() => null)));
+  for (const b of new Set(browsers)) await b?.close().catch(() => {});
+}
 
 endProgress();
 // Written for every tested game on every run, empty when clean: written only on a hit, a clean run left the previous run's list behind as if it were current.
 // The first place is printed here, so a single hit needs no file at all
 // only the games whose specs ran: a filtered run must not empty the list of a game it skipped
-for (const [dir, list] of plan) {
-  if (!list.length) continue;
-  const seen = guardSeen.get(dir) ?? new Map(), log = join(dir, '.threedog', 'ops-guard.log');
+for (const [dir, seen] of guardSeen) {
+  const log = join(dir, '.threedog', 'ops-guard.log');
   mkdirSync(join(dir, '.threedog'), { recursive: true });
-  writeFileSync(log, [...seen].map(([k, v]) => `${k}\n    in ${v}\n`).join(''));
+  writeFileSync(log, [...seen].map(([k, vs]) => `${k}\n${[...vs].map(v => `    in ${v}\n`).join('')}`).join(''));
   if (!seen.size) continue;
-  const [k, v] = seen.entries().next().value, shown = posix(relative(process.cwd(), log)) || log;
-  console.log(`\nops guard (${rel(dir) || basename(dir)}): ${seen.size} place(s) change gameplay state outside fixed steps and ops:\n   ${k}\n      in ${v}`
-    + `\n   ${seen.size > 1 ? 'all of them' : 'listed'} in ${shown}`);
+  const [k, vs] = seen.entries().next().value, [first] = vs, more = vs.size > 1 ? ` (+${vs.size - 1} more)` : '', shown = posix(relative(process.cwd(), log)) || log;
+  console.log(`\nops guard (${rel(dir) || basename(dir)}): ${seen.size} place(s) change gameplay state outside fixed steps and ops:\n   ${k}\n      in ${first}${more}`
+    + `\n   ${seen.size > 1 || vs.size > 1 ? 'all of them' : 'listed'} in ${shown}`);
 }
 if (lostAt.size) {
   const passed = [...lostReruns.values()].filter(v => v === 'passed').length;

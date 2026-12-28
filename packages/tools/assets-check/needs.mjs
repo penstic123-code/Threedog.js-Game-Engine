@@ -8,17 +8,22 @@ import { loaderNames, partNode } from './names.mjs';
 /** Keys of a model entry that the generated 'optimized' pack swaps (assetManifest.js FILE_KEYS); the game's other options, needs among them, stay */
 const FILE_KEYS = ['url', 'lods', 'node', 'build', 'texture'];
 
+/** Resolve the winning entry per model name across packs ('optimized' overrides only FILE_KEYS and keeps game metadata). */
+export function winningModels(packs) {
+  const win = new Map();
+  for (const pack of packs ?? []) for (const [name, m] of Object.entries(pack?.models ?? {})) {
+    const o = { ...(typeof m === 'string' ? { url: m } : m), base: pack?.base }, old = win.get(name);
+    win.set(name, pack?.name === 'optimized' && old ? { ...Object.fromEntries(Object.entries(old).filter(([k]) => !FILE_KEYS.includes(k))), ...o } : o);
+  }
+  return win;
+}
+
 /**
  * What the engine will load: the winning model entry of each name after all packs, the 'optimized' pack included (it takes the url and keeps the needs, as in
  * assetManifest.js). Returns [{ name, url, node, needs, files }] for the local entries that have needs or a node; files = their served file (asset-url.mjs)
  */
 export function declaredNeeds(packs, dir) {
-  const win = new Map();
-  for (const pack of packs) for (const [name, m] of Object.entries(pack?.models ?? {})) {
-    const o = { ...(typeof m === 'string' ? { url: m } : m), base: pack?.base }, old = win.get(name);
-    win.set(name, pack?.name === 'optimized' && old ? { ...Object.fromEntries(Object.entries(old).filter(([k]) => !FILE_KEYS.includes(k))), ...o } : o);
-  }
-  return [...win].flatMap(([name, m]) => { const files = (m.needs || typeof m.node === 'string') && assetFiles(dir, m.url, m.base); return files ? [{ name, url: m.url, node: m.node, needs: m.needs, files }] : []; });
+  return [...winningModels(packs)].flatMap(([name, m]) => { const files = (m.needs || typeof m.node === 'string') && assetFiles(dir, m.url, m.base); return files ? [{ name, url: m.url, node: m.node, needs: m.needs, files }] : []; });
 }
 
 /** Names the entry gets from a file: the whole file, or for a { url, node } entry the node's subtree and the clips that move something in it (assetPart.js). All in the loader's spelling (names.mjs) */

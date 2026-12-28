@@ -1,6 +1,8 @@
 // Test page: observable loading (engine.loading). The page's own engine starts normally with one good model;
 // the spec builds extra headless engines through window.threedogLoad to provoke missing files, critical failures and slow steps.
-import { createEngine, level, sky, characters, world, content, pickups, inventory, flow } from '../../index.js';
+import { createEngine, level, world, flow } from '../../index.js';
+import { characters, content, pickups, inventory } from '@threedog/kits/rpg';
+import { sky } from '@threedog/kits/open-world';
 import { protoOf, holdProtos, protoSlots, copyLeft, protoLease } from '../../core/assets/namedModel.js';
 import { engineOwned } from '../../core/scene/things.js';
 import { neutralMaterial } from '../../render/neutral.js';

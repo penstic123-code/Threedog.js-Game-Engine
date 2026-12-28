@@ -5,6 +5,6 @@
  * @returns {ModuleDef<Flow>}
  */
 export function flow(opts?: FlowOptions): ModuleDef<Flow>;
-import type { FlowOptions } from '../../../gameplay';
-import type { Flow } from '../../../gameplay';
-import type { ModuleDef } from '../../../core';
+import type { FlowOptions } from '../../../gameplay.js';
+import type { Flow } from '../../../gameplay.js';
+import type { ModuleDef } from '../../../core.js';

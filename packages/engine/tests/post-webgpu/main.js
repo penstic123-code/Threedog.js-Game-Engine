@@ -11,6 +11,7 @@ import { vec2 } from 'three/tsl';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CopyShader } from 'three/addons/shaders/CopyShader.js';
 import { createEngine, ao } from '../../index.js';
+import { writeRatio } from '../../core/scene/pixelRatio.js';
 import { PostFX } from '../../render/PostFX.js';
 import { defineMethodPoints } from '../../render/graphics.js';
 
@@ -214,6 +215,79 @@ window.postWebGPU = async () => {
   const failed = thrown(() => kept.add({ name: 'bad', slot: 'ldr', needsBuffers: ['normal'], node: () => { throw new Error('bad node'); } }));
   out.rollback = { failed, gone: !kept.get('bad'), built: !!kept.get('vignette')._impl, buffers: kept._pipe.buffers, lit: mean(shot(kept)) > 0 };
   kept.dispose();
+
+  // Force the scale boundary on this isolated renderer without changing the page's canvas.
+  const scaled = postOn(gpu, []);
+  scaled._upscaleHow = () => 'easu';
+  let rejects = true, disposed = 0;
+  const reader = scaled.add({ name: 'scaleReader', slot: 'hdr', node(color, ctx) {
+    const mode = ctx.upscaled;
+    ctx.display.own({ dispose() { disposed++; } });
+    if (mode && rejects) throw Error('scale refused');
+    return color;
+  } });
+  const previous = reader._impl, originalMean = mean(shot(scaled));
+  let ratio = 1, marked = 1;
+  const viewHost = { gfx: { post: scaled }, view: { adaptive: { base: 2 } },
+    renderer: { getPixelRatio: () => ratio, setPixelRatio(p) { ratio = p; } },
+    _oPixelRatio: { mark() { marked = ratio; } } };
+  const scaleError = thrown(() => writeRatio(viewHost, 1.5));
+  out.scaleRollback = { scaleError, ratio, marked, same: reader._impl === previous, scale: scaled.sceneScale,
+    pass: scaled._pipe.scenePass.getResolutionScale(), disposed, originalMean, recoveredMean: mean(shot(scaled)) };
+  rejects = false;
+  writeRatio(viewHost, 1.5);
+  Object.assign(out.scaleRollback, { resized: ratio === 2 && marked === 2, retry: scaled._pipe.scenePass.getResolutionScale(), afterRetry: disposed,
+    rebuilt: !!reader._impl && reader._impl !== previous });
+  scaled.dispose();
+  out.scaleRollback.afterDispose = disposed;
+
+  // Refusals must leave the next ordinary operation usable on the same handles.
+  const q = postOn(gpu, []);
+  let reject = false;
+  const h = q.add({ name: 'returnProbe', slot: 'ldr', params: { mode: 'full' }, levels: { low: { mode: 'dim' } },
+    node(c, { params, tsl }) {
+      if (reject || params.mode === 'bad') throw Error('rebuild refused');
+      return tsl.vec4(c.rgb.mul(params.mode === 'full' ? 1 : 0.4), c.a);
+    } });
+  const level = q.engine.mod.get('gfx.returnProbe');
+  const select = set => level.take({ owner: 'game', set });
+  select('high');
+  const base = mean(shot(q));
+  const paramError = thrown(() => h.set({ mode: 'bad' }));
+  select('low');
+  const low = mean(shot(q));
+  select('high');
+  const high = mean(shot(q));
+  const nested = thrown(() => q.add({ name: 'outerProbe', slot: 'ldr', node(c) {
+    q.add({ name: 'innerProbe', slot: 'ldr', node: n => n });
+    return c;
+  } }, { name: 'lastProbe', slot: 'ldr', node: c => c }));
+  const clean = ['innerProbe', 'outerProbe', 'lastProbe'].every(name => !q.get(name));
+  const owner = () => q.engine._owned.get('post.chain').info().writer;
+  const held = q.take();
+  reject = true;
+  const handbackError = thrown(() => held.remove());
+  const failedOwner = owner();
+  reject = false;
+  held.remove();
+  out.recovery = { paramError, low, high, base, mode: h.params.mode, nested, clean, handbackError,
+    failedOwner, owner: owner(), retried: mean(shot(q)) };
+  let builds = 0, releases = 0;
+  const once = q.add({ name: 'onceProbe', slot: 'hdr', node(c, { display, tsl }) {
+    if (++builds > 1) throw Error('cannot rebuild original');
+    display.own({ dispose() { releases++; } });
+    return tsl.vec4(c.rgb.mul(0.25), c.a);
+  } });
+  const beforeRemove = mean(shot(q)), oldTail = h._impl, oldHead = once._impl;
+  reject = true;
+  const refusal = thrown(() => once.remove());
+  out.removal = { refusal, beforeRemove, restored: mean(shot(q)), builds, releases,
+    intact: q.get('onceProbe') === once && once._impl === oldHead && h._impl === oldTail };
+  reject = false;
+  once.remove();
+  Object.assign(out.removal, { gone: !q.get('onceProbe'), releasesOnRetry: releases, retry: mean(shot(q)) });
+  h.remove();
+  q.dispose();
 
   // ---------- post.take(): the engine stops rebuilding the chain (both backends); the handle's remove() rebuilds ----------
   const manual = (renderer, read) => {

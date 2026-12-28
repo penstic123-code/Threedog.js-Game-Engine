@@ -65,6 +65,30 @@ export async function run({ check }) {
     mkdirSync(join(tmp, 'blender'));
     writeFileSync(join(tmp, 'blender', 'rock.glb'), 'x');
     check('[guard] a folder with no code copies its files', copyArt(join(tmp, 'blender'), [], { game: now, cwd: tmp, dry: true }).writes.length === 1);
+    {
+      const model = join(old, 'art', 'robot.gltf');
+      const local = '../tex/a%20b%23.png';
+      const external = ['data:image/png;base64,QQ==', 'https://example.invalid/a.png', '//cdn.invalid/b.png'];
+      put(join(old, 'tex/a b#.png'), 'pixel');
+      put(join(old, 'art/mesh.bin'), 'mesh');
+      put(join(old, 'public/map.png'), 'public');
+      put(model, '\uFEFF' + JSON.stringify({ buffers: [{ uri: 'mesh.bin' }], images: [local, local + '?v=1#x', '/map.png', ...external].map(uri => ({ uri })) }));
+      const copyModel = opts => copyArt(old, ['robot.gltf'], { game: now, to: 'models', ...opts });
+      const landing = join(now, 'models/robot.gltf');
+      copyModel();
+      const copied = readFileSync(landing, 'utf8');
+      const { buffers, images } = JSON.parse(copied);
+      const texture = images[0].uri;
+      check('UTF-8 BOM glTF points at relocated image and preserves every URI suffix', texture === 'shared/tex/a%20b%23.png'
+        && readFileSync(join(now, 'models', decodeURIComponent(texture)), 'utf8') === 'pixel' && images[1].uri === texture + '?v=1#x', copied);
+      check('glTF preserves sibling, public, embedded and remote dependencies', buffers[0].uri === 'mesh.bin'
+        && readFileSync(join(now, 'models/mesh.bin'), 'utf8') === 'mesh' && readFileSync(join(now, 'public/map.png'), 'utf8') === 'public'
+        && images[2].uri === '/map.png' && external.every((uri, i) => images[i + 3].uri === uri) && !copyModel().writes.length);
+      put(model, JSON.stringify({ buffers: [{ uri: 'absent.bin' }] }));
+      let rejected;
+      try { copyModel({ force: true }); } catch (error) { rejected = error.message; }
+      check('missing glTF dependency aborts before overwrite', /absent.bin/.test(rejected) && readFileSync(landing, 'utf8') === copied, rejected);
+    }
     mkdirSync(join(tmp, 'noted'));
     writeFileSync(join(tmp, 'noted', 'a.js'), '// adapted from "The Book of Shaders"\nexport const a = () => 1;\n');
     check('[guard] words in a comment are no package', !copyArt(join(tmp, 'noted'), [], { game: now, cwd: tmp, dry: true }).packages.length);

@@ -34,15 +34,21 @@ export const SLOTS = {
     scope: 'ctx.emissive (vec3), diffuseColor',
     meaning: 'emitted light after the emissive map' },
   lighting:       { stage: 'fragment', node: { setup: 'setupLightingModel' },
-    scope: 'hooks { start, light, direct, after }: light(L, ctx) tints one light before shading, direct(L, ctx) runs per light, after(ctx) shapes summed light',
+    scope: 'start, light(L, ctx) tints each light, diffuseResponse(cosine) and indirectResponse(rgb) shape diffuse, surfaceResponse(input) replaces their sum, direct(L, ctx) runs per light, after(ctx) shapes totals',
     meaning: 'shape lighting: cloud shadows, wrap, shadow tint, rim, translucency' },
   output:         { stage: 'fragment', node: { setup: 'setupOutput' },
     scope: 'ctx.output (vec4, linear lit color, before fog and tone mapping)',
     meaning: 'the final lit color, before fog and tone mapping' },
 };
+/** @internal Only these lighting models use a cosine-weighted diffuse term. */
+export function supportsDiffuseResponse(m) {
+  return !!(m.isMeshLambertNodeMaterial || m.isMeshPhongNodeMaterial || m.isMeshStandardNodeMaterial ||
+    m.isMeshPhysicalNodeMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial || m.isMeshStandardMaterial || m.isMeshPhysicalMaterial);
+}
+
 const SLOT_NAMES = Object.keys(SLOTS);
 /** The lighting slot's hook names on the TSL side (render/fx/patchNodes.tsl.js) */
-export const LIGHT_HOOKS = ['start', 'light', 'direct', 'after'];
+export const LIGHT_HOOKS = ['start', 'light', 'direct', 'diffuseResponse', 'indirectResponse', 'surfaceResponse', 'after'];
 
 /**
  * Normalize a patch's `tsl` field to { slot: fn | hooks } and drop top-level `slot`.

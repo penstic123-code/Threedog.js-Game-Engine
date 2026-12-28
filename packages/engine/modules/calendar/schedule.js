@@ -23,7 +23,7 @@ export class Schedule {
     this.ticks = 0;         // steps seen: before the first, every state write (setup, engine:ready, URL params) is a set, not elapsed time
     this.seasons = new Set();   // onSeason handles on the global bus: this schedule made them, so dispose frees them
   }
-  get size() { return this.points.length + this.ranges.length; }
+  get size() { return this.points.length + this.ranges.length + this.seasons.size; }
   dispose() {
     for (const x of [...this.points, ...this.ranges]) x.dead = true;
     this.points = []; this.ranges = [];
@@ -45,7 +45,7 @@ export class Schedule {
     return { remove: () => { r.dead = true; this.ranges = this.ranges.filter(x => x !== r); } };
   }
   /** A callback that throws is a gameplay error (errors.js), like clock timers; the other timers still run */
-  _call(fn, arg) { try { fn(arg); } catch (err) { reportError(this.cal.engine, err, 'calendar timer'); } }
+  _call(fn, arg) { try { return fn(arg); } catch (err) { reportError(this.cal.engine, err, 'calendar timer'); } }
   onSeason(name, fn) {
     const h = this.cal.engine.events.on('season:change', s => { if (s === name) fn(s); }), remove = h.remove.bind(h);
     const mine = { ...h, remove: () => { this.seasons.delete(mine); remove(); } };
@@ -93,8 +93,8 @@ export class Schedule {
       if (p.catchUp === 'skip' && n > 1) continue;
       for (let d = p.catchUp === 'all' ? first : end; d <= end && !p.dead; d++) {
         const day = d + 1;
-        if (p.days && !(typeof p.days === 'function' ? p.days(day) : p.days.includes(day))) continue;
-        this._call(p.fn, day);
+        if (p.days && !(typeof p.days === 'function' ? this._call(p.days, day) : p.days.includes(day))) continue;
+        if (!p.dead) this._call(p.fn, day);
       }
     }
   }

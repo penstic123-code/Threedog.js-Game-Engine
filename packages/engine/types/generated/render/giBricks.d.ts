@@ -8,9 +8,9 @@ export function meanIrradiance(sh: any): number;
  * area light: its -z face normal, u its x axis), range (0 = unlimited, three's distance), decay, angle, penumbra, w, h. all = the light reaches every brick (directional, rect
  * area, hemisphere, environment: no finite cutoff), spot = the cone limits it. Only compared (lightWakes), never a physical quantity.
  * `out` is filled in place (records reused) and returned: a caller that compares every frame passes its own map, one that keeps the signature clones it (structuredClone)
- * @param {any} scene @param {Map<number | string, any>} [out] @returns {Map<number | string, any>}
+ * @param {any} scene @param {Map<number | string, any>} [out] @param {any} [areas] @returns {Map<number | string, any>}
  */
-export function lightSignature(scene: any, out?: Map<number | string, any>): Map<number | string, any>;
+export function lightSignature(scene: any, out?: Map<number | string, any>, areas?: any): Map<number | string, any>;
 /**
  * Whether brick b must bake again: a light changed (lightMoved, at b's own spacing) since `was`, the records of b's last bounce pass, and its old or its new self reaches b's box.
  * Comparing with the brick's own last pass, not the last frame, lets small moves add up
@@ -131,7 +131,7 @@ export class Volume {
     isReady: boolean;
     /** @type {Promise<void>} */ whenReady: Promise<void>;
     /** The level the box uses: spacing rounds to the nearest level (s or 2s, only these two); finer than the tier spacing is placed at the tier spacing, which info reports */
-    get lvl(): 0 | 1;
+    get lvl(): 1 | 0;
     info(): {
         failed?: string;
         probes: number;

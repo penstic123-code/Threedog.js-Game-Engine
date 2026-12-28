@@ -1,5 +1,5 @@
 // Project registry of the hub: the list of games on this machine, kept in THREEDOG_HOME (a temp folder here, never the real home).
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -27,8 +27,11 @@ export async function run({ check }) {
     writeFileSync(join(tmp, 'home', 'projects.json'), '{broken');
     check('a broken registry file reads as empty', listProjects(env).length === 0);
 
+    const registry = join(tmp, 'home', 'projects.json');
+    check('adding a project preserves the broken registry and names it', addProject(farmB, env).reason?.includes('projects.json') && readFileSync(registry, 'utf8') === '{broken');
+    writeFileSync(registry, JSON.stringify({ projects: [farmB] }));
     const initDir = join(tmp, 'newgame');
     spawnSync(process.execPath, [join(TOOLS, 'bin', 'threedog.mjs'), 'init', initDir], { cwd: tmp, encoding: 'utf8', env: { ...process.env, ...env } });
-    check('threedog init registers the new game', listProjects(env).some(p => p.dir === initDir));
+    check('threedog init registers the new game', listProjects(env).some(p => p.dir === initDir) && listProjects(env).some(p => p.dir === farmB));
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }

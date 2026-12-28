@@ -110,11 +110,20 @@ class Writers {
     this.top = new Map();    // 'fog.far' -> record (scene, fog and renderer values)
     this.parts = new WeakMap();   // light or material -> { intensity: record, ... }
     this.hooked = new WeakMap();  // object -> Map(key -> record): one accessor per property, so a second record of it (a color two objects share, an owned value that is also a picture value) answers through the first
+    // WeakMap alone cannot return properties at teardown. Index one weak reference per object,
+    // so temporary meshes are still collectable while the editor keeps a scene open.
+    this.watched = new Set();
+    this.collected = new FinalizationRegistry(ref => this.watched.delete(ref));
     this.shared = new Map();      // shared point -> its history (no record: nothing is hooked)
     const s = e.scene, r = e.renderer;
     this.number(r, 'toneMapping', this.named('renderer.toneMapping', NOT.start));
     this.number(r, 'toneMappingExposure', this.named('renderer.toneMappingExposure', NOT.start));
     this.number(r.shadowMap, 'enabled', this.named('renderer.shadowMap.enabled', NOT.start));   // the shared point is engine.gfx.shadows.enabled; a direct write here is reported like any other
+    this._bindScene(s);
+    for (const o of e._owned?.values() ?? []) this.owned(o);   // the view's values exist before this tool does
+  }
+
+  _bindScene(s) {
     for (const k of ['environmentIntensity', 'backgroundIntensity']) this.number(s, k, this.named('scene.' + k, NOT.start));
     this.number(s, 'environment', this.named('scene.environment', NOT.none));
     const bg = this.named('scene.background', NOT.start);
@@ -132,7 +141,17 @@ class Writers {
       const m = /** @type {any} */ (o).material;
       if (m) for (const x of [].concat(m)) this.material(x);
     } });
-    for (const o of e._owned?.values() ?? []) this.owned(o);   // the view's values exist before this tool does
+  }
+
+  rebindScene(s) {
+    if (this.dead) return;
+    this.view?.remove();
+    this.roots?.remove();
+    for (const k of ['scene.environmentIntensity', 'scene.backgroundIntensity', 'scene.environment', 'scene.background', 'scene.fog', 'scene.fogNode', 'fog.near', 'fog.far', 'fog.density', 'fog.color']) {
+      const old = this.top.get(k);
+      if (old) { this.top.delete(k); this.release(old); }
+    }
+    this._bindScene(s);
   }
 
   /**
@@ -149,11 +168,15 @@ class Writers {
         const [next, ...rest] = live;
         next.same = null; (next.at3 ??= []).push(at); next.sharers = rest; for (const s of rest) s.same = next;
         at.mine.set(at.key, next);
-      } else {
-        const v = at.o[at.key];   // no live record: back to a plain property
-        at.mine.delete(at.key);
-        Object.defineProperty(at.o, at.key, { value: v, writable: true, configurable: true, enumerable: true });
-      }
+      } else this.restore(at);
+    }
+  }
+
+  restore({ o, key, mine, get }) {
+    mine.delete(key);
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    if (d?.get === get && d.configurable) {
+      Object.defineProperty(o, key, { value: get(), writable: true, configurable: true, enumerable: d.enumerable });
     }
   }
 
@@ -165,12 +188,17 @@ class Writers {
     const had = mine?.get(key);
     if (had) { if (had !== rec) { rec.same = had; (had.sharers ??= []).push(rec); } return true; }
     const d = Object.getOwnPropertyDescriptor(o, key);
-    if (!d || !('value' in d) || !d.configurable) { if (rec.why !== NOT.none || !d) rec.why = NOT.own; return false; }
-    if (!mine) this.hooked.set(o, mine = new Map());
-    mine.set(key, rec); (rec.at3 ??= []).push({ o, mine, key });
+    if (!d?.writable || !d.configurable) { if (rec.why !== NOT.none || !d) rec.why = NOT.own; return false; }
+    if (!mine) {
+      this.hooked.set(o, mine = new Map());
+      const ref = new WeakRef(o);
+      this.watched.add(ref);
+      this.collected.register(o, ref);
+    }
     let v = d.value;
-    const t = this;
-    Object.defineProperty(o, key, { configurable: true, enumerable: d.enumerable, get: () => v,
+    const t = this, get = () => v;
+    mine.set(key, rec); (rec.at3 ??= []).push({ o, mine, key, get });
+    Object.defineProperty(o, key, { configurable: true, enumerable: d.enumerable, get,
       set(x) { if (x === v) return; v = x; t.wrote(mine.get(key) ?? rec); after?.(x); } });   // mine.get: whoever answers for the property now (release may hand it on)
     return true;
   }
@@ -443,7 +471,17 @@ class Writers {
   frameStart() { this.view.sync(); if (this.hooksRan) this.frame++; this.hooksRan = true; }
   /** After the draw. The fixed steps before the next hooks count with that next frame, which is what they lead to */
   frameEnd() { this.drawing = false; this.frame++; this.hooksRan = false; }
-  dispose() { this.dead = true; this.view.remove(); this.roots.remove(); }
+  dispose() {
+    this.dead = true; this.view.remove(); this.roots.remove();
+    for (const ref of this.watched) {
+      const o = ref.deref();
+      if (!o) continue;
+      for (const rec of this.hooked.get(o).values()) {
+        for (const at of rec.at3 ?? []) if (at.mine.get(at.key) === rec) this.restore(at);
+      }
+    }
+    this.watched.clear();
+  }
 }
 
 /** @param {any} e */

@@ -6,7 +6,6 @@
 import { Things, snap, write, moduleOwnerOf, unsavedWhy } from './things.js';
 import { closest, DEV, goodPos } from '../base/validate.js';
 import { onSceneRoot, reenter } from './sceneDelta.js';
-import { thawContent } from '../../render/staticGeometry.js';
 import { codedError } from '../base/errorHints.js';
 
 /** Apply a thing.set patch: a move counts as leaving and entering the scene (sceneDelta.js reenter), so what follows the static world (the GI cover) redraws where
@@ -52,6 +51,7 @@ function nativeThing(e, en, root) {
  */
 export function findThing(e, q) {
   const T = e._things;
+  if (!T) return null;
   if (typeof q === 'string') {
     if (T.source(q)) return recordAsThing(e, q);
     const o = T.live(q) ?? e.scene.getObjectByName(q);
@@ -62,14 +62,19 @@ export function findThing(e, q) {
   return id ? recordAsThing(e, id) : native(e, T.entryOf(q));
 }
 /** A world-owned entry that world no longer answers for is a torn-down model (template models are only detached): not a thing */
-const native = (e, hit) => hit && hit[0].owner !== 'world' ? nativeThing(e, hit[0], hit[1]) : null;
+function native(e, hit) {
+  if (!hit || hit[0].owner === 'world') return null;
+  const [entry, obj] = hit;
+  if (!e._things.byId.has(entry.id)) e._things.byId.set(entry.id, new WeakRef(obj));
+  return nativeThing(e, entry, obj);
+}
 function recordAsThing(e, id) {
   const src = e._things.source(id), r = src.explain(id);
   const out = { ...r, owner: 'world', at: r.definedAt ?? null, phase: r.spawned ? 'play' : 'setup', saved: 'record', ...SAY.record, edit: editText(null, 'record', r.edit) };
   return Object.defineProperty(out, 'object', { get: () => src.view(id), enumerable: false });
 }
 /** Every id engine.thing knows (for "did you mean") */
-function thingIds(e) { return [...e._things.recordIds(), ...e._things.byId.keys()]; }
+function thingIds(e) { return e._things ? [...e._things.recordIds(), ...e._things.byId.keys()] : []; }
 export const hintThing = (e, id) => { const c = closest(String(id), thingIds(e)); return c ? ` (did you mean '${c}'?)` : ''; };
 
 /** Normalise thing.set args into a patch of arrays (rotation as a number = yaw; scale as a number = uniform) */
@@ -92,17 +97,17 @@ export function installThings(e) {
   // remove, the save tier), because the owner's rule is that what the engine can see it plugs in without an extra call. Only roots right
   // under the scene: a child added to a root belongs to that root's entry (entryOf walks up). engine.add registers before it attaches,
   // so its options win; a module's own objects carry their module owner (engineOwned) and never count as the game's.
-  e._adoptAdds = onSceneRoot(e.scene, o => {
+  const enter = (o, borrowed = false) => {
     if (T.byObj.has(o)) return;
     const owner = moduleOwnerOf(o);
     let stack = null;
-    if (DEV && !owner && T.wantStack()) {   // frame 0 here, 1 the Object3D.add hook, 2 the game line that called scene.add
+    if (DEV && !borrowed && !owner && T.wantStack()) {   // frame 0 here, 1 the Object3D.add hook, 2 the game line that called scene.add
       const lim = Error.stackTraceLimit; Error.stackTraceLimit = 4;
       try { stack = new Error(); } finally { Error.stackTraceLimit = lim; }
     }
-    T.add(o, owner ? { owner } : null, stack);
-  }, o => {
-    thawContent(o);   // static content that left: its parts compose their matrices again (render/staticGeometry.js)
+    T.add(o, owner ? { owner } : null, stack, borrowed);
+  };
+  const unregister = o => {
     // Release-on-remove: a root with no stable id taken off the scene (scene.remove of a bullet) is forgotten, else a game adding and
     // removing ten bullets a second grew byId by 36 000 entries an hour, all walked by describe(). Checked after the current code finishes
     // (a microtask), so a remove and re-add on the same line (three's add detaches first, a move between parents) keeps its id;
@@ -110,9 +115,18 @@ export function installThings(e) {
     const en = T.byObj.get(o);
     if (!en || en.stable || T.gone.has(en.id) || !(en.owner === 'game' || en.owner.startsWith('engine:'))) return;
     queueMicrotask(() => { let r = o; while (r.parent) r = r.parent; if (r !== e.scene && T.byObj.get(o) === en) T.forget(o); });
-  });
-  // what a module put in the scene before the registry existed (the default sun is made first) gets its module owner too
-  for (const o of e.scene.children) { const owner = moduleOwnerOf(o); if (owner && !T.byObj.has(o)) T.add(o, { owner }, null); }
+  };
+  let watch = onSceneRoot(e.scene, enter, unregister);
+  for (const o of e.scene.children) enter(o, true);
+  e._adoptAdds = {
+    remove() { watch.remove(); },
+    rebind(old, next) {
+      watch.remove();
+      for (const o of old.children) unregister(o);
+      watch = onSceneRoot(next, enter, unregister);
+      for (const o of next.children) enter(o, true);
+    },
+  };
   T.explainers = [];   // explain contributions from modules (see thingExplain.js)
   /**
    * Add a contribution to engine.explain({ thing: id }): fn(engine, thing, out) may fill out.state / out.rules (or add keys) for the things its module owns.
@@ -121,7 +135,7 @@ export function installThings(e) {
    * @example engine.explainWith((e, t, out) => { const r = e.myRecords.get(t.id); if (r) out.state = { ...r }; });
    */
   e.explainWith = fn => { T.explainers.push(fn); return { remove: () => { T.explainers = T.explainers.filter(x => x !== fn); } }; };
-  e.saves.define('scene', { atomic: true, save: () => T.save(), load: d => T.load(d) });
+  e.saves?.define('scene', { atomic: true, save: () => T.save(), load: d => T.load(d) });
   const kindOf = id => T.source(id) ? 'record' : T.live(id) ? T.tier(T.byObj.get(T.live(id))) : null;
   const reasons = {
     noThing: 'no world record or engine.add object has this id (engine.thing(id) suggests the closest one)',
@@ -199,7 +213,7 @@ export function describeScene(e) {
     // still answers until the garbage collector runs, and the count would follow the collector, not the scene
     if (en.owner === 'game') { n.game++; n[tier]++; } else if (!o.parent) continue; else if (tier === 'record') n.world++; else n.engine++;
   }
-  const ov = e.dev.overrides();
+  const ov = e.dev?.overrides?.() ?? [];
   const out = { ...n, ...(ov.length && { overrides: ov, overridesNote: 'diagnostic: the screen differs from the real state until engine.dev.clear(owner)' }), unsaved: T.lost().map(en => `${en.id} (${en.at ? en.at + ', ' : ''}${unsavedWhy(en)}${en.op ? ` by op ${en.op}` : ''})`),
     conflicts: [...T.conflicts], orphans: T.orphans() };
   if (T.atCapped) out.atCapped = true;   // dev stacks stopped: later objects have at: null
@@ -208,6 +222,7 @@ export function describeScene(e) {
 
 /** engine.thing(idOrObj): throws with the closest id when nothing matches @internal */
 export function thing(e, q) {
+  if (!e._things) throw codedError('thing-id', 'engine.thing needs gameplay:true for registered identities. Use the Three.js object or scene.getObjectByName(name) for ordinary scene content.');
   const t = findThing(e, q);
   if (t) return t;
   const what = typeof q === 'string' ? `'${q}'` : q?.isObject3D ? `an unregistered ${q.type}` : JSON.stringify(q);

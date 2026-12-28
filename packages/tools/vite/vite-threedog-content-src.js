@@ -13,7 +13,7 @@ import { keyName } from '../lib/ast-value.mjs';
 const CONTENT_RE = /[\\/]content[\\/](?:[^\\/]+[\\/])?[^\\/]+\.js$/;
 
 /** Line number (1-based) of each character offset: binary search over line starts */
-function lineIndex(code) {
+export function lineIndex(code) {
   const starts = [0];
   for (let i = 0; i < code.length; i++) if (code.charCodeAt(i) === 10) starts.push(i + 1);
   return off => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= off) lo = m; else hi = m - 1; } return lo + 1; };

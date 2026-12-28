@@ -2,7 +2,8 @@
 const $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const api = (path, method = 'GET', body) => fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
-  .then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }));
+  .then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }))
+  .catch(e => ({ ok: false, status: 0, data: { reason: e.message } }));
 const when = t => t ? new Date(t).toLocaleString() : 'never';
 let toastTimer;
 const toast = (msg, url) => {   // url: shown as a link (a blocked popup must not lose the address)
@@ -30,12 +31,17 @@ const cardsHtml = projects => projects.map(p => `<div class="card">
         ${p.exists ? '' : `<div><button data-remove="${p.id}">Remove</button></div>`}
       </div></div>`).join('') || '<p class="small">No projects yet. Create one or add a folder below.</p>';
 function bindCards() {
-  app.querySelectorAll('[data-remove]').forEach(b => { b.onclick = async () => { await api('/api/projects/' + b.dataset.remove, 'DELETE'); listView(); }; });
+  app.querySelectorAll('[data-remove]').forEach(b => { b.onclick = async () => {
+    const x = await api('/api/projects/' + b.dataset.remove, 'DELETE');
+    if (!x.ok) return toast(x.data?.reason || 'could not remove');
+    listView();
+  }; });
   app.querySelectorAll('.thumb img').forEach(i => { i.onclick = e => { e.preventDefault(); location.hash = i.closest('a').getAttribute('href'); }; });
 }
 // Why only the grid is redrawn when the page is already showing: a live update must not wipe what is being typed in the forms below
 async function listView() {
   const r = await api('/api/projects'), projects = r.data, grid = $('#cards');
+  if (!r.ok) return toast(r.data?.reason || 'could not load the project list');
   if (grid) { grid.innerHTML = cardsHtml(projects); return bindCards(); }
   lastParent = lastParent || (await api('/api/defaults')).data.parent;
   app.innerHTML = `<h1>Projects</h1>
@@ -67,7 +73,7 @@ async function listView() {
 // ---- wall view ----
 async function wallView(id) {
   const r = await api('/api/projects/' + id);
-  if (!r.ok) { app.innerHTML = '<p>Project not found. <a href="#/">Back</a></p>'; return; }
+  if (!r.ok) { app.innerHTML = `<p>${esc(r.data?.reason || 'Project not found')}. <a href="#/">Back</a></p>`; return; }
   const p = r.data;
   app.innerHTML = `<p><a href="#/">&larr; Projects</a></p><h1>${esc(p.name)} ${badges(p)}</h1>
     <div class="small">${esc(p.dir)} · updated ${when(p.updatedAt)}</div>
@@ -84,8 +90,16 @@ async function wallView(id) {
       <div class="body"><div class="name">${esc(pt.name)}</div>
         <div class="small">${pt.shots[0] ? when(pt.shots[0].at) : ''}</div>
         ${pt.error ? `<div class="err">${esc(pt.error)}</div>` : ''}</div></div>`).join('') || '<p class="small">No pictures yet.</p>'}</div>`;
-  $('#reshoot').onclick = async () => { await api(`/api/projects/${id}/reshoot`, 'POST'); toast('queued'); };
-  $('#remove').onclick = async () => { await api('/api/projects/' + id, 'DELETE'); location.hash = '#/'; };
+  $('#reshoot').onclick = async () => {
+    const x = await api(`/api/projects/${id}/reshoot`, 'POST');
+    if (!x.ok) return toast(x.data?.reason || 'could not re-shoot');
+    toast('queued');
+  };
+  $('#remove').onclick = async () => {
+    const x = await api('/api/projects/' + id, 'DELETE');
+    if (!x.ok) return toast(x.data?.reason || 'could not remove');
+    location.hash = '#/';
+  };
   app.querySelectorAll('[data-open]').forEach(b => { b.onclick = async () => {
     b.disabled = true; toast('starting the dev server…');
     const x = await api(`/api/projects/${id}/open`, 'POST', { what: b.dataset.open });
@@ -136,6 +150,14 @@ es.onmessage = e => {
 };
 addEventListener('focusout', () => setTimeout(settle, 0));
 
-$('#icon-btn').onclick = async () => { const x = await api('/api/shortcut', 'POST'); toast(x.data.message || 'done'); };
-$('#quit-btn').onclick = async () => { await api('/api/quit', 'POST'); document.body.innerHTML = '<main><h1>Hub closed</h1><p class="small">Run threedog hub to start it again.</p></main>'; };
+$('#icon-btn').onclick = async () => {
+  const x = await api('/api/shortcut', 'POST');
+  if (!x.ok) return toast(x.data?.reason || x.data?.message || 'could not update desktop icon');
+  toast(x.data?.message || 'done');
+};
+$('#quit-btn').onclick = async () => {
+  const x = await api('/api/quit', 'POST');
+  if (!x.ok) return toast(x.data?.reason || 'could not quit');
+  document.body.innerHTML = '<main><h1>Hub closed</h1><p class="small">Run threedog hub to start it again.</p></main>';
+};
 route();

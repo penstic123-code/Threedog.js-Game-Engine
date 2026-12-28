@@ -19,7 +19,7 @@ export const probeMaxDist = spacingLength => 1.5 * spacingLength;
 // Octahedral mapping (unit vector <-> [-1,1]^2), same as HLSL _rtOctEncode / _rtOctDecode
 const signNotZero = v => select(v.greaterThanEqual(0), float(1), float(-1));
 const octEncode = Fn(([v0]) => {
-  const v = v0.div(abs(v0.x).add(abs(v0.y)).add(abs(v0.z)));
+  const v = v0.div(max(abs(v0.x).add(abs(v0.y)).add(abs(v0.z)), 1e-9));
   const folded = vec2(abs(v.y).oneMinus(), abs(v.x).oneMinus()).mul(vec2(signNotZero(v.x), signNotZero(v.y)));
   return select(v.z.lessThan(0), folded, v.xy);
 });
@@ -34,12 +34,17 @@ export const octDecode = Fn(([e]) => {
 // Fetched with textureLoad (no padding between bricks in the pool, a float error from sampling at texel centers would mix in a neighboring slot):
 // the pool's 7 sub-volumes are stacked along z, sub-volume t starts at layer t x zSub, probe p sits p above the brick slot's start base
 const LUMA = vec3(0.2126, 0.7152, 0.0722);
-function probeSH(sh, base, zSub, p, n) {
+function probeSH(sh, base, zSub, p, n, reflDir = null) {
   const s = t => sh.load(ivec3(base.x.add(p.x), base.y.add(p.y), base.z.add(p.z).add(zSub.mul(t))));
   const s0 = s(0), s1 = s(1), s2 = s(2), s3 = s(3), s4 = s(4), s5 = s(5), s6 = s(6);
   const b1y = vec3(s0.w, s1.xy), b1z = vec3(s1.zw, s2.x), b1x = s2.yzw;
   const arr = array([s0.xyz, b1y, b1z, b1x, s3.xyz, vec3(s3.w, s4.xy), vec3(s4.zw, s5.x), s5.yzw, s6.xyz]);
-  return { val: getShIrradianceAt(n, arr).max(vec3(0)), c0: max(dot(s0.xyz, LUMA), 0), flux: vec3(dot(b1x, LUMA), dot(b1y, LUMA), dot(b1z, LUMA)) };
+  return {
+    val: getShIrradianceAt(n, arr).max(vec3(0)),
+    specVal: reflDir ? getShIrradianceAt(reflDir, arr).max(vec3(0)) : null,
+    c0: max(dot(s0.xyz, LUMA), 0),
+    flux: vec3(dot(b1x, LUMA), dot(b1y, LUMA), dot(b1z, LUMA)),
+  };
 }
 
 /** One loop pass per corner of a probe cell: body(off), off = the corner's 0 / 1 offset on each axis */
@@ -195,6 +200,8 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share, outAmb = null) 
     const ambSum = outAmb ? vec3(0).toVar() : null, ambW = outAmb ? float(0).toVar() : null, openAmbW = outAmb ? float(0).toVar() : null;
     const wantDir = !!(outAmb?.bentNormal && outAmb?.aoScalar && outAmb?.dirRatio);
     const fluxSum = wantDir ? vec3(0).toVar() : null, fluxBase = wantDir ? float(0).toVar() : null;
+    const wantSpec = !!(outAmb?.reflDir && outAmb?.specIrr);
+    const specSum1 = wantSpec ? vec3(0).toVar() : null, specSum0 = wantSpec ? vec3(0).toVar() : null, specSumE = wantSpec ? vec3(0).toVar() : null;
     eachCorner(off => {
       const p = min(base.add(off), maxIdx).toVar();
       const tri = mix(alpha.oneMinus(), alpha, vec3(off)), triW = tri.x.mul(tri.y).mul(tri.z);
@@ -204,7 +211,8 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share, outAmb = null) 
       const w1 = decodeWNode(o.w);
       If(w1.inactive.or(w1.covered.or(w1.eave).not().and(f.greaterThanEqual(1))), () => { Continue(); });   // Disabled, or open-air probes when f = 1 (covered probes are read even at f = 0: the open-air share borrows from them; eave probes are read even at f = 1: the covered share borrows from them)
       const pp = center.add(o.xyz);
-      const wb = dot(normalize(pp.sub(pos)), N).add(1).mul(0.5);
+      const toProbe = pp.sub(pos);
+      const wb = dot(toProbe.div(max(length(toProbe), 1e-9)), N).add(1).mul(0.5);
       const open = wb.mul(wb).add(0.2), w = open.toVar();
       const fromProbe = P.sub(pp), d = length(fromProbe).toVar();
       const uv = vec2(cell).mul(DEPTH_TILE).add(1).add(octEncode(fromProbe.div(max(d, 1e-4))).mul(0.5).add(0.5).mul(DEPTH_N)).div(g.depthSize);
@@ -224,9 +232,10 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share, outAmb = null) 
         wsum0.addAssign(w); seen0.addAssign(share1); wsky0.addAssign(w);
         if (outAmb) openAmbW.addAssign(triW.mul(front));
       }).Else(() => {   // A sky probe does not read SH: its light is the ambient share in keep
-        const shSample = probeSH(g.sh, g.shBase, g.zSub, p, dir);
+        const shSample = probeSH(g.sh, g.shBase, g.zSub, p, dir, wantSpec ? outAmb.reflDir : null);
         const shVal = shSample.val.toConst();
         const weighted = shVal.mul(w);
+        const specWeighted = wantSpec ? shSample.specVal.mul(w).toConst() : null;
         if (wantDir) {
           fluxSum.addAssign(shSample.flux.mul(w));
           fluxBase.addAssign(shSample.c0.mul(w));
@@ -241,9 +250,18 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share, outAmb = null) 
             openAmbW.addAssign(aw);
           });
         }
-        If(w1.covered, () => { sum1.addAssign(weighted); wsum1.addAssign(w); seen1.addAssign(share1); }).Else(() => {
-          If(w1.lent.not(), () => { sum0.addAssign(weighted); wsum0.addAssign(w); seen0.addAssign(share1); });   // Eave probes that only lend and do not count as open air (auto-laid bricks) stay out of the open-air accumulation
-          If(w1.eave, () => { sumE.addAssign(weighted); wsumE.addAssign(w); seenE.addAssign(share1); });
+        If(w1.covered, () => {
+          sum1.addAssign(weighted); wsum1.addAssign(w); seen1.addAssign(share1);
+          if (wantSpec) specSum1.addAssign(specWeighted);
+        }).Else(() => {
+          If(w1.lent.not(), () => {
+            sum0.addAssign(weighted); wsum0.addAssign(w); seen0.addAssign(share1);
+            if (wantSpec) specSum0.addAssign(specWeighted);
+          });   // Eave probes that only lend and do not count as open air (auto-laid bricks) stay out of the open-air accumulation
+          If(w1.eave, () => {
+            sumE.addAssign(weighted); wsumE.addAssign(w); seenE.addAssign(share1);
+            if (wantSpec) specSumE.addAssign(specWeighted);
+          });
         });
       });
     });
@@ -251,6 +269,11 @@ export function probeGridIrradiance(g, R, P, pos, N, dir, share, outAmb = null) 
     // Same as readProbeCell: of the open-air share (1−f), the (1−c₀) that cannot see open-air probes borrows c₁·E₁ from what the covered layer sees; of the covered share f, the (1−c₁) that cannot see covered probes borrows only eave probes cₑ·Eₑ (see the function header)
     const E1 = sum1.div(max(wsum1, 1e-8)), E0 = sum0.div(max(wsum0, 1e-8)), Ee = sumE.div(max(wsumE, 1e-8));
     const irradiance = E1.mul(c1).add(Ee.mul(ce).mul(c1.oneMinus())).mul(f).add(E0.mul(c0).add(E1.mul(c1).mul(c0.oneMinus())).mul(f.oneMinus()));
+    if (wantSpec) {
+      // Reuse the same visibility/layer weights along the mirror reflection direction for directional room specular fallback (zero extra texture fetches).
+      const S1 = specSum1.div(max(wsum1, 1e-8)), S0 = specSum0.div(max(wsum0, 1e-8)), Se = specSumE.div(max(wsumE, 1e-8));
+      outAmb.specIrr.assign(S1.mul(c1).add(Se.mul(ce).mul(c1.oneMinus())).mul(f).add(S0.mul(c0).add(S1.mul(c1).mul(c0.oneMinus())).mul(f.oneMinus())));
+    }
     const covMiss = f.mul(c1.oneMinus()).mul(ce.oneMinus()).toConst();
     const covKeep = covMiss.mul(share.sky).toConst();
     const edgeMiss = f.oneMinus().mul(c0.oneMinus()).mul(c1.oneMinus()).toConst();

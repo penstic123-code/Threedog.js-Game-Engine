@@ -53,9 +53,9 @@ class TopDownRig extends RigBase {
     this._actions = [i.define('rotateLeft', { label: 'camera.rotateLeft', optional: true, owner: 'cameras' }), i.define('rotateRight', { label: 'camera.rotateRight', optional: true, owner: 'cameras' })];
   }
   exit() { super.exit(); for (const a of this._actions ?? []) a.remove(); this._actions = null; }
-  _snap() { if (this.target) this.moveTo(this.target, { instant: true }); }
+  _snap() { if (this.target) this.moveTo(this._point(), { instant: true }); }
   /** @internal the followed object changed (see RigBase._resolve). While following, WASD moves the character; manual drag/edge pan drops the follow (not with followLock) */
-  _follow(obj) { this.target = obj; this.following = !!obj; if (obj) this.moveTo(obj); }
+  _follow(obj) { this.target = obj; this.following = !!obj; if (obj) this.moveTo(this._point()); }
   /** Move the view somewhere; with instant true there is no smoothing */
   moveTo(position, { instant = false } = {}) { const [x, z] = xzOf(position); this.center.set(x, 0, z); this._clamp(); if (instant) { this._f.copy(this.center); this._place(); } }
   /** The display centre: the focus on the ground */
@@ -105,7 +105,7 @@ class TopDownRig extends RigBase {
         if (input.down('rotateRight')) this.yaw -= this.rotateSpeed * dt;
       }
     }
-    if (this.following && this.target) { this.center.x = this.target.position.x; this.center.z = this.target.position.z; }
+    if (this.following && this.target) { const p = this._point(); this.center.set(p.x, 0, p.z); }
     this._clamp();
     const k = 1 - Math.exp(-this.smoothing * dt);
     this._f.x += (this.center.x - this._f.x) * k; this._f.z += (this.center.z - this._f.z) * k;

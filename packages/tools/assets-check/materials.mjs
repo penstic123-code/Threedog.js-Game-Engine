@@ -3,6 +3,23 @@
 // three's color management manual says the same: color textures get SRGBColorSpace, data textures stay NoColorSpace. A file cannot carry a "sRGB flag"
 // that differs from the slot, so "mis-marked" means: the texture's name or file says it is data but a color slot uses it, or the reverse, or one texture
 // sits in both kinds of slot (it can only have one color space).
+// glTF Transform records the transfer function on each texture edge, including material extensions.
+export function materialTextures(material) {
+  const uses = [];
+  for (const owner of [material, ...material.listExtensions()]) {
+    const edges = owner.getGraph().listChildEdges(owner);
+    for (const edge of edges) {
+      const texture = edge.getChild();
+      if (texture.propertyType !== 'Texture') continue;
+      const name = edge.getName();
+      const info = edges.find(e => e.getName() === name + 'Info')?.getChild();
+      uses.push({ name, slot: name.replace(/Texture$/, ''), texture, color: !!edge.getAttributes().isColor,
+        normal: /normalTexture$/i.test(name), uv: info?.getExtension('KHR_texture_transform')?.getTexCoord() ?? info?.getTexCoord() ?? 0 });
+    }
+  }
+  return uses;
+}
+
 const COLOR_HINT = /(albedo|base_?colou?r|diffuse|_col(or)?\b|emissi)/i;
 const DATA_HINT = /(normal|_nrm\b|_nor\b|rough|metal|_orm\b|_mr\b|_ao\b|occlusion|height|bump)/i;
 const FOLIAGE = /(leaf|leaves|grass|plant|fence|tree|bush|vine|flower|hair|lattice|wire)/i;
@@ -17,8 +34,8 @@ export function reviewMaterials(doc, core) {
   const root = doc.getRoot(), hint = t => `${t.getName() || ''} ${t.getURI() || ''}`;
   for (const mat of root.listMaterials()) {
     const where = `material ${mat.getName() || '(unnamed)'}`;
-    const color = { baseColor: mat.getBaseColorTexture(), emissive: mat.getEmissiveTexture() };
-    const data = { normal: mat.getNormalTexture(), occlusion: mat.getOcclusionTexture(), metallicRoughness: mat.getMetallicRoughnessTexture() };
+    const color = {}, data = {};
+    for (const u of materialTextures(mat)) (u.color ? color : data)[u.slot] = u.texture;
     for (const [slot, t] of Object.entries(color)) if (t && DATA_HINT.test(hint(t)) && !COLOR_HINT.test(hint(t))) add('warn', 'data-in-color-slot', where,
       `texture "${t.getName() || t.getURI()}" looks like data (name says ${DATA_HINT.exec(hint(t))[0]}) but is used as ${slot}, so it is read as sRGB and shaded wrongly. Move it to the data slot, or rename it if it really is color.`);
     for (const [slot, t] of Object.entries(data)) if (t && COLOR_HINT.test(hint(t)) && !DATA_HINT.test(hint(t))) add('warn', 'color-in-data-slot', where,
@@ -36,14 +53,10 @@ export function reviewMaterials(doc, core) {
     }
   }
   // Textures: UV presence per mesh primitive, size
-  const matUsesTex = m => [m.getBaseColorTexture(), m.getEmissiveTexture(), m.getNormalTexture(), m.getOcclusionTexture(), m.getMetallicRoughnessTexture()].some(Boolean);
   const bad = new Set();
   for (const mesh of root.listMeshes()) for (const p of mesh.listPrimitives()) {
     const m = p.getMaterial();
-    if (!m || !matUsesTex(m)) continue;
-    const slots = [[m.getBaseColorTexture(), m.getBaseColorTextureInfo()], [m.getEmissiveTexture(), m.getEmissiveTextureInfo()], [m.getNormalTexture(), m.getNormalTextureInfo()],
-      [m.getOcclusionTexture(), m.getOcclusionTextureInfo()], [m.getMetallicRoughnessTexture(), m.getMetallicRoughnessTextureInfo()]];
-    for (const [t, info] of slots) if (t && !p.getAttribute('TEXCOORD_' + info.getTexCoord())) bad.add(`${mesh.getName() || '(unnamed mesh)'}|${m.getName()}`);
+    if (m && materialTextures(m).some(u => !p.getAttribute('TEXCOORD_' + u.uv))) bad.add(`${mesh.getName() || '(unnamed mesh)'}|${m.getName()}`);
   }
   for (const k of bad) { const [mesh, mat] = k.split('|'); add('warn', 'texture-without-uv', `mesh ${mesh}`,
     `material ${mat || '(unnamed)'} has a texture but this mesh has no matching UV set, so the texture shows one flat pixel. Unwrap it in Blender (UV Editing) and export again.`); }

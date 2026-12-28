@@ -42,7 +42,7 @@ export function buildJob(engine, o) {
     if (gone()) return late(obj);
     // halted, outside a step: no frame will run engine.jobs and there is no frame budget to keep, so a world model is attached as it arrives (what a halted
     // test or tool reads after its step and one await); a stream entry still waits for the next step's jobs phase
-    if (o.haltedNow && engine.dev.halted && !engine.jobs.stepping) { try { fn(); } catch (err) { o.fail(err); } o.arrived?.(); return; }
+    if (o.haltedNow && engine._runtime.halted && !engine.time.stepping) { try { fn(); } catch (err) { o.fail(err); } o.arrived?.(); return; }
     let set = attaching.get(engine); if (!set) attaching.set(engine, set = new Set());
     const a = { obj, late };
     set.add(a);
@@ -66,8 +66,9 @@ export function buildJob(engine, o) {
   };
   const step = () => {
     if (!wanted()) return o.done(null);
-    const t0 = performance.now(), r = o.build();   // measure: the 'stream' stage of engine.dev.budget.cost
-    engine.dev.budget.cost.end('stream', t0);
+    const cost = engine._runtime.budget?.cost;
+    const t0 = cost ? performance.now() : 0, r = o.build();   // measure: the streaming build step
+    cost?.end('stream', t0);
     if (r && typeof r.then === 'function') return r.then(obj => inJob(obj, () => show(obj)), o.fail);
     show(r);   // synchronous build: attached on the spot when nothing needs readying
   };

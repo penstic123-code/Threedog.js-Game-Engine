@@ -30,7 +30,7 @@ export function templateLines(c, files, g) {
   if (!names.length) return [];
   const code = files.map(f => [f, noComments(read(f))]);
   const ops = opsDefined(code.map(x => x[1]).join('\n'));
-  const spawned = {};
+  const spawned = Object.create(null);
   for (const [f, text] of code) for (const m of text.matchAll(/\b(?:engine|e)\.content\.spawn\(\s*'([\w-]+)'/g)) (spawned[m[1]] ||= new Set()).add(g(f));
   const fn = v => typeof v === 'function' ? '(fn)' : v;
   const show = v => v === undefined ? '—' : typeof v === 'function' ? '(fn)' : typeof v === 'object' ? JSON.stringify(v, (k, x) => typeof x === 'function' ? '(fn)' : x) : String(v);

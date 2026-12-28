@@ -57,7 +57,7 @@ function amount(e, o) {
 function* jumpSteps(e, seconds) {
   const cal = e.usable('calendar') ? e.calendar : null, time = e.time;
   let left = seconds, ended = false;
-  const generation = e.saves.generation;
+  const generation = e.saves?.generation ?? 0;
   for (const h of e._hooks.fixed) if (!h.mod.skip && !h.mod.skipKind && !h.mod.noSkip) warnOnce(fmt(STRINGS.noSkip, { name: h.name }));   // said at skip time, once per module: a skip that silently leaves a module behind
   const bare = e.data?.describe().systems.filter(s => !s.skip).map(s => s.name);
   if (bare?.length) warnOnce(fmt(STRINGS.dataSkip, { names: bare.join(', ') }));   // skipped time passes these by: said once, with the way out
@@ -66,7 +66,7 @@ function* jumpSteps(e, seconds) {
     let segs = 0;
     while (left > 0 && !ended && e.phase !== 'disposed') {
       // a quick load (saves.load) landed between two segments: it sends no session:end, and the rest of the jump would push the loaded state on
-      if (e.saves.generation !== generation) { ended = true; break; }
+      if ((e.saves?.generation ?? 0) !== generation) { ended = true; break; }
       // calendar seconds per fixed second, read per segment (an ended mod changes it); a stopped calendar (0) would need infinite fixed seconds: skip as if at 1x
       const r = time.speed, ts = r > 0 ? r : 1;
       const minStep = Math.max(NUDGE, left * Number.EPSILON * 4);
@@ -90,7 +90,7 @@ function* jumpSteps(e, seconds) {
       if (!done) yield;
     }
   } finally { off.remove(); }
-  if (ended || e.saves.generation !== generation || e.phase === 'disposed') return null;   // also a quick load that landed after the last segment: the jump did not touch the new state
+  if (ended || (e.saves?.generation ?? 0) !== generation || e.phase === 'disposed') return null;   // also a quick load that landed after the last segment: the jump did not touch the new state
   e.events.emit('time:skip', { seconds });
   return { seconds, clock: cal?.clock ?? null, day: cal?.day ?? null };
 }
@@ -133,18 +133,25 @@ export const skipMethods = {
     if (this._skipping) return Promise.reject(codedError('skip-busy', 'engine.time.skip(): a skip is already under way; await the first one, then skip again'));
     this._skipping = true;
     let out = null, ended = false;
-    const generation = e.saves.generation;
+    const generation = e.saves?.generation ?? 0;
     // sliced: behind a black screen the jump may take frames (an engine.jobs job), so go returns its Promise; without a fade it is finished before skip returns
     const go = sliced => {
-      if (ended || e.saves.generation !== generation) return;   // the playthrough ended, or a quick load replaced the state, during the fade out: nothing to skip in the new one
-      const r = e.ops.run('time.skip', { seconds: amount(e, opts), ...(sliced ? { sliced } : null) });   // measured at jump time: a queued transition may have moved the clock
-      if (!r.ok) throw codedError('skip-amount', `engine.time.skip(): the time.skip op was refused (${r.code}); read it with engine.ops.can('time.skip', { seconds })`);
-      const done = v => { out = v; if (save && out) e.saves.save(save === true ? e.saves.autoSlot() : save); };
-      return sliced ? r.value.then(done) : done(r.value);
+      if (ended || (e.saves?.generation ?? 0) !== generation) return;   // the playthrough ended, or a quick load replaced the state, during the fade out: nothing to skip in the new one
+      const secs = amount(e, opts);
+      let val;
+      if (e.ops) {
+        const r = e.ops.run('time.skip', { seconds: secs, ...(sliced && e.jobs ? { sliced: true } : null) });   // measured at jump time: a queued transition may have moved the clock
+        if (!r.ok) throw codedError('skip-amount', `engine.time.skip(): the time.skip op was refused (${r.code}); read it with engine.ops.can('time.skip', { seconds })`);
+        val = r.value;
+      } else {
+        val = sliced && e.jobs ? e.jobs.add(function* skipTime() { return yield* jumpSteps(e, secs); }) : runToEnd(jumpSteps(e, secs));
+      }
+      const done = v => { out = v; if (save && out && e.saves?.files) e.saves.save(save === true ? e.saves.autoSlot() : save); };
+      return typeof val?.then === 'function' ? val.then(done) : done(val);
     };
-    const ctx = e.input.pushOwn('skip'); const fz = this.freeze('skip');   // opaque 'skip' context: gameplay input blocked until the skip ends
+    const ctx = e.input?.pushOwn?.('skip') ?? null; const fz = this.freeze('skip');   // opaque 'skip' context: gameplay input blocked until the skip ends
     const off = e.events.on('session:end', () => { ended = true; });   // newGame / load / quit cancel the skip cleanly (it resolves null)
-    const end = () => { this._skipping = false; ctx.remove(); fz.remove(); off.remove(); };
+    const end = () => { this._skipping = false; ctx?.remove(); fz.remove(); off.remove(); };
     if (!(fade > 0)) { try { go(false); } finally { end(); } return Promise.resolve(out); }
     const run = e.usable('flow') ? e.flow.transition(() => go(true), { fade, autosave: false, music: false })
       : (async () => { try { await e.host.ui.fadeScreen(e, 1, { seconds: fade, owner: 'skip' }); await go(true); } finally { await e.host.ui.fadeScreen(e, 0, { seconds: fade, owner: 'skip' }); } })();

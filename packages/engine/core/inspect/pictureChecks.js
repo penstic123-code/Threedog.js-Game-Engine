@@ -7,7 +7,7 @@
 // Never taste ("too dark", "too much bloom"), never a target value. Runs on describe() and at load, never per frame: some walk the scene.
 import * as THREE from 'three/webgpu';
 import { mats } from '../../render/lit.js';
-import { litTwice, bakeSeenScene } from '../../render/probes.js';
+import { inspectIndirect } from '../../render/probes.js';
 import { cameraFrustum } from '../base/math.js';
 import { drawnAFrame } from '../../render/backend.js';
 import { fogLook } from '../../render/fogLook.js';
@@ -115,8 +115,8 @@ export function pictureChecks(e) {
   const out = [];
   // before the first frame the game's per-frame picture code has not run (examples/webgpu-tsl at tick 0: fog still black, sun not aimed), so no claim yet
   if (!drawnAFrame(e.renderer)) return out;
-  const twice = litTwice(e);
-  if (twice) out.push({ id: 'lit-twice', kind: bakeSeenScene(e) ? 'mistake' : 'note', text: twice });   // without the bake's own record it is only a possibility
+  const indirect = inspectIndirect(e);
+  if (indirect.warning) out.push({ id: 'lit-twice', kind: indirect.capturedOverlap ? 'mistake' : 'note', text: indirect.warning });   // without the bake's own record it is only a possibility
   metalNoEnv(e, out);
   bloomBeforeExposure(e, out);
   fogHorizon(e, out);

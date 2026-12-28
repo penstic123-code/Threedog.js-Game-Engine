@@ -5,6 +5,7 @@
 // so it ends where an answer at once would have put it; inside engine.time.skip's jump no fixed step comes before the skip returns, so the route is answered at once, characters.findPathNow, and the skip ends where stepping would)
 // and walked down: rec.nav.route.pts holds only the points still ahead, so a save halfway goes on from the same spot.
 // Not walked meanwhile: the old route. It leads to the old goal (a schedule's previous stop, behind the walker as often as not), and the new route starts where it was asked, so every meter walked on the old one is a meter off at the end.
+import { sameFloor } from '../../core/scene/floor.js';
 import { FINE_MAX } from './pathAsync.js';
 
 /** Fixed steps after which a route that has not come (a save taken while it was on its way, a dropped request) is asked for again */
@@ -13,39 +14,46 @@ const ASK_AGAIN = 300;
 const GOAL_DRIFT = 4;
 /** rec.nav -> the route request on its way (not saved: a load drops every request anyway). A new ask cancels the one before, whose answer would be dropped: it must not hold one of the few route search slots meanwhile */
 const asking = new WeakMap();
+const sameHeight = (e, a, b) => a === b || (a != null && b != null && sameFloor(a, b, e.control.movement.height));
+function samePasses(a, b) {
+  if (a === b || (!a?.length && !b?.length)) return true;
+  if (a?.length !== b?.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 /**
  * Move (x, z) `meters` along the route to goal; returns the new { x, z }. Writes only rec.nav.route, not the record's position: the caller places it (several segments may follow each other).
  * The route belongs to the goal (within GOAL_DRIFT) and to where this helper left the record: another goal, or a record moved by anything else (a near walk, a teleport), asks again.
  * @param {any} e engine
  * @param {any} W world
- * @param {{ id: string, nav?: any }} rec
+ * @param {{ id: string, nav?: any, position?: any, look?: any }} rec
  * @param {{ x: number, z: number }} goal
  */
 export function alongRoute(e, W, rec, x, z, goal, meters) {
   const nav = rec.nav ??= {}, tick = e.time.tick;
+  const y = rec.position?.y, radius = rec.look?.radius, passes = rec.look?.passes;
   let r = nav.route;
   if (r && Math.hypot(r.x - x, r.z - z) > 1) r = nav.route = null;   // the record was moved by something else (a near walk, a teleport)
   else if (r?.pts?.length === 0 && (goal.x !== x || goal.z !== z)) r = nav.route = null;   // used up and the goal moved on (a chase): an empty route has no last point to follow it, a new one is asked
-  else if (r && Math.hypot(r.gx - goal.x, r.gz - goal.z) >= GOAL_DRIFT) {
-    // the goal went on (a chase, the next stop): a new route is asked; what is still owed carries over to it
-    r = nav.route = { gx: goal.x, gz: goal.z, x, z, pts: null, at: tick, owed: r.owed ?? 0 };
-    startRoute(e, W, rec, r, x, z, goal);
-  } else if (r) {   // a chased target moves a little each step: the route stays, its last point follows the target
+  const changed = r && (Math.hypot(r.gx - goal.x, r.gz - goal.z) >= GOAL_DRIFT
+    || !sameHeight(e, r.y, y) || !sameHeight(e, r.gy, goal.y)
+    || r.radius !== radius || !samePasses(r.passes, passes));
+  if (r && !changed) {   // a chased target moves a little each step: keep the route and move its end
     r.gx = goal.x; r.gz = goal.z;
     if (r.pts?.length) { const q = r.pts[r.pts.length - 1]; q.x = goal.x; q.z = goal.z; }
   }
-  if (!r) {
-    r = nav.route = { gx: goal.x, gz: goal.z, x, z, pts: null, at: tick };
+  // A new object invalidates a late answer. Snapshot policy only when asking, including an in-place edit of passes.
+  if (!r || changed || (!r.pts && e.time.jumping && r.at !== tick)) {
+    r = nav.route = { gx: goal.x, gz: goal.z, x, z, pts: null, at: tick, owed: r?.owed ?? 0 };
+    if (y !== undefined) r.y = y;
+    if (goal.y !== undefined) r.gy = goal.y;
+    if (radius !== undefined) r.radius = radius;
+    if (passes?.length) r.passes = passes.slice();
     startRoute(e, W, rec, r, x, z, goal);
-  } else if (!r.pts) {
-    const age = tick - r.at;
-    if (e.time.jumping && r.at !== tick) {
-      // a skip's catch-up: the route asked before it would land only after the skip returns, so ask again now (once: one asked now that still waits for terrain tiles keeps its tick);
-      // a new object, so the late answer finds nav.route changed and is dropped
-      r = nav.route = { gx: goal.x, gz: goal.z, x, z, pts: null, at: tick, owed: r.owed ?? 0 };
-      ask(e, W, rec, r, x, z, goal);
-    } else if (!(age >= 0 && age < ASK_AGAIN)) { r.at = tick; ask(e, W, rec, r, x, z, goal); }
+  } else if (!r.pts && (tick < r.at || tick - r.at >= ASK_AGAIN)) {
+    r.at = tick;
+    ask(e, W, rec, r, x, z, goal);
   }
   if (r.pts) { meters += r.owed ?? 0; r.owed = 0; }   // the route is here: what was owed while it was on its way is walked now
   const pts = r.pts;
@@ -72,12 +80,12 @@ function ask(e, W, rec, r, x, z, goal) {
   // during a skip's jump no fixed step lands an answer before the skip returns: it is answered now, and alongRoute walks the owed distance in this same call
   asking.get(rec.nav)?.remove(); asking.delete(rec.nav);
   let h = null, answered = false;   // findPathNow may answer before it returns
-  h = e.characters[e.time.jumping ? 'findPathNow' : 'findPath']({ x, z }, goal, path => {
+  h = e.characters[e.time.jumping ? 'findPathNow' : 'findPath']({ x, y: r.y, z }, goal, path => {
     answered = true;
     if (h && asking.get(rec.nav) === h) asking.delete(rec.nav);
     if (W.get(rec.id)?.nav?.route !== r) return;   // the record was replaced (a load) or got another route meanwhile
     // no route (the start or goal stands off the walkable lattice cells, or is walled in): the straight line, since a body nobody sees cannot ask again from where it stands and would never leave
     r.pts = path ?? [{ x: goal.x, z: goal.z }]; r.failed = !path; r.at = e.time.tick;
-  }, { coarse: Math.hypot(goal.x - x, goal.z - z) > FINE_MAX, id: rec.id });
+  }, { coarse: Math.hypot(goal.x - x, goal.z - z) > FINE_MAX, id: rec.id, radius: r.radius, passes: r.passes });
   if (!answered) asking.set(rec.nav, h);
 }

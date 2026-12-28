@@ -23,11 +23,22 @@ const isDiscrete = n => ts.isCallExpression(n) && ts.isPropertyAccessExpression(
 
 /** Violations in one parsed source: [{ line, what }] (unit tests call it on a text) */
 export function scanSource(sf) {
-  const tainted = new Set();   // const names whose initialiser contains a transcendental call, or reads a name that does
-  const reads = n => hasTrans(n) || (() => { let hit = null; visit(n, c => { if (ts.isIdentifier(c) && tainted.has(c.text)) hit = c.text; }); return hit; })();
+  if (!hasTrans(sf)) return [];
+  // Bind only this file. A property or another block's local can have the same spelling.
+  const options = { allowJs: true, noLib: true, noResolve: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = () => sf;
+  const checker = ts.createProgram([sf.fileName], options, host).getTypeChecker(), tainted = new Set();
+  const reads = n => hasTrans(n) || (() => { let hit = null; visit(n, c => {
+    if (ts.isIdentifier(c) && tainted.has(checker.getSymbolAtLocation(c))) hit = c.text;
+  }); return hit; })();
   for (let grew = true; grew;) {
     grew = false;
-    visit(sf, n => { if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && !tainted.has(n.name.text) && reads(n.initializer)) { tainted.add(n.name.text); grew = true; } });
+    visit(sf, n => {
+      if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !n.initializer) return;
+      const symbol = checker.getSymbolAtLocation(n.name);
+      if (symbol && !tainted.has(symbol) && reads(n.initializer)) { tainted.add(symbol); grew = true; }
+    });
   }
   const out = [];
   visit(sf, n => {

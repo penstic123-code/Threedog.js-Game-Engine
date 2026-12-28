@@ -1,8 +1,8 @@
 // Compile lowered data-world IR to a three.js TSL ComputeNode using an injected `three/tsl` module.
 // The data world never imports three directly; callers inject `{ renderer, tsl }` via `world.setGpu(...)`.
 
-import { MATH_CONSTS } from './compile.js';
 import { NEW } from './mask.js';
+import { hasEffect } from './compile.js';
 import { codedError } from '../base/errorHints.js';
 
 export const TSL_COL_TYPES = { f32: 'float', i32: 'int', u32: 'uint' };
@@ -11,14 +11,16 @@ const TSL_T = { f: 'float', i: 'int', u: 'uint', b: 'bool' };
 
 /** The column variables the IR reads or writes: only these become storage buffers of the compute shader (a listed column the code never touches binds nothing). */
 export function usedColumns(ir) {
-  const used = new Set();
+  const used = new Set(), written = new Set();
   (function walk(n) {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.op === 'col') used.add(n.varName);
+    const dest = n.op === 'assign' ? n.left : n.op === 'update' ? n.arg : null;
+    if (dest?.op === 'col') written.add(dest.varName);
     for (const v of Object.values(n)) walk(v);
   })(ir);
-  return used.size;
+  return { used, written };
 }
 
 /** high: [{ node, req }] for each mask word above word 0 the system needs (core/data/world.js): one more storage buffer and one more test per word */
@@ -73,17 +75,25 @@ export function buildTslCompute(name, ir, colSpecs, maskNode, getColNode, tsl, p
       case 'param': return paramNode.get(e.name);
       case 'local': return locals.get(e.name);
       case 'col': return colNodes.get(e.varName).element(instanceIndex);
-      case 'const': return float(Number(MATH_CONSTS[e.name]));
+      case 'const': return float(Math[e.name]);   // lowered Math.PI, E, SQRT2, LN2
       case 'unary': {
         if (e.operator === '~') return cv(e.arg, 'i').bitNot();
-        if (e.operator === '!') return emitExpr(e.arg, locals).not();
+        if (e.operator === '!') return cv(e.arg, 'b').not();
         const a = cv(e.arg, 'f');
         return e.operator === '-' ? a.negate() : a;
       }
       case 'update': {
         const node = emitExpr(e.arg, locals);
         const one = CTOR[TSL_T[e.arg.t]](1);
-        return e.operator === '++' ? node.addAssign(one) : node.subAssign(one);
+        if (e.prefix) {
+          if (e.operator === '++') node.addAssign(one);
+          else node.subAssign(one);
+          return node;
+        }
+        const prev = node.toVar();
+        if (e.operator === '++') node.addAssign(one);
+        else node.subAssign(one);
+        return prev;
       }
       case 'binary': {
         const op = e.operator;
@@ -102,7 +112,12 @@ export function buildTslCompute(name, ir, colSpecs, maskNode, getColNode, tsl, p
           case '-': return l.sub(r);
           case '*': return l.mul(r);
           case '/': return l.div(r);
-          case '%': return l.mod(r);
+          case '%': {
+            // Three's float mod floors the quotient. JS and std::fmod truncate it.
+            const x = l.toVar(), y = r.toVar();
+            const rem = x.abs().mod(y.abs());
+            return select(x.lessThan(0), rem.negate(), rem);
+          }
           case '<': return l.lessThan(r);
           case '<=': return l.lessThanEqual(r);
           case '>': return l.greaterThan(r);
@@ -113,34 +128,50 @@ export function buildTslCompute(name, ir, colSpecs, maskNode, getColNode, tsl, p
         }
       }
       case 'logical': {
-        const l = emitExpr(e.left, locals);
-        const r = emitExpr(e.right, locals);
-        return e.operator === '&&' ? l.and(r) : l.or(r);
+        const out = cv(e.left, e.t).toVar();
+        const truth = e.t === 'f' ? out.abs().greaterThan(0) : convert(out, e.t, 'b');
+        const useRight = e.operator === '&&' ? truth : truth.not();
+        if (!hasEffect(e.right)) return select(useRight, cv(e.right, e.t), out);
+        If(useRight, () => { out.assign(cv(e.right, e.t)); });
+        return out;
       }
-      case 'cond': return select(cv(e.test, 'b'), cv(e.cons, e.t), cv(e.alt, e.t));
+      case 'cond': {
+        const test = cv(e.test, 'b');
+        if (!hasEffect(e.cons) && !hasEffect(e.alt)) {
+          return select(test, cv(e.cons, e.t), cv(e.alt, e.t));
+        }
+        const out = CTOR[TSL_T[e.t]](e.t === 'b' ? false : 0).toVar();
+        If(test, () => { out.assign(cv(e.cons, e.t)); }).Else(() => { out.assign(cv(e.alt, e.t)); });
+        return out;
+      }
       case 'assign': {
         const node = emitExpr(e.left, locals);
         const lt = e.left.t;
-        if (e.operator === '=') return node.assign(cv(e.right, lt));
+        if (e.operator === '=') { node.assign(cv(e.right, lt)); return node; }
         const r = cv(e.right, 'f');
         if (lt === 'f') {
           switch (e.operator) {
-            case '+=': return node.addAssign(r);
-            case '-=': return node.subAssign(r);
-            case '*=': return node.mulAssign(r);
-            case '/=': return node.divAssign(r);
+            case '+=': node.addAssign(r); return node;
+            case '-=': node.subAssign(r); return node;
+            case '*=': node.mulAssign(r); return node;
+            case '/=': node.divAssign(r); return node;
           }
         } else {
           // int/uint column: compute on numbers like JS, then truncate on store
           const l = convert(node, lt, 'f');
           const v = { '+=': l.add(r), '-=': l.sub(r), '*=': l.mul(r), '/=': l.div(r) }[e.operator];
-          if (v) return node.assign(convert(v, 'f', lt));
+          if (v) { node.assign(convert(v, 'f', lt)); return node; }
         }
         throw codedError('data-world-gpu', `system '${name}' gpu target: unsupported assign '${e.operator}'`);
       }
       case 'math': {
         if (e.name === 'imul') return cv(e.args[0], 'i').mul(cv(e.args[1], 'i'));
         const args = e.args.map(a => cv(a, 'f'));
+        if (e.name === 'round') {
+          // JS ties go toward positive infinity. Do not add 0.5 before rounding (f32 can lose the low bit).
+          const x = args[0].toVar(), lo = floor(x);
+          return select(x.sub(lo).greaterThanEqual(0.5), ceil(x), lo);
+        }
         if (e.name === 'atan2') return atan(args[0], args[1]);
         if (e.name === 'hypot') return sqrt(args[0].mul(args[0]).add(args[1].mul(args[1])));
         if (e.name === 'min') return args.reduce((acc, a) => min(acc, a));
@@ -179,12 +210,12 @@ export function buildTslCompute(name, ir, colSpecs, maskNode, getColNode, tsl, p
           emitBlock(st.body, new Map(locals));
           break;
         case 'if': {
-          const chain = If(emitExpr(st.test, locals), () => { emitBlock(st.cons, new Map(locals)); });
+          const chain = If(convert(emitExpr(st.test, locals), st.test.t, 'b'), () => { emitBlock(st.cons, new Map(locals)); });
           let alt = st.alt;
           while (alt) {
             if (!Array.isArray(alt)) {
               const cur = alt;
-              chain.ElseIf(emitExpr(cur.test, locals), () => { emitBlock(cur.cons, new Map(locals)); });
+              chain.ElseIf(convert(emitExpr(cur.test, locals), cur.test.t, 'b'), () => { emitBlock(cur.cons, new Map(locals)); });
               alt = cur.alt;
             } else {
               const cur = alt;

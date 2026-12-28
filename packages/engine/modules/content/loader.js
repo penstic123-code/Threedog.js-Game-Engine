@@ -3,11 +3,12 @@
 // Position notation: { place: 'home', x: 1, z: 5 } = offset from place home; places come from the places argument of load or level markers; without place it is
 // a world coordinate.
 // Optional floor (reference height on multi-layer ground) and y (meters above that ground): see content.where.
+import { present } from './templates.js';
 import { toast } from '../../ui/UI.js';
 import { srcOf, applyRenames, pickupId } from './ids.js';
 import { DEV, warnOnce } from '../../core/base/validate.js';
 import { NO_GAME_EFFECTS, contentFiles, kindProblems, unknownContent } from './rules.js';
-import { sectionHomes } from '../../core/inspect/metadata.generated.js';
+import { sectionHomes } from '../../core/inspect/sectionHomes.generated.js';
 import { sectionsOf, runSections, keepTable } from '../../core/base/sections.js';
 import { whenTurnFree, whileRestoring, liveTurn } from '../../core/saves/stateReplace.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
@@ -89,9 +90,13 @@ export function loadContent(e, api, packs, st, ids, places = {}, turn, checkOps)
   const zoneOf = (...ps) => onLevel(...ps) ? e.world?.zone ?? null : null;
   const sections = sectionsOf(e), kinds = { ...st.kinds };
   const list = [{ s: {
-    undo: () => keepLoad(e, st),
+    undo: () => keepLoad(e, api, st),
     // the first commit of the load, so a refusal leaves the rest uncommitted: a game kind's load has no undo. Not in validate: a load waiting for a file may meet an op defined meanwhile
-    commit() { Object.assign(st.places, places); for (const p of packs) collectOps(p, st.ops); checkOps?.(); },
+    commit() {
+      Object.assign(st.places, places);
+      for (const p of packs) collectOps(p, st.ops);
+      checkOps?.(packs);
+    },
   } }];
   for (const pack of packs) list.push(...loadSteps(e, api, pack, st), ...packSections(e, pack, st, sections, kinds));
   // track: these listeners run content words, so they go with the content module
@@ -105,7 +110,7 @@ export function loadContent(e, api, packs, st, ids, places = {}, turn, checkOps)
 }
 
 /** The undo of a whole load: the world, which several sections write, and the tables content itself fills */
-function keepLoad(e, st) {
+function keepLoad(e, api, st) {
   const world = e.world?.undoPoint();
   const tables = [st.conds, st.ops, st.templates, st.templateFields, st.templateSrc].map(keepTable);
   const { templateViews, templateSims } = st, was = { kinds: { ...st.kinds }, places: { ...st.places }, sectionIds: structuredClone(st.sectionIds), refs: st.refs.length };
@@ -115,6 +120,8 @@ function keepLoad(e, st) {
     for (const fn of tables) fn();
     st.kinds = was.kinds; st.places = was.places; st.sectionIds = was.sectionIds; st.refs.length = was.refs;
     for (const [map, had] of [[templateViews, views], [templateSims, sims]]) for (const [name, h] of map) if (!had.has(name)) { h.remove(); map.delete(name); }
+    // Re-register only presenters whose body or interaction contract was replaced.
+    for (const name of views) present(e, api, st, name);
   };
 }
 

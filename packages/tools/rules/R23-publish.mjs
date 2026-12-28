@@ -1,4 +1,4 @@
-// R23 nothing private in the publishable files: packages/** and the root config (package.json, tsconfig.json, .gitignore, READMEs, AGENTS.md, CLAUDE.md, ASSETS.md).
+// R23 nothing private in the publishable files: packages/** and the root config (package.json, tsconfig.json, .gitignore, READMEs, AGENTS.md, ASSETS.md).
 // Detection (error), line by line on text files:
 //   · absolute local paths (a drive letter + \Users\, /Users/…, /home/…) and the current OS user name
 //   · e-mail addresses
@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { walk, read, abs, P } from './_lib.mjs';
 
 const TEXT = ['.js', '.mjs', '.ts', '.json', '.md', '.html', '.txt', '.css', '.svg', '.yml', '.yaml'];
-const ROOT_FILES = ['package.json', 'tsconfig.json', '.gitignore', 'README.md', 'README.zh-CN.md', 'AGENTS.md', 'CLAUDE.md', 'ASSETS.md'];
+const ROOT_FILES = ['package.json', 'tsconfig.json', '.gitignore', 'README.md', 'README.zh-CN.md', 'AGENTS.md', 'ASSETS.md'];
 const PKG_FIELDS = /^\s*"(repository|author|homepage|bugs|url)"\s*:/;
 // On CI the user is the machine's own account (GitHub's is 'runner', a word the docs use), so the name protects nothing there
 let user = ''; try { if (!process.env.CI) user = userInfo().username; } catch { /* no user info */ }

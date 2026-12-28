@@ -2,7 +2,7 @@
 // avoids water, steep slopes, trees and houses (pathfinding via engine.characters.findPath); stops and turns to face the player when talking.
 //
 // const fisher = engine.characters.npcs.add({
-//   id: 'fisher', name: '老渔夫', colors: { body: 0x4f6d8f },
+//   id: 'fisher', name: 'Old Fisher', colors: { body: 0x4f6d8f },
 //   schedule: [ { at: '06:00', position: { x: 10, z: 20 } },   // go to the river at 6 am (at can also be a 0–1 time of day); a y in position picks the floor
 //               { at: '13:00', position: { x: 40, z: -5 } } ], // back home at noon
 //   interact: { op: 'npc.talk' },                        // the interact key nearby runs this op (npc.talk = dialogue, script defaults to the NPC id)
@@ -56,6 +56,10 @@ const STRINGS = {
     + 'Give each different NPC its own id, e.g. npcs.add({ id: "{name}_2", name: "{name}", … }); to update an existing NPC, add again with the same id',
 };
 const KIND = 'npc';
+function npcRecord(world, id) {
+  const rec = world.get(id);
+  return rec?.kind === KIND ? rec : undefined;
+}
 const TIER_PARAMS = {
   fullRadius: { type: 'number', min: 0, desc: 'NPCs within this many meters of the focus walk every fixed step' },
   nearEvery: { type: 'number', min: 0, desc: 'seconds between turns of the near NPCs farther out (they get the accumulated dt)' },
@@ -74,7 +78,7 @@ export class NPC {
     /** @internal */ this._p = new THREE.Vector3();
   }
   /** The record in world (plain object; undefined after removal). Change fields with engine.world.set(npc.id, {...}) */
-  get data() { return this._m.engine.world.get(this.id); }
+  get data() { return npcRecord(this._m.engine.world, this.id); }
   get name() { return this.data?.name; }
   get schedule() { return this.data?.schedule ?? []; }
   /** What the interact key does near it: { label, op, args, radius }, null when nothing */
@@ -96,7 +100,7 @@ export class NPC {
   get state() { return this.data?.state ?? 'idle'; }
   get busy() { return !!this.data?.busy; }
   /** Current character model (Character): only exists when near; null when far, in another level or not built yet */
-  get character() { return this._m.character(this.id); }
+  get character() { return this.data ? this._m.character(this.id) : null; }
   /** three.js root of the current model (= character.root); null without a model */
   get root() { return this.character?.root ?? null; }
   /** Position: with a model it is the model's position (read-only, use placeAt to move); without a model a copy of the data position */
@@ -110,17 +114,19 @@ export class NPC {
   /** Teleport onto the ground at a position (the mover handles it with a model, else edits data), re-paths */
   placeAt(position) {
     const e = this._m.engine, W = this._m.engine.world, rec = this.data; if (!rec) return this;
-    const [x, z] = xzOf(position), ch = this.character;
+    const [x, z] = xzOf(position);
     this._m._claim(rec); e.control.endTasks(this.id, 'placed');
+    if (this.data !== rec) return this;
+    const ch = this.character;
     if (ch) { if (ch.vehicle) ch.exit({ force: true }); ch._place(position); }
-    if (rec.vehicle != null) e.ops.allow(() => W.set(this.id, { vehicle: null, seat: null }));   // its record waited for a vehicle not built yet: the game put it elsewhere
-    W.move(this.id, { x, y: ch ? ch.root.position.y : placeAtHeight(e, `npc.placeAt() (${this.id})`, x, z, yOf(position), rec.look?.stepHeight ?? e.control.movement.stepHeight, rec.position.y).y, z });
+    if (this.data === rec && rec.vehicle != null) e.ops.allow(() => W.set(this.id, { vehicle: null, seat: null }));   // its record waited for a vehicle not built yet: the game put it elsewhere
+    if (this.data === rec) W.move(this.id, { x, y: ch ? ch.root.position.y : placeAtHeight(e, `npc.placeAt() (${this.id})`, x, z, yOf(position), rec.look?.stepHeight ?? e.control.movement.stepHeight, rec.position.y).y, z });
     return this;
   }
   /** Face a position (only turns with a model) */
   face(position) { const ch = this.character; if (ch) { ch.face(position); if (this.data?.motion) this.data.motion.facing = ch.facing; } return this; }
   /** Remove this NPC (data and model together) */
-  remove() { this._m.engine.world.remove(this.id); }   // the one delete is the world record's; the model, interaction and name go with its world:remove
+  remove() { if (this.data) this._m.engine.world.remove(this.id); }   // the one delete is the world record's; the model, interaction and name go with its world:remove
 }
 
 export class NPCManager {
@@ -218,8 +224,9 @@ export class NPCManager {
   }
   /** @internal A placement: the path, the answer still on its way (it starts from where it stood) and a crossing all belong to the old spot */
   _dropPath(id) {
-    const rec = this.engine.world.get(id), ch = this.character(id);
+    const rec = npcRecord(this.engine.world, id);
     if (!rec) return;
+    const ch = this.character(id);
     if (ch) { ch._pathReq?.remove(); ch._pathReq = null; }
     rec.nav.path = null; rec.nav.repath = 0;
     if (rec.nav.link) { leaveLink(this.engine, id, ch, rec.nav.link); rec.nav.link = null; }

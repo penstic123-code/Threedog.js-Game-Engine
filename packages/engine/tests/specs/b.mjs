@@ -4,10 +4,39 @@ export const specs = [
     name: 'Vehicle (Rapier vehicle controller)',
     url: '/tests/vehicle/index.html',
     async run({ check, ev }) {
-      const r = await ev(() => {
+      const parked = await ev(() => {
         engine.dev.halt();
+        const car = window.car, p = engine.players.local.character, seatId = `${car.id}/seat`;
+        const st = { render: false, describe: false };
+        engine.dev.step(2, st);
+        const c0 = car.body.translation();
+        p.placeAt({ x: c0.x, z: c0.z + 2.5 });
+        p.velocity.set(0, 0);
+        engine.cameras.live().rig.yaw = 0;   // walk toward -Z into the parked car's nose
+        engine.dev.step(0.1, st);
+        engine.input.autopilot = { x: 0, y: 1, speed: 1 };
+        for (let i = 0; i < 60; i++) engine.dev.step(1 / 60, st);
+        const cMid = car.body.translation();
+        const midDisp = Math.hypot(cMid.x - c0.x, cMid.z - c0.z);
+        engine.input.autopilot = null;
+        for (let i = 0; i < 240; i++) engine.dev.step(1 / 60, st);
+        const c1 = car.body.translation(), lv = car.body.linvel();
+        const prompt = engine.interactions.current?.id === seatId;
+        p.placeAt({ x: 0, z: 0 });
+        p.velocity.set(0, 0);
+        return {
+          coast: Math.hypot(c1.x - c0.x, c1.z - c0.z) - midDisp,
+          endVel: Math.hypot(lv.x, lv.z),
+          prompt,
+          driver: car.driver,
+        };
+      });
+      // F-005 regression: a freshly spawned parked vehicle must brake when bumped instead of rolling out of boarding range
+      check('freshly spawned parked car brakes after bump and keeps seat interaction reachable', parked.driver === null && parked.coast < 0.5 && parked.endVel < 0.05 && parked.prompt, JSON.stringify(parked));
+
+      const r = await ev(() => {
         const car = window.car;
-        engine.dev.step(3);
+        engine.dev.step(1);
         const y = car.object.position.y, z0 = car.object.position.z, x0 = car.object.position.x;
         car.drive(1, 0, 0); engine.dev.step(3);
         const fwd = car.object.position.z - z0, side = Math.abs(car.object.position.x - x0), speed = car.speed;
@@ -287,8 +316,22 @@ export const specs = [
         const root = npc.root, geo = root?.children[0]?.children[0]?.geometry ?? null;
         let disposed = false; geo?.addEventListener('dispose', () => { disposed = true; });
         npc.remove();
-        return { built: !!root, gone: !!root && !root.parent && !engine.world.get(npc.id), disposed: !geo || disposed };
+        const gone = !!root && !root.parent && !engine.world.get(npc.id);
+        const result = engine.ops.allow(() => {
+          const w = engine.world;
+          w.add({ id: npc.id, kind: 'parcel', position: [1, 0, 1] }, { save: false });
+          npc.setBehavior('wander'); npc.placeAt([3, 0, 1]); npc.remove();
+          const parcel = w.get(npc.id);
+          const safe = !npc.data && parcel?.kind === 'parcel' && !parcel.behavior && parcel.position.x === 1;
+          if (parcel) w.remove(npc.id);
+          const fresh = engine.characters.npcs.add({ id: npc.id, name: 'replacement', position: [2, 0, 2] });
+          const connected = npc.data === fresh.data && npc.name === 'replacement';
+          fresh.remove();
+          return { safe, connected };
+        });
+        return { ...result, built: !!root, gone, disposed: !geo || disposed };
       });
+      check('an old NPC handle ignores a different kind but follows an NPC restored with its id', r.safe && r.connected, JSON.stringify(r));
       check('npc.remove: record deleted, model removed from the scene, geometry disposed', r.built && r.gone && r.disposed, JSON.stringify(r));
     },
   },

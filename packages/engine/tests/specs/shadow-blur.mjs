@@ -15,7 +15,7 @@ export const specs = [
         const step = () => e.dev.step(1 / 30, { describe: false });
         const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(40, 60, 30); sun.castShadow = true; e.scene.add(sun);
         sun.shadow.mapSize.set(2048, 2048);
-        const s = sun.shadow, out = {};
+        const s = sun.shadow, out = {}, originalFilter = s.filterNode;
         const box = e.gfx.shadows.add({ kind: 'box', light: sun, extent: 24, blur: 0.3 });
         step();
         out.filter = s.filterNode === e.gfx.shadows._blur.filterNode;
@@ -30,7 +30,7 @@ export const specs = [
         out.game = s.radius;
         box.remove(); step();
         out.afterRemove = s.radius;
-        out.filterAfterRemove = s.filterNode === undefined;
+        out.filterAfterRemove = s.filterNode === originalFilter;
         // a light with a filter of the game's (here three's own PCF, assigned by hand) keeps it under a box
         const own = threedogTest.tsl.PCFShadowFilter;
         s.filterNode = own;

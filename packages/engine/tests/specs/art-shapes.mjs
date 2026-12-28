@@ -96,7 +96,7 @@ export const specs = [
         const gray = !!col && [...col.slice(0, 30)].every((v, i, a) => Math.abs(v - a[i - i % 3]) < 1e-6);
         let caps = 0; engine.players.local.character.root.traverse(o => { if (o.isMesh && o.geometry.type === 'CapsuleGeometry') caps++; });
         const T = __threedogThree;
-        const base = { shadow: engine.gfx.lights.sun.castShadow, tone: engine.renderer.toneMapping === T.NeutralToneMapping, color: engine.renderer.outputColorSpace,
+        const base = { shadow: engine.gfx.lights.sun.castShadow, tone: engine.renderer.toneMapping === T.AgXToneMapping, color: engine.renderer.outputColorSpace,
           env: !!engine._defaultEnv && engine.scene.environment === engine._defaultEnv.texture && engine.scene.environmentIntensity === 1, shown: [engine.describe().render.toneMapping.value, engine.describe().render.shadows.enabled, 'look' in engine] };
         // onRender: before runs ahead of the frame render with the frame's camera, after runs behind it; a render target set in before is reset
         const order = [], rt = new T.WebGLRenderTarget(8, 8);
@@ -109,7 +109,7 @@ export const specs = [
       });
       check('flat ground at y = 0 everywhere, ground type "default"', r.hs.every(h => h === 0) && r.type === 'default', JSON.stringify(r.hs) + ' ' + r.type);
       check('player is one gray capsule, the pickup a box, the ground one neutral gray', r.caps === 1 && r.box === 'BoxGeometry' && r.gray, JSON.stringify(r));
-      check('no picture code: the Neutral tone curve, srgb output, sun shadows, default sky-ground ambient map at environmentIntensity 1, shown in describe()', r.base.shadow && r.base.tone && r.base.color === 'srgb' && r.base.env && r.base.shown.join() === 'neutral,true,false', JSON.stringify(r.base));
+      check('no picture code: the AgX tone curve, srgb output, sun shadows, default sky-ground ambient map at environmentIntensity 1, shown in describe()', r.base.shadow && r.base.tone && r.base.color === 'srgb' && r.base.env && r.base.shown.join() === 'agx,true,false', JSON.stringify(r.base));
       check('engine.onRender: before (frame camera, may render to a target) then after (target reset); remove() stops it; bad when throws', r.order.join() === 'before,true,after,true' && /before' or 'after'/.test(r.bad), JSON.stringify([r.order, r.bad]));
       check('each missing piece warns exactly once (picture, terrain, characters, pickups)', Object.values(r.warns).every(n => n === 1), JSON.stringify(r.warns));
     },

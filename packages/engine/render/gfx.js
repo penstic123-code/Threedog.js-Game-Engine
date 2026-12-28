@@ -7,6 +7,10 @@ import { probeMethods } from './probes.js';
 import { reflectionProbeMethods } from './reflectionProbes.js';
 import { createLightmap } from './lightmapEntry.js';
 import { Prepare } from './prepare.js';
+import { applyEffects } from './materials.js';
+import { drawOnly } from '../core/scene/drawOnly.js';
+import * as FX from './fx/library.tsl.js';
+import { lightShaft } from './fx/lightShaft.tsl.js';
 import { codedError } from '../core/base/errorHints.js';
 
 /**
@@ -38,7 +42,7 @@ export function createGfx(e) {
   return {
     /** @internal the one prepare step (render/prepare.js), kept for the render tests that read its compile count; core goes through prepareStep / markCompiled */ _prep: prep,
     /** @internal engine.stream: upload obj's textures and compile its unseen materials. null: nothing to wait for; else a Promise (never rejects) that resolves when it may be shown. The step prepare() below awaits */
-    prepareStep: obj => prep.run(obj),
+    prepareStep: obj => prep.run(obj, true),
     /** @internal start(): compile everything under root for the frame's scene pass, frustum or not (the range markCompiled then marks: visible subtrees the camera's layers see). Goes around the one-at-a-time chain (_busy) on purpose: start() runs before any engine.stream / prepare step can exist, so nothing else is compiling, and startup then awaits it */
     compileAll: root => prep._compile(root),
     /** @internal start(): the materials under root count as compiled (compileAll did it) */
@@ -56,5 +60,24 @@ export function createGfx(e) {
     },
     lightmap: createLightmap(e),
     renderOnce: (target, camera) => renderOnce(e, target, camera),
+    /** Chainable TSL shader effects directly on engine.gfx.fx (zero path hunting). */
+    fx: Object.freeze({
+      ...FX,
+      lightShaft: opts => lightShaft(e, opts),
+    }),
+    /** Apply engine-managed wind, RT-synced cloudShadow, season tint, and detail patches to any material. */
+    applyEffects: (material, opts) => applyEffects(material, { ...opts, engine: opts?.engine ?? e }),
+    /** Exclude decoration permanently with drawOnly (default). Later raytrace flags cannot undo that mark.
+     * For a temporary comparison save, set and restore obj.userData.raytrace directly. */
+    excludeFromRays: (obj, mode = false) => {
+      if (!obj || typeof obj !== 'object') return obj;
+      if (mode === false) {
+        drawOnly(obj);
+        if (obj.userData) obj.userData.raytrace = false;
+      } else {
+        (obj.userData ??= {}).raytrace = mode;
+      }
+      return obj;
+    },
   };
 }

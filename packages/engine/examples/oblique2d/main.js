@@ -4,13 +4,17 @@
 // Wired: start screen (Continue / Start), autosave, Esc = pause + settings. Keep, replace (engine.ui.set) or delete each.
 // Look at: game/style.js, picture/tileArt.mjs (the gray placeholder art: restyle or replace it), public/levels/town.tmj and street.tmj (open them in Tiled).
 // Recipes: npx threedog how "2d tile map" (recipe 01 section 14); tile maps and Tiled: recipe 16 section 13.
-import { createEngine, presets, world, grids, colliders, characters, interactions, followRig, settings, hud, toast, THREE } from 'threedog';
+import { createEngine, world, grids, colliders, followRig, toast, THREE } from 'threedog';
+import { characters, interactions, hud } from '@threedog/kits/rpg';
+import { settings } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { paintTiles } from './picture/tiles.js';
 import { createHero } from './picture/hero.js';
-import { PRESET } from './game/style.js';
+import { PRESET, STYLE } from './game/style.js';
 
+// Keep the legacy save namespace for the original town. The street has a different level and spawn.
 // 32 px tiles, one art pixel is 2 screen pixels. No lights: the tiles are drawn exactly as the atlas is (autoExposure would brighten and darken them)
-const engine = createEngine({ bindings: { ...presets.bindings.walk, ...presets.bindings.interact }, canvas: typeof document !== 'undefined' ? typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined : undefined, lights: false, pixelSize: 2, autoExposure: false, ui: { loading: { title: 'oblique2d' }, title: { title: 'oblique2d' } }, saveKey: 'threedog-oblique2d' });
+const engine = createEngine({ bindings: { ...presets.bindings.walk, ...presets.bindings.interact }, canvas: typeof document !== 'undefined' ? /** @type {HTMLCanvasElement} */ (document.getElementById('view')) : undefined, lights: false, pixelSize: 2, autoExposure: false, ui: { loading: { title: 'oblique2d' }, title: { title: 'oblique2d' } }, saveKey: STYLE === 'rpg' ? 'threedog-oblique2d' : 'threedog-brawler-oblique2d' });
 engine.use(world(), grids(), colliders(), characters(), hud(), interactions(presets.interactions.nearest),
   settings({ freezeWorld: true, sections: [{ id: 'graphics', omit: ['antialias'] }, 'audio', 'controls', 'language', 'saves'] }));   // pixelSize turns antialiasing off
 engine.saves.autosave(0.5);   // minutes of play; the game's own state joins with engine.saves.define('game', { version: 1, save, load }), recipe 04

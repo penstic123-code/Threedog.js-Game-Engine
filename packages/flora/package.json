@@ -1,0 +1,49 @@
+{
+  "name": "@threedog/flora",
+  "version": "4.0.0",
+  "description": "Procedural trees (@dgreenheck/ez-tree), bushes, grass clumps, flowers, and rocks with vertex AO and wind weights for threedog",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/penstic123-code/Threedog.js-Game-Engine.git",
+    "directory": "packages/flora"
+  },
+  "homepage": "https://github.com/penstic123-code/Threedog.js-Game-Engine#readme",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./tree": {
+      "types": "./tree.d.ts",
+      "default": "./tree.js"
+    },
+    "./foliage": {
+      "types": "./foliage.d.ts",
+      "default": "./foliage.js"
+    },
+    "./rock": {
+      "types": "./rock.d.ts",
+      "default": "./rock.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "*.d.ts"
+  ],
+  "dependencies": {
+    "@dgreenheck/ez-tree": "^1.1.0"
+  },
+  "peerDependencies": {
+    "threedog": "^4.0.0",
+    "three": "^0.188.0"
+  }
+}

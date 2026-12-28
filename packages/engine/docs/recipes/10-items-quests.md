@@ -9,14 +9,18 @@
 Shells, flowers, letters: things the player takes and a number goes up. `interactions()`, `hud()` and a key (`createEngine({ bindings: presets.bindings.interact })`: E) are enough. A thing placed in the level is a template with an `interact` (recipe 04 §8), placed in `content/props.js` with an id per spot; the press runs an op:
 ```js fragment
 const shellsHud = engine.hud.add({ kind: 'counter', id: 'shells', label: 'Shells', value: 0, max: 4 });  // at setup, not on session:start
-engine.ops.define('shell.take', { run: (e, { id }) => {
-  e.world.remove(id);  // an authored record that is removed stays gone after a load; the model goes with it
-  e.vars.change('shells', 1); shellsHud.set({ value: e.vars.get('shells') }); e.audio.playSfx('pick');
-} });
+engine.onFrame(() => shellsHud.set({ value: engine.vars.get('shells') ?? 0 }));  // derive the display after pickups, loads and new games
+engine.ops.define('shell.take', {
+  can: (e, { id }) => e.world.get(id)?.kind === 'shell' || 'missingShell',
+  run: (e, { id }) => {
+    e.world.remove(id);  // an authored record stays removed after a load
+    e.vars.change('shells', 1); e.audio.playSfx('pick');
+  },
+});
 // content/templates.js: shell: { model: 'shell', interact: { label: 'Pick up', op: 'shell.take' } }
 // content/props.js: { id: 'shell-0', template: 'shell', x: 3, z: -2 }, one entry per spot (a loop in the file is fine)
 ```
-The total is yours: keep it in `engine.vars` and show it with a `hud.add({ kind: 'counter' })` handle's `set()`. A thing made during play (a drop) is a `world.define(kind, { present, parts: { interact: { once: true, onUse } } })` kind plus a `world.add` inside an op: `once` marks the record `interact.spent` after a use (`onUse` returning `{ ok: false }` leaves it; an async `onUse` is judged when it settles, and a throw leaves it too), `present.show: rec => !rec.interact?.spent` makes the model vanish. Never write `world.add(…, { initial: true })` in game code (check errors: authored records come only from content).
+The interact part checks reach before invoking the op; the op also rejects a removed or wrong-kind record. If another caller may invoke it directly, enforce that caller's reach rules too. The total is yours: keep it in `engine.vars` and show it with a `hud.add({ kind: 'counter' })` handle's `set()`. A thing made during play (a drop) is a `world.define(kind, { present, parts: { interact: { once: true, onUse } } })` kind plus a `world.add` inside an op: `once` marks the record `interact.spent` after a use (`onUse` returning `{ ok: false }` leaves it; an async `onUse` is judged when it settles, and a throw leaves it too), `present.show: rec => !rec.interact?.spent` makes the model vanish. Never write `world.add(…, { initial: true })` in game code (check errors: authored records come only from content).
 
 | Use | When |
 |---|---|
@@ -62,6 +66,7 @@ engine.world.define('medkit', { present: () => medkitMesh(), parts: { pickup: { 
 engine.world.add({ kind: 'medkit', position: p, name: 'Medkit', pickup: { auto: true } });  // instant effect, no inventory needed; the prompt of a key pickup of your own kind comes with the interact part
 engine.events.on('pickup:take', ({ actor, x, z }) => engine.has('particles') && engine.gfx.particles.emit('dust', { x, y: engine.ground.height(x, z), z }, { count: 10 }));  // also item:add / item:remove (with container, actor) / item:use
 ```
+> **Toast note:** When the local player picks up an item pickup, `pickups()` calls `inventory.of(actor).change(...)` without `silent`, so the engine automatically shows an `inventory.got` toast (or `inventory.full` when full). Pickup items themselves have no `silent` option. If you also emit a toast in a `pickup:take` listener, players will see double toasts—either rely on the default toast, or call `inventory.of(actor).change(item, n, { silent: true })` in a custom `give` function / code grant.
 The default reach is `pickups({ radius: 2 })`; each pickup can set its own `radius`. Reach is a sphere around the pickup, so a coin on a ledge less than `radius` above the player is taken from under it: give it a smaller `radius`. Taking one is the op `pickup.take { id }` (net: `'peer'`): the
 interact key, auto pickups, a net client's press (sent to the host, which puts the item into that peer's bag) and tests all run it as `ctx.actor`.
 A give function is not saved data: code that spawns one spawns it again on load (content and setup code do); a runtime drop gives an item id.

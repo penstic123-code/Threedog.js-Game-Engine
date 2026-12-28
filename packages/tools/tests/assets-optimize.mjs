@@ -66,11 +66,29 @@ export async function run({ check }) {
       const finalUrl = async () => { let url; for (const p of (await import(pathToFileURL(join(plain, 'assets.js')).href + '?v=' + (++nImport))).default) url = p.models?.tri ?? url; return { url }; };
       const p1 = await quiet(() => runOptimize(plain, {})), fu1 = await finalUrl();
       check('a name in an older pack resolves to the optimized copy', p1.code === 0 && /\/optimized\/tri\.glb$/.test(fu1.url), p1.text + JSON.stringify(fu1));
+      const published = ['public/optimized/tri.glb', '.threedog/optimize-report.json', '.threedog/optimize-cache.json', 'assets.js', 'assets.optimized.js'].map(f => join(plain, f));
+      const snapshot = () => published.map(f => sha(f) + ':' + statSync(f).mtimeMs).join(',');
+      const beforeFailure = snapshot(), broken = join(plain, 'art/models/zzz.glb');
+      writeFileSync(broken, 'invalid');
+      const mixed = await quiet(() => runOptimize(plain, { force: true }));
+      check('a later failure preserves every published model, report, cache and manifest', mixed.code === 1 && beforeFailure === snapshot(), mixed.text);
+      rmSync(broken);
       // a game rewritten by the older command (`[...optimized, ` first) is moved over: the optimized pack comes last
       writeFileSync(join(plain, 'assets.js'), `import optimized from './assets.optimized.js';\n` + ORIGINAL.replace('export default [', 'export default [...optimized, '));
       await quiet(() => runOptimize(plain, {}));
       const fu2 = await finalUrl();
       check('a game in the old [...optimized, form is migrated and resolves to the optimized copy', /\/optimized\/tri\.glb$/.test(fu2.url) && !/\[\.\.\.optimized, /.test(readFileSync(join(plain, 'assets.js'), 'utf8')), JSON.stringify(fu2));
+      const entry = join(plain, 'assets.js');
+      writeFileSync(entry, "// export default [ example only\nconst gamePacks = [];\n" + ORIGINAL);
+      await quiet(() => runOptimize(plain, {}));
+      const linked = readFileSync(entry, 'utf8');
+      await quiet(() => runOptimize(plain, {}));
+      check('asset linking skips comments, respects existing bindings and is idempotent',
+        (await finalUrl()).url === '/optimized/tri.glb' && readFileSync(entry, 'utf8') === linked);
+      writeFileSync(entry, "export default [{ models: { tri: { url: '/models/tri.glb', node: 'tri' } } }];");
+      await quiet(() => runOptimize(plain, {}));
+      const alias = readFileSync(join(plain, 'assets.optimized.js'), 'utf8');
+      check('a part named after its own file keeps both URL and node', alias.includes('/optimized/tri.glb') && alias.includes('"node": "tri"'), alias);
       // a { url, node } entry follows its file: the optimized pack re-points it (same node), and a node the file lacks is reported
       writeFileSync(join(plain, 'assets.js'), `export default [{ name: 'g', models: { part: { url: '/models/tri.glb', node: 'tri' }, bad: { url: '/models/tri.glb', node: 'nope' } } }];
 `);
@@ -107,11 +125,19 @@ export async function run({ check }) {
       writeFileSync(outP, '');
       const c3 = await quiet(() => runOptimize(plain, { strict: true }));
       check('a truncated cached output is converted again, not reported unchanged', !/unchanged\s+tri\.glb/.test(c3.text) && statSync(outP).size > 0, c3.text);
+      const levelSrc = join(plain, 'art/models/tri.lod1.glb'), levelOut = join(plain, 'public/optimized/tri.lod1.glb'), oldTime = statSync(outP).mtimeMs;
+      copyFileSync(join(plain, 'art/models/tri.glb'), levelSrc);
+      const overlap = await quiet(() => runOptimize(plain, { lod: true }));
+      check('a model and another model’s level collide before any write', overlap.code === 1 && !existsSync(levelOut) && statSync(outP).mtimeMs === oldTime, overlap.text);
+      rmSync(levelSrc);
+      writeFileSync(levelOut, 'hand');
+      const unowned = await quiet(() => runOptimize(plain, { lod: true }));
+      check('an unowned file cannot become a generated level', unowned.code === 1 && readFileSync(levelOut, 'utf8') === 'hand', unowned.text);
       // [guard] names that differ only in case collide on a case-insensitive file system
       if (process.platform === 'win32' || process.platform === 'darwin') {
         copyFileSync(join(plain, 'art/models/tri.glb'), join(plain, 'art/models/Tri.gltf'));
-        const c4 = await quiet(() => runOptimize(plain, {}));
-        check('Tri.gltf next to tri.glb is refused as a name collision', /also becomes.*rename one/.test(c4.text) && c4.code === 1, c4.text);
+        const c4 = await quiet(() => runOptimize(plain, { force: true }));
+        check('Tri.gltf next to tri.glb is refused before any writes', /also becomes.*rename one/.test(c4.text) && c4.code === 1 && statSync(outP).mtimeMs === oldTime, c4.text);
       }
     } finally { rmSync(plain, { recursive: true, force: true }); }
 
@@ -138,6 +164,8 @@ export async function run({ check }) {
     // cached, lowered --budget: over-budget is judged again against this run's budget (needs a texture, so it lives on the encoder path)
     const mt2 = statSync(out).mtimeMs, s3 = await quiet(() => runOptimize(dir, { strict: true, budget: 0.0001 }));
     check('cached, lowered --budget: over-budget is reported again, --strict exits 1, nothing is reconverted', s3.code === 1 && /over-budget/.test(s3.text) && statSync(out).mtimeMs === mt2, s3.text);
+    const forcedStrict = await quiet(() => runOptimize(dir, { force: true, strict: true, budget: 0.0001 }));
+    check('strict failure leaves the previous model intact', forcedStrict.code === 1 && statSync(out).mtimeMs === mt2, forcedStrict.text);
     const r3 = await quiet(() => runOptimize(dir, { force: true }));
     check('--force redoes it', /✓ crate\.glb/.test(r3.text), r3.text);
   } finally { rmSync(dir, { recursive: true, force: true }); }

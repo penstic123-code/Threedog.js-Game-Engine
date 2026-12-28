@@ -1,22 +1,9 @@
-// 渲染图 G3：临时贴图按生命周期共用显存。设计见 docs/plans/done/2026-12-04-native-render-graph.md「临时贴图别名」。
-//
-// 谁是临时的（按规则判断，不猜）：
-//   - 候选：JS 建的单层、单 mip 的 2D 渲染目标（含 MSAA）。软渲染（WARP）不做别名；
-//   - 本帧第一次被访问是「整张清除」（render pass 的 clear；深度带模板时深度和模板都清），所以上一帧留下的内容没人读；
-//     任何一帧第一次访问不是整张清除的（乒乓历史缓冲：这帧写、下帧读），永远不当临时（Cand::history）；
-//   - 本帧只在一段里用（中途同步回读、描述符环满会把一帧切成几段，段末 NVRHI 会把贴图转回初始状态，跨段的不当临时）；
-//   - 没被钉住：有存储视图、CPU 回读过、帧生成要读到 present、光追按堆索引间接读（g_indirectIds）。
-//
-// 布局：帧末把每个临时贴图的生命周期（按回放顺序的段号，压成名次）连同 id 算成签名。签名跟当前布局一样就什么都不做；
-// 新签名连续两帧不变才重排（换档、改尺寸时只重排一次）。重排：按大小从大到小首次适配进一个 NVRHI 堆（isVirtual +
-// bindTextureMemory），JS 的 id 不变，id 背后的贴图换成堆里那张：重写 SRV 槽（新槽，旧槽延迟释放，在途帧还在读）、
-// 作废相关帧缓冲和深度 resolve 缓存，旧贴图进延迟释放。placed 资源建好就不能挪，所以布局只在帧边界换。
-//
-// 每帧：回放到某个别名贴图本帧第一次出现的那批屏障时，先放别名屏障（d3d12_ext.cpp），转到 RT / DS 后 DiscardResource，
-// 然后才是 pass 自己的清除。
-//
-// 调试：THREEDOG_NATIVE_DEBUG 的值里含 clobber 时（解析在 device.cpp debugClobber），每次激活后先填一遍垃圾
-// （浮点 NaN、整数 0x5A、深度 0.37），画面一变就是有人读到了上一个主人的内容。
+// Render-graph transient RT memory aliasing (G3 / ADR-004 P0-2).
+// Under ADR-004 P0-2 safety isolation, default mode is Mode::Off (each RT uses independent committed memory)
+// because immediate-mode recording cannot prove full lifetimes before first physical binding (early replay,
+// uploadArgs baked heap indices, JS-held indices, depth resolve caches).
+// Explicit opt-in via THREEDOG_NATIVE_ALIAS=experimental|on enables experimental aliasing (plus clobber when
+// THREEDOG_NATIVE_DEBUG contains "clobber"), with atomic two-phase rebuild and honest violation counting.
 #include "common.h"
 #include <algorithm>
 #include <cmath>
@@ -28,36 +15,42 @@ namespace {
 
 enum class Mode { Off, Alias, Clobber };
 
-// 每次调用都看 g_isSoftware：它到 Init 建设备时才设，不能缓存进 static
+// Default safe isolated Mode::Off unless THREEDOG_NATIVE_ALIAS=experimental|on (and not WARP / off).
 Mode mode() {
-    if (g_isSoftware) return Mode::Off;
+    if (g_isSoftware || debugAliasOff() || !debugAliasExperimental()) return Mode::Off;
     return debugClobber() ? Mode::Clobber : Mode::Alias;
 }
 
 struct Cand {
-    ITexture* tex = nullptr;     // g_res 里当前那张（重排后是堆里的）
+    ITexture* tex = nullptr;     // current texture in g_res (heap-placed after rebuild)
     bool pinned = false;
-    bool history = false;        // 某一帧第一次被访问不是整张清除：它带着上一帧的内容（读历史的乒乓缓冲）。一旦见过就永远不当临时
-    bool placed = false;         // 在当前别名堆里
+    bool history = false;        // sticky: first access was not a full clear (carries previous-frame contents)
+    bool multiSeg = false;       // sticky: used across multiple flush segments
+    bool placed = false;         // currently placed in g_heap
     uint64_t offset = 0, size = 0;
-    uint32_t first = 0, last = 0;   // 布局用的生命周期（名次）
-    uint64_t activeStamp = 0;    // 本帧已经激活过
+    uint32_t first = 0, last = 0;   // ranked lifetime used for layout
+    uint64_t activeStamp = 0;    // already activated in this frame
 };
 std::unordered_map<uint32_t, Cand> g_cand;
 std::unordered_map<ITexture*, uint32_t> g_byPtr;
-std::unordered_set<uint32_t> g_pins;   // 钉住过的贴图，不管别名开没开都记（剪枝把它们当外部资源）
+std::unordered_set<uint32_t> g_pins;      // pinned textures (tracked regardless of alias mode; cull treats them as external)
+std::unordered_set<uint32_t> g_conflict;  // placed textures that violated layout contract during the current frame
 
 struct Life { uint32_t first = 0, last = 0, seg = 0; bool clearFirst = false, multiSeg = false; };
-std::unordered_map<uint32_t, Life> g_life;   // 本帧
+std::unordered_map<uint32_t, Life> g_life;
 uint32_t g_seq = 0, g_seg = 0;
 uint64_t g_stamp = 1;
 
 HeapHandle g_heap;
 uint64_t g_heapBytes = 0, g_transientBytes = 0;
 uint32_t g_placedCount = 0;
+uint32_t g_lastCandidates = 0, g_lastOverlaps = 0, g_lastExcluded = 0;
 uint64_t g_sig = 0, g_pendingSig = 0;
-uint32_t g_pendingFrames = 0, g_rebuilds = 0, g_violations = 0;
+uint32_t g_pendingFrames = 0, g_rebuilds = 0, g_violations = 0, g_preBlocked = 0;
 bool g_forceRebuild = false;
+
+// Deterministic test fault-injection counter: fail on the N-th staged item during rebuild() (0 = disabled).
+uint32_t g_injectFailStep = 0;
 
 bool ranges(uint64_t a0, uint64_t a1, uint64_t b0, uint64_t b1) { return a0 < b1 && b0 < a1; }
 
@@ -69,47 +62,26 @@ void touch(uint32_t id, uint32_t seq, bool clear) {
     l.last = seq;
 }
 
-// 贴图的存储视图句柄（和贴图共用 ResourceHandle，描述符各占一槽）
 std::vector<uint32_t> viewsOf(uint32_t id) {
     std::vector<uint32_t> out;
     for (auto& [view, parent] : g_viewParent) if (parent == id) out.push_back(view);
     return out;
 }
 
-// JS 存过它（或它的视图）的堆索引：搬家时描述符只能原槽重写
 bool heapIndexHeld(uint32_t id) {
     if (g_indirectIds.count(id)) return true;
     for (uint32_t v : viewsOf(id)) if (g_indirectIds.count(v)) return true;
     return false;
 }
 
-// id 背后的贴图换成 nt：SRV 和各存储视图的描述符一起换到 nt，帧缓冲和深度 resolve 缓存作废，旧贴图进延迟释放。
-// 一般换新槽（旧槽等这一帧的栅栏过了再回收，在途帧还在按旧槽读）；JS 存过堆索引的（stableSlots）原槽重写，调用方已等 GPU 空闲
-void swapTexture(uint32_t id, Cand& c, TextureHandle nt, bool stableSlots) {
-    auto& slot = g_frames[g_frameIdx];
-    evictFramebuffers(id);
-    evictDepthResolveCache(c.tex);
-    g_byPtr.erase(c.tex);
-    auto rit = g_res.find(id);
-    slot.pendingRelease.push_back(std::move(rit->second));
-    rit->second = nt;
-    auto rebind = [&](uint32_t h, const SlotWriter& w) { if (stableSlots) rewriteSlot(h, w); else replaceSlot(h, w); };
-    rebind(id, textureSrvWriter(nt));
-    for (uint32_t v : viewsOf(id)) {
-        g_res[v] = nt;
-        rebind(v, textureUavWriter(nt, g_uavMip[v]));
-    }
-    c.tex = nt.Get();
-    g_byPtr[c.tex] = id;
-}
-
 struct Item { uint32_t id; uint32_t first, last; TextureHandle tex; uint64_t size, align, offset; };
 
+// Two-phase atomic rebuild: stage every allocation, heap bind, and descriptor slot BEFORE mutating
+// g_res / g_cand / g_byPtr / g_fbCache / g_heap. On any failure, cancel staged slots and leave live state untouched.
 void rebuild(std::vector<Item>& items) {
-    g_rebuilds++;
-    // 首次适配：大的先放；生命周期重叠的不能占同一段内存
     std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.size != b.size ? a.size > b.size : a.first < b.first; });
     uint64_t heapBytes = 0, sum = 0;
+    uint32_t overlapPairs = 0;
     for (size_t k = 0; k < items.size(); k++) {
         Item& it = items[k];
         auto conflicts = [&](size_t j) { return it.first <= items[j].last && items[j].first <= it.last; };
@@ -125,7 +97,12 @@ void rebuild(std::vector<Item>& items) {
         it.offset = off;
         heapBytes = std::max(heapBytes, off + it.size);
         sum += it.size;
+        for (size_t j = 0; j < k; j++) {
+            if (!conflicts(j) && ranges(it.offset, it.offset + it.size, items[j].offset, items[j].offset + items[j].size)) overlapPairs++;
+        }
     }
+
+    // ---- Phase 1: Stage all fallible work (heap creation, binds, unalias textures, descriptor slots) ----
     HeapHandle heap;
     if (!items.empty()) {
         HeapDesc hd;
@@ -135,36 +112,163 @@ void rebuild(std::vector<Item>& items) {
         heap = g_nv->createHeap(hd);
         if (!heap) { dumpDebug(); fail("createHeap(rg-transient) failed"); }
     }
-    std::unordered_set<uint32_t> inHeap;
-    for (Item& it : items) {
-        if (!g_nv->bindTextureMemory(it.tex, heap, it.offset)) { dumpDebug(); fail("bindTextureMemory(rg-transient) failed"); }
-        Cand& c = g_cand[it.id];
-        swapTexture(it.id, c, it.tex, false);   // 进堆的都不是 JS 存过堆索引的（aliasFrameEnd 排除了 g_indirectIds）
-        c.placed = true; c.offset = it.offset; c.size = it.size; c.first = it.first; c.last = it.last;
-        c.activeStamp = 0;
-        inHeap.insert(it.id);
+
+    struct StagedSwap {
+        uint32_t id = 0;
+        TextureHandle tex;
+        bool intoHeap = false;
+        bool stableSlots = false;
+        uint32_t stagedMainSlot = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> views; // (viewId, stagedSlot when !stableSlots)
+        uint64_t offset = 0, size = 0;
+        uint32_t first = 0, last = 0;
+    };
+
+    std::vector<StagedSwap> plan;
+    std::vector<uint32_t> rollbackSlots;
+    auto cancelAllStaged = [&] {
+        for (uint32_t s : rollbackSlots) cancelStagedResSlot(s);
+        rollbackSlots.clear();
+    };
+
+    try {
+        std::unordered_set<uint32_t> inHeap;
+        plan.reserve(g_cand.size());
+        uint32_t stepCounter = 0;
+
+        for (Item& it : items) {
+            stepCounter++;
+            if (g_injectFailStep > 0 && stepCounter == g_injectFailStep) {
+                fail("injected alias rebuild bind failure at step " + std::to_string(stepCounter));
+            }
+            if (!g_nv->bindTextureMemory(it.tex, heap, it.offset)) {
+                dumpDebug();
+                fail("bindTextureMemory(rg-transient) failed");
+            }
+            StagedSwap sw;
+            sw.id = it.id;
+            sw.tex = it.tex;
+            sw.intoHeap = true;
+            sw.stableSlots = false;
+            sw.offset = it.offset; sw.size = it.size; sw.first = it.first; sw.last = it.last;
+            sw.stagedMainSlot = stageResSlot(textureSrvWriter(it.tex));
+            rollbackSlots.push_back(sw.stagedMainSlot);
+            for (uint32_t v : viewsOf(it.id)) {
+                uint32_t vs = stageResSlot(textureUavWriter(it.tex, g_uavMip[v]));
+                rollbackSlots.push_back(vs);
+                sw.views.emplace_back(v, vs);
+            }
+            plan.push_back(std::move(sw));
+            inHeap.insert(it.id);
+        }
+
+        bool needGpuIdle = false;
+        for (auto& [id, c] : g_cand) {
+            if (!c.placed || inHeap.count(id)) continue;
+            stepCounter++;
+            if (g_injectFailStep > 0 && stepCounter == g_injectFailStep) {
+                fail("injected alias unalias failure at step " + std::to_string(stepCounter));
+            }
+            TextureDesc d = c.tex->getDesc();
+            d.isVirtual = false;
+            TextureHandle t = g_nv->createTexture(d);
+            if (!t) { dumpDebug(); fail("createTexture(rg-unalias) failed"); }
+            bool stable = heapIndexHeld(id);
+            if (stable) needGpuIdle = true;
+            StagedSwap sw;
+            sw.id = id;
+            sw.tex = t;
+            sw.intoHeap = false;
+            sw.stableSlots = stable;
+            if (!stable) {
+                sw.stagedMainSlot = stageResSlot(textureSrvWriter(t));
+                rollbackSlots.push_back(sw.stagedMainSlot);
+                for (uint32_t v : viewsOf(id)) {
+                    uint32_t vs = stageResSlot(textureUavWriter(t, g_uavMip[v]));
+                    rollbackSlots.push_back(vs);
+                    sw.views.emplace_back(v, vs);
+                }
+            } else {
+                for (uint32_t v : viewsOf(id)) sw.views.emplace_back(v, 0u);
+            }
+            plan.push_back(std::move(sw));
+        }
+
+        // Wait for GPU idle BEFORE overwriting any stable descriptor slots in place so no in-flight reader sees torn state.
+        if (needGpuIdle) flushAndWait();
+
+        // Validate stable-slot rewrites right after idle (still before committing live maps for remaining entries).
+        // If any writeDescriptorTable fails on a stable slot, restore previously rewritten stable slots and cancel staged slots.
+        std::vector<uint32_t> rewrittenStableIds;
+        std::vector<uint32_t> rewrittenStableViews;
+        try {
+            for (const StagedSwap& sw : plan) {
+                if (!sw.stableSlots) continue;
+                rewriteSlot(sw.id, textureSrvWriter(sw.tex));
+                rewrittenStableIds.push_back(sw.id);
+                for (const auto& [v, _] : sw.views) {
+                    rewriteSlot(v, textureUavWriter(sw.tex, g_uavMip[v]));
+                    rewrittenStableViews.push_back(v);
+                }
+            }
+        } catch (...) {
+            for (uint32_t v : rewrittenStableViews) {
+                auto vp = g_viewParent.find(v);
+                uint32_t pid = vp != g_viewParent.end() ? vp->second : v;
+                try { rewriteSlot(v, textureUavWriter(g_cand[pid].tex, g_uavMip[v])); } catch (...) {}
+            }
+            for (uint32_t id : rewrittenStableIds) {
+                try { rewriteSlot(id, textureSrvWriter(g_cand[id].tex)); } catch (...) {}
+            }
+            throw;
+        }
+    } catch (...) {
+        cancelAllStaged();
+        throw;
     }
-    // 原来在堆里、这次不再是临时的：搬回独立分配（旧堆由还挂在它上面的旧贴图引用着，在途帧用完才释放）。
-    // JS 存过堆索引的（光追按堆索引间接读）要原槽重写：先等 GPU 空闲一次，在途帧不再读这些槽
-    bool idle = false;
-    for (auto& [id, c] : g_cand) {
-        if (!c.placed || inHeap.count(id)) continue;
-        TextureDesc d = c.tex->getDesc();
-        d.isVirtual = false;
-        TextureHandle t = g_nv->createTexture(d);
-        if (!t) { dumpDebug(); fail("createTexture(rg-unalias) failed"); }
-        bool stable = heapIndexHeld(id);
-        if (stable && !idle) { flushAndWait(); idle = true; }   // 帧边界，图是空的：只是等完在途帧
-        swapTexture(id, c, t, stable);
-        c.placed = false;
+
+    // ---- Phase 2: Atomic non-throwing publish at frame boundary ----
+    auto& frameSlot = g_frames[g_frameIdx];
+    for (StagedSwap& sw : plan) {
+        Cand& c = g_cand[sw.id];
+        evictFramebuffers(sw.id);
+        evictDepthResolveCache(c.tex);
+        g_byPtr.erase(c.tex);
+        auto rit = g_res.find(sw.id);
+        frameSlot.pendingRelease.push_back(std::move(rit->second));
+        rit->second = sw.tex;
+        if (!sw.stableSlots) {
+            commitStagedResSlot(sw.id, sw.stagedMainSlot);
+            for (const auto& [v, vs] : sw.views) {
+                g_res[v] = sw.tex;
+                commitStagedResSlot(v, vs);
+            }
+        } else {
+            for (const auto& [v, _] : sw.views) g_res[v] = sw.tex;
+        }
+        c.tex = sw.tex.Get();
+        g_byPtr[c.tex] = sw.id;
+        c.placed = sw.intoHeap;
+        if (sw.intoHeap) {
+            c.offset = sw.offset; c.size = sw.size; c.first = sw.first; c.last = sw.last; c.activeStamp = 0;
+        } else {
+            c.offset = 0; c.size = 0; c.activeStamp = 0;
+        }
     }
+    g_rebuilds++;
     g_heap = heap;
     g_heapBytes = heapBytes;
     g_transientBytes = sum;
     g_placedCount = (uint32_t)items.size();
+    g_lastOverlaps = overlapPairs;
 }
 
 }  // namespace
+
+Napi::Value DebugAliasFailStep(const Napi::CallbackInfo& i) {
+    g_injectFailStep = i.Length() > 0 && i[0].IsNumber() ? u32(i[0], "debugAliasFailStep") : 0;
+    return i.Env().Undefined();
+}
 
 bool aliasEnabled() { return mode() != Mode::Off; }
 
@@ -181,6 +285,7 @@ void aliasTextureCreated(uint32_t id, ITexture* tex) {
 
 void aliasForget(uint32_t id) {
     g_pins.erase(id);
+    g_conflict.erase(id);
     auto it = g_cand.find(id);
     if (it == g_cand.end()) return;
     g_byPtr.erase(it->second.tex);
@@ -193,7 +298,7 @@ void aliasPin(uint32_t id) {
     auto it = g_cand.find(id);
     if (it == g_cand.end() || it->second.pinned) return;
     it->second.pinned = true;
-    if (it->second.placed) g_forceRebuild = true;   // 帧末搬出堆
+    if (it->second.placed) g_forceRebuild = true;
 }
 
 bool aliasPinned(uint32_t id) { return g_pins.count(id) > 0; }
@@ -211,6 +316,48 @@ void aliasNoteChunk(const std::vector<uint64_t>& acc, const std::vector<uint32_t
     for (uint64_t v : acc) {
         uint32_t id = (uint32_t)(v >> 3);
         if (g_cand.count(id)) touch(id, seq, false);
+    }
+}
+
+// Non-throwing pre-replay check (safe in rgEnd early-replay path as well as rgFlush).
+// Never disables aliasing barriers or masks violation counters; records conflicts honestly so
+// aliasFrameEnd counts every violation and triggers rebuild.
+void aliasPreReplayCheck() {
+    if (mode() == Mode::Off || !g_heap) return;
+    for (auto& [id, l] : g_life) {
+        auto c = g_cand.find(id);
+        if (c == g_cand.end() || !c->second.placed) continue;
+        if (!l.clearFirst && !c->second.history) {
+            c->second.history = true;
+            if (g_conflict.insert(id).second) g_preBlocked++;
+            g_forceRebuild = true;
+        }
+        if (l.multiSeg && !c->second.multiSeg) {
+            c->second.multiSeg = true;
+            if (g_conflict.insert(id).second) g_preBlocked++;
+            g_forceRebuild = true;
+        }
+        if (c->second.pinned || g_indirectIds.count(id)) {
+            if (g_conflict.insert(id).second) g_preBlocked++;
+            g_forceRebuild = true;
+        }
+    }
+    for (auto& [id, l] : g_life) {
+        auto c = g_cand.find(id);
+        if (c == g_cand.end() || !c->second.placed) continue;
+        for (auto& [id2, l2] : g_life) {
+            if (id2 <= id) continue;
+            auto c2 = g_cand.find(id2);
+            if (c2 == g_cand.end() || !c2->second.placed) continue;
+            if (ranges(c->second.offset, c->second.offset + c->second.size, c2->second.offset, c2->second.offset + c2->second.size) &&
+                l.first <= l2.last && l2.first <= l.last) {
+                // Non-short-circuiting insertion: record BOTH conflicting texture IDs.
+                bool a = g_conflict.insert(id).second;
+                bool b = g_conflict.insert(id2).second;
+                if (a || b) g_preBlocked++;
+                g_forceRebuild = true;
+            }
+        }
     }
 }
 
@@ -242,42 +389,58 @@ void aliasInitialize(ICommandList* cl, ITexture* const* texs, uint32_t n) {
     }
 }
 
-// 帧末：本帧谁是临时的、跟当前布局对不对得上，必要时重排（这时图是空的，没有录下的操作还指着旧贴图）
 void aliasFrameEnd() {
     g_stamp++;
-    if (mode() == Mode::Off) return;
+    if (mode() == Mode::Off) {
+        g_life.clear();
+        g_conflict.clear();
+        g_seq = 0;
+        g_seg = 0;
+        return;
+    }
     std::vector<Item> items;
     std::vector<uint32_t> ends;
+    uint32_t excluded = 0;
     for (auto& [id, l] : g_life) {
         auto c = g_cand.find(id);
         if (c == g_cand.end()) continue;
         if (!l.clearFirst) c->second.history = true;
-        if (c->second.history || l.multiSeg || c->second.pinned || g_indirectIds.count(id)) continue;
+        if (l.multiSeg) c->second.multiSeg = true;
+        if (c->second.history || c->second.multiSeg || c->second.pinned || g_indirectIds.count(id)) {
+            excluded++;
+            continue;
+        }
         items.push_back(Item{id, l.first, l.last, nullptr, 0, 0, 0});
         ends.push_back(l.first);
         ends.push_back(l.last);
     }
-    // 当前布局这一帧安全吗：堆里的贴图被当成非临时用了，或者共用内存的两张生命周期重叠了。
-    // 发现时这一帧已经回放过了，只能马上重排，不等签名稳定。
-    // shortcut: 违例只在帧末发现，违例的那一帧可能已经读到别人的内容（画面错一帧）；
-    // 要是稳态 aliasViolations 不为 0，或者出现一帧闪烁，改成 rgFlush 编译时按本段用法先查布局、对不上就这一段不激活别名
-    bool violated = false;
-    for (auto& [id, l] : g_life) {
-        auto c = g_cand.find(id);
-        if (c == g_cand.end() || !c->second.placed) continue;
-        bool ok = !c->second.history && !l.multiSeg && !c->second.pinned && !g_indirectIds.count(id);
-        if (!ok) { violated = true; break; }
-        for (auto& [id2, l2] : g_life) {
-            if (id2 <= id) continue;
-            auto c2 = g_cand.find(id2);
-            if (c2 == g_cand.end() || !c2->second.placed) continue;
-            if (ranges(c->second.offset, c->second.offset + c->second.size, c2->second.offset, c2->second.offset + c2->second.size) &&
-                l.first <= l2.last && l2.first <= l.last) { violated = true; break; }
+    g_lastCandidates = (uint32_t)items.size();
+    g_lastExcluded = excluded;
+
+    // Honest violation check: NEVER mask violations detected in g_conflict.
+    bool violated = !g_conflict.empty();
+    if (!violated) {
+        for (auto& [id, l] : g_life) {
+            auto c = g_cand.find(id);
+            if (c == g_cand.end() || !c->second.placed) continue;
+            bool ok = !c->second.history && !c->second.multiSeg && !c->second.pinned && !g_indirectIds.count(id);
+            if (!ok) { violated = true; break; }
+            for (auto& [id2, l2] : g_life) {
+                if (id2 <= id) continue;
+                auto c2 = g_cand.find(id2);
+                if (c2 == g_cand.end() || !c2->second.placed) continue;
+                if (ranges(c->second.offset, c->second.offset + c->second.size, c2->second.offset, c2->second.offset + c2->second.size) &&
+                    l.first <= l2.last && l2.first <= l.last) {
+                    violated = true;
+                    break;
+                }
+            }
+            if (violated) break;
         }
-        if (violated) break;
     }
     if (violated) g_violations++;
-    // 签名：id 加生命周期名次（按段号压缩，插进来几段无关的上传不改变它）
+    g_conflict.clear();
+
     std::sort(ends.begin(), ends.end());
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
     auto rank = [&](uint32_t s) { return (uint32_t)(std::lower_bound(ends.begin(), ends.end(), s) - ends.begin()); };
@@ -312,24 +475,33 @@ void aliasFrameEnd() {
 
 void aliasStats(Napi::Env env, Napi::Object& mem) {
     auto mb = [&](uint64_t b) { return Napi::Number::New(env, std::round((double)b / 1048576.0 * 10.0) / 10.0); };
-    const char* names[] = { "off", "alias", "clobber" };
+    const char* names[] = { "off", "experimental-alias", "experimental-clobber" };
     mem["aliasMode"] = Napi::String::New(env, names[(int)mode()]);
-    mem["transientMB"] = mb(g_transientBytes);   // 临时贴图各自的大小之和（不别名时要占的）
-    mem["peakMB"] = mb(g_heapBytes);             // 别名堆的实际大小
+    mem["transientMB"] = mb(g_transientBytes);
+    mem["peakMB"] = mb(g_heapBytes);
     mem["savedMB"] = mb(g_transientBytes - std::min(g_transientBytes, g_heapBytes));
     mem["transients"] = Napi::Number::New(env, g_placedCount);
+    mem["aliasCandidates"] = Napi::Number::New(env, g_lastCandidates);
+    mem["aliasOverlaps"] = Napi::Number::New(env, g_lastOverlaps);
+    mem["aliasExcluded"] = Napi::Number::New(env, g_lastExcluded);
     mem["heaps"] = Napi::Number::New(env, g_heap ? 1 : 0);
-    mem["aliasRebuilds"] = Napi::Number::New(env, g_rebuilds);     // 布局重排次数（稳态不该再涨）
-    mem["aliasViolations"] = Napi::Number::New(env, g_violations); // 某帧的用法跟当前布局对不上的次数（应为 0）
+    mem["aliasRebuilds"] = Napi::Number::New(env, g_rebuilds);
+    mem["aliasViolations"] = Napi::Number::New(env, g_violations);
+    mem["aliasPreBlocked"] = Napi::Number::New(env, g_preBlocked);
 }
 
 void cleanupAlias() {
-    g_cand.clear(); g_byPtr.clear(); g_life.clear(); g_pins.clear();
+    g_cand.clear(); g_byPtr.clear(); g_life.clear(); g_pins.clear(); g_conflict.clear();
     g_heap = nullptr;
     g_heapBytes = g_transientBytes = 0;
     g_placedCount = 0;
+    g_lastCandidates = g_lastOverlaps = g_lastExcluded = 0;
     g_sig = g_pendingSig = 0;
     g_pendingFrames = 0;
+    g_preBlocked = 0;
+    g_violations = 0;
+    g_rebuilds = 0;
     g_seq = g_seg = 0;
     g_forceRebuild = false;
+    g_injectFailStep = 0;
 }

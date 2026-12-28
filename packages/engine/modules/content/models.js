@@ -3,10 +3,9 @@
 import * as THREE from 'three/webgpu';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
-import { protoOf, protoNow, copyLeft, protoLease } from '../../core/assets/namedModel.js';
+import { protoOf, protoNow, copyLeft, protoLease, clonePlacement } from '../../core/assets/namedModel.js';
 import { wrapLod, loadDistance } from '../../core/assets/assetLod.js';
 import { Vector3 } from 'three/webgpu';
-import { cloneModel } from '../../core/base/freeParts.js';
 import { list } from '../../core/base/util.js';
 import { rotOf, scaleOf } from '../../core/base/math.js';
 import { isTilted, layerIgnored } from './rules.js';
@@ -97,14 +96,14 @@ export function settle(e, rec, o, solid, mul = 1) {
   if (solid.static !== false && e.rays) { o.updateMatrixWorld(true); ud.unstatic = e.assets.addStatic(o, { occluder: blocks }); }
   if (!solid.collide) return;
   const { collide } = solid, set = typeof collide === 'object' ? collide : null, base = set?.circle !== undefined || collide === 'circle' ? baseOf(ud.measure) : null, layer = set?.layer;
-  const size = ud.measure.size.clone().multiply(new THREE.Vector3(...sv));
+  const size = ud.measure.size.clone().multiply(new THREE.Vector3(...sv.map(Math.abs)));
   // a turned-over solid is held by Rapier, which has no layers: said once, and the prop stops every mover (a world.set that tilts it must not throw mid-game)
   const lost = layerIgnored(rec, collide);
   if (lost) warnOnce(coded('content-layer-ignored', `prop ${JSON.stringify(rec.id ?? rec.model)}: ${lost}`), 'content-layer:' + (rec.id ?? rec.model));
   if (tilted) {   // a turned-over solid is not a footprint on the ground: the physics module holds it (o.quaternion carries the same turn the model has)
     const mid = ud.measure.center.clone().multiply(new THREE.Vector3(...sv)).applyQuaternion(o.quaternion).add(o.position);
     ud.colliders.push(e.colliders.add(base
-      ? { shape: 'ball', position: [mid.x, mid.y, mid.z], radius: (set?.circle ?? base.width / 2) * Math.max(sv[0], sv[2]) }
+      ? { shape: 'ball', position: [mid.x, mid.y, mid.z], radius: (set?.circle ?? base.width / 2) * Math.max(Math.abs(sv[0]), Math.abs(sv[2])) }
       : { shape: 'box', position: [mid.x, mid.y, mid.z], size: [size.x, size.y, size.z], rotation: rot }));
     return;
   }
@@ -114,7 +113,7 @@ export function settle(e, rec, o, solid, mul = 1) {
   const hasY = rec.floor !== undefined || rec.ground === false || !!rec.offsetY;
   const cy = hasY ? o.position.y + ud.measure.center.y * sv[1] - size.y / 2 : undefined;
   if (base) {
-    const r = (set?.circle ?? base.width / 2) * Math.max(sv[0], sv[2]);
+    const r = (set?.circle ?? base.width / 2) * Math.max(Math.abs(sv[0]), Math.abs(sv[2]));
     ud.colliders.push(cy !== undefined
       ? e.colliders.add({ shape: 'box', position: { x: cx, z: cz }, size: [r * 2, size.y, r * 2], y: cy, occluder: blocks, layer })
       : e.colliders.add({ shape: 'circle', position: { x: cx, z: cz }, radius: r, height: size.y, occluder: blocks, layer }));
@@ -224,25 +223,33 @@ function reachOf(proto) {
 export async function buildModel(e, api, rec, model, solid, mul = 1) {
   const proto = await protoOf(e, api, model), name = list(model)[0], lod = rec.lod ?? solid.lod;
   // the record keeps only the word `lod`, so a save holds no level
-  const lease = protoLease(e, proto, `content:${rec.id ?? name}`);   // at clone time, before any wait: a hot swap during the LOD wait retires the prototype's own lease
+  const full = clonePlacement(proto.obj);
+  const lease = protoLease(e, proto, `content:${rec.id ?? name}`, full);   // at clone time, before any wait: a hot swap during the LOD wait retires the prototype's own lease
+  let placed;
   try {
-  const o = lod ? await wrapLod(e.assets, name, cloneModel(proto.obj), { distances: Array.isArray(lod) ? lod : undefined, scale: Math.max(...scaleOf(rec, mul)), proto }) : cloneModel(proto.obj);
-  o.name ||= name; o.userData.name ??= name;
-  // one order: copy, the game's setup, measure, then settle registers rays and colliders. A setup that throws gives back what the copy took (Assets.handOut)
-  e.assets.handOut(o, name);
-  o.updateMatrix();
-  const frame = o.matrix.clone();   // before settle places it: what the parts are measured in, now and after a hot swap
-  o.userData.proto = proto; o.userData.colliders = [];
-  // a hot swap gives the copy new parts and a new prototype (core/assets/assetHot.js): measured again by this same rule, and the next align reads it
-  (o.userData.remeasure = () => { o.userData.measure = measureOf(e, o.userData.proto, o, frame); })();
-  o.userData.refit = r => { if (!solid.body && !fits(e, o, r, mul)) settle(e, r, o, solid, mul); };   // a body places itself; a stale solid or mul is put right by the presenter's next update
-  // a file model only: a generator's prototype is pinned for good (Assets.cached), so nothing could free it. The built prop counts in describe().assets until it is torn down
-  o.userData.lease = lease;
-  if (rec.batch === false) o.userData.batch = false;   // opt out of engine.gfx.batching for this record
-  o.position.set(rec.position.x, 0, rec.position.z);   // world puts the model on the record after build; height and collision are aligned here
-  settle(e, rec, o, solid, mul);
-  return o;
-  } catch (err) { lease?.remove(); throw err; }   // a build that fails gives the lease back (handOut gave back the copy's own)
+    const o = lod ? await wrapLod(e.assets, name, full, { distances: Array.isArray(lod) ? lod : undefined, scale: Math.max(...scaleOf(rec, mul).map(Math.abs)), proto }) : full;
+    o.name ||= name; o.userData.name ??= name;
+    // one order: copy, the game's setup, measure, then settle registers rays and colliders. A setup that throws gives back what the copy took (Assets.handOut)
+    e.assets.handOut(o, name);
+    placed = o;
+    o.userData.lease = lease; o.userData.colliders = [];
+    o.updateMatrix();
+    const frame = o.matrix.clone();   // before settle places it: what the parts are measured in, now and after a hot swap
+    o.userData.proto = proto;
+    // a hot swap gives the copy new parts and a new prototype (core/assets/assetHot.js): measured again by this same rule, and the next align reads it
+    (o.userData.remeasure = () => { o.userData.measure = measureOf(e, o.userData.proto, o, frame); })();
+    o.userData.refit = r => { if (!solid.body && !fits(e, o, r, mul)) settle(e, r, o, solid, mul); };   // a body places itself; a stale solid or mul is put right by the presenter's next update
+    if (rec.batch === false) o.userData.batch = false;   // opt out of engine.gfx.batching for this record
+    o.position.set(rec.position.x, 0, rec.position.z);   // world puts the model on the record after build; height and collision are aligned here
+    settle(e, rec, o, solid, mul);
+    return o;
+  } catch (err) {
+    // Before handOut returns, wrapLod and handOut roll back their own allocations.
+    // Afterwards even a partially settled copy owns the normal teardown.
+    if (placed) unbuildModel(e, placed);
+    else lease?.remove();
+    throw err;
+  }
 }
 /** ctx.feeds: every built solid goes into the holder installed now, so the line after use() reads it. The presenters' update asks the same every frame, for what moved @internal */
 export const refit = e => { for (const rec of e.world?.query({}) ?? []) e.world.view(rec.id)?.userData.refit?.(rec); };
@@ -262,4 +269,11 @@ function measureOf(e, proto, o, frame) {
 }
 
 /** Tear down only: geometry and material belong to the shared prototype, the next build clones it again; dropCopy gives back what the copy itself took (LOD levels' leases, Animators, bones) @internal */
-export function unbuildModel(e, o) { o.userData.lease?.remove(); o.userData.unstatic?.remove(); for (const h of o.userData.colliders) h.remove(); o.removeFromParent(); e.assets.dropCopy(o); copyLeft(e); }   // copyLeft: a retired prototype's material this copy drew may go now
+export function unbuildModel(e, o) {
+  o.userData.unstatic?.remove();
+  for (const h of o.userData.colliders) h.remove();
+  o.removeFromParent();
+  // Adopted levels must acquire the borrowed paint before its last lease expires.
+  e.assets.dropCopy(o);
+  copyLeft(e);
+}

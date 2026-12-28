@@ -8,6 +8,8 @@ import { join, resolve } from 'node:path';
 import { lookNumbers, assertNotBlank } from '../../tools/picture/look.mjs';
 import { decodeImage } from '../../tools/lib/image.mjs';
 import { copyTemplates } from '../../tools/lib/scaffold.mjs';
+import { isolateTestSession } from './fixtures/tempProject.mjs';
+isolateTestSession();
 
 const nativeDir = resolve(import.meta.dirname, '..');
 const repoRoot = resolve(nativeDir, '../..');
@@ -157,8 +159,8 @@ try {
   const mainPath = join(gameDir, 'main.js');
   let mainSrc = readFileSync(mainPath, 'utf8');
   mainSrc = mainSrc.replace(
-    "import { createEngine, presets, world, settings } from 'threedog';",
-    "import { createEngine, presets, world, settings, colliders, characters, followRig, hud } from 'threedog';",
+    "import { createEngine, world } from 'threedog';",
+    "import { createEngine, world, colliders, followRig } from 'threedog';\nimport { characters, hud } from '@threedog/kits/rpg';",
   );
   mainSrc = mainSrc.replace(
     'engine.use(world(), settings({ freezeWorld: true }));',

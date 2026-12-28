@@ -5,7 +5,8 @@
 // the pictures must agree in mean brightness and per-pixel on average.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, sky } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { sky } from '@threedog/kits/open-world';
 import { bindUniforms } from '../../render/engineUniforms.js';
 import { makeDome, makeSkyUniforms } from '../../modules/sky/shader.js';
 import { cloudUniforms } from '../../modules/sky/clouds.js';

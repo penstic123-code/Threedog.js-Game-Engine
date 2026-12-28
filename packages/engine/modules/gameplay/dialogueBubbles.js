@@ -84,10 +84,11 @@ export class Bubbles {
     let line;
     const p = new Promise(res => {
       // reading time: holdSeconds plus about 15 characters a second, so a long line stays longer than a shout
-      line = { speaker, text: String(text ?? ''), left: seconds ?? this.d.holdSeconds + String(text ?? '').length / 15, height, run, choices, done: res };
+      line = { speaker, text: String(text ?? ''), left: seconds ?? this.d.holdSeconds + String(text ?? '').length / 15, height, run, choices, done: res, replace: () => { p.replaced = true; res(); } };
     });
+    if (choices) line.choose = index => this.engine.ops.run('dialogue.choose', { index, run }, { source: 'player', actor: this.d._asks.get(run)?.actor });
     p.remove = () => this._drop(key, line);
-    const dropLine = l => { if (l?.run != null) this.d._asks.delete(l.run); l?.done(); };
+    const dropLine = l => { if (l?.run != null) this.d._asks.delete(l.run); l?.replace(); };
     if (!queue && s.cur) { dropLine(s.cur); s.cur = null; s.queue.forEach(dropLine); s.queue = []; }
     if (s.cur) s.queue.push(line); else this._show(key, s, line);
     return p;
@@ -112,8 +113,8 @@ export class Bubbles {
     for (const [key, s] of this.lines) {
       if (!s.cur) continue;
       if (!this.engine.time.frozen && (s.cur.left -= dt) <= 0) { this._next(key, s); if (!this.lines.has(key)) continue; }
-      const c = s.cur, ops = this.engine.ops;
-      s.part?.update?.({ speaker: c.speaker, text: c.text, ...(c.choices && { choices: c.choices, run: c.run, choose: index => ops.run('dialogue.choose', { index, run: c.run }, { source: 'player', actor: this.d._asks.get(c.run)?.actor }) }), ...this._place(s.at, c.height) });
+      const c = s.cur;
+      s.part?.update?.({ speaker: c.speaker, text: c.text, ...(c.choices && { choices: c.choices, run: c.run, choose: c.choose }), ...this._place(s.at, c.height) });
     }
   }
   /** Lines showing now: [{ speaker, text, queued }], plus run and choices on a line waiting for a choice (dialogue({ bubbleChoice: 'ask' })) */

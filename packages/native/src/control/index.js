@@ -86,14 +86,14 @@ export function didYouMean(target, candidates, limit = 3) {
     .map(x => x.c);
 }
 
-/** Validate params against a compact schema: { key: { type, required, min, max, enum, integer } }. */
-export function validateParams(method, params, schema) {
+/** Validate fields first, then the registered JSON Schema subset for alternative argument sets. */
+export function validateParams(method, params, schema, anyOf) {
   if (params === undefined || params === null) params = {};
   if (!isPlainObject(params)) throw new RpcError('arg.type', `${method}: params must be a JSON object`);
   if (!schema) return params;
   const keys = Object.keys(schema);
   for (const k of Object.keys(params)) {
-    if (!(k in schema)) {
+    if (!Object.hasOwn(schema, k)) {
       const hints = didYouMean(k, keys);
       throw new RpcError('arg.unknown_key', `${method}: unknown parameter "${k}"`, hints.length ? { didYouMean: hints } : undefined);
     }
@@ -124,6 +124,22 @@ export function validateParams(method, params, schema) {
     if (spec.enum && !spec.enum.includes(v)) {
       throw new RpcError('arg.invalid', `${method}: "${k}" must be one of ${spec.enum.join(', ')}`);
     }
+  }
+  if (anyOf) {
+    const alternatives = [];
+    for (const { properties = {}, required = [] } of anyOf) {
+      // Optional discriminators retain the handler's default when absent.
+      const fields = Object.entries(properties);
+      if (fields.some(([k, spec]) => spec.enum && params[k] !== undefined && !spec.enum.includes(params[k]))) continue;
+      const missing = required.filter(k => params[k] === undefined);
+      for (const [k, spec] of fields) {
+        if (spec.minLength && params[k]?.length < spec.minLength) missing.push('non-empty ' + k);
+      }
+      if (!missing.length) return params;
+      alternatives.push(missing.join(' and '));
+    }
+    if (!alternatives.length) throw new RpcError('arg.invalid', method + ': no matching argument set');
+    throw new RpcError('arg.missing', method + ': requires ' + alternatives.join(' or '));
   }
   return params;
 }
@@ -170,9 +186,27 @@ export function frameMeta(engine) {
   return {
     frame: engine.renderCount ?? 0,
     rendererFrame: engine.renderer?.info?.frame ?? 0,
-    simTick: engine.time?.ticks ?? 0,
+    simTick: engine.time?.tick ?? 0,
+    ...(engine._lastScreen && { drawTick: engine._lastScreen.tick }),
     simTime: Number((engine.time?.now?.('world') ?? 0).toFixed(4)),
   };
+}
+
+// Check before readback, never on async completion. A matching tick and pose
+// do not prove that arbitrary game code has left the scene unchanged.
+export function requireScreen(engine) {
+  const screen = engine._lastScreen, b = engine.renderer?.backend, f = b?._frame;
+  const meta = frameMeta(engine);
+  const stale = reason => {
+    throw new RpcError('state', reason + '. Draw once with capture.frame({render:true}) before reading pixels', meta);
+  };
+  if (!f || !meta.frame || engine.phase === 'disposed' || b._passDepth) stale('No completed framebuffer available');
+  if (f.width !== engine.width || f.height !== engine.height) stale('Framebuffer resized');
+  if (screen && (screen.tick !== meta.simTick || screen.frame !== meta.frame)) stale('Framebuffer is behind the scene, simulation or last render');
+  const view = screen?.view, c = engine.camera;
+  if (view && (view.scene !== engine.scene || view.camera !== c || view.mask !== c.layers.mask || !view.world.equals(c.matrixWorld) ||
+      !view.position.equals(c.position) || !view.rotation.equals(c.quaternion) || !view.projection.equals(c.projectionMatrix))) stale('Scene or camera changed since the last draw');
+  return meta;
 }
 
 export function createControlRegistry(engine, ctx = {}) {
@@ -187,6 +221,14 @@ export function createControlRegistry(engine, ctx = {}) {
   }
 
   function onDispose(fn) { cleanups.push(fn); }
+
+  // The same capability check drives discovery and execution. Absence of a
+  // guard makes no promise about the scene, arguments or device at call time.
+  function availability(def) {
+    if (ctx.schemaOnly || !def.unavailable) return {};
+    const reason = def.unavailable(engine, ctx);
+    return reason ? { available: false, reason } : { available: true };
+  }
 
   function startTask(label, fn) {
     const id = `t${nextTaskId++}`;
@@ -207,7 +249,9 @@ export function createControlRegistry(engine, ctx = {}) {
       const hints = didYouMean(method, methods.keys());
       throw new RpcError('not_found', `unknown method "${method}"`, hints.length ? { didYouMean: hints } : undefined);
     }
-    const clean = validateParams(method, params, def.params);
+    const clean = validateParams(method, params, def.params, def.anyOf);
+    const { reason } = availability(def);
+    if (reason) throw new RpcError('unavailable', `${method}: ${reason}`);
     const metaBefore = frameMeta(engine);
     const raw = await def.handler(clean, { ...ctx, engine, opts, registry: api });
     const value = opts.view ? applyView(raw, opts.view) : raw;
@@ -240,7 +284,8 @@ export function createControlRegistry(engine, ctx = {}) {
     listMethods: (prefix = '') => [...methods.entries()]
       .filter(([k]) => !prefix || k.startsWith(prefix))
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, def]) => ({ name, summary: def.summary || '', mutates: !!def.mutates, advances: !!def.advances, params: def.params || {} })),
+      .map(([name, def]) => ({ name, summary: def.summary || '', mutates: !!def.mutates,
+        advances: !!def.advances, params: def.params || {}, ...(def.anyOf && { anyOf: def.anyOf }), ...availability(def) })),
     invoke,
     invokeBatch,
     dispose() {

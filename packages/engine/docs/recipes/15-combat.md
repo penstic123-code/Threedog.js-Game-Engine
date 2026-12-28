@@ -10,7 +10,10 @@ Works with any camera (`follow`, `firstPerson`, `rts`, `fixed`): strategy select
 
 ## 1. A first-person shooting range (copy it and it runs)
 ```js
-import { createEngine, presets, openWorld, hud, THREE } from 'threedog';
+import { createEngine, THREE } from 'threedog';
+import { hud } from '@threedog/kits/rpg';
+import { openWorld } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';  // the game's own picture, plain three.js (recipe 21)
 import { terrainPreset } from '@threedog/terrain-noise';
 
@@ -38,15 +41,21 @@ let score = 0;
 const scoreHud = engine.hud.add({ kind: 'counter', id: 'score', label: 'Hits', value: 0 });
 engine.describe.add('range', () => ({ score, targets: targets.length }));  // dev bridge: threedog describe range; in code the part sits under its name: engine.describe('range').range.score
 
-engine.onFixed(() => {  // firing is gameplay: read it in fixed so the result is independent of frame rate
+const shotOrigin = new THREE.Vector3(), shotDirection = new THREE.Vector3();
+engine.onFixed(() => {  // consume each shoot press in a fixed step
   if (!engine.input.pressed('shoot')) return;  // "just pressed" from the fixed-step snapshot; one click counts once
-  const hit = engine.rays.pick(0, 0, { targets });  // cast from the screen center; hit.object may be a child mesh of the target, so find the target as below
+  const rig = engine.cameras.live().rig;  // this example uses firstPersonRig
+  shotOrigin.copy(engine.players.local.character.position); shotOrigin.y += rig.height;
+  const cp = Math.cos(rig.pitch);
+  shotDirection.set(-Math.sin(rig.yaw) * cp, Math.sin(rig.pitch), -Math.cos(rig.yaw) * cp);
+  const hit = engine.rays.cast(shotOrigin, shotDirection, { targets });  // current body and aim, without camera smoothing or head bob
   const t = hit && targets.find(x => x === hit.object || x.getObjectById(hit.object.id));
   if (!t) return;
   engine.remove(t); targets.splice(targets.indexOf(t), 1);
   scoreHud.set({ value: ++score });  // set() updates the element the handle owns
 });
 ```
+- **Aim timing:** this example reads the live rig's angles. A deterministic replay must also record or update aim on its fixed timeline; fixed-step firing alone does not make frame-sampled mouse input deterministic.
 - **Where fire and reload live**: the engine has no weapon system. In a game with ammo they are the game's ops (`engine.ops.define('weapon.fire', ...)`, recipe 03), so a key, a test and the dev bridge run one path; the fixed step above only calls `engine.ops.run`.
 - **Finding the target again**: for a multi-mesh target `hit.object` is the piece hit: set `userData.target = true` on the root, then `let o = hit.object; while (o && !o.userData.target) o = o.parent;`.
 - **Not `pointer.clicked`**: it is true for one frame only and a fixed step can miss it. Keep `clicked` for UI and ground clicks (onFrame); bind firing to a `Mouse0` action and read `pressed` in onFixed.
@@ -316,5 +325,7 @@ range). That is why `shadowLights` is required for a `castShadow` mesh (`[gpu-cu
 renderer with `shadowMap.enabled` off, add nothing. Instances kept only for their shadow are also vertex-shaded in the main pass: a low sun keeps a long band behind the view.
 The lights are fixed when `gpuCull` is made: to cast from a different light, `dispose()` and make it again (a light's place and `castShadow` may change any frame).
 A kept shadow (`engine.gfx.shadows.add({ kind: 'cache' })`) never keeps a `gpuCull` mesh: what it draws follows the camera, so it draws with the moving things every shadow frame.
-One limit: it replaces `instanceMatrix` with a GPU buffer, so a CPU `Raycaster` cannot pick these instances. `readVisibleCount(renderer)` reads the kept count back (a GPU read,
+Use one handle per mesh. It copies the geometry for its indirect draw and snapshots the instance matrices. Move the mesh or its parents freely.
+For per-instance colors, morphs or custom instance attributes, keep the ordinary instanced draw. Disposal restores the original geometry, matrices and culling mode.
+While active it replaces `instanceMatrix` with a GPU buffer, so a CPU `Raycaster` cannot pick these instances. `readVisibleCount(renderer)` reads the kept count back (a GPU read,
 for tests and tools). Swarm does not use it; a swarm teaches picking.

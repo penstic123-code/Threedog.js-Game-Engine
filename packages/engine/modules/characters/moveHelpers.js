@@ -7,7 +7,7 @@ import { sameFloor } from '../../core/scene/floor.js';
 const REQ = { x: 0, y: 0, z: 0, run: false };   // moveInput() result, reused every step (no allocation)
 
 /** The nearest walkable dry ground around position (characters.findSpawn): rings outward, see SPAWN_RINGS */
-export function findSpawn(e, position, opts) {
+export function findSpawn(e, position, opts, body = undefined) {
   const [x, z] = xzOf(position), y = yOf(position);   // a height picks the floor, as everywhere; none: the top ground
   readParams('characters.findSpawn()', keysSchema(['minH', 'maxH', 'maxSlope', 'waterMargin']), opts);
   const { minH = -Infinity, maxH = Infinity, maxSlope = 0.3, waterMargin = 0.5 } = opts;   // 0.3: a spawn wants gentler ground than walkableAt, which still applies
@@ -18,7 +18,7 @@ export function findSpawn(e, position, opts) {
     for (let i = 0; i < n; i++) {
       const a = i / n * 2 * Math.PI, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r, h = e.ground.height(px, pz, y);
       if (!(h > e.ground.water(px, pz, h) + waterMargin && h > minH && h < maxH && e.ground.slope(px, pz, y) < maxSlope)) continue;
-      if (!e.colliders || e.colliders.walkableAt(px, pz, undefined, y)) return new THREE.Vector3(px, h, pz);
+      if (!e.colliders || e.colliders.walkableAt(px, pz, body?.radius, y, body?.passes)) return new THREE.Vector3(px, h, pz);
     }
   }
   return new THREE.Vector3(x, e.ground.height(x, z, y), z);

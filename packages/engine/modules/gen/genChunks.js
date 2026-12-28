@@ -15,7 +15,7 @@
 // Culling uses the sphere of what was really made (shell and parts), not the cell: a roof or a wall that sticks out of its cell stays drawn while the
 // cell itself is off screen.
 import * as THREE from 'three/webgpu';
-import { ChunkStream, bookCollision, collidersNear, ringsFor, ringsReady } from '../../core/stream/chunkStream.js';
+import { ChunkStream, bookCollision, collidersChanged, collidersNear, ringsFor, ringsReady } from '../../core/stream/chunkStream.js';
 import { protoOf, copyLeft } from '../../core/assets/namedModel.js';
 import { cloneModel } from '../../core/base/freeParts.js';
 import { partMeshes } from './genProxy.js';
@@ -70,8 +70,12 @@ export class GenChunks {
     this.chunks.set(key, c);
     // collision takes effect at a tick fixed by gameplay alone, with the circles in it: a chunk whose output is not here by then makes it on this thread (the same
     // data a worker would give, so how fast the machine is never changes what blocks walking)
-    if (!this.far) bookCollision(this, c, this._stream.ring(c), { apply: () => { c.solid = true; }, fallback: () => { c.colliders.circles ??= this.graph.getNow(this.kind, [c.cx, c.cz])?.colliders ?? new Float32Array(0); c.solid = true; return true; } });
-    this._generate(c).catch(err => reportError(this.engine, err, `gen ${this.kind} ${key}`, { soft: true }));
+    if (!this.far) bookCollision(this, c, this._stream.ring(c), { apply: () => { c.solid = true; }, fallback: () => {
+      if (c.state !== 'failed') c.colliders.circles ??= this.graph.getNow(this.kind, [c.cx, c.cz])?.colliders ?? new Float32Array(0);
+      collidersChanged(this.chunks);
+      return true;
+    } });
+    this._generate(c);   // reports failures and retains the cell for the next refresh
     return c;
   }
   /** The chunk is still wanted, and no newer generation of it (refresh) has started since `rev` was taken */
@@ -79,8 +83,21 @@ export class GenChunks {
 
   /** Make a chunk: its instance (queued, or ready already when this is a swap), then the part prototypes, then the mount in jobs steps */
   async _generate(c, swap = false, resolved = null) {
+    c.rollback?.();
     const rev = ++c.rev;
-    const { out, outHash } = await this.graph._resolve(this.kind, [c.cx, c.cz], 0, [], { priority: this._stream.priority(c) });
+    try {
+      return await this._fill(c, rev, swap, resolved);
+    } catch (err) {
+      if (!this._wanted(c, rev)) return false;
+      c.rollback?.();
+      if (!swap) { c.state = 'failed'; delete c.colliders.circles; collidersChanged(this.chunks); }
+      reportError(this.engine, err, `gen ${this.kind} ${c.key}`, { soft: true });
+      return null;
+    }
+  }
+
+  async _fill(c, rev, swap, resolved) {
+    const { out, outHash } = await this.graph._resolve(this.kind, [c.cx, c.cz], 0, [], { stream: true, priority: this._stream.priority(c) });
     resolved?.();
     if (!this._wanted(c, rev)) return false;
     if (swap && outHash === c.outHash) return false;   // the same bytes as what is drawn: early cutoff, nothing to rebuild
@@ -88,38 +105,37 @@ export class GenChunks {
     const models = this.far ? [...new Map((out.meshes ?? []).filter(m => m.model).map(m => [JSON.stringify(m.model), m.model])).values()] : (out.parts ?? []).map(p => p.model);
     const loaded = await Promise.all(models.map(m => protoOf(this.engine, this.graph, m))), protos = this.far ? new Map(models.map((m, i) => [JSON.stringify(m), loaded[i]])) : loaded;
     if (!this._wanted(c, rev)) return false;
-    if (!swap) { c.state = 'built'; c.colliders.circles = out.colliders ?? new Float32Array(0); }
-    await new Promise(done => this._stream.step(c, () => this._mount(c, protos, out, outHash, rev, done), `gen ${this.kind} mount`));
-    return true;
+    if (!swap) { c.state = 'built'; c.colliders.circles = out.colliders ?? new Float32Array(0); collidersChanged(this.chunks); }
+    await this._stream.step(c, () => this._mount(c, protos, out, outHash, rev));
+    return this._wanted(c, rev);
   }
 
   /**
    * Fetch every loaded chunk again, nearest to the stream sources first (the jobs and the lane keep that order). A chunk whose new output hash is the same keeps what it has; one that
    * differs is swapped whole: the new group is built beside the old one and replaces it in the jobs step that finishes it (the old one is drawn until then).
-   * @returns {Promise<{ swapped: number, same: number, outputsMs: number, ms: number, mountMs: number }>} outputsMs: until the last output was here (generation); ms: until the last new group was in the scene; mountMs: main-thread time the mount steps took in all (what engine.jobs spends at its per-frame budget)
+   * @returns {Promise<{ swapped: number, same: number, failed: number, outputsMs: number, ms: number, mountMs: number }>} outputsMs: until the last output was here (generation); ms: until the last new group was in the scene; mountMs: main-thread time the mount steps took in all (what engine.jobs spends at its per-frame budget)
    */
   async refresh() {
-    const order = [...this.chunks.values()].filter(c => c.state === 'ready').sort((a, b) => this._stream.priority(b) - this._stream.priority(a));
+    const order = [...this.chunks.values()].sort((a, b) => this._stream.priority(b) - this._stream.priority(a));
     const t0 = performance.now(), mount0 = this.stats.mountMs;   // measure
     let outputsMs = 0;
-    const done = await Promise.all(order.map(c => this._generate(c, true, () => { outputsMs = performance.now() - t0; }).catch(err => { reportError(this.engine, err, `gen ${this.kind} ${c.key}`, { soft: true }); return false; })));   // measure
-    const swapped = done.filter(Boolean).length;
+    const recordOutput = () => { outputsMs = performance.now() - t0; };   // measure
+    const done = await Promise.all(order.map(c => this._generate(c, c.state === 'ready', recordOutput)));
+    const swapped = done.filter(Boolean).length, failed = done.filter(x => x === null).length;
     const r = n => Math.round(n * 10) / 10;
-    return { swapped, same: order.length - swapped, outputsMs: r(outputsMs), ms: r(performance.now() - t0), mountMs: r(this.stats.mountMs - mount0) };   // measure
+    return { swapped, same: order.length - swapped - failed, failed, outputsMs: r(outputsMs), ms: r(performance.now() - t0), mountMs: r(this.stats.mountMs - mount0) };   // measure
   }
 
   // the shell, then the parts in slices, then the chunk is ready (or, for a swap, the new group replaces the old); a chunk released meanwhile stops
-  // each step's time is added to stats.mountMs (the main-thread cost of putting chunks in the scene; a swap reports its share); done even when the build throws: refresh() waits for it
-  *_mount(c, protos, out, outHash, rev, done) {
-    try {
-      const it = this.far ? this._buildFar(c, protos, out, outHash, rev) : this._build(c, protos, out, outHash, rev);
-      for (;;) {
-        const t = performance.now(), s = it.next();   // measure
-        this.stats.mountMs += performance.now() - t;   // measure
-        if (s.done) return;
-        yield;
-      }
-    } finally { done(); }
+  // Use the actual job completion so a thrown mount cannot be counted as a successful swap.
+  *_mount(c, protos, out, outHash, rev) {
+    const it = this.far ? this._buildFar(c, protos, out, outHash, rev) : this._build(c, protos, out, outHash, rev);
+    for (;;) {
+      const t = performance.now(), s = it.next();   // measure
+      this.stats.mountMs += performance.now() - t;   // measure
+      if (s.done) return;
+      yield;
+    }
   }
   *_build(c, protos, out, outHash, rev) {
     if (!this._wanted(c, rev)) return;
@@ -151,6 +167,12 @@ export class GenChunks {
       }
     }
     if (n) box.union(p.expandByScalar(reach));
+    // A cell can be empty visually yet own colliders and several batches of world records.
+    // Do not announce readiness or replace the old drawing until registration finishes.
+    if (this._wanted(c, rev)) {
+      try { yield* this._register(c, out, rev); }
+      catch (err) { this._free(group, shell, made); throw err; }
+    }
     if (!this._wanted(c, rev)) { this._free(group, shell, made); return; }
     const old = c.group && { group: c.group, shell: c.shell, made: c.made };
     c.parts = n; c.made = made; c.shell = shell; c.outHash = outHash;
@@ -158,10 +180,11 @@ export class GenChunks {
     // a cell with nothing in it (outside the town) puts nothing in the scene
     c.group = group.children.length ? group : null;
     if (c.group) { E.add(group, { owner: 'stream' }); group.visible = old ? old.group.visible : true; }
-    if (old) { this._free(old.group, old.shell, old.made); c.colliders.circles = out.colliders ?? new Float32Array(0); }   // a swap: the old group goes in the same step the new one comes
+    c.colliders.circles = out.colliders ?? new Float32Array(0);
+    collidersChanged(this.chunks);
+    if (old) this._free(old.group, old.shell, old.made);
     c.state = 'ready';
     c.ticket?.resolve(true);
-    yield* this._register(c, out, rev);
   }
 
   /** The stand-in of a cell is here: its place and size are known and it is a member of the stand-in table (a new output of a loaded cell tells the table to merge again) */
@@ -209,15 +232,21 @@ export class GenChunks {
   *_register(c, out, rev) {
     const W = this.engine.world, E = this.engine, list = entityList(this.kind, [c.cx, c.cz], out);
     if (!W) { if (list.length) warnOnce(`gen: kind '${this.kind}' makes entities but no world module is installed (engine.use(world()), or openWorld): they are ignored`); return; }
-    const now = new Set(list.map(e => e.id));
+    const now = new Set(list.map(e => e.id)), undo = [];
+    c.rollback = () => {
+      c.rollback = null;
+      E.ops.allow(() => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); });
+    };
     let n = 0;
     for (const { id, def } of list) {
       if (!this._wanted(c, rev)) return;
-      E.ops.allow(() => W.rebase(id, def));
-      c.entities.add(id);
+      E.ops.allow(() => W.rebase(id, def, undo));
       if (++n % ENTITY_STEP === 0) yield;
     }
-    for (const id of [...c.entities]) if (!now.has(id)) { E.ops.allow(() => W.release(id, { toPending: true })); c.entities.delete(id); }
+    if (!this._wanted(c, rev)) return;
+    for (const id of c.entities) if (!now.has(id)) E.ops.allow(() => W.release(id, { toPending: true }));
+    c.entities = now;
+    c.rollback = null;
     W.genRan(this.kind, [c.cx, c.cz]);
   }
 
@@ -233,12 +262,20 @@ export class GenChunks {
     c.out = c.protos = null;
     if (c.group) this._free(c.group, c.shell, c.made);
     c.group = c.shell = c.made = null; c.rev++;
-    // the cell is not loaded any more: its unchanged records go, a changed one stays (and is saved) until the cell comes back
+  }
+
+  // Logical ownership ends on eviction. Waiting for the deferred graphics release can remove
+  // the replacement cell's records when the camera returns before the cleanup job runs.
+  _release(c) {
+    c.rollback?.();
+    c.solid = false;
     const W = this.engine.world;
-    if (W) for (const id of c.entities) this.engine.ops.allow(() => W.release(id));
+    if (W && c.entities.size) {
+      const release = () => { for (const id of c.entities) W.release(id); };
+      if (this.engine.ops) this.engine.ops.allow(release); else release();
+    }
     c.entities.clear();
   }
-  _release(c) { c.solid = false; }
 
   /** Drop every chunk; the next update queues them again around the sources (the kind's code changed) */
   rebuild() { this._stream.drop(); this.gen++; }

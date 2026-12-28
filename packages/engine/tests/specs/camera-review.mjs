@@ -3,6 +3,39 @@
 
 export const specs = [
   {
+    name: 'camera review: hidden bodies follow nested equipment and orthographic zoom survives a reload',
+    url: '/tests/cameras/index.html?cam=follow',
+    async run({ check, ev }) {
+      const r = await ev(() => {
+        engine.dev.halt();
+        const { THREE: T, rigs } = window;
+        const frame = (rig, zoom = 0) => rig.update(1 / 60, { input: { enabled: !!zoom, look: { dx: 0, dy: 0, zoom } } });
+        const masks = [rigs.firstPersonRig, rigs.followRig].map(make => {
+          const body = new T.Group(), hand = new T.Group(), mesh = new T.Mesh();
+          body.add(hand);
+          mesh.layers.enable(2);
+          const rig = make({ target: () => body, pointerLock: false, ...(make === rigs.followRig ? { ground: 'none', hideTargetNear: 20 } : {}) }).make(engine);
+          rig.avoidOcclusion = false;
+          frame(rig);
+          hand.add(mesh);
+          const result = [mesh.layers.mask];
+          body.remove(hand); result.push(mesh.layers.mask);
+          body.add(hand); result.push(mesh.layers.mask);
+          rig.exit(); result.push(mesh.layers.mask);
+          mesh.geometry.dispose(); mesh.material.dispose();
+          return result;
+        });
+        const make = () => rigs.followRig({ size: 20 }).make(engine), a = make(), b = make();
+        frame(a, 1);
+        b.load(JSON.parse(JSON.stringify(a.save())));
+        const c = b.camera;
+        return { masks, size: a.size, restored: b.size, height: c.top - c.bottom, width: c.right - c.left, aspect: engine.camera.aspect };
+      });
+      check('each rig hides attached equipment and releases detached and final layers', r.masks.every(m => m.join() === [1 << 30, 5, 1 << 30, 5].join()), JSON.stringify(r));
+      check('zoom restores the lens at the current aspect', r.size > 20 && r.restored === r.size && r.height === r.size && Math.abs(r.width - r.size * r.aspect) < 1e-5, JSON.stringify(r));
+    },
+  },
+  {
     name: 'camera review: a manual camera moves the world centre with it, every frame',
     url: '/tests/cameras/index.html?cam=follow',
     async run({ check, ev }) {

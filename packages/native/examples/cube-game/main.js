@@ -21,6 +21,11 @@ const dev = flag('--dev');
 const frames = opt('--frames') !== null ? Number(opt('--frames')) : null;
 const seconds = opt('--seconds') !== null ? Number(opt('--seconds')) : null;
 const fgOpt = opt('--fg');
+const wantFg = flag('--fg') && !['off', '0', '1'].includes(fgOpt);
+if (wantFg && fgOpt !== 'max' && !(Number.isSafeInteger(Number(fgOpt)) && Number(fgOpt) >= 2)) {
+  throw new Error('Use --fg off, max or a frame count of at least 2');
+}
+if (wantFg && headless) throw new Error('--fg requires a window');
 const qualityOpt = opt('--quality');   // auto | low | medium | high | ultra（默认 auto）
 const press = opt('--press');
 const shot = opt('--shot');
@@ -61,13 +66,16 @@ const { runFrames, untilDisposed } = await import('../../src/scripted.js');
 let ownPass = null, ownPipeline = null;
 const engine = createEngine({
   lights: false,
+  tools: true, data: true, state: true, actions: true, audio: {},
+  saveDir: opt('--save-dir') ?? undefined,
   title: '3dog.native cube-game',
   name: 'cube-game',
   width: 1280,
   height: 720,
   headless,
   warp,
-  vsync: (seconds !== null || fgOpt !== null) ? false : undefined,
+  frameGen: wantFg,
+  vsync: (seconds !== null || wantFg) ? false : undefined,
   dev,
   ui: { title: { title: '3dog.native cube-game' } },
   ...(qualityOpt === 'off' ? { draw: () => ownPipeline.render() } : qualityOpt ? { quality: qualityOpt } : {}),
@@ -152,7 +160,23 @@ engine.cube = {
   },
 };
 // what `threedog describe cube.x` and the session test read: the cube's place and state
-engine.describe.add('cube', () => ({ ...engine.cube.position, state: engine.cube.state }));
+// Non-player rows in this demo are stationary boxes. Rebuild their views only
+// when saved data is replaced, and borrow the player's geometry and material.
+const boxes = new THREE.Group();
+engine.scene.add(boxes);
+function showBox(id) {
+  const pos = engine.data.columns.Position;
+  const box = new THREE.Mesh(cube.geometry, cube.material);
+  box.castShadow = true;
+  box.position.set(pos.x[id], pos.y[id], pos.z[id]);
+  boxes.add(box);
+}
+engine.events.on('state:replaced', () => {
+  boxes.clear();
+  const { mask, highWater } = engine.data;
+  for (let id = 0; id < highWater; id++) if (id !== player && mask[id]) showBox(id);
+});
+engine.describe.add('cube', () => ({ ...engine.cube.position, state: engine.cube.state, boxes: boxes.children.length }));
 
 let hudStatus = '';
 let lastHudKey = '';
@@ -262,7 +286,14 @@ engine.onFixed(dt => {
   }
 
   if (engine.input.pressed('spawnBox')) {
-    engine.data.spawn({ Position: { x: 1, y: 0.5, z: 1 }, Velocity: { x: 0, y: 0, z: 0 } });
+    if (engine.data.count >= engine.data.capacity) {
+      hudStatus = '箱子已达上限';
+    } else {
+      const n = boxes.children.length;
+      const position = { x: (n % 8 - 3.5) * 1.25, y: 0.5 + Math.floor(n / 64), z: 2 - (Math.floor(n / 8) % 8) * 1.25 };
+      showBox(engine.data.spawn({ Position: position, Velocity: { x: 0, y: 0, z: 0 } }));
+      hudStatus = '箱子 ' + boxes.children.length;
+    }
   }
 });
 
@@ -303,9 +334,14 @@ engine.onFrame(() => {
 });
 
 await engine.start();
-if (fgOpt !== null && fgOpt !== 'off' && fgOpt !== '0' && fgOpt !== '1') {
-  const targetFrames = fgOpt === 'max' ? engine.frameGen.describe().maxFrames : Number(fgOpt);
-  engine.frameGen.enable({ frames: targetFrames, scenePass: ownPass });
+if (wantFg) {
+  try {
+    const frames = fgOpt === 'max' ? engine.frameGen.describe({ probe: true }).maxFrames : Number(fgOpt);
+    engine.frameGen.enable({ frames, scenePass: ownPass });
+  } catch (error) {
+    await engine.dispose();
+    throw error;
+  }
 }
 if (dev) {
   process.on('SIGINT', stopRun);
@@ -329,13 +365,17 @@ if (stopTimer) clearTimeout(stopTimer);
 const benchSec = benchStarted ? Math.max(0.001, (performance.now() - benchStartMs) / 1000) : 0.001;
 const renderedFrames = benchStarted ? (engine.renderCount - benchStartRender) : engine.renderCount;
 const fgEnd = engine.frameGen.describe();
-const presentedFrames = fgEnd.enabled && fgStart ? (fgEnd.presentedFrames - fgStart.presentedFrames) : renderedFrames;
 if (seconds !== null || fgOpt !== null) {
-  console.log(
+  // Streamline can accept a mode without interpolating (for example when focus changes).
+  // Count only the post-warmup interval, with no invented presentation samples.
+  const presentedFrames = fgEnd.enabled ? fgEnd.presentedFrames - fgStart?.presentedFrames : renderedFrames;
+  if (!benchStarted || !renderedFrames || !Number.isFinite(presentedFrames)) {
+    console.log('frameGen: no post-warmup samples');
+  } else console.log(
     `frameGen: mode=${fgEnd.enabled ? fgEnd.frames + 'x' : 'off'} (max=${fgEnd.maxFrames}x, status=${fgEnd.status}, reflex=${fgEnd.reflex})` +
     ` | elapsed=${benchSec.toFixed(2)}s` +
     ` | render=${(renderedFrames / benchSec).toFixed(1)} fps (${renderedFrames}f)` +
-    ` | present=${(presentedFrames / benchSec).toFixed(1)} fps (${presentedFrames}f)`
+    ` | present=${(presentedFrames / benchSec).toFixed(1)} fps (${presentedFrames}f) | measured=${(presentedFrames / renderedFrames).toFixed(2)}x`
   );
 }
 

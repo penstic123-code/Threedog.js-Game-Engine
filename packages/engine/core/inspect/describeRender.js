@@ -2,7 +2,8 @@
 // (the game's picture code, a module, a console line), this is the value the frame is drawn with. .writers says which line wrote it (core/inspect/pictureWriters.js).
 // describe().render: renderer, post, lights and probes. Facts read from three.js and the post chain.
 // This is information only: the engine never warns when a game changes the renderer or lights.
-import { NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping } from 'three/webgpu';
+import { NoToneMapping } from 'three/webgpu';
+import { toneName } from '../../render/renderProfile.js';
 import { SHADOW_TYPES } from '../../render/shadowTypes.js';
 import { rv } from '../base/math.js';
 import { hex } from './MaterialInfo.js';
@@ -17,9 +18,7 @@ import { moduleOwnerOf } from '../scene/things.js';
 import { mats, raysOwnIndirect } from '../../render/lit.js';
 
 const shadowName = v => Object.keys(SHADOW_TYPES).find(k => SHADOW_TYPES[k].three === v) ?? String(v);
-const TONE_NAMES = { [NoToneMapping]: 'none', [LinearToneMapping]: 'linear', [ReinhardToneMapping]: 'reinhard', [CineonToneMapping]: 'cineon',
-  [ACESFilmicToneMapping]: 'aces', [CustomToneMapping]: 'custom', [AgXToneMapping]: 'agx', [NeutralToneMapping]: 'neutral' };
-const toneName = v => TONE_NAMES[v] ?? String(v);
+
 /** What a build without the dev server says for every picture value (core/inspect/pictureWriters.js stays out of it) */
 export const NO_WRITERS = 'not tracked: source lines are only known on the dev server (threedog dev or npm run dev); a bundled build has no file:line to give';
 
@@ -44,15 +43,77 @@ function backgroundOf(s) {
 const lit = (o, cam) => o.layers.test(cam.layers) && isShown(o);
 const lightOf = (l, cam) => ({ type: l.type, name: l.name, color: hex(l.color), ...(l.groundColor ? { groundColor: hex(l.groundColor) } : {}), intensity: l.intensity, castShadow: !!l.castShadow, visible: lit(l, cam) });
 
+/** Active fog mode read straight off scene.fog / scene.fogNode (no module name reference: R25). @param {any} s */
+function fogModeOf(s) {
+  if (s.fogNode) {
+    const mode = s.fogNode.userData?.fogMode?.();
+    return typeof mode === 'string' ? mode : 'node';
+  }
+  return s.fog ? 'three' : 'none';
+}
+/** Current auto-exposure summary (on, effect name, writer) read from the post chain and renderProfile. @param {any} e */
+function autoExposureOf(e) {
+  const list = e.gfx.post?._list ?? [];
+  const fx = list.find(h => h.enabled && h._def?.about?.acts === 'exposure') ?? list.find(h => h._def?.about?.acts === 'exposure');
+  if (fx) {
+    const held = e.gfx.post._held(fx);
+    return { on: fx.enabled, effect: fx.name, writer: e.mod.get(`post.${fx.name}.enabled`).row().writer, ...(held ? { held } : {}) };
+  }
+  const writer = e._createParams?.picture === false || e._createParams?.autoExposure === false
+    ? (e._renderProfile?.exposureWriter ?? 'createEngine') : 'removed';
+  return { on: false, effect: null, writer };
+}
+/** Current ambient occlusion summary (on, effect name, radius, resolutionScale, writer) read from the post chain and renderProfile. @param {any} e */
+function aoOf(e) {
+  const list = e.gfx.post?._list ?? [];
+  const fx = list.find(h => h.enabled && h._def?.about?.acts === 'ao') ?? list.find(h => h._def?.about?.acts === 'ao');
+  if (fx) {
+    const held = e.gfx.post._held(fx);
+    return { on: fx.enabled, effect: fx.name, radius: fx.params.radius, resolutionScale: fx.params.resolutionScale,
+      writer: e.mod.get(`post.${fx.name}.enabled`).row().writer, ...(held ? { held } : {}) };
+  }
+  const writer = e._createParams?.picture === false || e._createParams?.ao === false
+    ? (e._renderProfile?.aoWriter ?? 'createEngine') : 'removed';
+  return { on: false, effect: null, writer };
+}
+const profileNameOf = e => e._renderProfile?.name ?? (e._createParams?.picture === false ? 'game' : 'pbr-daylight');
+
+function toneEffectOf(e) {
+  const post = e.gfx.post;
+  // A host can implement an enabled effect itself. Only an installed tone stage replaces the output.
+  const stages = post?._pipe?.stages;
+  return stages ? stages.find(s => s.e?.slot === 'tone')?.e : post?._list?.find(h => h.slot === 'tone' && h.enabled);
+}
+
+function rendererColor(e) {
+  return { profile: profileNameOf(e), toneMapping: toneName(e.renderer.toneMapping), exposure: e.renderer.toneMappingExposure, autoExposure: autoExposureOf(e) };
+}
+
+// A host-supplied draw callback and a temporarily claimed output both bypass the built-in curve.
+export function outputStage(e) {
+  if (typeof e.draw === 'function' || e.gfx.post?._own?.on === false) return { owner: 'game', effect: null };
+  const effect = toneEffectOf(e);
+  return { owner: effect ? 'post' : 'renderer', effect };
+}
+
+export function describeColor(e) {
+  const { profile, toneMapping, exposure, autoExposure } = rendererColor(e);
+  const { owner, effect } = outputStage(e);
+  return { profile, owner, toneEffect: effect?.name ?? null, autoExposure,
+    toneMapping: owner === 'renderer' ? toneMapping : null,
+    trim: owner === 'renderer' && toneMapping !== 'none' ? exposure : null };
+}
+
 /**
  * describe().picture: the values the frame is drawn with, read off the three.js objects, so a direct three.js write shows at once and at full precision.
  * @param {any} e
- * @returns {{ toneMapping: string, exposure: number, fog: any, environment: { present: boolean, intensity: number }, background: any, lights: any[], shadows: { enabled: boolean, type: string }, writers: any }}
+ * @returns {{ profile: string, toneMapping: string, exposure: number, autoExposure: any, ao: any, fog: any, fogMode: string, environment: { present: boolean, intensity: number }, background: any, lights: any[], shadows: { enabled: boolean, type: string }, slots: any, writers: any }}
  */
 export function describePicture(e) {
   const r = e.renderer, s = e.scene, lights = /** @type {any[]} */ ([]);
   s.traverse(o => { if (/** @type {any} */ (o).isLight && !(/** @type {any} */ (o).isLightProbeGrid)) lights.push(lightOf(o, e.camera)); });   // a probe grid has its own rows (probes)
-  return { toneMapping: toneName(r.toneMapping), exposure: r.toneMappingExposure, fog: fogOf(s), environment: { present: !!sceneEnvironment(s), intensity: s.environmentIntensity },
+  return { ...rendererColor(e), ao: aoOf(e),
+    fog: fogOf(s), fogMode: fogModeOf(s), environment: { present: !!sceneEnvironment(s), intensity: s.environmentIntensity },
     background: backgroundOf(s), lights, shadows: { enabled: r.shadowMap.enabled, type: shadowName(r.shadowMap.type) }, slots: slotHolders(e), writers: e._picture?.list() ?? { tracked: false, note: NO_WRITERS } };
 }
 
@@ -68,16 +129,17 @@ export function recordRender(e, { owned }) {
 /**
  * What the engine itself still puts on the picture right now, each with how to stop it: a value the game never wrote must be findable (plan 2026-11-04,
  * section 2). What moves every frame is describe().owned; this is what stands with no game code asking.
- * @param {any} e @returns {{ what: string, value: string, off: string }[]}
+ * @param {any} e @param {string} owner @returns {{ what: string, value: string, off: string }[]}
  */
-function engineDefaults(e) {
+function engineDefaults(e, owner) {
   const r = e.renderer, s = e.scene, bg = s.background, rows = [];
+  if (bg && e._defaultEnv?.panorama && bg === e._defaultEnv.texture) rows.push({ what: 'scene.background', value: 'daylight panorama (shared with environment)', off: 'scene.background = your color or texture' });
   if (bg && bg === e.baseBackground && bg.getHex() === e.baseBackgroundHex) rows.push({ what: 'scene.background', value: `#${bg.getHexString()}`, off: 'scene.background = your color or texture' });
   for (const [name, l] of Object.entries(e.gfx.lights ?? {})) if (l.parent) rows.push({ what: `lights.${name}`, value: `${l.type} ${rv(l.intensity)}`, off: 'createEngine({ lights: false })' });
   if (e._defaultEnv && s.environment === e._defaultEnv.texture) rows.push({ what: 'scene.environment', value: `sky-ground ambient ${rv(s.environmentIntensity)}`, off: 'createEngine({ lights: false }) or scene.environment = null' });
   if (r.shadowMap.enabled) rows.push({ what: 'renderer.shadowMap', value: shadowName(r.shadowMap.type), off: 'engine.gfx.shadows.enabled = false' });
   // Only once the game has picked a tone curve, so a Color background agrees with the effect chain's OutputPass
-  if (r.toneMapping !== NoToneMapping && (bg?.isColor || bg == null) && !e.gfx.post?.active) rows.push({ what: 'background tone', value: 'drawn as a 1x1 tone-mapped texture during the render; scene.background itself is not changed', off: 'renderer.toneMapping = THREE.NoToneMapping' });
+  if (owner === 'renderer' && r.toneMapping !== NoToneMapping && (bg?.isColor || bg == null) && !e.gfx.post?.active) rows.push({ what: 'background tone', value: 'drawn as a 1x1 tone-mapped texture during the render; scene.background itself is not changed', off: 'renderer.toneMapping = THREE.NoToneMapping' });
   return rows;
 }
 
@@ -93,8 +155,7 @@ function giOf(e, grids) {
   const room = !!e._defaultEnv && s.environment === e._defaultEnv.texture, engineMap = room || !!maker;
   const method = grids.length ? 'probes' : !map ? 'none' : maker ? maker.replace(/^engine:/, '') : room ? 'ambient' : 'environment';
   const environment = !map ? 'none' : room ? 'sky-ground ambient' : maker ? `${maker} PMREM ${s.environment?.image?.width ?? s.environment?.source?.data?.width ?? '?'}px` : s.environmentNode && !s.environment ? 'game node' : 'game map';
-  const fx = e.gfx.post?._list?.find(h => h._def?.about?.acts === 'ao'), held = fx ? e.gfx.post._held(fx) : null;
-  const ao = fx ? { on: fx.enabled, effect: fx.name, radius: fx.params.radius, resolutionScale: fx.params.resolutionScale, writer: e.mod.get(`post.${fx.name}.enabled`).row().writer, ...(held ? { held } : {}) } : { on: false };
+  const ao = aoOf(e);
   const sun = e.gfx.lights?.sun, sunShadow = sun?.parent ? { on: !!(sun.castShadow && r.shadowMap.enabled), mapSize: sun.shadow.mapSize.x, radius: rv(sun.shadow.radius) } : null;
   // volumes: the game's engine.gfx.gi volumes (L1 bounce inside them, the method above outside and where a volume cannot vouch for a pixel)
   const volumes = e.gfx.gi?.info() ?? [];
@@ -111,20 +172,39 @@ export function describeRender(e) {
   const r = e.renderer, b = e._renderBase;
   if (!b) return undefined;
   // a post effect in the 'tone' slot replaces the tone-mapping stage (render/PostFX.js): then it, not renderer.toneMapping, makes the picture
-  const toneFx = e.gfx.post?._list?.find(h => h.slot === 'tone' && h.enabled);
+  const { owner, effect: toneFx } = outputStage(e);
   // who decides an effect's switch: the point's writer, 'default' while nobody wrote it
   const postWho = n => { const point = e.gfx.post.get(n)?._def === e.gfx.post._upscaleDef ? 'render.upscaler' : `post.${n}.enabled`;   // the engine's upscale stage is the method point's, it has no switch of its own
     return { point, writer: e.mod.get(point).row().writer }; };
-  const tone = toneFx ? { value: `post effect '${toneFx.name}' (tone slot)`, ...postWho(toneFx.name) }
-    : { value: toneName(r.toneMapping), writer: e._oTone.on ? 'three default' : 'game' };
+  const tone = owner === 'game' ? { value: 'game-controlled output', writer: 'game' }
+    : toneFx ? { value: `post effect '${toneFx.name}' (tone slot)`, ...postWho(toneFx.name) }
+    : { value: toneName(r.toneMapping), writer: !e._oTone.on ? 'game' : e._renderProfile?.name === 'game' ? 'picture: false'
+      : e._renderProfile ? 'renderProfile:' + e._renderProfile.name : 'engine' };
   // an exposure effect (auto exposure, on by default) multiplies the picture on the GPU: the screen shows its value x the trim, so value alone would read as a fixed exposure.
   // Found by what the effect declares (about.acts), not by name
-  const autoFx = e.gfx.post?._list?.find(h => h.enabled && h._def?.about?.acts === 'exposure');
-  const exposure = { value: rv(r.toneMappingExposure), ...(autoFx ? { auto: { effect: autoFx.name, params: { ...autoFx.params }, ...postWho(autoFx.name) } } : {}) };
-  const exposureText = autoFx ? `auto (${autoFx.name}${autoFx.params.key != null ? ` key ${rv(autoFx.params.key)}, ${rv(autoFx.params.min)}-${rv(autoFx.params.max)}` : ''}; ${exposure.auto.writer}) x trim ${exposure.value}` : exposure.value;
+  const request = autoExposureOf(e);
+  const autoFx = request.on && e.gfx.post.get(request.effect);
+  const effective = owner === 'game' ? { mode: 'game' } : e.gfx.post?._driver?.exposure?.();
+  const exposure = { value: rv(r.toneMappingExposure), requestedBy: e._renderProfile?.exposureWriter,
+    ...(effective && { effective }), ...(request.held && { held: request.held }),
+    ...(autoFx ? { auto: { effect: autoFx.name, params: { ...autoFx.params }, ...postWho(autoFx.name) } } : {}) };
+  const exposureText = effective?.mode === 'game' ? 'game-controlled'
+    : effective?.mode === 'pending' ? 'pending'
+    : effective?.mode === 'fixed' ? `EV100 ${effective.ev100} (x${effective.value}) x trim ${exposure.value}`
+    : effective?.mode === 'off' ? `1 x trim ${exposure.value}`
+    : request.held ? `held (${request.held}) x trim ${exposure.value}`
+    : autoFx ? `auto (${autoFx.name}${autoFx.params.key != null ? ` key ${rv(autoFx.params.key)}, ${rv(autoFx.params.min)}-${rv(autoFx.params.max)}` : ''}; ${exposure.auto.writer}) x trim ${exposure.value}` : exposure.value;
   const shadows = { enabled: r.shadowMap.enabled, type: shadowName(r.shadowMap.type) };
-  const post = (e.gfx.post?._list || []).map(h => { const held = e.gfx.post._held(h), facts = h._def.facts?.();
-    return { name: h.name, on: h.enabled, params: { ...h.params }, ...postWho(h.name), ...(held ? { held } : {}), ...(facts ? { facts } : {}) }; });
+  const nativeOwner = e.gfx.post?._nativeOwner ?? null;
+  const post = (e.gfx.post?._list || []).map(h => {
+    const held = e.gfx.post._held(h), facts = h._def.facts?.();
+    return {
+      name: h.name, on: h.enabled, params: { ...h.params }, ...postWho(h.name),
+      ...(held ? { held } : {}),
+      ...(facts ? { facts } : {}),
+      ...(nativeOwner ? { requested: !!h._on(), pipelineOwner: nativeOwner } : {}),
+    };
+  });
   const lights = Object.entries(e.gfx.lights || {}).filter(([, l]) => l.parent)
     .map(([name, l]) => ({ name, type: l.type, intensity: rv(l.intensity), source: 'engine-default' }));
   // the game's own point / spot lights (core/scene/gameLights.js): adopted like a lightPool light, listed with the line that added them
@@ -141,15 +221,16 @@ export function describeRender(e) {
     for (const c of o.children) walk(c, shown);
   };
   walk(e.scene, true);
-  const defaults = engineDefaults(e), gi = giOf(e, grids);
+  const defaults = engineDefaults(e, owner), gi = giOf(e, grids);
   const by = x => (x.writer ? ` (${x.writer})` : '');
   const antialias = e.gfx.post?._antialiasNow() ?? { samples: 0, replacedBy: null };
   const kv = x => Object.entries(x).map(([k, v]) => `${k}=${typeof v === 'number' ? rv(v) : v}`).join(' ');
   const srgb = r.outputColorSpace === 'srgb' ? '' : ' (WRONG: colors are encoded for srgb; color textures must be srgb, data maps linear, see assets.report)';
   // who draws: 'game' when createEngine({ picture: false }) (no engine default at all), and frame 'game' while the game renders the canvas itself (render/ownFrame.js)
+  const profile = profileNameOf(e);
   const picture = e._createParams?.picture === false ? 'game' : 'engine', frame = e._ownFrame?.yielded ? 'game' : 'engine';
   let text = [
-    `picture: ${picture}, frame: ${frame}${frame === 'game' ? ' (the game renders the canvas; the engine post chain and adaptive resolution do not apply)' : ''}`,
+    `picture: ${picture}, frame: ${frame}, profile: ${profile}${frame === 'game' ? ' (the game renders the canvas; the engine post chain and adaptive resolution do not apply)' : ''}`,
     `renderer: ${tone.value}${by(tone)} exposure ${exposureText} shadows ${shadows.enabled ? shadows.type : 'off'}${b.owned ? '' : ' [game-supplied renderer]'} output ${r.outputColorSpace}${srgb}`,
     `post: ${post.map(x => `${x.name}${x.held ? ` held off: ${x.held}` : x.on ? '' : ' off'}${Object.keys(x.params).length ? `{${kv(x.params)}}` : ''} (${x.writer})`).join(', ') || 'none'}${antialias.samples ? ` + MSAA x${antialias.samples}` : antialias.replacedBy ? ` + ${antialias.replacedBy} in place of MSAA` : ''}`,
     `lights: ${lights.map(l => `${l.name} ${l.type} ${l.intensity}${l.writer ? ` (${l.writer}${l.at ? ' ' + l.at : ''})` : ''}`).join(', ')}`,
@@ -199,7 +280,7 @@ lightmap: ${receivers} lightmapped mesh(es), content ${lightmap.content}${lightm
   // settings wrong together whatever the game wants (core/inspect/pictureChecks.js): one line each, last, so the fix is the last thing read
   const checks = pictureChecks(e);
   for (const c of checks) text += `\npicture ${c.kind === 'mistake' ? 'check' : 'note'} ${c.id}: ${c.text}`;
-  return { picture, frame, debugView: dv, scale, toneMapping: tone, exposure, shadows, post, antialias, lights, defaults, gi, probes, reflectionProbes, lightmap, occlusion, bundles, checks, text };
+  return { picture, frame, profile, debugView: dv, scale, toneMapping: tone, exposure, shadows, post, antialias, lights, defaults, gi, probes, reflectionProbes, lightmap, occlusion, bundles, checks, text };
 }
 
 /**

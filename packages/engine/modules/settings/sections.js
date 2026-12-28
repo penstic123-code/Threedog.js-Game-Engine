@@ -9,9 +9,20 @@
 //   data-locale="en"                      switch language
 
 import { lensFov } from '../../core/scene/cameras.js';
-import { gfxRows, methodRows } from './apply.js';
+import { gfxRows, methodRows, releaseRow } from './apply.js';
 import { formatValue } from './strings.js';
 import { someLight } from '../../core/base/util.js';
+
+// A preview owns the point immediately, but only a committed choice belongs in the settings file.
+function pointRow(s, key, name, def, value = v => v) {
+  const p = s.engine.mod.get(name);
+  return s.define(key, def, { menu: false, apply(v) {
+    if (key in s._changed || s._preview === key) {
+      p.take({ owner: 'settings', layer: 'settings', set: value(v) });
+      s._held.set(key, [name]);
+    } else releaseRow(s, key);
+  } });
+}
 
 /** One row: text on the left, control on the right */
 const row = (label, ctl, esc) => `<div class="threedog-row threedog-set-row"><span class="threedog-set-label">${esc(label)}</span><span class="threedog-set-ctl">${ctl}</span></div>`;
@@ -85,7 +96,7 @@ export const BUILTIN_SECTIONS = {
       for (const r of gfxRows(e)) {
         if (r.name === 'shadows' && !someLight(e.scene, l => l.castShadow)) continue;
         const own = r.key && s._levelRows.get(r.key), label = labelOf(e, own?.label ?? (e.i18n.has('settings.' + r.name) ? 'settings.' + r.name : r.name));
-        const sw = r.switchKey && !s._omit.has(r.switchKey) ? toggle(r.switchKey, v[r.switchKey], tools) + ' ' : '';
+        const sw = r.switchKey && !s._omit.has(r.switchKey) && !(r.switchPoint && s._omit.has(r.switchPoint)) ? toggle(r.switchKey, v[r.switchKey], tools) + ' ' : '';
         const lv = !r.point || s._omit.has(r.key) ? '' : segmented(r.key, v[r.key], r.levels.map(l => [l, t('settings.level.' + l)]), tools);
         if (sw || lv) h += row(label, sw + lv, esc);
       }
@@ -124,8 +135,7 @@ export const BUILTIN_SECTIONS = {
     order: 30, title: e => e.i18n.t('settings.controls'),
     // the settings-layer entry of the shared value pad.deadzone (inputPad.js); a value the player chose holds, reset() hands it back
     setup(s) {
-      const e = s.engine, z0 = e.mod.get('pad.deadzone').value();
-      s.define('pad.deadzone', z0, { menu: false, apply: v => { if ('pad.deadzone' in s._changed) e.mod('pad.deadzone', { owner: 'settings', layer: 'settings', set: v }); else e.mod.get('pad.deadzone').release('settings'); } });
+      return [pointRow(s, 'pad.deadzone', 'pad.deadzone', s.engine.mod.get('pad.deadzone').value())];
     },
     render(tools, e, s) {
       const { esc, t } = tools;
@@ -191,14 +201,12 @@ export const OPTIONAL_SECTIONS = {
     order: 25, title: e => e.i18n.t('settings.camera'), when: e => e.cameras.list().length > 0,
     setup(s) {
       const e = s.engine;
-      // each is the settings-layer entry of its shared value, above the camera's and the game's whatever order they wrote in. A value the player chose holds even when it equals the
-      // slider's start; only reset() (no stored choice left, see Settings.reset) hands the value back. menu: false: this tab draws the rows itself, with their own ranges
-      const mine = (key, name, set) => s.define(key, ...set, { menu: false, apply: v => { if (key in s._changed) e.mod(name, { owner: 'settings', layer: 'settings', set: v }); else e.mod.get(name).release('settings'); } });
-      // the slider is a multiple of the sensitivity the game starts with (1 = as it is)
       const look0 = e.mod.get('look.sensitivity').value();
-      s.define('camera.sensitivity', 1, { menu: false, apply: v => { if ('camera.sensitivity' in s._changed) e.mod('look.sensitivity', { owner: 'settings', layer: 'settings', set: look0 * v }); else e.mod.get('look.sensitivity').release('settings'); } });
-      mine('camera.invertY', 'look.invertY', [false]);
-      mine('camera.fov', 'view.fov.base', [lensFov(e) ?? 50]);
+      return [
+        pointRow(s, 'camera.sensitivity', 'look.sensitivity', 1, v => look0 * v),
+        pointRow(s, 'camera.invertY', 'look.invertY', false),
+        pointRow(s, 'camera.fov', 'view.fov.base', lensFov(e) ?? 50),
+      ];
     },
     render(tools, e, s) {
       const { esc, t } = tools, v = s.values;

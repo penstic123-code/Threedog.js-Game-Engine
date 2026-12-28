@@ -9,12 +9,16 @@ import { closest } from '../../core/base/validate.js';
 import { uniformValues } from '../../render/uniformValues.js';
 import { codedError } from '../../core/base/errorHints.js';
 
-const KINDS = ['plane', 'cumulus'];
+const KINDS = ['plane', 'cumulus', 'volumetric'];
 
 // Defaults per kind. 'plane' values are the original picture: nothing changes unless sky({ clouds }) sets them.
 const DEFAULTS = {
   plane: { horizon: 0.08, fade: [0, 0.18], opacity: 0.9, soft: 0.3, scales: [2.7, 6.1], weights: [0.6, 0.3, 0.1], relief: 5 },
   cumulus: { horizon: 0.5, fade: [0, 0.12], opacity: 0.95, soft: 0.35, scales: [2.7, 6.1], weights: [0.6, 0.3, 0.1], relief: 5 },
+  volumetric: {
+    horizon: 0.04, fade: [0.015, 0.14], opacity: 0.9, soft: 0.3, scales: [2.7, 6.1], weights: [0.6, 0.3, 0.1], relief: 5,
+    altitude: 340, thickness: 210, scale: 0.002, density: 0.85, absorption: 0.012, silverLining: 0.75, shadow: 0.58,
+  },
 };
 
 /**
@@ -33,10 +37,17 @@ export function resolveClouds(c, hook) {
 /** The built-in cloud uniforms (defaults of the chosen kind; sky({ clouds }) values override) */
 export function cloudUniforms(c, kind) {
   const d = DEFAULTS[kind], n = c?.noise || {};
+  const alt = c?.altitude ?? DEFAULTS.volumetric.altitude;
+  const thick = c?.thickness ?? DEFAULTS.volumetric.thickness;
   return {
     uCloudHorizon: { value: c?.horizon ?? d.horizon }, uCloudFade: { value: new THREE.Vector2(...(c?.fade ?? d.fade)) },
     uCloudOpacity: { value: c?.opacity ?? d.opacity }, uCloudSoft: { value: c?.softness ?? d.soft },
     uCloudMul: { value: new THREE.Vector2(...(n.scales ?? d.scales)) }, uCloudWeights: { value: new THREE.Vector3(...(n.weights ?? d.weights)) },
     uCloudRelief: { value: c?.relief ?? d.relief },
+    uVolCloudBase: { value: alt }, uVolCloudTop: { value: alt + thick },
+    uVolCloudScale: { value: c?.scale ?? DEFAULTS.volumetric.scale },
+    uVolCloudDensity: { value: c?.density ?? DEFAULTS.volumetric.density },
+    uVolCloudAbsorption: { value: c?.absorption ?? DEFAULTS.volumetric.absorption },
+    uVolCloudSilverLining: { value: c?.silverLining ?? DEFAULTS.volumetric.silverLining },
   };
 }

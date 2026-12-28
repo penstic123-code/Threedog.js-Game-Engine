@@ -1,3 +1,4 @@
+import { measuresOf } from '../core/base/measures.js';
 // Day and night as a signal. engine.gfx.uniforms.uNight is 0 by day and 1 at night; lightPool sources with `dusk` fade on this same curve, so a game's
 // emissive windows that read uNight switch on together with the lamps instead of two curves drifting apart.
 
@@ -11,7 +12,7 @@ export const DUSK = 0.3;
 /** Daylight 0..1 from the 'daylight' measure (engine.audio.measure): the calendar registers it (gameplay day / night), the sky only when no
  * calendar did (the drawn sun). Read through the measure, not e.calendar / e.gfx.sky, so render/ names no module and a game's own clock module counts
  * the same by registering the measure. null when nothing tells day from night */
-export const daylightOf = e => { const d = e.audio?.measures.get('daylight')?.(e); return typeof d === 'number' ? d : null; };
+export const daylightOf = e => { const d = measuresOf(e).get('daylight')?.(e); return typeof d === 'number' ? d : null; };
 /**
  * 0 by day, 1 at night for one dusk (daylight below which it fades in); null daylight -> 0 (the day value is kept). dusk 0 has no fade:
  * on only while daylight is 0 (a cave mushroom that glows only in full dark); the d / dusk curve would divide by zero there
@@ -25,7 +26,7 @@ export function nightOf(d, dusk) {
 
 /** Time of day 0..1 from the 'timeOfDay' measure: the calendar registers it (the game clock), the sky only when no calendar did (its fixed time).
  * null when nothing owns a time of day (the uniform keeps its default) */
-export const timeOfDayOf = (/** @type {any} */ e) => { const t = e.audio?.measures.get('timeOfDay')?.(e); return typeof t === 'number' ? t : null; };
+export const timeOfDayOf = (/** @type {any} */ e) => { const t = measuresOf(e).get('timeOfDay')?.(e); return typeof t === 'number' ? t : null; };
 
 /**
  * Twice per frame, before the modules' frame hooks (an onFrame reads this frame's signal) and again just before drawing (a time jump in a hook reaches the picture

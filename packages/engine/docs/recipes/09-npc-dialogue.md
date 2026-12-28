@@ -8,7 +8,7 @@
 Modules needed: `characters()` (NPCs on by default), `interactions({ ...presets.interactions.nearest })`, `dialogue()`; clock-time schedules need
 `calendar()` with a day cycle (`dayLength`, e.g. `presets.calendar.cycle`: without one the clock never moves and the NPC keeps to one stop). `openWorld()`
 installs `characters()` and the calendar but not the other two: `engine.use(openWorld({ camera: 'follow', calendar: presets.calendar.cycle, ...}),
-interactions({ ...presets.interactions.nearest }), dialogue(), content())`.
+interactions({ ...presets.interactions.nearest }), dialogue(), content())`. The coin/pass trade below also needs `inventory()` (from `@threedog/kits/rpg`); defining items in data does not install it.
 
 ## 1. Write data (recommended)
 `games/<game>/content/npcs.js`:

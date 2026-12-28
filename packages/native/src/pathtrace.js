@@ -26,16 +26,16 @@ const MAX_BOUNCES = 64;
 
 const HLSL_PT_SRC = `struct _PTParams {
 \tuint frame; uint dimsX; uint dimsY; uint maxBounces;
-\tuint diffuseOnly; float sunOmega;
+\tuint diffuseOnly; uint muteEmission; float sunOmega;
 \tfloat sunCosMax; float eps; float tMax;   // ray start offset along the normal and the longest ray: the reference path tracer uses 1 cm / 10 km, a texel bake scales both with the scene
 \tfloat3 camPos; float3 camR; float3 camU; float3 camB;   // camR / camU already scaled by tan( fov / 2 ) ( and aspect )
 };
 
-_PTParams _ptMakeParams( uint frame, uint dimsX, uint dimsY, uint maxBounces, uint diffuseOnly, float sunOmega, float sunCosMax, float eps, float tMax,
+_PTParams _ptMakeParams( uint frame, uint dimsX, uint dimsY, uint maxBounces, uint diffuseOnly, uint muteEmission, float sunOmega, float sunCosMax, float eps, float tMax,
 \tfloat3 camPos, float3 camR, float3 camU, float3 camB ) {
 \t_PTParams f;
 \tf.frame = frame; f.dimsX = dimsX; f.dimsY = dimsY; f.maxBounces = maxBounces;
-\tf.diffuseOnly = diffuseOnly; f.sunOmega = sunOmega; f.sunCosMax = sunCosMax; f.eps = eps; f.tMax = tMax;
+\tf.diffuseOnly = diffuseOnly; f.muteEmission = muteEmission; f.sunOmega = sunOmega; f.sunCosMax = sunCosMax; f.eps = eps; f.tMax = tMax;
 \tf.camPos = camPos; f.camR = camR; f.camU = camU; f.camB = camB;
 \treturn f;
 }
@@ -75,7 +75,7 @@ void _ptRadianceParts( _RTScene s, _PTParams f, float3 org, float3 dir, float2 c
 \t\t\tbreak;
 \t\t}
 \t\tif ( b == 0u ) front0 = h.front;
-\t\tLl += T * h.emissive;
+\t\tif ( f.muteEmission == 0u ) Ll += T * h.emissive;
 \t\tif ( f.diffuseOnly != 0u ) h.F0 = float3( 0.0, 0.0, 0.0 );
 \t\tfloat3 o = h.pos + h.N * f.eps;
 \t\tfloat cloud = _rtCloud( s, h );   // the engine's cloud shadow on this vertex's directional light, as in realtime hit shading
@@ -196,7 +196,7 @@ class PathTracePassNode extends Node {
     const a = this.args, u = a.u;
     const b = (n, t) => n.build(builder, t);
     return emitRTCall(builder, this, _code, () => {
-      const params = `_ptMakeParams( ${b(u.frame, 'uint')}, ${b(u.dimsX, 'uint')}, ${b(u.dimsY, 'uint')}, ${b(u.maxBounces, 'uint')}, ${b(u.diffuseOnly, 'uint')}, ${b(u.sunOmega, 'float')}, ${b(u.sunCosMax, 'float')}, ${b(u.eps, 'float')}, ${b(u.tMax, 'float')}, `
+      const params = `_ptMakeParams( ${b(u.frame, 'uint')}, ${b(u.dimsX, 'uint')}, ${b(u.dimsY, 'uint')}, ${b(u.maxBounces, 'uint')}, ${b(u.diffuseOnly, 'uint')}, ${b(u.muteEmission, 'uint')}, ${b(u.sunOmega, 'float')}, ${b(u.sunCosMax, 'float')}, ${b(u.eps, 'float')}, ${b(u.tMax, 'float')}, `
         + `${b(u.camPos, 'vec3')}, ${b(u.camR, 'vec3')}, ${b(u.camU, 'vec3')}, ${b(u.camB, 'vec3')} )`;
       return `${a.fn}( ${rtSceneArg(builder, undefined, { clouds: a.clouds })}, ${params}, ${b(instanceIndex.add(u.base), 'uint')}, ${a.bufs.map(x => x.build(builder, 'property')).join(', ')} )`;
     });
@@ -206,7 +206,7 @@ class PathTracePassNode extends Node {
 function makeUniforms(width, height, maxBounces) {
   return {
     frame: uniform(0, 'uint'), base: uniform(0, 'uint'), dimsX: uniform(width, 'uint'), dimsY: uniform(height, 'uint'), maxBounces: uniform(maxBounces, 'uint'),
-    diffuseOnly: uniform(0, 'uint'), sunOmega: uniform(0, 'float'), sunCosMax: uniform(1, 'float'), eps: uniform(0.01, 'float'), tMax: uniform(1e4, 'float'),
+    diffuseOnly: uniform(0, 'uint'), muteEmission: uniform(0, 'uint'), sunOmega: uniform(0, 'float'), sunCosMax: uniform(1, 'float'), eps: uniform(0.01, 'float'), tMax: uniform(1e4, 'float'),
     camPos: uniform(new THREE.Vector3()), camR: uniform(new THREE.Vector3()), camU: uniform(new THREE.Vector3()), camB: uniform(new THREE.Vector3()),
   };
 }
@@ -249,6 +249,7 @@ export function createPathTracer(renderer, scene, camera, { width, height, maxBo
 
   /** Scene, ray structure and camera uniforms for the dispatches below (the same for the path pass and the AOV pass). */
   function prepare() {
+    u.base.value = 0;   // a prior tiled dispatch may have thrown
     camera.updateMatrixWorld();
     prepareScene(renderer, scene, u);
     const tanY = 1 / camera.projectionMatrix.elements[5], tanX = 1 / camera.projectionMatrix.elements[0];
@@ -261,6 +262,8 @@ export function createPathTracer(renderer, scene, camera, { width, height, maxBo
   return {
     async render(spp) {
       prepare();
+      // CPU storage stays zeroed. Re-upload it for a new independent estimate, including retries.
+      accum.value.needsUpdate = true;
       for (let f = 0; f < spp; f++) {
         renderer.beginFrame();   // submits the previous dispatch: long runs must not pile up in one command list (TDR)
         u.frame.value = f;
@@ -304,7 +307,11 @@ export function createPathTracer(renderer, scene, camera, { width, height, maxBo
       pipeline.render();
       return renderer.readPixels();
     },
-    dispose() { pipeline?.dispose(); presentTex?.dispose(); },
+    dispose() {
+      node.dispose(); accum.value.dispose();
+      aovNode?.dispose(); aovBuf?.value.dispose();
+      pipeline?.dispose(); presentTex?.dispose();
+    },
   };
 }
 
@@ -312,7 +319,7 @@ export function createPathTracer(renderer, scene, camera, { width, height, maxBo
  * Texel mode of the same integrator (tsl_ptTexel): the indirect irradiance arriving at given surface points, split by source, for a light map bake.
  * @param {THREE.Renderer} renderer a NativeRenderer with ray tracing set (as createPathTracer).
  * @param {{ gbuffer: Float32Array, maxBounces?: number, eps?: number, tMax?: number, tile?: number }} o tile: texels per dispatch; eps: ray start offset along the normal (m), tMax: longest ray (m); gbuffer: two vec4 per texel, [position, valid 0|1], [geometric normal, 0] (texel count = length / 8).
- * @returns {{ render(spp: number): Promise<{ sun: Float32Array, sky: Float32Array, local: Float32Array, back: Float32Array, rays: number }>, load(gbuffer: Float32Array): void, dispose(): void }}
+ * @returns {{ render(spp: number, muteEmission?: boolean): Promise<{ sun: Float32Array, sky: Float32Array, local: Float32Array, back: Float32Array, rays: number }>, load(gbuffer: Float32Array): void, dispose(): void }}
  *   render starts its sums at 0 each time. load swaps in another G-buffer of the same page (another jitter: the same valid texels, other sample points), so a bake keeps one
  *   tracer (two storage buffers and one compute pass) per page for all its passes. dispose frees the buffers and the pass: native storage buffers are only released through it.
  *   sun / sky / local: irradiance E (W/m^2 in the scene's light units, PI * mean incoming radiance), rgb per texel (0 on invalid texels); back: share of first segments that met a
@@ -341,7 +348,8 @@ export function createTexelTracer(renderer, scene, { gbuffer, maxBounces = MAX_B
       if (n !== slot.length) throw new Error('texel tracer: load() takes a G-buffer with the same valid texels');
       pack(gb); g.value.needsUpdate = true;
     },
-    async render(spp) {
+    async render(spp, muteEmission = false) {
+      u.muteEmission.value = muteEmission ? 1 : 0;
       const t0 = performance.now();
       acc.value.needsUpdate = true;   // its CPU copy is never written: uploading it again starts the sums at 0
       prepareScene(renderer, scene, u);

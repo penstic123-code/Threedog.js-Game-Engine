@@ -8,7 +8,7 @@ export const STRINGS = {
 
 // Errors of weather() / the weather table
 export const ERR = {
-  types: "weather({ types }): the game's weather table, name -> { cloud, sun, fog, wind, rain, snow, grey } (left-out fields are calm), at least one; got {got}. Seven temperate ones: weather(presets.weather.temperate) with presets from 'threedog'",
+  types: "weather({ types }): the game's weather table, name -> { cloud, sun, fog, wind, rain, snow, grey } (left-out fields are calm), at least one; got {got}. Seven temperate ones: weather(presets.weather.temperate) with presets from '@threedog/kits/presets'",
   field: "weather type '{k}': field {f} must be a number (every field blends smoothly on change); got {got}",
   start: "weather({ start }): '{got}' is not one of this game's weather types ({list})",
   pool: "weather({ autoPool }): '{got}' is not one of this game's weather types ({list})",

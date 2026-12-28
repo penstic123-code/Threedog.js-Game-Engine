@@ -15,6 +15,8 @@ const UNIFORM_DEFAULTS = {
   uCloudShadowPhase: () => new THREE.Vector2(),   // cloud shadow drift offset (noise units)
   uSkyCloudPhase: () => new THREE.Vector2(), // dome cloud drift offset (noise units)
   uWavePhase: 0,                             // water wave time * uWaveSpeed (s, wrapped at WAVE_PERIOD)
+  uWindDir: () => new THREE.Vector2(1, 0.3), // world XZ, magnitude ignored
+  uWindGust: 0,                            // extra travelling impulse relative to the base strength
   uWind: 1,                                  // wind multiplier (driven by weather)
   uWeatherCloud: 0.25,                              // cloud cover 0-1 (driven by weather)
   uWeatherLight: 1, uWeatherFog: 1,         // weather's multipliers: a game's own light and fog distance multiply by them; the fog() module reads uWeatherFog itself
@@ -38,7 +40,7 @@ const UNIFORM_DEFAULTS = {
   uDaylight: 1,                              // 0 at night .. 1 at noon (the 'daylight' measure: calendar, else the drawn sun; render/daylight.js)
   uNight: 0,                                 // 0 by day .. 1 at night: the curve lightPool `dusk` sources fade on (render/daylight.js)
   uTimeOfDay: 0.5,                           // 0-1 time of day (0 midnight, 0.5 noon): the 'timeOfDay' measure, calendar else sky's fixed time; render/daylight.js
-  // the sky colors as drawn this frame (keyframes, engine.gfx.sky.top / horizon, weather tint, lightning; a backdrop's color for the horizon): the one
+  // the sky colors as drawn this frame (sky.set, keyframes, weather tint, lightning; a backdrop's color for the horizon): the one
   // read for a game shader that should meet the sky (sea, distant cards). Fog in its default 'horizon' color is this same color (fog.js)
   uSkyTop: () => new THREE.Color(0, 0, 0),
   uSkyHorizon: () => new THREE.Color(0.8, 0.8, 0.8),
@@ -131,7 +133,7 @@ export const EFFECTS = {
     } } })) }),
   // wind(amplitude) or wind(amplitude, { tsl, uniforms }): a game's own sway function replaces the default one
   wind: (amplitude, custom) => ({ name: 'wind', cacheKey: custom ? `${amplitude}|custom` : amplitude, shadow: true,
-    uniforms: { ...pick('uTime', 'uWindPhase', 'uWind', 'uWindFreq', 'uWindAmp'), ...custom?.uniforms }, slot: 'position',
+    uniforms: { ...pick('uTime', 'uWindPhase', 'uWind', 'uWindDir', 'uWindGust', 'uWindFreq', 'uWindAmp'), ...custom?.uniforms }, slot: 'position',
     ...(custom?.tsl && { tsl: custom.tsl }),
     ...(!custom && { tsl: tslOnce(`wind ${(+amplitude).toFixed(4)}`, () => c => c.position.add(c.fx.wind(c.tsl.positionGeometry, c.fx.objectOrigin(),
       c.tsl.float(+(+amplitude).toFixed(4)).mul(c.fx.uniform('uWindAmp'))))) }) }),

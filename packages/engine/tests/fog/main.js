@@ -4,7 +4,8 @@
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
 import { positionWorld, cameraPosition } from 'three/tsl';
-import { createEngine, fog, sky } from '../../index.js';
+import { createEngine } from '../../index.js';
+import { fog, sky } from '@threedog/kits/open-world';
 import { mountShadowFade } from '../../render/shadowFade.tsl.js';
 import { sunShape } from '../../render/fx/sunVisibility.tsl.js';
 import { drawnShadowMap } from '../../render/threeCompat.js';

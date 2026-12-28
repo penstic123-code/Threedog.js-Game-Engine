@@ -89,14 +89,17 @@ export const specs = [
         const R = engine.rigid, P = engine.players.local.character, G = engine.ground, C = engine.colliders;
         await pump(() => R.terrain.size >= 9 && !R._srcPending && R.readyAt(P.position));
         const x = P.position.x - 4, z = P.position.z - 15, y = G.height(x + 3, z) + 2;
+        const walk = (passes, radius = 0.2) => C.walkable([x + 3, y - 2, z], { radius, passes });
+        const beforeWalk = walk();
         const gate = C.add({ shape: 'box', position: [x + 3, y, z], size: [0.5, 4, 8], rotation: [0, 0, 0.001], layer: 'gate' });
         const plain = [[x, y, z], [x + 6, y, z], { radius: 0.2 }], thru = [[x, y, z], [x + 6, y, z], { radius: 0.2, passes: ['gate'] }], other = [[x, y, z], [x + 6, y, z], { radius: 0.2, passes: ['door'] }];
-        const out = { stops: !!C.sweep(...plain), passes: C.sweep(...thru) === null, otherLayer: !!C.sweep(...other),
+        const out = { beforeWalk, point: !walk(undefined, 0), blockedWalk: !walk(), passWalk: walk(['gate']), stops: !!C.sweep(...plain), passes: C.sweep(...thru) === null, otherLayer: !!C.sweep(...other),
           inside: C.overlap([x + 3, y, z]), insidePasses: C.overlap([x + 3, y, z], { passes: ['gate'] }) };
         gate.remove();
-        out.gone = C.sweep(...plain) === null;
+        out.gone = C.sweep(...plain) === null; out.afterWalk = walk();
         return out;
       });
+      check('walkable sees a tilted gate, observes passes and removal', r.beforeWalk && r.point && r.blockedWalk && r.passWalk && r.afterWalk, JSON.stringify(r));
       check('a layered tilted solid stops a sweep, a mover that passes its layer goes through, another layer does not', r.stops && r.passes && r.otherLayer, JSON.stringify(r));
       check('overlap skips it for a mover that passes the layer, and it is gone after remove()', r.inside === true && r.insidePasses === false && r.gone, JSON.stringify(r));
     },

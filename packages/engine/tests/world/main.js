@@ -1,7 +1,11 @@
 // Open-world example (slow photography life): riverside cabin + an old fisherman who walks by the clock + pickups, quests, weather, photos, saves.
 // This file only holds rules: installing engine modules, computing place coordinates, handing content/ to the engine, ops and presentation.
 // The level is content: the cabin, props, physics props, items, NPCs, dialogues, quests and vegetation all live in content/ (rule R33).
-import { createEngine, openWorld, presets, content, interactions, dialogue, inventory, pickups, quests, photo, timeline, triggers, particles, music, hud, createTerrain, toast, shotRig, firstPersonRig } from '../../index.js';
+import { createEngine, timeline, particles, music, toast, shotRig, firstPersonRig } from '../../index.js';
+import { content, interactions, dialogue, inventory, pickups, quests, triggers, hud } from '@threedog/kits/rpg';
+import { openWorld, createTerrain } from '@threedog/kits/open-world';
+import { photo } from '@threedog/kits/photo';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';   // the whole picture, plain three.js; the art (procedural trees, rocks, the humanoid body, art/) is registered from assets.js
 import packs from './assets.js';
 import { terrainPreset, riverAt, terrainStrings } from '@threedog/terrain-noise';   // optional package: the terrain generator (world shape, not a picture)

@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { camPose, viewSize } from '../lib/shot-name.mjs';
+import { appendQuery } from '../lib/page-url.mjs';
 import { closest } from '../lib/text.mjs';
 
 const KEYS = ['name', 'page', 'cam', 'pos', 'at', 'play', 'time', 'weather', 'wait', 'size'];
@@ -20,6 +21,12 @@ function pointProblem(p, seen) {
   if (same) return `name "${p.name}" and "${same}" would share one picture file: rename one`;
   const unknown = Object.keys(p).find(k => !KEYS.includes(k));
   if (unknown) return `unknown key "${unknown}" (allowed: ${KEYS.join(', ')})`;
+  if (p.page !== undefined && (typeof p.page !== 'string' || !p.page.trim())) return 'page is a non-empty string';
+  if (p.play !== undefined && typeof p.play !== 'boolean') return 'play is a boolean';
+  if (p.pos !== undefined) {
+    const pair = typeof p.pos === 'string' ? p.pos.split(',').map(x => x.trim() ? Number(x) : NaN) : p.pos;
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite)) return 'pos takes x,z as two finite numbers';
+  }
   try {
     if (p.cam !== undefined) camPose(joined(p.cam));
     if (p.size !== undefined) viewSize(p.size);
@@ -70,7 +77,7 @@ export const pointQuery = p => shotQuery(p);
 export const namedPage = page => (/^[\p{L}\p{N}_-]+$/u.test(page) ? `/${page}.html` : page);
 
 /** The page address of a point with its keys in the query (a `page` that already has a query keeps it): what a test opens to see the point as the hub does */
-export const pointUrl = p => { const page = namedPage(p.page ?? '/'); return `${page}${page.includes('?') ? '&' : '?'}${pointQuery(p)}`; };
+export const pointUrl = p => appendQuery(namedPage(p.page ?? '/'), pointQuery(p));
 
 /** The game's shots.json read once: parsePoints of the file (no file: only `default`) */
 export const readPoints = dir => { const file = join(dir, 'shots.json'); return parsePoints(existsSync(file) ? readFileSync(file, 'utf8') : null); };

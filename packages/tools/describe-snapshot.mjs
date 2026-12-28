@@ -34,7 +34,7 @@ export function pickGameplay(d, { only, ignore = [] } = {}) {
   const walk = (v, path) => {
     if (matches(path, drop)) return undefined;
     if (!isObj(v)) return v;
-    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`));
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`) ?? null);
     const out = {};
     for (const k of Object.keys(v).sort()) {
       const p = path ? `${path}.${k}` : k, r = walk(v[k], p);
@@ -70,7 +70,7 @@ function keysOf(arr) {
 }
 
 const leaves = v => isObj(v) ? Object.values(v).reduce((n, x) => n + leaves(x), 0) : 1;
-const short = v => { const s = JSON.stringify(v); return s.length > 70 ? s.slice(0, 67) + '...' : s; };
+const short = v => { const s = JSON.stringify(v) ?? String(v); return s.length > 70 ? s.slice(0, 67) + '...' : s; };
 
 /**
  * Readable differences between a baseline and the current state (empty array = same).

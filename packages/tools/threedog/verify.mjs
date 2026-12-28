@@ -14,7 +14,7 @@ import { ENGINE, TOOLS, rel } from '../paths.mjs';
 import { perfNotice } from '../lib/perf-baseline.mjs';
 import { pageMark, pageCoverage, NOT_PROVEN, checkEvidence, coverage, evidenceText } from './evidence.mjs';
 
-const PAGE_FACTS = () => ({ ops: [...window.engine.ops.defs.keys()], sections: Object.keys(window.engine.describe()) });
+const PAGE_FACTS = () => ({ sections: Object.keys(window.engine.describe()) });
 const PAGE_FROZEN = () => !!window.engine?.dev?.error;   // the first gameplay error froze it (core/base/errors.js), until a reload
 const PAGE_ERRORS = () => window.__threedogErrorCount ?? 0;   // the relay's count of every page error (vite/vite-error-relay.js)
 /**
@@ -69,6 +69,7 @@ async function runMeasured(driver, dir, name) {
   const rawCov = await d.evaluate(pageCoverage.toString()), facts = await d.evaluate(PAGE_FACTS.toString()), bad = res.filter(r => !r.ok), steps = sc.steps;
   const failedAt = bad.length ? Number(/^(\d+)\./.exec(bad[0].label)?.[1] ?? steps.length) : steps.length, ran = steps.slice(0, failedAt);
   const checked = new Set(ran.flatMap(s => 'expect' in s && !('op' in s) ? Object.keys(s.expect).map(root)
+    : 'until' in s ? Object.keys(s.until).map(root)
     : 'snapshot' in s ? (s.only ?? facts.sections.filter(x => !(s.ignore ?? []).includes(x))).map(root) : []));
   return { sc, d, res, layers, rawCov, facts, bad, steps, failedAt, ran, checked, pageErrors: await runErrors(d, dir, mark, before) };
 }
@@ -78,7 +79,7 @@ export async function verify(driver, dir, name, { saveBaseline = false } = {}) {
   const { sc, d, res, layers, rawCov, facts, bad, steps, failedAt, ran, checked, pageErrors } = await runMeasured(driver, dir, name);
   // one line only when the run ended over the game's budget, slower than its baseline, or at a lowered resolution (lib/perf-baseline.mjs)
   const perf = await perfNotice((src, arg) => d.evaluate(src, arg), dir, saveBaseline);
-  const rows = checkEvidence(res, layers), kinds = k => steps.filter(s => k in s);
+  const rows = checkEvidence(res, layers);
 
   // What ran: only the steps up to the failing one
   const ops = ran.filter(s => 'op' in s), seconds = ran.filter(s => 'step' in s).reduce((t, s) => t + s.step, 0);
@@ -88,8 +89,8 @@ export async function verify(driver, dir, name, { saveBaseline = false } = {}) {
   const tested = [ops.length && `ops ${[...byOp].map(([o, e]) => `${o}${e.length > 1 ? ' ×' + e.length : ''} (${[...new Set(e)].join(', ')})`).join(', ')}`,
     checked.size && `describe sections ${[...checked].join(', ')}`, (seconds || presses.length) && `time: ${[seconds && `${+seconds.toFixed(2)} s of step`,
       presses.length && `${presses.length} key press${presses.length > 1 ? 'es' : ''} (${[...new Set(presses)].join(', ')})`].filter(Boolean).join(' + ')}`,
-    kinds('state').length && 'state changes'].filter(Boolean);
-  const idle = facts.ops.filter(o => !byOp.has(o)), unseen = facts.sections.filter(s => !checked.has(s));
+    ran.some(s => 'state' in s) && 'state changes'].filter(Boolean);
+  const idle = cov.ops.untested.filter(o => !byOp.has(o)), unseen = facts.sections.filter(s => !checked.has(s));
   const notTested = [bad.length && failedAt < steps.length && `steps ${failedAt + 1}-${steps.length} never ran (stopped at step ${failedAt})`,
     idle.length && `ops never run (${idle.length}): ${list(idle)}`, unseen.length && `describe sections never compared (${unseen.length}): ${list(unseen)}`,
     ops.length && !presses.length && 'the simulated key path (input binding to op): ops were called directly', 'real browser input (physical keyboard/mouse; the bridge cannot send it)', 'the picture (use threedog shot --live)'].filter(Boolean);

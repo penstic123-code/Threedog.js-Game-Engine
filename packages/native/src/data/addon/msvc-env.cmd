@@ -7,9 +7,9 @@ if not defined VS (
   exit /b 1
 )
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+if defined THREEDOG_WINSDK set "THREEDOG_SDK_INCLUDE=%THREEDOG_WINSDK%\cpp\c\Include\10.0.26100.0"
 if defined THREEDOG_WINSDK (
-  set "I=%THREEDOG_WINSDK%\cpp\c\Include\10.0.26100.0"
-  set "INCLUDE=%INCLUDE%;%I%\ucrt;%I%\um;%I%\shared;%I%\winrt"
+  set "INCLUDE=%INCLUDE%;%THREEDOG_SDK_INCLUDE%\ucrt;%THREEDOG_SDK_INCLUDE%\um;%THREEDOG_SDK_INCLUDE%\shared;%THREEDOG_SDK_INCLUDE%\winrt"
   set "LIB=%LIB%;%THREEDOG_WINSDK%\x64\c\ucrt\x64;%THREEDOG_WINSDK%\x64\c\um\x64"
   set "PATH=%THREEDOG_WINSDK%\cpp\c\bin\10.0.26100.0\x64;%PATH%"
 )

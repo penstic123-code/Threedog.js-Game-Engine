@@ -23,5 +23,14 @@ export async function run({ check }) {
     check('the title is the package name', a.content?.startsWith('# Game map: my-game '), a.content?.split('\n')[0]);
     const c = await gameMap(make('no-name-folder', { type: 'module' }), {});
     check('no name falls back to the folder name', c.content?.startsWith('# Game map: no-name-folder '), c.error ?? c.content?.split('\n')[0]);
+    const edges = make('edges', { type: 'module' });
+    writeFileSync(join(edges, 'main.js'), "e.events.emit('constructor'); e.content.spawn('constructor'); e.content.spawn('__proto__'); e.input.pressed('run'); // e.input.pressed('stop')");
+    const map = await gameMap(edges, {
+      actions: { run: { keys: ['KeyA'] }, stop: { keys: ['KeyS'] } },
+      templates: { constructor: { model: 'box' } }, places: { dock: { x: 3, z: 7 }, town: 'later' },
+    });
+    check('actions use uncommented sources', map.content?.includes('| stop | KeyS |  | (not used) |') && !map.content.includes('| run | KeyA |  | (not used) |'), map.error);
+    check('event and template names may match object properties', map.content?.includes('| constructor | main.js') && map.content.includes('spawned in main.js') && map.content.includes('no such template'), map.error);
+    check('places show coordinates and keep string descriptions', map.content?.includes('Place dock: (3, 7)') && map.content.includes('Place town: later'), map.error);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }

@@ -4,7 +4,8 @@
 // (the numbers behind low1 / cpuMs); this page only keeps the per-frame list so a spike can be tied to the step that caused it. Nothing here changes engine behaviour.
 import * as THREE from 'three';
 import { MeshStandardNodeMaterial, MeshPhysicalNodeMaterial, MeshLambertNodeMaterial, MeshToonNodeMaterial, MeshBasicNodeMaterial } from 'three/webgpu';
-import { createEngine, terrain, vegetation, water, sky, settings, mergeColored } from '../../index.js';
+import { createEngine, mergeColored } from '../../index.js';
+import { terrain, vegetation, water, sky, settings } from '@threedog/kits/open-world';
 import { bloom } from '@threedog/post-effects';
 import { Prepare } from '../../render/prepare.js';
 

@@ -45,6 +45,24 @@ export const specs = [
       check('a node() that throws in a rebuild leaves nothing added and the chain rebuilt: effects built, scene pass back to no extra buffers, picture drawn',
         r.rollback.failed.includes('bad node') && r.rollback.gone && r.rollback.built && r.rollback.buffers === '' && r.rollback.lit, JSON.stringify(r.rollback));
       check('the removed fuse form throws naming the node form', r.glslFuse.includes('node function') && r.glslFuse.includes('[post-effect]'), r.glslFuse);
+      const scale = r.scaleRollback;
+      check('rejected upscale keeps the old effect, resolution and pixels', scale.scaleError.includes('scale refused')
+        && scale.ratio === 1 && scale.marked === 1 && scale.same && scale.scale === 1 && scale.pass === 1 && scale.disposed === 1
+        && scale.originalMean > 1 && Math.abs(scale.originalMean - scale.recoveredMean) < 1, JSON.stringify(scale));
+      check('retry replaces the old stage and releases each owner once', scale.rebuilt && scale.resized && scale.retry === 0.75
+        && scale.afterRetry === 2 && scale.afterDispose === 3, JSON.stringify(scale));
+      const rm = r.removal;
+      check('refused removal keeps both stages without rebuilding a single-use node', rm.refusal.includes('rebuild refused')
+        && rm.intact && rm.builds === 1 && rm.releases === 0 && rm.beforeRemove > 1
+        && Math.abs(rm.restored - rm.beforeRemove) < 1, JSON.stringify(rm));
+      check('same handle retries removal and frees the single-use stage once', rm.gone && rm.releasesOnRetry === 1
+        && rm.retry > rm.beforeRemove + 5 && Math.abs(rm.retry - r.recovery.base) < 1, JSON.stringify(rm));
+      const back = r.recovery;
+      check('a rejected parameter is not replayed after a level switch', back.paramError.includes('rebuild refused')
+        && back.mode === 'full' && back.base > 1 && back.low < back.base * 0.7 && Math.abs(back.high - back.base) < 1, JSON.stringify(back));
+      check('a reentrant build adds no orphan handles', back.nested.includes('building') && back.clean, JSON.stringify(back));
+      check('refused hand-back keeps the game writer and the same handle retries', back.handbackError.includes('rebuild refused')
+        && back.failedOwner === 'manual:game' && back.owner === 'engine' && Math.abs(back.retried - back.base) < 1, JSON.stringify(back));
       check('gpu: post.take() keeps the built chain through a chain change (writer manual:game); the handle remove() rebuilds it',
         r.manual.gpu.kept && r.manual.gpu.rebuilt && r.manual.gpu.writer === 'manual:game', JSON.stringify(r.manual.gpu));
     },

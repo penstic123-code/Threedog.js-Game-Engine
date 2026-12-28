@@ -45,7 +45,7 @@ engine.onRender(() => {
 
 ## WebGPURenderer 与 TSL
 
-引擎统一使用 three.js 的 `WebGPURenderer`，画面代码用 TSL（Three.js Shading Language）和节点材质来写。浏览器不支持 WebGPU 时，`WebGPURenderer` 会自动回退到内置的 WebGL2 后端并把 TSL 编译成 GLSL，游戏只需写一份 TSL 代码就能在 WebGPU 和 WebGL2 上同时运行。引擎不再维护老 `WebGLRenderer` 和手写 GLSL 双份路径。
+[Web](WEB-OVERVIEW.md) 使用 Three.js WebGPURenderer 及其内置的 WebGL2 回退路径。[Native](NATIVE-OVERVIEW.md) 使用 Direct3D 12 后端。两端共享节点材质和 TSL 写法，具体效果和输出要分别验证。
 
 ## 目前的证据
 

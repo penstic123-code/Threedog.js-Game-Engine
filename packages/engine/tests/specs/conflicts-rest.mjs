@@ -13,8 +13,8 @@ export const specs = [
           engine.dev.halt();
           const a = engine.view.adaptive, pr = () => +(engine.renderer.getPixelRatio() * engine.gfx.post.sceneScale).toFixed(2), max0 = a.max, steps0 = a.steps;   // pr: the ratio the scene is drawn at (buffer x scene scale): below the whole ratio the buffer stays and the post chain upscales (core/scene/pixelRatio.js writeRatio)
           a.steps = ['resolution'];   // the default ladder presses the precision points down first; this guard is about the resolution step, so it is the only one
-          const feed = (secs, gap, cost) => { for (let t = 0; t < secs; t += gap) engine._adapt(gap, cost, false, true); };
-          Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, lowered: false, from: null, age: 10, costs: [], gaps: [], refresh: Infinity });
+          const feed = (secs, gap, cost) => { for (let t = 0; t < secs; t += gap) engine._adapt(gap, cost, false, cost); };
+          Object.assign(a, { on: true, target: 60, t: 0, good: 0, cooldown: 0, lowered: false, from: null, age: 10, costs: [], gpuCosts: [], gaps: [], refresh: Infinity });
           const want = 0.9;   // under the old ceiling, so a raise back to it shows
           engine.view.setPixelRatio(want);
           feed(120, 1 / 60, 3); const cheap = pr();
@@ -50,7 +50,7 @@ export const specs = [
       await page.reload(); await page.waitForFunction(() => window.engine?.dev.state.applied, null, { timeout: 60000 });
       const after = await ev(() => { const o = { ratio: engine.renderer.getPixelRatio() }; localStorage.removeItem(engine.settings.storageKey); return o; });
       check('a stored value of an omitted row is not applied', after.ratio === r.start, JSON.stringify([after, r.start]));
-      const err = await ev(() => { try { new engine.settings.constructor(engine, { sections: [{ id: 'graphics', omit: ['scale'] }] }); return ''; } catch (x) { return x.code + ' ' + x.message; } });
+      const err = await ev(() => { try { new engine.settings.constructor(engine, { sections: [{ id: 'graphics', omit: ['scale'] }] }, h => h); return ''; } catch (x) { return x.code + ' ' + x.message; } });
       check('a row name that does not exist throws and lists the rows', /^settings-tab .*renderScale/.test(err), err);
     },
   },
@@ -83,8 +83,8 @@ export const specs = [
         try {
           const a = engine.view.adaptive, keep = a.on, keepSteps = a.steps; engine.settings.reset();
           // the default ladder presses the precision points down first (ao has levels); this guard is about the resolution step, so it is the only one
-          Object.assign(a, { steps: ['resolution'], on: true, target: 60, t: 0, cooldown: 0, age: 10, costs: [], gaps: [], min: 0.3 });
-          for (let i = 0; i < 20; i++) engine._adapt(0.1, 60, false, true);
+          Object.assign(a, { steps: ['resolution'], on: true, target: 60, t: 0, cooldown: 0, age: 10, costs: [], gpuCosts: [], gaps: [], min: 0.3 });
+          for (let i = 0; i < 20; i++) engine._adapt(0.1, 60, false, 60);
           const out = { get: engine.settings.get('renderScale'), scale: engine.describe().render.scale.current, quality: engine.settings.get('quality') };
           a.on = keep; a.steps = keepSteps; engine.settings.reset();
           return out;

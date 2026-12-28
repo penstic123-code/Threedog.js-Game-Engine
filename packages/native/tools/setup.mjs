@@ -45,3 +45,9 @@ copyFromSiblingWorktree('thirdparty/nvidia/streamline', 'include/sl.h');
 run('NVIDIA Streamline（官方 GitHub release）', process.execPath, ['tools/fetch-nvidia.mjs'], nativeRoot, netHint);
 if (withExamples) copyFromSiblingWorktree('thirdparty/three-examples', 'package.json');
 if (withExamples) run('three.js 官方 examples（scoreboard 用）', process.execPath, ['tools/fetch-three-examples.mjs'], nativeRoot, `${netHint}（GitHub API 有匿名限流，等一会儿再试）`);
+
+// Optional acceleration for source checkouts. Distribution builds can still use loose Three modules.
+if (process.env.THREEDOG_NO_THREE_BUNDLE !== '1') {
+  const bundle = spawnSync(process.execPath, ['tools/build-three-bundle.mjs'], { cwd: nativeRoot, stdio: 'inherit' });
+  if (bundle.status !== 0) console.warn('[setup] Three bundle unavailable. Check the build output before benchmarking.');
+}

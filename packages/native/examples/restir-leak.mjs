@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startRays } from './ray-path.mjs';
 // ReSTIR 空域复用的两种模式在薄墙场景（scene/restir-leak.js）上的误差和耗时：biased（默认）和 unbiased（Quality restirSpatial，src/restir.js tsl_rsSpatial）。
 // 每组从没有历史开始连跑 F 帧（--frames，默认 8），读回第 F 帧的 restir.radiance（重建降噪之前），对同一帧的 `restir: 'reference'`
 // （逐盏灯暴力求和、每盏一条阴影光线）求相对 MSE：MSE / 参考图均值²，三通道平均。
@@ -29,19 +30,24 @@ if (process.argv.includes('--child')) {
   const { build } = await import('../scene/restir-leak.js');
   const { scene, camera } = build();
   const ref = mode === 'reference';
-  const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', restir: ref ? 'reference' : 'on', restirSpatial: ref ? 'biased' : mode, exposure: { ev100: exposureToEv100(1) } } });
-  await engine.start();
+  const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, restir: ref ? 'reference' : 'on', restirSpatial: ref ? 'biased' : mode, exposure: { ev100: exposureToEv100(1) } } });
   try {
+    if (await startRays(engine)) await measure();
+  } finally { await engine.dispose(); }
+  process.exit(0);
+
+  async function measure() {
     engine.scene = scene; engine.camera = camera;
     await engine.quality.prepare(scene, camera);
     const restir = engine.quality.restir;
-    if (!restir) { console.log(`skip: no ReSTIR at tier high here (${engine.quality.restirWhy})`); process.exit(0); }
+    if (!restir) throw new Error(`ReSTIR missing on ray path: ${engine.quality.restirWhy}`);
     await runFrames(engine, F);
     const d = engine.quality.describe().restir;
     if (d.frames !== F) throw new Error(`restir-leak: ReSTIR ran ${d.frames} frames, expected ${F}`);
     if (!ref && d.spatial !== mode) throw new Error(`restir-leak: describe().restir.spatial is ${d.spatial}, asked ${mode}`);
     const [w, h] = d.renderSize;
     const half = await engine.renderer.backend.copyTextureToBuffer(restir.radiance, 0, 0, w, h);
+    if (!(w > 0 && h > 0 && half instanceof Uint16Array && half.length === w * h * 4)) throw new Error('invalid ReSTIR readback');
     const rgb = new Float32Array(w * h * 3);
     for (let k = 0; k < w * h; k++) for (let c = 0; c < 3; c++) rgb[k * 3 + c] = halfToFloat(half[k * 4 + c]);
     writeFileSync(out, Buffer.from(rgb.buffer));
@@ -53,10 +59,7 @@ if (process.argv.includes('--child')) {
     }
     ms.sort((a, b) => a - b);
     console.log(JSON.stringify({ w, h, spatial: d.spatial, mode: d.mode, lights: d.lights, spatialMs: ms.length ? ms[ms.length >> 1] : null }));
-  } finally {
-    await engine.dispose();
   }
-  process.exit(0);
 }
 
 function halfToFloat(h) {

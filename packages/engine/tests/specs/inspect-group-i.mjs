@@ -77,7 +77,7 @@ export const specs = [
     name: 'INSPECT-GROUP-I-LIFE 检查造的东西要释放、移除后停止（诊断替身材质、describe.add 句柄（watch 在 packages/tools/tests/picture-writers.mjs）、重复照明降级）',
     url: '/',
     async run({ check, ev }) {
-      const r = await ev(() => {
+      const r = await ev(async () => {
         const E = engine, THREE = __threedogThree, out = {};
         E.dev.halt();
         // 2 诊断替身材质：覆盖移除后释放（dispose 事件）
@@ -96,13 +96,21 @@ export const specs = [
         out.scoreKept = E.describe('gi-score')['gi-score'];
         // 10 重复照明：没有"这次烘焙见过哪些灯"的记录（读文件）时是 note，不是 mistake
         const kind = id => E.describe().render.checks.find(c => c.id === id)?.kind;
-        const set = { source: 'file', info: () => ({ count: 1, counts: [1, 1, 1], step: [1, 1, 1], source: 'file', owner: 'x', outside: { count: 0, names: [] } }) };
-        E._probeSets = new Set([set]);
-        const hemi = new THREE.HemisphereLight(); hemi.name = 'gi-fill'; E.scene.add(hemi);
-        out.twiceFile = kind('lit-twice');
-        set.source = 'bake'; out.twiceBake = kind('lit-twice');
-        E._probeSets = new Set(); E.scene.remove(hemi);
-        E.dev._unhalt();
+        const hemi = new THREE.HemisphereLight(); hemi.name = 'gi-fill'; E.scene.add(hemi, m);
+        let baked, loaded;
+        try {
+          baked = await E.gfx.probes.bake({ bounds: { min: [-1,-1,-1], max: [1,1,1] }, spacing: 2, resolution: 8, refine: 1 });
+          out.twiceBake = kind('lit-twice');
+          const data = baked.toJSON();
+          baked.remove();
+          loaded = E.gfx.probes.load(data);
+          out.twiceFile = kind('lit-twice');
+        } finally {
+          loaded?.remove(); baked?.remove();
+          E.scene.remove(hemi, m);
+          m.geometry.dispose(); m.material.dispose();
+          E.dev._unhalt();
+        }
         return out;
       });
       check('2 诊断替身材质在覆盖移除 / clear 后被 dispose，原材质已还', r.standIsOther && r.freedOnRemove === 1 && r.freedOnClear === 1 && r.restored, JSON.stringify(r));

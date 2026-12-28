@@ -2,7 +2,7 @@
 import * as THREE from 'three/webgpu';
 import { vec3, xzOf } from '../../core/base/math.js';
 import { passesThrough } from '../collision/grid.js';
-import { syncStatics, syncLevel, syncFloor, dropChunks, QUERY_FILTER } from './sync.js';
+import { syncStatics, syncLevel, syncFloor, QUERY_FILTER } from './sync.js';
 import { refreshQueries, readShapeCastHit } from './rapierCompat.js';
 import { ownBox } from './ownBox.js';
 import { worldGravity } from '../../core/scene/movement.js';
@@ -35,7 +35,7 @@ export const rigidQueries = {
 
   /** @internal Copies of what others own are current, as any read needs them. Every step runs it; a frozen engine runs no step, and queries still ask */
   _upkeep() {
-    if (syncStatics(this) | syncLevel(this) | syncFloor(this) | dropChunks(this)) {
+    if (syncStatics(this) | syncLevel(this) | syncFloor(this)) {
       this._behind = true;
     }
   },
@@ -47,6 +47,7 @@ export const rigidQueries = {
    */
   _current() {
     if (!this.ready) return false;
+    this._syncGround();
     this._upkeep();
     if (this._behind) {
       refreshQueries(this.world);
@@ -105,12 +106,14 @@ export const rigidQueries = {
    * @internal A fixed solid turned any way: { position, size: [x, y, z] (box) | radius (ball), rotation: [x, y, z] radians or a quaternion, friction, layer }. Returns { remove() }. Callable before start();
    * newGame and a load keep it. Bodies and the rapier mover hit it; the simple mover does not, so a walker outside the physics region walks through.
    */
-  addSolid(o) {
+  addSolid(o, onRemove) {
     const s = {
       o,
       collider: null,
       remove: () => {
-        if (this._solids.delete(s) && this.world && s.collider) {
+        if (!this._solids.delete(s)) return;
+        onRemove();
+        if (this.world && s.collider) {
           this._layered.delete(s.collider); this._solidColliders.delete(s.collider);
           this.world.removeCollider(s.collider, false);
           this._behind = true;
@@ -147,6 +150,18 @@ export const rigidQueries = {
   _passFilter(passes) {
     if (!passes || !this._layered.size) return undefined;
     return c => { const o = this._layered.get(c); return !(o && passesThrough(o, passes)); };
+  },
+
+  /** Only author-placed solids block static walkability. Ground and moving bodies share this world. */
+  solidBlocksWalker(x, z, floor, radius, height, passes) {
+    if (!this._solidColliders.size || !this._current()) return false;
+    const R = this.rapier, half = height / 2, allow = this._passFilter(passes);
+    const shape = radius ? new R.Cylinder(half, radius) : new R.Segment({ x: 0, y: -half, z: 0 }, { x: 0, y: half, z: 0 });
+    return !!this.world.intersectionWithShape(
+      { x, y: (floor ?? this.engine.ground.height(x, z)) + half, z }, NO_TURN, shape,
+      R.QueryFilterFlags.EXCLUDE_SENSORS, QUERY_FILTER, undefined, this.playerBody,
+      c => this._solidColliders.has(c) && (!allow || allow(c)),
+    );
   },
 
   /** @internal Is a ball here inside something solid in the physics world (false before physics is ready). Sees the world as it stands now, also while frozen; skips the player's capsule and the upright copies */

@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Rays} from '../core/scene/Rays.js';
+import {Scene,Group,Mesh,BoxGeometry} from 'three/webgpu';
+test('explicit camera blockers obey registration even when invisible',()=>{
+  const scene=new Scene(), g=new Group(), near=new Mesh(new BoxGeometry()), col=new Mesh(new BoxGeometry());
+  g.add(near,col);scene.add(g);near.position.z=-2;col.position.z=-5;col.visible=false;
+  const rays=new Rays({scene,time:{tick:1}});
+  rays.addStatic(near);
+  const reg=rays.addStatic(col,{occluder:true});
+  const seen=[];
+  const cast=opts=>rays.cast([0,0,0],[0,0,-1],opts)?.object;
+  assert.equal(cast({targets:[g]}),near);
+  assert.equal(cast({occluders:true}),col);
+  assert.equal(cast({targets:[g],occluders:true,filter:h=>{seen.push(h.object);return true;}}),col);
+  assert.deepEqual(seen,[col]);
+  g.visible=false;col.visible=true;
+  assert.equal(cast({targets:[g],occluders:true}),col);
+  reg.remove();
+  assert.equal(cast({targets:[g],occluders:true}),undefined);
+  rays.dispose();
+});

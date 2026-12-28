@@ -31,6 +31,8 @@ export async function run({ check }) {
   const N = pictureNumbers(img(240 * 135, i => { const v = 30 + (i % 200); return [v, v, v]; }), 240);
   const lines = formatPicture(N, null, []);
   check('pictureNumbers carries the look numbers and the picture block prints them', N.look && lines.some(l => /Look: black/.test(l)), lines.join('\n'));
+  const twoTone = lookNumbers(img(1000, i => i % 2 ? [255, 0, 0] : [0, 76, 0]));
+  check('equal-luma contrasting colors are visible', !twoTone.blank, JSON.stringify(twoTone));
   // blank picture: a one-colour plane fails with a named error; a real picture and an opted-out plain frame pass
   const flatBlack = lookNumbers(img(1000, () => [0, 0, 0])), flatGrey = lookNumbers(img(1000, () => [90, 120, 60]));
   const codeOf = (look, o) => { try { assertNotBlank(look, 'x.png', o); return null; } catch (e) { return e.code; } };

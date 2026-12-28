@@ -1,6 +1,6 @@
 // api-count reads every group (a group read as 0 means the reader broke), and the API lock (rules/R55-api-lock.mjs) tells removed, changed and new
 // names apart and finds the migration notes. The lock itself runs in `threedog check`; this tests its pieces offline. Reads the type declarations and sources only.
-import { apiCount, GROUPS, surfaceLines } from '../api-count.mjs';
+import { apiCount, GROUPS, nativeExamples, surfaceLines, publicItems } from '../api-count.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE } from '../paths.mjs';
@@ -10,7 +10,17 @@ import { parse, diff, unreleased, releasing, breaks, marked } from '../rules/R55
 export const name = 'api count: every group has items; the API lock tells removed, changed and new names apart';
 
 export async function run({ check }) {
+  const native = nativeExamples().map(f => f.replace(/\\/g, '/'));
+  if (native.length) {
+    check('Native games include their helpers and showcases', native.some(f => f.endsWith('/lake/meadow.mjs')) && native.some(f => f.endsWith('/meadow-showcase.mjs')));
+    check('Benchmark and check scripts are excluded', !native.some(f => /-(?:bench|test|check)\.m?js$/.test(f)));
+  }
   const r = await apiCount();
+  const { CLI_COMMANDS, USAGE } = await import('../bin/threedog.mjs');
+  check('Native forwards are recognized and documented', ['observe', 'pack'].every(c => CLI_COMMANDS().has(c) && USAGE.includes('threedog ' + c + ' ')));
+  check('the report counts all recognized commands', r.groups['CLI commands'].total === CLI_COMMANDS().size);
+  check('a variadic batch of the same effect returns a handle per input', publicItems().some(i => i.name === 'gfx.post.add' && i.handle));
+  check('return types retain the s in string for R69', publicItems().some(i => i.name === 'formatClock' && i.ret === 'string'));
   check('every group has items (a group read as 0 means the reader broke, not that the API shrank)', GROUPS.every(g => r.groups[g].total > 0), GROUPS.map(g => `${g} ${r.groups[g].total}`).join(' · '));
 
   // what the counter reads: only real values are exports, and a factory returning a tuple or an array of modules has options and APIs like one returning a single module
@@ -57,6 +67,8 @@ export async function run({ check }) {
   check('lock: no Unreleased heading means no notes', unreleased('## 0.7.1\n- x\n') === '');
   const rel = '# Changelog\n\n## 0.8.0 (x)\n\n- `c` is gone.\n\n## 0.7.1 (x)\n\n- `old` was here.\n';
   check('lock: a release being prepared (newest version, no tag yet) keeps its notes; once tagged it has none', releasing(rel, () => false).includes('`c`') && !releasing(rel, () => false).includes('old') && releasing(rel, t => t === 'v0.8.0') === '');
+  const empty = '## Unreleased\r\n  \r\n' + rel.slice(rel.indexOf('## 0.8.0'));
+  check('lock: a blank Unreleased section falls through to the pending release', !unreleased(empty) && releasing(empty, () => false).includes('`c`'));
   // [guard] the ground provider contract stays documented (api/ground.md) and the engine.ground facade (height, slope, snap ...) is in the lock
   const surface = await surfaceLines(), gdoc = readFileSync(join(ENGINE, 'docs/api/ground.md'), 'utf8');
   check('[guard] api/ground.md shows what a provider supplies (height, slope, type), the lock lists engine.ground.height', ['ground.height(', 'ground.slope(', 'ground.type('].every(n => gdoc.includes(n)) && surface.some(l => l.startsWith('engine sub-objects | ground.height |')));

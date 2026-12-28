@@ -11,6 +11,10 @@ static HMODULE g_ffxDll = nullptr;
 static PfnFfxCreateContext g_ffxCreate = nullptr;
 static PfnFfxDestroyContext g_ffxDestroy = nullptr;
 static PfnFfxDispatch g_ffxDispatch = nullptr;
+static uint32_t g_fsrLoadCalls = 0;
+static bool g_fsrQueried = false;
+static bool g_fsrSupported = false;
+static std::string g_fsrReason;
 
 // 每个 owner（UpscaleNode）一个上下文，各有自己的历史，和 DLSS 的规则一致；上下文按显示尺寸建，换显示尺寸只重建这个 owner 的
 struct FsrCtx { ffxContext ctx = nullptr; uint32_t dw = 0, dh = 0; bool inverted = false; };
@@ -18,6 +22,7 @@ static std::unordered_map<uint32_t, FsrCtx> g_fsrCtxs;
 
 static bool loadFfx(std::string& reason) {
     if (g_ffxDll) return true;
+    g_fsrLoadCalls++;
     auto dllPath = g_dir / L"amd_fidelityfx_dx12.dll";
     g_ffxDll = LoadLibraryW(dllPath.c_str());
     if (!g_ffxDll) {
@@ -36,9 +41,17 @@ static bool loadFfx(std::string& reason) {
 }
 
 bool queryFsr3(std::string& reason) {
+    if (g_fsrQueried) { reason = g_fsrReason; return g_fsrSupported; }
     if (!d3d12HasDevice()) { reason = "D3D12 device not initialized"; return false; }
-    if (g_isSoftware) { reason = "WARP software adapter does not support FidelityFX FSR 3"; return false; }
-    return loadFfx(reason);
+    g_fsrQueried = true;
+    if (g_isSoftware) {
+        g_fsrReason = "WARP software adapter does not support FidelityFX FSR 3";
+        g_fsrSupported = false;
+    } else {
+        g_fsrSupported = loadFfx(g_fsrReason);
+    }
+    reason = g_fsrReason;
+    return g_fsrSupported;
 }
 
 static void destroyFsrCtx(FsrCtx& c) {
@@ -63,6 +76,39 @@ void shutdownFsr3() {
     g_fsrCtxs.clear();
     if (g_ffxDll) { FreeLibrary(g_ffxDll); g_ffxDll = nullptr; }
     g_ffxCreate = nullptr; g_ffxDestroy = nullptr; g_ffxDispatch = nullptr;
+    g_fsrQueried = false; g_fsrSupported = false; g_fsrReason.clear();
+}
+
+extern bool g_slDeviceBound;
+
+Napi::Value QueryVendorStats(const Napi::CallbackInfo& i) {
+    const bool initialized = slReady();
+    auto env = i.Env();
+    auto out = Napi::Object::New(env);
+    out.Set("slInitCalls", Napi::Number::New(env, slInitCallCount()));
+    out.Set("slBindCalls", Napi::Number::New(env, slBindCallCount()));
+    out.Set("fsrLoadCalls", Napi::Number::New(env, g_fsrLoadCalls));
+    out.Set("slInitialized", Napi::Boolean::New(env, initialized));
+    out.Set("slDeviceBound", Napi::Boolean::New(env, g_slDeviceBound));
+    out.Set("slProxyRequested", Napi::Boolean::New(env, g_slProxyRequested));
+    out.Set("fsrLoaded", Napi::Boolean::New(env, g_ffxDll != nullptr));
+
+    static const wchar_t* kVendorDlls[] = {
+        L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"sl.dlss_d.dll",
+        L"sl.dlss_g.dll", L"sl.reflex.dll", L"sl.pcl.dll",
+        L"amd_fidelityfx_dx12.dll", L"amd_fidelityfx_upscaler_dx12.dll", L"amd_fidelityfx_loader_dx12.dll",
+    };
+    auto loaded = Napi::Array::New(env);
+    uint32_t idx = 0;
+    for (const wchar_t* name : kVendorDlls) {
+        if (GetModuleHandleW(name) != nullptr) {
+            std::string utf8;
+            for (const wchar_t* p = name; *p; ++p) utf8.push_back((char)*p);
+            loaded.Set(idx++, Napi::String::New(env, utf8));
+        }
+    }
+    out.Set("loadedVendorDlls", loaded);
+    return out;
 }
 
 static FfxApiResource makeFfxResource(ITexture* tex, uint32_t state, bool isDepth = false) {
@@ -71,19 +117,35 @@ static FfxApiResource makeFfxResource(ITexture* tex, uint32_t state, bool isDept
     return r;
 }
 
+static Napi::Value triVal(Napi::Env env, bool queried, bool supported) {
+    if (!queried) return Napi::String::New(env, "unknown");
+    return Napi::Boolean::New(env, supported);
+}
+
 Napi::Value QueryUpscale(const Napi::CallbackInfo& i) {
-    std::string fsrReason, dlssReason, rrReason;
-    bool fsr = queryFsr3(fsrReason);
-    bool dlss = queryDlss(dlssReason);
-    bool rr = queryDlssRR(rrReason);
-    auto out = Napi::Object::New(i.Env());
-    out.Set("fsr3", Napi::Boolean::New(i.Env(), fsr));
-    out.Set("dlss", Napi::Boolean::New(i.Env(), dlss));
-    out.Set("dlssRR", Napi::Boolean::New(i.Env(), rr));
+    auto env = i.Env();
+    bool wantFsr = true, wantDlss = true, wantRR = true;
+    if (i.Length() > 0 && i[0].IsObject()) {
+        auto o = i[0].As<Napi::Object>();
+        bool allowProbe = !at(o, "probe").IsBoolean() || at(o, "probe").As<Napi::Boolean>().Value();
+        wantFsr = allowProbe && at(o, "fsr3").IsBoolean() && at(o, "fsr3").As<Napi::Boolean>().Value();
+        wantDlss = allowProbe && at(o, "dlss").IsBoolean() && at(o, "dlss").As<Napi::Boolean>().Value();
+        wantRR = allowProbe && at(o, "dlssRR").IsBoolean() && at(o, "dlssRR").As<Napi::Boolean>().Value();
+    }
+    std::string fsrReason = g_fsrReason, dlssReason = dlssReasonCached(), rrReason = dlssRRReasonCached();
+    if (wantFsr) queryFsr3(fsrReason);
+    if (wantDlss) queryDlss(dlssReason);
+    if (wantRR) queryDlssRR(rrReason);
+    auto out = Napi::Object::New(env);
+    out.Set("fsr3", triVal(env, g_fsrQueried, g_fsrSupported));
+    out.Set("dlss", triVal(env, dlssQueried(), dlssSupportedCached()));
+    out.Set("dlaa", triVal(env, dlssQueried(), dlssSupportedCached()));
+    out.Set("dlssRR", triVal(env, dlssRRQueried(), dlssRRSupportedCached()));
     std::string reason;
-    if (!dlss && !dlssReason.empty()) reason = dlssReason;
-    else if (!fsr && !fsrReason.empty()) reason = fsrReason;
-    out.Set("reason", Napi::String::New(i.Env(), reason));
+    if (dlssQueried() && !dlssSupportedCached() && !dlssReason.empty()) reason = dlssReason;
+    else if (g_fsrQueried && !g_fsrSupported && !fsrReason.empty()) reason = fsrReason;
+    else if (dlssRRQueried() && !dlssRRSupportedCached() && !rrReason.empty()) reason = rrReason;
+    out.Set("reason", Napi::String::New(env, reason));
     return out;
 }
 
@@ -131,7 +193,9 @@ Napi::Value UpscaleFsr3(const Napi::CallbackInfo& i) {
     RgScope node(std::string("fsr3"), "native");
     auto* expTex = get<ITexture>((uint32_t)num(at(o, "exposure")));
     for (const char* k : { "color", "depth", "velocity", "exposure" }) rgRead((uint32_t)num(at(o, k)));
-    rgWrite((uint32_t)num(at(o, "output")));
+    uint32_t outId = (uint32_t)num(at(o, "output"));
+    rgWrite(outId);
+    touchIndirectParent(outId);
 
     ffxDispatchDescUpscale disp{};
     disp.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;

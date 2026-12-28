@@ -40,6 +40,7 @@ export class CommandStream {
     this.pendingGpu = false;
     // THREEDOG_NATIVE_DEBUG=1：每条 draw/dispatch 写完立刻 flush，同一个解码器单步，设备丢失时能定位到哪一条
     this.step = false;
+    this.onPassAbandoned = null;
   }
 
   _alloc(words) {
@@ -66,7 +67,14 @@ export class CommandStream {
     this.pos = 0;
     this.pendingGpu = false;
     if (endPass) this.native.endPass(this.u32, n);
-    else if (n > 0) this.native.executeStream(this.u32, n);
+    else if (n > 0) {
+      try {
+        this.native.executeStream(this.u32, n);
+      } catch (err) {
+        this.onPassAbandoned?.();
+        throw err;
+      }
+    }
   }
 
   viewport(x, y, w, h) {

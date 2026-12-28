@@ -64,7 +64,7 @@ declare class Lane {
         last: number;
         drain?: boolean;
     }[];
-    handler: any;
+    handler: Promise<any>;
     tasks: Map<any, any>;
     bcast: Map<any, any>;
     fails: number;

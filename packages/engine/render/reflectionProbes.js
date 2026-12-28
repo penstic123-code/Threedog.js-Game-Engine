@@ -119,7 +119,12 @@ function assignMat(m, probe) {
   if (orig.owner != null) {
     const curMap = m.envMap ?? null;
     const curInt = m.envMapIntensity ?? 1;
-    if (curMap !== orig.writtenMap || ('envMapIntensity' in m && Math.abs(curInt - orig.writtenInt) > 1e-6)) {
+    const ownsMap = curMap === orig.writtenMap;
+    const ownsIntensity = 'envMapIntensity' in m && Math.abs(curInt - orig.writtenInt) <= 1e-6;
+    if (!ownsMap || ('envMapIntensity' in m && !ownsIntensity)) {
+      // Yield the material as a unit, undoing only writes the caller did not replace.
+      if (ownsMap && curMap !== orig.envMap) { m.envMap = orig.envMap; m.needsUpdate = true; }
+      if (ownsIntensity) m.envMapIntensity = orig.intensity;
       orig.yielded = true;
       orig.owner._boundMats.delete(m);
       orig.owner = null;
@@ -254,7 +259,8 @@ class LocalReflectionProbe {
     probeRow(e);   // the first probe brings the row (level and switch)
     probeList(e).add(this);
     LIVE_ENGINES.add(e);
-    this.bake();
+    try { this.bake(); }
+    catch (error) { this.remove(); throw error; }
   }
 
   get texture() { return this._target?.texture ?? null; }
@@ -296,8 +302,8 @@ class LocalReflectionProbe {
     try {
       freshFrame(r);
       const size = this._size(), opts = { size, position: this.position, renderTarget: old && this._bakedSize === size ? old : null };
-      this._bakedSize = size;
       next = this._pmrem.fromScene(e.scene, 0, this.near, this.far, opts);
+      this._bakedSize = size;
     } finally {
       for (const [m, tex] of restoreEnv) m.envMap = tex;
       for (const x of hide) x.visible = true;

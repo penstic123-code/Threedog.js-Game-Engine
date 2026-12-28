@@ -29,7 +29,7 @@ export async function engineAlone(tmp, eng, check, { npm, node, MAIN }) {
   cpSync(ENGINE, src, { recursive: true, filter: p => { const r = relative(ENGINE, p).split(sep)[0]; return r === '' || shipped.has(r); } });
   mkdirSync(solo);
   const vite = JSON.parse(readFileSync(join(TOOLS, 'package.json'), 'utf8')).dependencies.vite;
-  writeFileSync(join(solo, 'package.json'), JSON.stringify({ name: 'threedog-solo-check', private: true, type: 'module', dependencies: { threedog: 'file:../threedog', three: '~0.187.0', vite } }, null, 2));
+  writeFileSync(join(solo, 'package.json'), JSON.stringify({ name: 'threedog-solo-check', private: true, type: 'module', dependencies: { threedog: 'file:../threedog', three: '~0.188.0', vite } }, null, 2));
   writeFileSync(join(solo, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>solo</title></head><body style="margin:0"><canvas id="view"></canvas><script type="module" src="./main.js"></script></body></html>\n');
   writeFileSync(join(solo, 'main.js'), MAIN);
   // a plain vite config, as recipes/01-start.md gives it for a project without @threedog/tools: the engine's Workers must be ES modules
@@ -50,15 +50,15 @@ export async function vendored(tmp, tools, check, { npm, cli }) {
   const dir = join(tmp, 'vend'), engDir = join(dir, 'vendor', 'threedog');
   mkdirSync(engDir, { recursive: true });
   cpSync(ENGINE, engDir, { recursive: true, filter: p => !/(^|[\\/])(node_modules|\.threedog|dist)([\\/]|$)/.test(relative(ENGINE, p)) });
-  // optional packages (the terrain generator and post-effects; the template uses the second): vendored next to the engine
-  for (const [src, name] of [[addonDir('terrain-noise'), 'terrain-noise'], [addonDir('post-effects'), 'post-effects']])
+  // optional packages (the kits, terrain generator and post-effects; the template uses kits and post-effects): vendored next to the engine
+  for (const [src, name] of [[addonDir('kits'), 'kits'], [addonDir('terrain-noise'), 'terrain-noise'], [addonDir('post-effects'), 'post-effects']])
     cpSync(src, join(dir, 'vendor', name), { recursive: true, filter: p => !/(^|[\\/])node_modules([\\/]|$)/.test(relative(src, p)) });
   copyTemplate(dir);
   mkdirSync(join(dir, 'notes'));
   // a file the game excluded: a type error and a startup placement that would fail check if it were scanned
   writeFileSync(join(dir, 'notes', 'scratch.js'), "// @ts-check\nconst n = 1;\nn.normalise();\nengine.add(n);\n");
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'threedog-vendored-check', private: true, type: 'module', threedog: { exclude: ['notes'] },
-    dependencies: { threedog: 'file:./vendor/threedog', '@threedog/terrain-noise': 'file:./vendor/terrain-noise', '@threedog/post-effects': 'file:./vendor/post-effects', three: '~0.187.0' }, devDependencies: { '@threedog/tools': `file:../${tools.filename}` } }, null, 2));
+    dependencies: { threedog: 'file:./vendor/threedog', '@threedog/kits': 'file:./vendor/kits', '@threedog/terrain-noise': 'file:./vendor/terrain-noise', '@threedog/post-effects': 'file:./vendor/post-effects', three: '~0.188.0' }, devDependencies: { '@threedog/tools': `file:../${tools.filename}` } }, null, 2));
   const inst = npm(['install', '--install-links', '--no-audit', '--no-fund', '--loglevel=error'], dir);
   check('vendored engine: npm install of file:./vendor/threedog succeeds', inst.status === 0, (inst.stderr || String(inst.error)).slice(0, 300));
   if (inst.status !== 0) return;

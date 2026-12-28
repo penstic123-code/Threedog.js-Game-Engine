@@ -9,7 +9,7 @@ const { createEngine } = await import('../src/engine.js');
 let failed = 0;
 const check = (ok, msg) => { if (!ok) { failed++; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
-const engine = createEngine({ title: 'quality-content', name: 'quality-content', width: 128, height: 128, headless: true, lights: false, warp: true, quality: { preset: 'low', log: false } });
+const engine = createEngine({ title: 'quality-content', name: 'quality-content', width: 128, height: 128, headless: true, lights: false, warp: true, quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', log: false } });
 await engine.start();
 const q = engine.quality;
 try {
@@ -33,7 +33,7 @@ try {
   const first = q.contentChanged(); q.flushContent();
   const changed = await first;
   // WARP 没有光追：光栅路径没有引擎 GI（three 自己的环境光 + 太阳阴影 + GTAO），内容到齐也不建
-  check(!changed.includes('gi') && q.describe().levers.gi === 'none', `the raster path builds no engine GI (${changed.join(',')}, gi=${q.describe().levers.gi})`);
+  check(!changed.includes('gi') && q.describe().levers.gi === 'none', `raster with DDGI off builds no engine GI (${changed.join(',')}, gi=${q.describe().levers.gi})`);
   const stand = { isGIPool: true }; engine.scene.children.push(stand);   // a stand-in for the game's GI volumes: the report says so in both places
   check(q.describe().levers.gi === 'volumes' && q._path().gi.startsWith('engine GI volumes'), `levers.gi and path.gi agree on engine GI volumes (${q.describe().levers.gi} / ${q._path().gi})`);
   engine.scene.children.pop();
@@ -41,6 +41,28 @@ try {
   const againP = q.contentChanged(); q.flushContent();
   const again = await againP;
   check(again.length === 0, `same content again changes nothing (${again.join(',')})`);
+
+  const ao = engine.gfx.post.byRole('ao', 'ao')[0];
+  check(!!ao, 'the public AO effect is available');
+  const original = ao.enabled;
+  for (const on of [false, true, false, original]) {
+    ao.enabled = on;
+    q.render(engine.scene, engine.camera);
+    const path = q._path();
+    const gates = engine.renderer.frame._gates;
+    check(q.describe().levers.ao === on && path.gtao === on && path.gi.includes('GTAO') === on &&
+      [q._aoPrePass, q._gtao].every(n => gates.get(n)?.on === on), 'AO status matches both frame gates ' + on);
+  }
+  const shadow = engine.renderer.shadowMap;
+  const oldShadow = shadow.enabled;
+  shadow.enabled = true;
+  check(q._path().sunShadow === 'shadow maps', 'a visible casting sun enables sun shadows');
+  sun.visible = false;
+  check(q._path().sunShadow === 'off', 'a hidden sun contributes no shadow');
+  sun.visible = true;
+  shadow.enabled = false;
+  check(q._path().sunShadow === 'off', 'global shadow switch disables sun shadows');
+  shadow.enabled = oldShadow;
 
   // 合并：一帧内换 N 个模型只重判一次；跨帧各换一个，每帧一次
   const n0 = q.describe().content.changes;
@@ -52,6 +74,17 @@ try {
   check(q.describe().content.changes === n0 + 1, 'a flush with nothing marked re-decides nothing');
   for (let f = 0; f < 3; f++) { const c = q.contentChanged(); q.flushContent(); await c; }
   check(q.describe().content.changes === n0 + 4, `one change per frame is 1 re-decision per frame (${q.describe().content.changes - n0 - 1} over 3 frames)`);
+
+  const setupGI = q._setupGI, fault = new Error('content rebuild refused');
+  const update = q.contentChanged();
+  q._setupGI = () => { throw fault; };
+  let frameError;
+  try { q.render(engine.scene, engine.camera); }
+  catch (err) { frameError = err; }
+  finally { q._setupGI = setupGI; }
+  check(frameError === fault && await update.catch(err => err) === fault, 'a failed decision stops this draw and reports the cause to the batch');
+  await q.settle();
+  check(q.describe().content.changes === n0 + 5, 'the failed batch retries once after the cause is gone');
 
   // C3：换相机，管线照画，用新相机的位姿
   let piped = 0;
@@ -72,6 +105,7 @@ try {
   await q.flushContent();
   q.render(scene2, cam2);
   check(q.scene === scene2 && piped === 2 && q.scenePass.scene === scene2, 'a swapped scene is drawn through the pipeline');
+  check(q._sceneLights.size === 1 && !q._sceneLights.has(sun) && q._path().sunShadow === 'off', 'switching scenes releases the old lights');
   let err2 = null; try { q.render(engine.scene === scene2 ? new THREE.Scene() : engine.scene, cam2); } catch (e) { err2 = e; }
   check(err2?.code === 'native-quality-scene', `an unannounced scene throws (${err2?.code})`);
 

@@ -5,6 +5,6 @@
  * @returns {ModuleDef<Hud>}
  */
 export function hud(opts?: HudOptions): ModuleDef<Hud>;
-import type { HudOptions } from '../../../gameplay';
-import type { Hud } from '../../../gameplay';
-import type { ModuleDef } from '../../../core';
+import type { HudOptions } from '../../../gameplay.js';
+import type { Hud } from '../../../gameplay.js';
+import type { ModuleDef } from '../../../core.js';

@@ -8,7 +8,7 @@
 // save swaps in new objects, so keep the id and use world.get(id).
 import { DEV } from '../../core/base/validate.js';
 import { checkTypeRule } from '../../core/engine/moduleTypes.js';
-import { addRecord, setRecord, removeRecord, queryRecords } from './records.js';
+import { addRecord, setRecord, commitMove, removeRecord, queryRecords } from './records.js';
 import { Views } from './views.js';
 import { Sim } from './sim.js';
 import { Parts } from './parts.js';
@@ -121,16 +121,10 @@ export class World {
    * @returns {void}
    */
   move(id, position) {
-    DEV && this.engine.ops.guardClientAllowed('world.move');
+    DEV && this.engine.ops?.guardClientAllowed('world.move');
     const rec = this._need(id, 'move'), live = this._character(rec), to = live ? { ...live.root.position } : rec.position;
     putPos(`world.move("${id}")`, position, to);
-    if (live) {   // design.md section 9: the character is the authority. A write that agrees with it is the record following (Character._store, npcSim); any other is a placement
-      const p = live.root.position;
-      if (p.x !== to.x || p.y !== to.y || p.z !== to.z) live.placeRecord(to);
-      rec.position.x = p.x; rec.position.y = p.y; rec.position.z = p.z;
-    }
-    this._v.placed(rec);
-    this._index(rec);
+    commitMove(this, rec, live, to);
   }
   /**
    * @internal A time channel's seconds as of the moment the simulation is at: near and far run before the engine's clocks move for the step or skip segment they cover,

@@ -28,7 +28,7 @@ class FirstPersonRig extends RigBase {
     Object.assign(this, { swallowLockClick, height, headBob, bobFrequency, hideTarget, hideLayer, pointerLock, yaw, pitch, minPitch, maxPitch, yawLimits, smoothing });
     inRange(this, 'firstPersonRig', 'firstPersonRig()', 'pitch', pitch, ['minPitch', 'maxPitch']);   // update keeps pitch in range from the first frame
     this.eye = new THREE.Vector3();
-    this._bob = 0; this._bobAmp = 0; this._last = null; this._hidden = [];
+    this._bob = 0; this._bobAmp = 0; this._last = null; this._hidden = new Map();
   }
 
   /** Became live: click-to-lock, and the shadow cameras see the hidden layer (or the character's shadow vanishes) */
@@ -40,13 +40,9 @@ class FirstPersonRig extends RigBase {
   /** @internal the followed body changed: hide it, put the eye on it */
   _follow(obj) {
     this._unhide();
-    this._onChild && this.target?.removeEventListener('childadded', this._onChild);
     this.target = obj; this._last = null;
     if (obj) {
-      this.eye.copy(obj.position); this.eye.y += this.height; this._hide();
-      // The model may load later (attached under the character): hide children as they are added, no periodic traversal
-      this._onChild ??= () => this._hide();
-      obj.addEventListener('childadded', this._onChild);
+      this._point(this.eye); this.eye.y += this.height; this._hide();
     }
   }
   /**
@@ -58,7 +54,7 @@ class FirstPersonRig extends RigBase {
    * @param {any} position
    */
   lookAt(position) {
-    const t = this.target?.position;
+    const t = this.target && this._point();
     if (t) this.eye.set(t.x, t.y + this.height, t.z);   // teleport moved the body; update() would only catch up on the next frame
     const { x, y, z } = vec3(position, this._look ??= new THREE.Vector3()), dx = x - this.eye.x, dy = y - this.eye.y, dz = z - this.eye.z;
     this.yaw = Math.atan2(-dx, -dz);
@@ -76,12 +72,12 @@ class FirstPersonRig extends RigBase {
     if (this.yawLimits) this.yaw = Math.min(this.yawLimits[1], Math.max(this.yawLimits[0], this.yaw));
     this.pitch = Math.min(this.maxPitch, Math.max(this.minPitch, this.pitch));
     if (this.target) {
-      const p = this.target.position;
+      const p = this._point();
       // Walking bob: advance the phase by how far the character moved this frame
       let speed = 0;
       if (this._last && dt > 0) speed = Math.hypot(p.x - this._last.x, p.z - this._last.z) / dt;
       (this._last ??= new THREE.Vector3()).copy(p);
-      const me = this.engine.players.local?.character, ch = me?.root === this.target ? me : null;
+      const me = this.engine.players?.local?.character, ch = me?.root === this.target ? me : null;
       const walking = this.headBob > 0 && (!ch || !['jump', 'fall', 'swim', 'drive'].includes(ch.state));
       if (walking) this._bob += speed * dt * this.bobFrequency * Math.PI * 2;
       const want = walking ? Math.min(1, speed / 4) * this.headBob : 0;
@@ -110,7 +106,7 @@ FirstPersonRig.prototype.setView = function ({ yaw } = {}) { if (yaw != null) th
 FirstPersonRig.prototype.save = function () { return { yaw: this.yaw, pitch: this.pitch }; };
 FirstPersonRig.prototype.load = function (d) { for (const k of ['yaw', 'pitch']) if (Number.isFinite(d?.[k])) this[k] = d[k]; };
 /** The display centre: the body (the camera's own position when there is none) */
-FirstPersonRig.prototype.focus = function (out) { return out.copy(this.target ? this.target.position : this.camera.position); };
+FirstPersonRig.prototype.focus = function (out) { return this.target ? this._point(out) : out.copy(this.camera.position); };
 
 FirstPersonRig.prototype.kind = 'firstPerson';   // describe().camera.type
 

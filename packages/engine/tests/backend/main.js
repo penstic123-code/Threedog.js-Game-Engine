@@ -4,7 +4,8 @@
 // whether they offer WebGPU at all, and the fallback paths must be tested the same way on every machine.
 import * as THREE from 'three';
 import * as TG from 'three/webgpu';
-import { createEngine, applyEffects, world, terrain, hlod, threePatches } from '../../index.js';
+import { createEngine, applyEffects, world, hlod, threePatches } from '../../index.js';
+import { terrain } from '@threedog/kits/open-world';
 import { temporalAA, vignette } from '@threedog/post-effects';
 import { renderOnce, stats, whyNoWebGPU } from '../../render/backend.js';
 import { watchPipelineBuilds, watchGpuMemory } from '../../render/shaderErrors.js';
@@ -601,7 +602,8 @@ window.prepareFrameCases = async () => {
     const inst = (mat, x) => { const m = new THREE.InstancedMesh(new THREE.BoxGeometry(), mat, 4); for (let i = 0; i < 4; i++) m.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x + i * 0.3, 2, -6)); m.frustumCulled = false; return m; };
     out.taa = { velocity: !!e.gfx.post._pipe?.scenePass?.getMRT()?.has('velocity'),
       prepared: await firstDraw(e, inst(new THREE.MeshPhongMaterial({ flatShading: true, color: 0x88aa66 }), 1), true, true),
-      plain: await firstDraw(e, inst(new THREE.MeshToonMaterial({ color: 0x6688aa }), -2), false, true) };
+      // A color change under ambient light can share the program. Force an unseen cutout variant.
+      plain: await firstDraw(e, inst(new THREE.MeshToonMaterial({ color: 0x6688aa, alphaTest: 0.25 }), -2), false, true) };
     e.dispose();
   }
   // 3. a prepare of several unseen materials that yields between and inside items (three yields after 8 ms of work: the clock is pushed on here),
@@ -624,17 +626,23 @@ window.prepareFrameCases = async () => {
     e.dispose();
   }
   // 3b. draws the caller sets up in the same task right after a prepare (a game's onRender('before') into its own target after a streamed prepareStep in the
-  // frame's jobs): the first item is mid-build then; both draws after one setRenderTarget go into the caller's target, which holds until the caller's own restore
+  // frame's jobs). r188 restores the first item's state before yielding. Verify an actual item ran and the caller owns both draws and its restore.
   {
     const e = await engineOf(), r = e.renderer, held = r.getRenderTarget(), rt = new THREE.RenderTarget(8, 8), seen = [];
     const group = new THREE.Group(); group.add(box(new THREE.MeshPhongMaterial({ specular: 0x446622, shininess: 12 }), 0));
     const own = new THREE.Scene(), probe = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
     probe.frustumCulled = false; probe.onBeforeRender = rr => seen.push(rr.getRenderTarget()); own.add(probe);
-    const ready = e.gfx.prepare(group), mid = !!r._precompilationState?.item;
-    // save and restore as three's helpers do: the value read in the gap is the item's, and restoring it must still end on the target prepare found
+    const finish = r._finishPreCompile;
+    let ready, builtItem = false;
+    r._finishPreCompile = function () {
+      if (this._precompilationState?.item?.object === group.children[0]) builtItem = true;
+      return finish.call(this);
+    };
+    try { ready = e.gfx.prepare(group); } finally { r._finishPreCompile = finish; }
+    const restored = !r._precompilationState && r.getRenderTarget() === held;
     const prev = r.getRenderTarget(); r.setRenderTarget(rt); r.render(own, e.camera); r.render(own, e.camera); const stays = r.getRenderTarget() === rt; r.setRenderTarget(prev);
     await ready;
-    out.ownTarget = { mid, drawn: seen.length, intoRt: seen.length > 0 && seen.every(t => t === rt), stays, back: r.getRenderTarget() === held };
+    out.ownTarget = { builtItem, restored, drawn: seen.length, intoRt: seen.length > 0 && seen.every(t => t === rt), stays, back: r.getRenderTarget() === held };
     rt.dispose(); e.dispose();
   }
   // 4. draws in a prepare's gaps into another target of the pass target's kind (same textures, samples, depth, MRT, call depth): three shares one render
@@ -664,7 +672,7 @@ window.prepareFrameCases = async () => {
   {
     const e = await engineOf(), r = e.renderer, held = [r.getRenderTarget(), r.getMRT(), r.contextNode];
     threePatches.off('compile-item-state');
-    const m = box(new THREE.MeshPhongMaterial({ color: 0xaa4444, flatShading: true, shininess: 80 }), 0);
+    const m = box(new THREE.MeshPhongMaterial({ color: 0xaa4444, flatShading: true, shininess: 80, alphaTest: 0.25 }), 0);
     await e.gfx.prepare(m);
     out.off = { on: threePatches.list().find(p => p.id === 'compile-item-state')?.on, stateBack: [r.getRenderTarget(), r.getMRT(), r.contextNode].every((v, i) => v === held[i]) };
     e.dev.step(dt); const was = live(r); e.scene.add(m); e.dev.step(dt); e.dev.step(dt); out.off.firstDraw = built(r, was);
@@ -682,7 +690,8 @@ window.streamCases = async (gpu) => {
   const startMat = new THREE.MeshLambertMaterial(), shared = new THREE.DataTexture(new Uint8Array(16 * 16 * 4).fill(200), 16, 16);
   shared.needsUpdate = true;
   let sharedDisposed = 0; shared.addEventListener('dispose', () => sharedDisposed++);   // a game-owned texture: unloading must never dispose it
-  e.scene.add(new THREE.AmbientLight(0xffffff, 1), new THREE.Mesh(new THREE.BoxGeometry(), startMat));
+  // With ambient alone Three can share the Lambert and Phong program. Force a direct specular term.
+  e.scene.add(new THREE.DirectionalLight(0xffffff, 1), new THREE.AmbientLight(0xffffff, 1), new THREE.Mesh(new THREE.BoxGeometry(), startMat));
   e.gfx.markCompiled(e.scene);   // what start() does after its compile; this engine started empty, so its scene is marked here
   frame();
   const until = async (ok, n = 300) => { for (let i = 0; i < n && !ok(); i++) { frame(); await new Promise(res => setTimeout(res, 5)); } return ok(); };
@@ -716,21 +725,35 @@ window.streamCases = async (gpu) => {
   const plain = own(false, -1), prepared = own(true, 1);
   out.entry = { plainPrograms: await drawn(plain) };
   const held = [r.getRenderTarget(), r.getMRT(), r.contextNode];
-  // a draw from another promise chain that resumes while a work item is mid-build (three's node build hops microtasks between stages) sees the
-  // caller's target, MRT and context, not the item's: else the chain's last quad would draw into the scene pass target it samples (render/passCompile.js).
+  // r188 builds items synchronously and restores state before each yield.
+  // A draw queued by the first actual item must run before prepare resolves.
   // Drawn with the scissor test on: a layer, so the engine does not read it as the game taking the frame (render/ownFrame.js)
   const gapScene = new THREE.Scene(), gapSeen = [], gapMesh = new THREE.Mesh(new THREE.BoxGeometry(), startMat);
   gapMesh.position.set(0, 2, -5); gapScene.add(gapMesh);
   // inside a render three may draw into its own frame buffer target, so the check is that the draw is not into the scene pass target
   const passTarget = gpu ? e.gfx.post._pipe?.scenePass?.renderTarget : undefined;
   gapMesh.onBeforeRender = rr => gapSeen.push(!!passTarget && rr.getRenderTarget() !== passTarget && rr.getMRT() === held[1] && rr.contextNode === held[2]);
-  let compiling = true, gaps = 0;
-  const gapDraws = (async () => { for (let n = 0; n < 5000 && compiling; n++) { await null; if (r._precompilationState?.item && gaps < 5) { gaps++; r.setScissorTest(true); r.render(gapScene, e.camera); r.setScissorTest(false); } } })();
-  const ready = e.gfx.prepare(prepared);
-  out.entry.isPromise = typeof ready?.then === 'function';
-  await ready;
-  compiling = false; await gapDraws;
-  out.entry.gapDraws = gpu ? { gaps, drawn: gapSeen.length, callerState: gapSeen.every(Boolean) } : null;
+  let gaps = 0, leaked = false, completed = false;
+  const begin = r._beginPreCompile;
+  if (gpu) r._beginPreCompile = function (state) {
+    const result = begin.call(this, state);
+    if (state?.item && !gaps) {
+      gaps++;
+      queueMicrotask(() => {
+        leaked = completed || !!r._precompilationState?.item;
+        r.setScissorTest(true);
+        try { r.render(gapScene, e.camera); } finally { r.setScissorTest(false); }
+      });
+    }
+    return result;
+  };
+  try {
+    const ready = e.gfx.prepare(prepared);
+    out.entry.isPromise = typeof ready?.then === 'function';
+    await ready;
+    completed = true;
+  } finally { if (gpu) r._beginPreCompile = begin; }
+  out.entry.gapDraws = gpu ? { gaps, drawn: gapSeen.length, callerState: !leaked && gapSeen.every(Boolean) } : null;
   // compiling for the chain's scene pass sets its target, MRT and context only while three collects the work items: all back afterwards (render/passCompile.js)
   out.entry.stateBack = [r.getRenderTarget(), r.getMRT(), r.contextNode].every((v, i) => v === held[i]);
   out.entry.preparedPrograms = await drawn(prepared);
@@ -753,6 +776,9 @@ window.streamCases = async (gpu) => {
     e.view.focus.set(0, 0, 0); const back = await until(() => S.stats.built === 0 && e.jobs.pending === 0);
     return there && back && knownThere && e.gfx._prep.get(reused, 'plain') === undefined;   // compiled each time it comes back, forgotten when disposed
   };
+  // First use can warm deferred resources. Track that pass too, then require
+  // six additional full trips with no further allocation or record growth.
+  out.coldTrip = { ok: await trip(), ...mem() };
   out.trips = [];
   for (let i = 0; i < 6; i++) out.trips.push({ ok: await trip(), ...mem() });
   out.sharedDisposed = sharedDisposed;

@@ -29,9 +29,13 @@ export function engineUniform(name, value) {
  * @internal
  * @param {any} renderer
  * @param {Record<string, any>} uniforms
+ * @param {AbortSignal} [signal]
  * @returns {void}
  */
-export function bindUniforms(renderer, uniforms) { BOUND.set(renderer, uniforms); }
+export function bindUniforms(renderer, uniforms, signal) {
+  BOUND.set(renderer, uniforms);
+  signal?.addEventListener('abort', () => { if (BOUND.get(renderer) === uniforms) BOUND.delete(renderer); }, { once: true });
+}
 /**
  * The engine uniforms bound to this renderer, or undefined (threedog/tsl reads them at node-build time)
  * @internal

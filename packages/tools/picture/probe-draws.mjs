@@ -11,8 +11,11 @@ export function ownDrawTools({ scene }) {
   const MOVED = 6 / 255, FEW = 12, drawable = o => o.isMesh || o.isPoints || o.isLine || o.isSprite;
   const only = (keep, fn) => {
     const k = new Set(keep), hid = [];
-    scene.traverse(o => { if (drawable(o) && o.visible && !k.has(o)) { o.visible = false; hid.push(o); } });
-    try { return fn(); } finally { hid.forEach(o => { o.visible = true; }); }
+    // Invisible parents suppress their entire subtree. Layers suppress just the parent's draw.
+    try {
+      scene.traverseVisible(o => { if (drawable(o) && !k.has(o)) { hid.push([o, o.layers.mask]); o.layers.mask = 0; } });
+      return fn();
+    } finally { for (const [o, mask] of hid) o.layers.mask = mask; }
   };
   // of the pixels this object covers, the share that followed the change; follows and ignores are clear answers, the middle is not. Covered is judged
   // against the empty picture under the same setting (ea for a, eb for b): the background moves with exposure, and it is not the object's doing

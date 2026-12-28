@@ -26,10 +26,15 @@ async function open(mode, tier) {
   const built = build({ mode });
   let engine;
   try {
-    engine = createEngine({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: tier, log: false, exposure: { ev100: exposureToEv100(1) } } });
+    engine = createEngine({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: tier, rt: true, log: false, exposure: { ev100: exposureToEv100(1) } } });
     await engine.start();
+    if (engine.quality.caps.path !== 'rays') {
+      await engine.dispose();
+      console.log('skip: no ray path available');
+      process.exit(failed ? 1 : 0);
+    }
   } catch (e) {
-    if (/not available|unsupported/.test(e.message)) { console.log(`skip: ${e.message}`); process.exit(0); }
+    if (/not available|unsupported/.test(e.message)) { console.log(`skip: ${e.message}`); process.exit(failed ? 1 : 0); }
     throw e;
   }
   if (built.scene.userData.envScene) {   // the outdoor sky as the IBL source: the same colour as the background
@@ -61,7 +66,9 @@ async function measure(mode, tier, frames = 40, r = 5) {
   return { lum: out, ...info };
 }
 
-const only = process.argv.find(a => a.startsWith('--only='))?.slice(7);
+const selection = process.argv.slice(2).filter(a => a === '--only' || a.startsWith('--only='));
+if (selection.length && (selection.length !== 1 || !/^--only=[A-F]$/.test(selection[0]))) throw Error('expected --only=A through --only=F');
+const only = selection[0]?.slice(7);
 
 if (!only || only === 'A') for (const tier of ['medium', 'high']) {
   const { lum, gi } = await measure('gi', tier);
@@ -150,13 +157,12 @@ if (!only || only === 'F') {
   for (const m of [ground, box]) { m.castShadow = m.receiveShadow = true; scene.add(m); }
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.position.set(-20, 30, 0); sun.target.position.set(0, 0, 0); sun.castShadow = true;
-  Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 10, bottom: -10, near: 0.1, far: 60 });   // one map's worth: shorter than the cascades' 200 m light margin
-  sun.shadow.camera.updateProjectionMatrix();
+  // Leave the projection at its default so the wide scene can select cascades.
   scene.add(sun, sun.target, new THREE.HemisphereLight(0x8899aa, 0x445566, 0.3));
   camera.position.set(8, 12, 14); camera.lookAt(2.5, 0, 0); camera.updateMatrixWorld();
   let engine;
-  try { engine = createEngine({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: 'low', log: false, exposure: { ev100: exposureToEv100(1) } } }); await engine.start(); }
-  catch (e) { if (/not available|unsupported/.test(e.message)) { console.log(`skip F: ${e.message}`); process.exit(0); } throw e; }
+  try { engine = createEngine({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: 'low', rt: false, log: false, exposure: { ev100: exposureToEv100(1) } } }); await engine.start(); }
+  catch (e) { if (/not available|unsupported/.test(e.message)) { console.log(`skip F: ${e.message}`); process.exit(failed ? 1 : 0); } throw e; }
   engine.scene = scene; engine.camera = camera;
   await engine.quality.prepare(scene, camera);
   await runFrames(engine, 10);

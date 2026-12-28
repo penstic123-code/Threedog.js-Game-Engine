@@ -5,6 +5,7 @@
 //   node examples/lightmap-owner-check.mjs --path rays     光追：gateGI 0（不要间接光）时贴图地板 = 0（贴图没漏进来）；gateGI 1 时贴图地板与对照地板同亮（±5%，rtGI 噪点）
 // 三块 2 x 2 m 的地板：L = Lambert 0.5 + 贴图（常数 E = 2），R = 同样的 Lambert 不带贴图，S = Standard（粗糙 1）+ 同一贴图。相机正上方往下看，读曝光 1 的线性帧。
 import '../src/register.js';
+import { runFrames } from '../src/scripted.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
 import { optionReader } from '../src/cliOpt.js';
 import { dirname, resolve } from 'node:path';
@@ -15,9 +16,14 @@ const THREE = await import('three/webgpu');
 const { createEngine } = await import('../src/engine.js');
 const { getRTUniforms } = await import('../src/rtNodes.js');
 const [W, H] = [256, 128];
-const engine = createEngine({ title: `lightmap-owner ${PATH}`, name: 'lightmap-owner-check', width: W, height: H, headless: true, lights: false, quality: { preset: 'low', rt: PATH === 'rays', exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: resolve(import.meta.dirname, '../out/lucent-cache') } });
+const engine = createEngine({ brickGi: PATH === 'raster', title: `lightmap-owner ${PATH}`, name: 'lightmap-owner-check', width: W, height: H, headless: true, lights: false, quality: { preset: 'low', ddgi: false, upscaler: 'off', rt: PATH === 'rays', exposure: { ev100: exposureToEv100(1) } }, assets: { root: dirname(import.meta.dirname), cacheDir: resolve(import.meta.dirname, '../out/room-cache') } });
 engine.gfx.gi.set({ auto: false });   // 自动铺的 brick 会给对照地板加光，变量只留下面一项一项开的
 await engine.start();
+if (PATH === 'rays' && engine.quality.caps.path !== 'rays') {
+  await engine.dispose();
+  console.log('SKIP ray path unavailable');
+  process.exit(0);
+}
 const scene = engine.scene, cam = engine.camera;
 const fails = [];
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fails.push(msg); };
@@ -35,13 +41,13 @@ const R = plane(0, new THREE.MeshLambertMaterial({ color: new THREE.Color(0.5, 0
 const S = plane(2.5, new THREE.MeshStandardMaterial({ color: new THREE.Color(0.5, 0.5, 0.5), roughness: 1, metalness: 0, lightMap }));
 cam.position.set(0, 5.5, 0); cam.up.set(0, 0, -1); cam.near = 0.1; cam.far = 100; cam.fov = 60; cam.updateProjectionMatrix(); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
 const rtu = getRTUniforms();
-for (let f = 0; f < 8; f++) await engine.dev.step(1 / 60);   // the quality pipeline is built on the first frames (linearView needs it)
+for (let f = 0; f < 8; f++) await runFrames(engine, 1);   // the quality pipeline is built on the first frames (linearView needs it)
 
 // 一块地板中间 0.6 m 见方的平均亮度（offset：区域中心从地板中心挪开，GTAO 那项量贴着方块的一条）
 async function frame() {
   const q = engine.quality;
   q.linearView(true);
-  for (let f = 0; f < (PATH === 'rays' ? 64 : 16); f++) await engine.dev.step(1 / 60);
+  for (let f = 0; f < (PATH === 'rays' ? 64 : 16); f++) await runFrames(engine, 1);
   const img = await q.readLinear();
   q.linearView(false);
   return img;
@@ -55,6 +61,7 @@ function region(img, mesh, dz = 0) {
   }
   let sum = 0, n = 0;
   for (let y = Math.ceil(lo[1]); y < hi[1]; y++) for (let x = Math.ceil(lo[0]); x < hi[0]; x++) { const i = (y * img.width + x) * 4; sum += 0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2]; n++; }
+  if (!n || !Number.isFinite(sum)) throw Error('invalid lightmap probe region');
   return sum / n;
 }
 const read = async (dz = 0) => { const img = await frame(); return { L: region(img, L, dz), R: region(img, R, dz), S: region(img, S, dz) }; };
@@ -79,8 +86,16 @@ if (PATH === 'raster') {
   await variant('hemisphere 0.95', () => scene.add(hemi), () => hemi.removeFromParent());
   const amb = new THREE.AmbientLight(0xffffff, 1);
   await variant('ambient 1', () => scene.add(amb), () => amb.removeFromParent());
-  const probe = new THREE.LightProbe(); probe.sh.coefficients[0].set(1, 1, 1);
-  await variant('LightProbe', () => scene.add(probe), () => probe.removeFromParent());
+  const { LightProbeGrid } = await import('three/addons/lighting/LightProbeGrid.js');
+  const probe = new LightProbeGrid(10, 4, 10, 1, 1, 1);
+  const coeffs = new Uint16Array(7 * 3 * 4);
+  // Constant SH band, replicated over the atlas padding.
+  for (let i = 0; i < 3; i++) coeffs.fill(THREE.DataUtils.toHalfFloat(1), i * 4, i * 4 + 3);
+  probe.texture = new THREE.Data3DTexture(coeffs, 1, 1, 21);
+  probe.texture.type = THREE.HalfFloatType;
+  probe.texture.needsUpdate = true;
+  await variant('LightProbeGrid', () => scene.add(probe), () => probe.removeFromParent());
+  probe.texture.dispose();
   // 环境图：Standard 的环境高光照规则按 贴图 / 环境漫反射 缩放后仍在（设计 §7.1），只量 Lambert；Standard 的环境高光另量：不比无贴图时的高光大
   const env = uniformEnv();
   const withEnv = await variant('scene.environment', () => { scene.environment = env; }, () => { scene.environment = null; }, { spec: false });
@@ -95,16 +110,19 @@ if (PATH === 'raster') {
   await variant('GTAO beside a box', () => cubes.forEach(c => scene.add(c)), () => cubes.forEach(c => c.removeFromParent()), { spec: false, dz: -0.3, from: near });
   scene.environment = null;
   // GI 体积：游戏自带的贴图在体积里原先被乘 (1 − c)（设计 §7.1）
-  const vol = engine.gfx.gi.add({ kind: 'volume', name: 'floors', box: { min: [-4, -0.5, -1.5], max: [4, 2.5, 1.5] } });
-  let ready = false; vol.whenReady.then(() => { ready = true; });
   scene.environment = env;
   const envOnly = await read();
-  for (let f = 0; f < 4000 && !ready; f++) await engine.dev.step(1 / 60);
-  check(ready, `GI volume baked (${JSON.stringify(vol.info().state)})`);
+  const vol = engine.gfx.gi.add({ kind: 'volume', name: 'floors', box: { min: [-4, -0.5, -1.5], max: [4, 2.5, 1.5] } });
+  let info = vol.info();
+  for (let f = 0; f < 4000 && info.state !== 'ready' && info.state !== 'failed'; f += 8) {
+    await runFrames(engine, 8);
+    info = vol.info();
+  }
+  check(info.state === 'ready' && info.baked > 0 && info.baked === info.bricks, `GI volume baked (${info.state}, ${info.baked}/${info.bricks})`);
   const inVol = await read();
   const dL = inVol.L / envOnly.L - 1;
   check(Math.abs(dL) <= 0.01, `GI volume: lightmapped Lambert ${(100 * dL).toFixed(2)} % against the same frame without the volume (line 1 %; it used to be scaled by 1 - c)`);
-  console.log(`GI volume: plain floor ${envOnly.R.toFixed(4)} -> ${inVol.R.toFixed(4)}`);
+  check(Math.abs(envOnly.R - inVol.R) > 1e-5, `GI volume: plain floor ${envOnly.R.toFixed(4)} -> ${inVol.R.toFixed(4)}`);
   vol.remove(); scene.environment = null;
 } else {
   scene.background = new THREE.Color(1, 1, 1);   // the sky the rays see

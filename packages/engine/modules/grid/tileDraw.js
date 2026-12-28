@@ -75,9 +75,10 @@ function atlasMaterial(map) {
 }
 
 /** Load a tile set's atlas once (shared by every layer of the grid); resolves when set.material exists. A failed load warns once and never resolves: no tiles drawn @internal */
-function loadSet(e, set) {
+function loadSet(e, g, set) {
   return set._loading ??= new Promise(done => {
     const use = t => {
+      if (g._dead) { done(); return; }
       // one mip level only: a smaller level would blend neighbouring tiles of the atlas together
       t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true;
       if (!set.imageWidth) { set.imageWidth = t.image.width; set.imageHeight = t.image.height; }
@@ -139,7 +140,8 @@ export function drawTileLayer(e, layer, paint) {
   const hx = g.cell / 2, hv = g.cellDepth / 2;
   /** @type {Map<string, { mesh: THREE.Mesh, used: any[], anim: any[], seen: boolean, par: any }>} */
   const chunks = new Map();
-  let dirty = new Set(), all = true, visible = 0;
+  const dirty = new Set();
+  let all = true, visible = 0;
   const watch = (i, j) => {
     if (i == null) { all = true; return; }
     dirty.add(ck(i, j));
@@ -147,7 +149,7 @@ export function drawTileLayer(e, layer, paint) {
     if (isUpright(layer)) for (let k = j - 1; layer._cells.has(i + ',' + k); k--) dirty.add(ck(i, k));
   };
   layer._watch.add(watch);
-  if (!paint) for (const s of sets) loadSet(e, s).then(() => { all = true; });
+  if (!paint) for (const s of sets) loadSet(e, g, s).then(() => { all = true; });
   // painted cells: the layer's one material (drawn over the ground it lies on: a depth offset instead of a big lift keeps it glued to slopes), and the ground it hugs
   const own = paint ? neutralMaterial('decal', { vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }) : null;
   let mat = own;
@@ -157,12 +159,17 @@ export function drawTileLayer(e, layer, paint) {
 
   /** One chunk of painted cells: quads on the ground, a vertex color each */
   function paintGeometry(cells) {
-    const pos = [], clr = [], idx = [], s = g.cell * (1 - 2 * GAP);
+    const pos = [], clr = [], idx = [], width = hx * (1 - 2 * GAP), depth = hv * (1 - 2 * GAP);
     let last = 0;   // height of the previous corner: a corner beyond the island borrows it instead of -Infinity
     for (const c of cells) {
-      const [cx, cz] = g._map.center([c.i, c.j]), x0 = cx - s / 2, z0 = cz - s / 2, n = pos.length / 3;   // from the grid's mapping, so a replaced mapping draws where its cells are
+      const [cx, cv] = g._map.center([c.i, c.j]), n = pos.length / 3;   // from the grid's mapping, so a replaced mapping draws where its cells are
       col.set(c.color);
-      for (const [a, b] of CORNERS.xz) { const x = x0 + a * s, z = z0 + b * s; pos.push(x, (last = g.y ?? surfaceOr(e, x, z, undefined, last)) + paint.lift, z); clr.push(col.r, col.g, col.b); }
+      for (const [a, b] of CORNERS[g.plane]) {
+        const x = cx + (a ? width : -width), v = cv + (b ? depth : -depth);
+        if (g.plane === 'xy') pos.push(x, v, paint.lift);
+        else pos.push(x, (last = g.y ?? surfaceOr(e, x, v, undefined, last)) + paint.lift, v);
+        clr.push(col.r, col.g, col.b);
+      }
       idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
     }
     if (!idx.length) return null;
@@ -221,7 +228,10 @@ export function drawTileLayer(e, layer, paint) {
 
   function dropChunk(key) {
     const c = chunks.get(key); if (!c) return;
-    c.par?.remove(); e.remove(c.mesh);   // one free through e.remove: the chunk's geometry goes with it chunks.delete(key);
+    chunks.delete(key);
+    c.par?.remove();
+    c.mesh.material = [];   // only the geometry belongs to this chunk. The layer, tile sets or game still own the materials.
+    e.remove(c.mesh);
   }
 
   function rebuild() {
@@ -233,7 +243,11 @@ export function drawTileLayer(e, layer, paint) {
       if (paint ? color == null : typeof d.tile !== 'number') continue;
       (byChunk.get(key) ?? byChunk.set(key, []).get(key)).push({ i, j, gid: d.tile, color });
     }
-    for (const key of all ? [...chunks.keys(), ...byChunk.keys()] : dirty) {
+    if (all) {
+      for (const key of chunks.keys()) dirty.add(key);
+      for (const key of byChunk.keys()) dirty.add(key);
+    }
+    for (const key of dirty) {
       const made = byChunk.has(key) ? geometryOf(byChunk.get(key)) : null;
       if (!made) { dropChunk(key); continue; }
       let c = chunks.get(key);
@@ -248,7 +262,7 @@ export function drawTileLayer(e, layer, paint) {
       c.used = made.used; c.anim = made.anim;
       c.mesh.userData.tiles = made.geo.index.count / 6;   // quads in this chunk
     }
-    all = false; dirty = new Set();
+    all = false; dirty.clear();
   }
 
   /** Rewrite the uv of animated quads whose frame changed, uploading only those quads */
@@ -272,12 +286,13 @@ export function drawTileLayer(e, layer, paint) {
   const drawn = {
     frame() {
       const inZone = e.world?.inZone(g) ?? true;
-      visible = 0;
-      for (const c of chunks.values()) { if (c.seen) visible++; c.seen = false; c.mesh.visible = inZone; }
       if (ground?.sync(() => {})) all = true;
       if (all || dirty.size) rebuild();
       const ms = e.time.now('world') * 1000, cache = new Map();
+      visible = 0;
       for (const c of chunks.values()) {
+        if (c.seen) visible++;
+        c.seen = false; c.mesh.visible = inZone;
         if (!paint) placeForView(e, c.mesh, depth, up, base);   // painted chunks hold world heights and stay put
         // a tile set whose material the game replaced: the chunk draws with the new one
         if (c.used.some((s, k) => c.mesh.material[k] !== s.material)) { for (const s of c.used) giveAtlas(s); c.mesh.material = c.used.map(s => s.material); }
@@ -292,8 +307,8 @@ export function drawTileLayer(e, layer, paint) {
     stats() { let animated = 0; for (const c of chunks.values()) animated += c.anim.length; return { chunks: { total: chunks.size, visible }, animated }; },
     dispose() {
       layer._watch.delete(watch); offGround?.remove();
-      for (const c of chunks.values()) if (paint) c.mesh.material = own;   // one free through e.remove: our own material goes with the mesh, a material the game set is taken off first so it stays the game's
-      for (const key of [...chunks.keys()]) dropChunk(key);
+      for (const key of chunks.keys()) dropChunk(key);
+      own?.dispose();
     },
   };
   if (paint) Object.defineProperty(drawn, 'material', { enumerable: true, get: () => mat, set(m) { mat = m; for (const c of chunks.values()) c.mesh.material = m; } });

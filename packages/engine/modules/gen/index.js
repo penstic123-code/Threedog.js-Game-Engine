@@ -40,20 +40,21 @@ export function gen(opts = {}) {
     content: { gen: GEN_CONTENT }, name: 'gen', skipKind: 'none', type: 'world', label: 'Procedural generation', stage: 'ground', optional: ['terrain', 'world'], params: GEN_PARAMS, options: o,
     noSkip: 'generation is a pure function of seed, code and inputs; nothing accumulates over time',
     install(e, ctx) {
+      e.i18n.set({ 'zh-CN': { 'module.gen': '程序化生成' }, en: { 'module.gen': 'Procedural generation' } });
       G = new Gen(e, { seed: o.seed ?? 1 });
       ctx.track(holdProtos(e, G));   // the part models the visible kinds ask for (protoOf) go back when the module is removed
-      ctx.ground.addColliders((x, z, range, fn) => G.forEachCollider(x, z, range, fn));   // collision and path planning see the buildings
-      ctx.stream.addReadyCheck('gen', s => G.readyAt(s));
+      if (e.stream) ctx.ground.addColliders((x, z, range, fn) => G.forEachCollider(x, z, range, fn));   // collision and path planning see the buildings
+      ctx.stream?.addReadyCheck('gen', s => G.readyAt(s));
       // a part model's generator changed (hot swap): the stand-ins that merged it are made again
       ctx.track(e.assets.onSwap(async () => { await G.partsChanged(); return {}; }));
       return G;
     },
-    frame(dt, e) { G.update(e.stream.sources(), e.camera); },
+    frame(dt, e) { if (e.stream) G.update(e.stream.sources(), e.camera); },
     // The first GI compile needs the nearby generated geometry. Stream.ready only
     // counts registered builds, so it can be true before the generator mounts a roof.
     // Reuse the generator's near-ring check, never wait for distant stand-ins.
     isReady(e) {
-      if (e.ready || !e.gfx.gi.autoOn || e.quality?.caps?.path === 'rays') return true;
+      if (!e.stream || e.ready || !e.gfx.gi?.autoOn || e.quality?.caps?.path === 'rays') return true;
       return e.stream.sources({ detail: 'full' }).every(s => G.readyAt(s));
     },
     describe() { return G.describe(); },

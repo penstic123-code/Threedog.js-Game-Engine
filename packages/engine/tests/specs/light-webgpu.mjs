@@ -39,7 +39,7 @@ export const specs = [
     },
   },
   {
-    // 不许绕开: the scene pass gives metalness / roughness through needsBuffers, so the effect never calls setMRT, and removing it leaves no target behind
+    // The reflection must consume the guide pass without adding beauty attachments.
     name: '[guard] reflections: a metal floor reflects a bright box, numbers change in place, follows metalness, order before bloom and temporalAA, the low level lowers it in place, remove leaves nothing',
     url: '/tests/light-webgpu/index.html',
     async run({ page, check, ev }) {
@@ -47,12 +47,14 @@ export const specs = [
       const r = await ev(() => window.lightMirror());
       console.log('  reflection numbers:', JSON.stringify(r));
       check(`the floor under the box's mirror image is brighter with the effect (${r.under})`, r.under > 8, JSON.stringify(r));
-      check('normal and metalRough come from the one merged scene render', ['normal', 'metalRough'].every(b => r.buffers.includes(b)) && /metalness/.test(r.facts?.surfaces), JSON.stringify([r.buffers, r.facts]));
+      check('reflection guides stay out of beauty MRT', !r.buffers.includes('normal') && !r.buffers.includes('metalRough') && /metalness/.test(r.facts?.surfaces), JSON.stringify([r.buffers, r.facts]));
       check(`intensity 0 writes its uniform without a rebuild and the reflection goes (${r.live.under})`, r.live.same && Math.abs(r.live.under) < 2, JSON.stringify(r.live));
-      check(`reflections + temporalAA: metalRough rides in velocity's target (three in all) and still reflects (${r.combo.under})`,
-        r.combo.under > 8 && !r.combo.buffers.includes('metalRough') && r.combo.buffers.length === 3, JSON.stringify(r.combo));
+      check(`reflections + temporalAA: only temporal AA needs velocity and still reflects (${r.combo.under})`,
+        r.combo.under > 8 && r.combo.buffers.includes('velocity') && r.combo.buffers.length === 2, JSON.stringify(r.combo));
       check('order in the hdr slot: reflections, then bloom, then temporalAA', r.order.join(',') === 'reflections,bloom,temporalAA', r.order.join(','));
       check(`a build-time setting (binaryRefine) rebuilds the chain and still reflects (${r.refine.under})`, r.refine.rebuilt && r.refine.under > 8, JSON.stringify(r.refine));
+      check('a black reflection replaces ambient specular light', r.covered > 5, String(r.covered));
+      check('zero strength restores ambient specular and unwrapping is optional', r.muted < 2 && Math.abs(r.noUV - r.covered) < 2, JSON.stringify(r));
       check(`it follows metalness: a stone floor adds nothing (${r.stone}), metalness 0.3 some (${r.partial}), less than metal`, Math.abs(r.stone) < 2 && r.partial > 4 && r.partial < r.under, JSON.stringify([r.stone, r.partial]));
       check('low level: the effect stays in the chain with quality 0.25 and target scale 0.25, not held', r.lowLevel.order && !r.lowLevel.held && r.lowLevel.quality === 0.25 && r.lowLevel.scale === 0.25, JSON.stringify(r.lowLevel));
       check(`setup: s => { s.resolutionScale = 1 } holds (target ${r.leak.full}); the default is half (${r.facts.target})`, r.leak.full?.[0] === 320 && r.facts.target[0] === 160, JSON.stringify([r.leak.full, r.facts.target]));
@@ -80,8 +82,8 @@ export const specs = [
         let ssr = null;
         const fx = reflections({ ...given, setup: s => { ssr = s; } });
         const p = Object.fromEntries(Object.entries(fx.params).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, T.uniform(v)]));
-        fx.node(tex, { tsl: T, camera, params: fx.params, p, scenePass: { getTextureNode: () => tex }, buffer: () => T.vec2(0), display: { texture: x => x, own: x => x } });
-        for (const n of [ssr.maxDistance, ssr.thickness]) n.update?.({ camera });
+        fx.node(tex, { tsl: T, camera, params: fx.params, p, scenePass: T.pass(new THREE.Scene(), camera), scene:new THREE.Scene(), display: { pass:T.pass, indirectSpecular:x=>x, own:x=>x } });
+        for (const key of ['maxDistance', 'thickness']) if (given[key] == null) ssr[key].update({ camera });
         return [ssr.maxDistance.value, ssr.thickness.value];
       };
       const [d1, t1] = built(1000), [d2, t2] = built(100);

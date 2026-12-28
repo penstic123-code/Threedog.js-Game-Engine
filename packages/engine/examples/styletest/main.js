@@ -4,7 +4,10 @@
 // and the UI parts (HUD, dialogue, bag) on the `ui` view. Parameters (params.js): time, weather, env, view, panel. Camera views: views.js.
 // main.js holds wiring only: modules, finding the stage, view switching, when the lamp burns. The exhibits are content (rule R33), the picture is picture/.
 import { params, query } from './params.js';   // query: ?time=dusk style words turned into what the engine's URL state reads
-import { createEngine, openWorld, presets, content, interactions, dialogue, inventory, fixedRig, hud, lightPool, particles, createTerrain } from '../../index.js';
+import { createEngine, fixedRig, lightPool, particles } from '../../index.js';
+import { content, interactions, dialogue, inventory, hud } from '@threedog/kits/rpg';
+import { openWorld, createTerrain } from '@threedog/kits/open-world';
+import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';   // the picture under test; its procedural trees / rocks / humanoid are registered from assets.js
 import { TERRAIN } from './picture/palette.js';
 import { terrainPreset, riverAt, terrainStrings } from '@threedog/terrain-noise';

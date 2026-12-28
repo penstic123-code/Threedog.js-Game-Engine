@@ -119,12 +119,12 @@ export const specs = [
           engine.gfx.uniforms.uSkyTop.value.setHex(0x33aa66);        // the sky moves, which would rebuild the map
           for (let i = 0; i < 3; i++) engine.dev.step(0.1, { render: true });
           const builds = s._env.builds;
-          engine.gfx.uniforms.uSkyHorizon.value.setHex(0xaa3366); engine.gfx.sky.top = '#112233';
+          engine.gfx.uniforms.uSkyHorizon.value.setHex(0xaa3366); engine.gfx.sky.set({ zenith: '#112233' });
           for (let i = 0; i < 5; i++) engine.dev.step(0.1, { render: true });
           out.kept = sc.environment === own; out.noRebuild = s._env.builds === builds;
           out.mode = engine._owned.get('sky.environment').mode;
           out.warned = warns.filter(x => /sky\.environment was changed outside the engine/.test(x)).length;
-          h.remove(); engine.gfx.sky.top = null;
+          h.remove(); engine.gfx.sky.set({ zenith: null });
           sc.environment = null;
         } finally { console.warn = w; }
         return out;

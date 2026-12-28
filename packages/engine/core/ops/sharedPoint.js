@@ -121,16 +121,30 @@ export class Stack {
     // that rebuilds (a map size, a chain) never runs for nothing. Kinds whose value is the holders (any / one / top) always tell: who holds is the news
     const before = this._plain() ? this.value(o.id) : undefined;
     // the clock is asked before the old entry goes: an unknown channel throws, and the entry that was there must still be there then
+    if (o.for != null && !this.all._expire) throw codedError('engine-misuse', 'Timed entries require rules: true');
     const until = o.for != null ? this.all._nowOf(clock) + o.for : null;
     // Taking again: delete the old entry and put a new object at the end. Why not edit in place: the Map order would not change, so neither the
     // 'top' latest nor the latest set would be it; and the old handle would then remove the new value. A new object makes a stale handle's _drop miss.
     m.delete(owner);
     // where: the code line of the first take (dev only). Kept on rewrites, so a weather module re-taking every frame costs no stack walk
-    const ent = { owner, id: o.id ?? null, since: this.all._at(), where: old ? old.where : callerAt(), op, value, layer, clock, until, priority };
+    const ent = { owner, id: o.id ?? null, order: this._ver, since: this.all._at(), where: old ? old.where : callerAt(), op, value, layer, clock, until, priority };
     m.set(owner, ent);
-    this.all.engine._picture?.sharedTook(this.name, ent);   // dev server only: the point's history for explain({ value })
     if (ent.until != null) this.all._timedDirty = true;
-    this._tell(o.id, before);
+    try { this._tell(o.id, before); }
+    catch (err) {
+      // No handle can be returned. Undo only our own entry, preserving retakes by followers and the old handle's place in a tie.
+      if (m.get(owner) === ent && this._map(o.id) === m) {
+        m.delete(owner);
+        if (old) {
+          const entries = [...m.values(), old].sort((a, b) => a.order - b.order);
+          m.clear();
+          for (const e of entries) m.set(e.owner, e);
+        } else if (!m.size && o.id != null) this._by.delete(o.id);
+        this._changed(o.id, true);
+      }
+      throw err;
+    }
+    this.all.engine._picture?.sharedTook(this.name, ent);   // dev server only: the point's history for explain({ value })
     return { owner, remove: () => { this._drop(owner, o.id, ent); }, change: v => this._rewrite(ent, v, at) };
   }
   /**
@@ -142,7 +156,7 @@ export class Stack {
     const { owner } = o, at = label(this.name, o.id);
     if (!owner || typeof owner !== 'string') throw fail(`engine.mod('${at}', { owner }): owner is a non-empty string naming who changes it, e.g. 'my-menu', got ${JSON.stringify(owner)}`);
     const layer = o.layer ?? 'game';
-    if (!(layer in LAYERS)) throw codedError('shared-layer', `engine.mod('${at}', { layer }): layer is one of ${Object.keys(LAYERS).join(' < ')}, got ${JSON.stringify(layer)}`);
+    if (!Object.hasOwn(LAYERS, layer)) throw codedError('shared-layer', `engine.mod('${at}', { layer }): layer is one of ${Object.keys(LAYERS).join(' < ')}, got ${JSON.stringify(layer)}`);
     let op = null, value;
     if (this.kind === 'number') {
       const ops = NUM_OPS.filter(k => o[k] !== undefined);
@@ -160,9 +174,14 @@ export class Stack {
     const clock = o.clock ?? 'real';
     if (o.for != null && !(o.for >= 0 && Number.isFinite(o.for))) throw fail(`engine.mod('${at}', { for }): for is seconds >= 0 on clock '${clock}', got ${JSON.stringify(o.for)}`);
     // priority: who is in charge of a 'top' point (a cutscene over the game's camera); equal priorities: the latest take. Other kinds have no use for it
-    if (this.kind === 'top' && o.priority !== undefined && (typeof o.priority !== 'number' || Number.isNaN(o.priority))) throw fail(`engine.mod('${at}', { priority }): priority is a number (Infinity allowed), got ${shown(o.priority)}`);
-    const priority = this.kind === 'top' ? o.priority ?? 0 : 0;
+    const priority = this.kind === 'top' ? this._priority(o.priority, at) : 0;
     return { owner, layer, op, value, clock, at, priority };
+  }
+  /** @internal A camera factory can acquire resources, so validate before constructing a rig too. */
+  _priority(value, at = this.name) {
+    if (value === undefined) return 0;
+    if (typeof value !== 'number' || Number.isNaN(value)) throw fail(`engine.mod('${at}', { priority }): priority is a number (Infinity allowed), got ${shown(value)}`);
+    return value;
   }
   /**
    * @internal A saved list of entries ({ owner, id, op, value, layer, clock, left }) checked as engine.mod would take them, one after another: each entry by _entry,
@@ -212,10 +231,16 @@ export class Stack {
     if (!m || m.get(ent.owner) !== ent) return false;
     if (this.kind === 'number') numCheck(ent.op, v, `handle.change() on '${at}' (owner '${ent.owner}', ${ent.op})`);
     else if (this.kind === 'value' && v === undefined) throw fail(`handle.change() on '${at}': a value point needs a value, got undefined`);
+    if (this.levels) this._level(v, `handle.change() on '${at}'`);
     if (ent.layer === 'settings') this._restricts(ent.op, v, `handle.change(${JSON.stringify(v)}) on '${at}' (settings layer, ${ent.op})`);
     if (ent.value === v && (v === null || typeof v !== 'object')) return true;
+    const before = ent.value;
     ent.value = v;
-    this._changed(ent.id ?? undefined);
+    try { this._changed(ent.id ?? undefined); }
+    catch (err) {
+      if (m.get(ent.owner) === ent && Object.is(ent.value, v)) { ent.value = before; this._changed(ent.id, true); }
+      throw err;
+    }
     return true;
   }
   /** @internal the conflict rule: another owner's set on the same layer, or another holder of an exclusive slot. The engine never picks silently:
@@ -258,8 +283,14 @@ export class Stack {
     if (this._plain() && Object.is(before, this.value(id ?? undefined)) && (typeof before !== 'object' || before === null)) this.all._version++;   // describe and saves still count it
     else this._changed(id);
   }
-  /** @internal */
-  _changed(id) { this._ver++; this.all._version++; for (const fn of [...this._watchers]) fn(id ?? null); }
+  /** @internal Reapply a restored value to every follower, even if the failing one still throws. */
+  _changed(id, restoring = false) {
+    this._ver++; this.all._version++;
+    for (const fn of [...this._watchers]) {
+      try { fn(id ?? null); }
+      catch (err) { if (!restoring) throw err; warnOnce(`Restoring '${this.name}' after a failed change: ${err?.message ?? err}`); }
+    }
+  }
   /** @internal Follow every change, in registration order: several parts follow one point (the tier: lights, post chain, cascades, terrain, weather) @param {(id: string | null) => void} fn @returns {{ remove(): void }} */
   watch(fn) { this._watchers.add(fn); return { remove: () => { this._watchers.delete(fn); } }; }
   /** @internal The one way to change the base: it tells the followers, which a bare write to .base did not @param {any} v */
@@ -267,7 +298,10 @@ export class Stack {
     if (Object.is(this.base, v)) return;
     if (this.kind === 'number' && !Number.isFinite(v)) throw codedError('shared-value', `engine.mod.get('${this.name}').setBase(v): v is a finite number, got ${shown(v)}. Fix: setBase(1)`);
     if (this.levels) this._level(v, `engine.mod.get('${this.name}').setBase(v)`);
-    this.base = v; this._changed();
+    const before = this.base;
+    this.base = v;
+    try { this._changed(); }
+    catch (err) { if (Object.is(this.base, v)) { this.base = before; this._changed(null, true); } throw err; }
   }
   /** @internal a level point's value is one of its levels @param {any} v @param {string} call */
   _level(v, call) {
@@ -361,14 +395,14 @@ export class Stack {
   }
   /**
    * The describe().shared row for one id: { value, writer, layer?, at?, also: [...] }. writer = the owner whose value the rest acts on (the set in
-   * charge, the slot's holder, the camera's latest holder; 'default' when none); also = every other entry, hidden: true when a set above hides it.
+   * charge, the slot's holder, the camera's highest priority holder; 'default' when none); also = every other entry, hidden: true when a set above hides it.
    * @param {string} [id]
    */
   row(id) {
     const m = this._map(id), list = this._list(m, this.per === 'optional' && id != null ? this._map(undefined) : null);
     let lead = null;
     if (LAYERED.has(this.kind)) { for (const e of list) if (e.op === 'set' && (!lead || LAYERS[e.layer] >= LAYERS[lead.layer])) lead = e; }
-    else lead = this.kind === 'any' ? list[0] : list.at(-1);
+    else lead = this.kind === 'any' ? list[0] : this.top(id);
     // the base this record is read with: a mover passes the character's own speed to value(id, base), the memo keeps the last one read; the
     // define-time base is only the fallback (a point nobody has read yet)
     const base = this._memo.has(id ?? '') ? this._memo.get(id ?? '').base : this.base;

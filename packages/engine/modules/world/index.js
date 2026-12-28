@@ -45,19 +45,19 @@ export function world(opts = {}) {
   readParams('world', WORLD_PARAMS, opts);
   let w = null;
   return {
-    name: 'world', skipKind: 'approx', type: 'world', provides: ['world'], label: 'World data', params: WORLD_PARAMS, options: opts, stage: 'ground',
+    name: 'world', requires: ['@streaming'], skipKind: 'approx', type: 'world', provides: ['world'], label: 'World data', params: WORLD_PARAMS, options: opts, stage: 'ground',
     install(e, ctx) { e.i18n.set({ 'zh-CN': { 'module.world': '世界数据' }, en: { 'module.world': 'world data' } });
       w = new World(e, opts);
       ctx.stream.addReadyCheck('world', s => s.detail !== 'full' || w.ready);
       // after the modules, not in world's own step: physics writes the models at stage late, and a record must end the step on the solver's result, a save included
       ctx.track(e.onFixed(() => w._v.pull(), { phase: 'late' }));
       ctx.track(e.time.onMove(() => w._s.moved()));
-      ctx.saves.define('world', { atomic: true, version: 6, migrate: WORLD_MIGRATE, save: () => w.toJSON(), load: d => w.fromJSON(d), checkNewGame: codePlaced });
+      ctx.saves?.define('world', { atomic: true, initial: w.toJSON(), version: 6, migrate: WORLD_MIGRATE, save: () => w.toJSON(), load: d => w.fromJSON(d), checkNewGame: codePlaced });
       w._recordsLoaded = ctx.things.recordsLoaded;
-      ctx.track(addRecordRays(e, w));   // records with present.shape are hit by rays whether their model is built or not (rays.js)
-      ctx.things.addSource(recordSource(w));   // engine.thing / thing.set / the shared id space reach the records through this
-      ctx.things.explainWith(worldExplain);
-      ctx.budget.metric('worldRecords', () => w.records.size);
+      if (e.rays) ctx.track(addRecordRays(e, w));   // records with present.shape are hit by rays whether their model is built or not (rays.js)
+      if (e.has('@gameplay')) ctx.things.addSource(recordSource(w));   // engine.thing / thing.set / the shared id space reach the records through this
+      if (e.explainWith) ctx.things.explainWith(worldExplain);
+      ctx.budget?.metric('worldRecords', () => w.records.size);
       if (DEV) {   // orphans are known once content loaded (engine:ready), after a load, and per level for `<level>/<node>` ids
         const warn = () => {
           targets();
@@ -78,7 +78,7 @@ export function world(opts = {}) {
       return w;
     },
     isReady() { return w.ready; },
-    afterLoad(e) { if (e.dev.halted) w.refresh(); return w.whenReady; },   // a paused engine has no frames to build in: build now (async results: whenReady pumps)
+    afterLoad(e) { if (!e.jobs.live) w.refresh(); return w.whenReady; },   // state replacement suspends automatic frames too
     counts() { let views = 0; for (const id of w.records.keys()) if (w.view(id)) views++; return { records: w.records.size, views }; },   // engine.dev.counts().world
     fixed(dt) { w.fixed(dt); },
     skip(dt, e, done) { w._s.skip(dt, done); },

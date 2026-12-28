@@ -21,6 +21,7 @@ const WHY = {
   noStart: 'it starts from its schedule, which has no one position: edit the file',
 };
 const isLive = kind => !!metadata.sections[kind]?.live;   // the loader can take one entry of this kind; anything else reloads the page
+const project = globalThis.document?.querySelector('script[data-editor-project]')?.dataset.editorProject;
 const HISTORY = 'threedog-editor-history', KEEP = 100, EPS = 1e-4, APART = 1;   // APART: metres between entries added from one view
 /** The facing in a file's or a record's rot: a number, or the y of [x, y, z] (rotOf in modules/content/models.js; the editor sees only the package's public files) */
 const yawOf = rot => (Array.isArray(rot) ? rot[1] : rot) ?? 0;
@@ -28,14 +29,36 @@ const round = v => { const r = Math.round(v * 1000) / 1000; return r === 0 ? 0 :
 const fileValues = new WeakMap();   // entry -> { fields, kind, computed, file, line } as read from the file; private so the screen cannot grow a dependency on them
 
 // never rejects: a server that went away is one more refusal, on a read as on a write, and the screen has one way to show it
-const post = body => fetch('/__threedog/design', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json())
+const post = body => fetch('/__threedog/design', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, project }) }).then(r => r.json())
   .catch(e => ({ ok: false, error: `the dev server did not answer (${e.message})` }));
 const editorRun = (engine, op, args) => engine.ops.run(op, args, { source: 'editor' });
 
 // The history: file changes and how to take each back. Every step carries expect, so an undo over a hand edit is refused like any other stale write
-const history = { done: [], undone: [] };
-try { Object.assign(history, JSON.parse(sessionStorage.getItem(HISTORY))); } catch { /* blocked or empty storage: the history lives until the page goes */ }
-const keep = () => { try { sessionStorage.setItem(HISTORY, JSON.stringify(history)); } catch { /* same */ } };
+const history = { project, done: [], undone: [] };
+const historyKeys = v => v != null && Object.getPrototypeOf(v) === Object.prototype ? Object.keys(v) : null;
+function validStep(step) {
+  const { id, fwd, back } = step ?? {};
+  if (typeof id !== 'string' || !id || typeof fwd?.kind !== 'string' || back?.kind !== fwd.kind) return false;
+  const matches = op => op.id === id && historyKeys(op.expect)?.length > 0;
+  const write = op => {
+    const keys = historyKeys(op.fields);
+    if (op.op !== 'write' || !matches(op) || !keys || !Array.isArray(op.unset)) return false;
+    // A stale write must be checked against every field it would replace or delete.
+    return [...keys, ...op.unset].every(k => typeof k === 'string' && Object.hasOwn(op.expect, k));
+  };
+  if (fwd.op === 'write') return write(fwd) && write(back);
+  if (fwd.op === 'add') return fwd.entry?.id === id && back.op === 'remove' && matches(back);
+  return fwd.op === 'remove' && matches(fwd) && back.op === 'restore' && back.id === id && typeof back.token === 'string';
+}
+if (project) try {
+  const saved = JSON.parse(sessionStorage.getItem(HISTORY));
+  const valid = list => Array.isArray(list) && list.length <= KEEP && list.every(validStep);
+  if (saved?.project === project && valid(saved.done) && valid(saved.undone)) {
+    history.done = saved.done;
+    history.undone = saved.undone;
+  }
+} catch { /* blocked or invalid storage: this page still has an in-memory history */ }
+const keep = () => { if (project) try { sessionStorage.setItem(HISTORY, JSON.stringify(history)); } catch { /* same */ } };
 
 let tail = Promise.resolve(), leaving = false;   // leaving: a step reloads the page; what is queued behind it would write against a page that is going
 const inTurn = job => { const out = tail.then(() => leaving ? { reloading: true } : job()); tail = out.catch(() => {}); return out; };
@@ -63,7 +86,7 @@ function liveOf(engine, id) {
 /** What the screen holds for one entry, from what the file says now */
 async function neutral(engine, thing) {
   const { rec, object } = liveOf(engine, thing.id), p = rec?.position ?? (thing.object ?? thing).position;
-  const entry = { id: thing.id, at: thing.definedAt ?? null, position: { x: p.x, y: p.y, z: p.z }, yaw: object?.rotation.y ?? yawOf(rec?.rot), object: object ?? thing.object ?? null,
+  const entry = { id: thing.id, at: thing.definedAt ?? null, position: { x: p.x, y: p.y, z: p.z }, yaw: object?.rotation.y ?? yawOf(rec?.rot), object: rec ? null : thing.object ?? null,
     movable: false, removable: false, height: false, turn: false, why: WHY.code };
   if (!thing.definedAt) return entry;
   const r = await post({ op: 'read', id: thing.id, ...(rec?.kind === 'npc' && { kind: 'npcs' }) });
@@ -174,9 +197,9 @@ function setSteps(entry, fields, unset = []) {
 function leave(engine, id) {
   if (engine.world.get(id)) { const r = editorRun(engine, 'thing.remove', { id }); if (!r.ok) throw new Error(`thing.remove refused (${r.code})`); }
   engine.world.forget(id);
+  newest.delete(id);
+  previewed.delete(id);
 }
-
-const nextFrame = () => new Promise(requestAnimationFrame);
 
 /** Make the running game what the file says for this id; { reload: true } when only a page load can. A file that took the change is not taken back here: act decides that */
 async function follow(engine, step, r) {
@@ -186,9 +209,11 @@ async function follow(engine, step, r) {
   if (!now.ok) throw new Error(now.error);
   if (now.computed.length || !isLive(now.kind)) return { reload: true };
   leave(engine, id);
-  engine.content.load({ [now.kind]: [{ id, ...now.fields }] });
+  await engine.content.load({ [now.kind]: [{ id, ...now.fields }] });
   engine.world.setOrigin(id, { definedAt: `${now.file}:${now.line}` });
-  for (let i = 0; i < 60 && !engine.world.view(id); i++) await nextFrame();   // the model is built a frame or more later; the box and the next pick need it
+  // Only nearby records need a view. Wait for the world's build queue, not an
+  // arbitrary number of animation frames or a distant model that may never appear.
+  if (!engine.world.view(id)) await engine.world.whenReady;
   return {};
 }
 

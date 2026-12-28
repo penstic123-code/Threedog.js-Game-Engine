@@ -3,13 +3,13 @@
 // resolved from the project root instead of imported by name.
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { ROOT } from '../paths.mjs';
+import { ASSET_TOOLS_ROOT } from '../paths.mjs';
 
 let lib;
 /** { core, ext, meshopt } or null when @gltf-transform is not installed (callers say how to install it) */
 function load() {
   if (lib !== undefined) return lib;
-  const req = createRequire(resolve(ROOT, 'package.json'));
+  const req = createRequire(resolve(ASSET_TOOLS_ROOT, 'package.json'));
   try {
     const meshopt = (() => { try { return req('meshoptimizer'); } catch { return null; } })();
     lib = { core: req('@gltf-transform/core'), ext: req('@gltf-transform/extensions'), meshopt };

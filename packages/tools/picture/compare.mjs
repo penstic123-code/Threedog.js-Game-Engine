@@ -17,7 +17,7 @@ export function measure(rgba, w, h) {
   const mean = a => a.reduce((s, v) => s + v, 0) / a.length, m = mean(lum), avg = averageColor(px), main = dominantColors(px, 6)[0];
   return {
     brightness: +m.toFixed(3), saturation: +mean(sat).toFixed(3), contrast: +Math.sqrt(mean(lum.map(v => (v - m) ** 2))).toFixed(3),
-    detail: +laplacianVariance(rgba, w, h).toFixed(1),
+    detail: laplacianVariance(rgba, w, h),
     average: { hex: avg.hex, hue: avg.hue, saturation: avg.saturation, lightness: avg.lightness },
     main: { hex: main.hex, name: main.name, share: main.share, hue: main.hue, saturation: main.saturation, lightness: main.lightness }, pixels: total,
   };
@@ -34,7 +34,8 @@ function sentence(d, a, b) {
   if (Math.abs(d.saturation.relative) >= 0.1) parts.push(`${pct(d.saturation.relative)} ${d.saturation.relative < 0 ? 'less' : 'more'} saturated`);
   if (Math.abs(d.contrast.relative) >= 0.1) parts.push(`${pct(d.contrast.relative)} ${d.contrast.relative < 0 ? 'lower' : 'higher'} light/dark contrast`);
   const ratio = d.detail.ratio;
-  if (ratio !== null && (ratio >= 1.25 || ratio <= 0.8)) parts.push(ratio >= 1 ? `${ratio.toFixed(1)}x more broken up (fine detail)` : `${(1 / ratio).toFixed(1)}x smoother (less fine detail)`);
+  if (ratio === 0) parts.push('showing no measurable fine detail');
+  else if (ratio !== null && (ratio >= 1.25 || ratio <= 0.8)) parts.push(ratio >= 1 ? `${ratio.toFixed(1)}x more broken up (fine detail)` : `${(1 / ratio).toFixed(1)}x smoother (less fine detail)`);
   if (d.averageHueShift !== null && Math.abs(d.averageHueShift) >= 5) parts.push(`off in overall hue by ${Math.abs(d.averageHueShift)}° (${d.averageHueShift > 0 ? '+' : '-'} along the hue wheel)`);
   else if (d.averageHueShift === null && (a.average.saturation >= 0.1) !== (b.average.saturation >= 0.1)) parts.push(`different in whether the overall color is nearly gray`);
   if (!parts.length) return 'Screenshot vs reference: no difference above the thresholds (brightness 5%, saturation 10%, contrast 10%, detail 1.25x, hue 5°). That does not mean they look alike; look at both.';
@@ -68,7 +69,7 @@ export async function compareImages(refFile, shotFile, { region, refRegion, shot
       brightness: { delta: +(b.brightness - a.brightness).toFixed(3), relative: +rel(a.brightness, b.brightness).toFixed(3) },
       saturation: { delta: +(b.saturation - a.saturation).toFixed(3), relative: +rel(a.saturation, b.saturation).toFixed(3) },
       contrast: { delta: +(b.contrast - a.contrast).toFixed(3), relative: +rel(a.contrast, b.contrast).toFixed(3) },
-      detail: { ratio: a.detail > 1e-6 ? +(b.detail / a.detail).toFixed(2) : null },
+      detail: { ratio: a.detail > 0 ? b.detail / a.detail : null },
       averageHueShift: shift,
       main: { hue: mainShift, saturation: +(b.main.saturation - a.main.saturation).toFixed(2), lightness: +(b.main.lightness - a.main.lightness).toFixed(2) },
     };
@@ -111,7 +112,7 @@ export function formatCompare(r) {
     row('brightness', A.brightness, B.brightness, `${sgn(D.brightness.delta)} (${sgn(Math.round(D.brightness.relative * 100))}%)`),
     row('saturation', A.saturation, B.saturation, `${sgn(D.saturation.delta)} (${sgn(Math.round(D.saturation.relative * 100))}%)`),
     row('contrast', A.contrast, B.contrast, `${sgn(D.contrast.delta)} (${sgn(Math.round(D.contrast.relative * 100))}%)`),
-    row('detail', A.detail, B.detail, D.detail.ratio === null ? '-' : `x${D.detail.ratio}`),
+    row('detail', +A.detail.toPrecision(5), +B.detail.toPrecision(5), D.detail.ratio === null ? '-' : `x${+D.detail.ratio.toPrecision(3)}`),
     row('average', `${A.average.hex}`, `${B.average.hex}`, D.averageHueShift === null ? 'hue n/a (nearly gray)' : `hue ${sgn(D.averageHueShift)}°`),
     row('main color', `${A.main.hex}`, `${B.main.hex}`, `${D.main.hue === null ? 'hue n/a' : `hue ${sgn(D.main.hue)}°`}, sat ${sgn(D.main.saturation)}, light ${sgn(D.main.lightness)}`),
     ...r.notes.map(n => `  note: ${n}`),

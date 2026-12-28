@@ -24,7 +24,7 @@ export function findClip(clips, name) {
 export const shortClipName = n => n.slice(n.lastIndexOf('|') + 1);
 
 /** Collect clip names referenced by a state definition */
-function clipNamesOf(def) {
+export function clipNamesOf(def) {
   if (def.blend2d) return def.blend2d.map(b => b.clip);
   if (def.blend) return def.blend.map(b => b.clip);
   return [def.clip];
@@ -67,6 +67,14 @@ export function resolveFade(transitions, from, to, fallbackFade, fadeOverride) {
 /** Whether action `a` is held active by another live layer in `layers` */
 export function heldActionElsewhere(layers, a, cur) {
   return layers.some(o => o !== cur && !(o.w === 0 && o.target === 0) && o.actions.some(x => x.a === a));
+}
+
+export function releaseDriven(layers, name) {
+  const layer = name && layers.find(l => l.name === name);
+  if (!layer) return;
+  layer.driven = false;
+  layer.done = true;
+  for (const { a } of layer.actions) a.paused = false;
 }
 
 /** Enter or crossfade to a state layer, creating and starting actions on demand */

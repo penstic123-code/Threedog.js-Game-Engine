@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "targetPlatform": "win32-x64-cpu",
+  "model": {
+    "id": "BAAI/bge-small-zh-v1.5",
+    "onnxSource": "Xenova/bge-small-zh-v1.5",
+    "onnxSubpath": "onnx/model_quantized.onnx",
+    "quantization": "int8",
+    "dimension": 512,
+    "indexPrecision": "float32-le",
+    "pooling": "cls",
+    "l2Normalize": true,
+    "queryPrefix": "",
+    "maxSequenceLength": 512,
+    "license": "MIT",
+    "redistributionNotice": "BAAI/bge-small-zh-v1.5 weights (MIT License); onnxruntime-node (MIT License). Verify local file SHA-256 before distribution.",
+    "requiredFiles": [
+      {
+        "role": "onnx",
+        "filename": "model_quantized.onnx",
+        "sha256": null,
+        "note": "Populate from verified local download in THREEDOG_MODEL_DIR during release build"
+      },
+      {
+        "role": "tokenizer",
+        "filename": "tokenizer.json",
+        "sha256": null,
+        "note": "Paired HuggingFace tokenizer.json from BAAI/bge-small-zh-v1.5"
+      }
+    ]
+  },
+  "thresholds": {
+    "minScore": 0.62,
+    "minMargin": 0.04,
+    "maxCandidates": 2,
+    "timeoutMs": 2000,
+    "status": "provisional-dev-pending-real-onnx-calibration"
+  }
+}

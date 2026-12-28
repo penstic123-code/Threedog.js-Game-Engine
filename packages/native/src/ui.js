@@ -4,17 +4,39 @@ import { fileURLToPath } from 'node:url';
 import { native } from './addon.js';
 
 const LOCAL_UI_HOST = 'threedog-ui.local';
+const DEFAULT_MAX_PENDING = 256;
 
 export class NativeUI {
-  constructor({ headless = false, width = 1280, height = 720 } = {}) {
+  constructor({ headless = false, width = 1280, height = 720, maxPending = DEFAULT_MAX_PENDING, transport = native } = {}) {
     this._headless = headless;
     this._width = width;
     this._height = height;
+    this._maxPending = Math.max(1, Number(maxPending) || DEFAULT_MAX_PENDING);
+    this._transport = transport;
     this._loaded = null;
     this._booted = false;
     this._ready = false;
+    this._failed = false;
+    this._initError = null;
+    this._focused = true;
+    this._droppedSends = 0;
     this._handlers = new Set();
     this._pendingSend = [];
+  }
+
+  /** Runtime bridge diagnostics (queue depth, drops, failure/focus state, handler count). */
+  get stats() {
+    return {
+      booted: this._booted,
+      ready: this._ready,
+      failed: this._failed,
+      initError: this._initError ? String(this._initError.message ?? this._initError) : null,
+      pending: this._pendingSend.length,
+      maxPending: this._maxPending,
+      droppedSends: this._droppedSends,
+      handlers: this._handlers.size,
+      focused: this._focused,
+    };
   }
 
   /**
@@ -30,18 +52,61 @@ export class NativeUI {
       mappings = { ...mappings, [LOCAL_UI_HOST]: dirname(file) };
       url = `https://${LOCAL_UI_HOST}/${encodeURIComponent(basename(file))}`;
     }
-    native.createWebView(url, this._width, this._height, mappings || undefined);
+    try {
+      this._transport.createWebView(url, this._width, this._height, mappings || undefined);
+    } catch (err) {
+      this._failed = true;
+      this._initError = err;
+      this._booted = false;
+      this._ready = false;
+      this._droppedSends += this._pendingSend.length;
+      this._pendingSend.length = 0;
+      throw err;
+    }
+    this._failed = false;
+    this._initError = null;
     this._booted = true;
     this._ready = true;
-    for (const json of this._pendingSend) native.webviewPostMessage(json);
-    this._pendingSend.length = 0;
+    const queued = this._pendingSend.splice(0);
+    for (let i = 0; i < queued.length; i++) {
+      if (!this._post(queued[i])) {
+        this._droppedSends += queued.length - i - 1;
+        break;
+      }
+    }
   }
 
-  /** Send a JSON-serializable message to the WebView2 page. */
+  _post(json) {
+    try {
+      this._transport.webviewPostMessage(json);
+      return true;
+    } catch (err) {
+      this._failed = true;
+      this._ready = false;
+      this._initError = err;
+      this._droppedSends++;
+      return false;
+    }
+  }
+
+  /** Send a JSON-serializable message to the WebView2 page. Bounded when queued before load(); drops cleanly on init failure. */
   send(msg) {
+    if (this._failed) { this._droppedSends++; return false; }
     const json = typeof msg === 'string' ? msg : JSON.stringify(msg);
-    if (!this._ready) { this._pendingSend.push(json); return; }
-    native.webviewPostMessage(json);
+    if (!this._ready) {
+      if (this._pendingSend.length >= this._maxPending) {
+        this._pendingSend.shift();
+        this._droppedSends++;
+      }
+      this._pendingSend.push(json);
+      return true;
+    }
+    return this._post(json);
+  }
+
+  /** Track window focus transitions without leaking state across blur/focus. */
+  setFocused(focused) {
+    this._focused = !!focused;
   }
 
   /** Register a handler for JSON messages posted from the WebView2 page. Returns { remove() }. */
@@ -51,35 +116,68 @@ export class NativeUI {
   }
 
   _poll() {
-    if (!this._booted) return;
-    const msgs = native.webviewPollMessages();
+    if (!this._booted || this._failed) return;
+    let msgs;
+    try {
+      msgs = this._transport.webviewPollMessages();
+    } catch (err) {
+      this._failed = true;
+      this._ready = false;
+      this._initError = err;
+      return;
+    }
     if (!msgs || !msgs.length) return;
+    let errors;
     for (const raw of msgs) {
       let parsed = raw;
       try { parsed = JSON.parse(raw); } catch { /* pass raw string */ }
-      for (const h of [...this._handlers]) h(parsed);
+      for (const h of [...this._handlers]) {
+        try { h(parsed); } catch (err) { (errors ??= []).push(err); }
+      }
     }
+    if (errors) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Native UI message handlers failed');
   }
 
   _resize(width, height) {
     this._width = width;
     this._height = height;
-    if (!this._booted) return;
-    native.webviewResize(width, height);
+    if (!this._booted || this._failed) return;
+    try {
+      this._transport.webviewResize(width, height);
+    } catch (err) {
+      this._failed = true;
+      this._ready = false;
+      this._initError = err;
+    }
   }
 
   sync(timeoutMs = 5000, force = false) {
+    if (this._failed) return false;
     if (!this._booted) return true;
-    const ok = native.webviewSyncCapture(timeoutMs, force);
+    let ok;
+    try {
+      ok = this._transport.webviewSyncCapture(timeoutMs, force);
+    } catch (err) {
+      this._failed = true;
+      this._ready = false;
+      this._initError = err;
+      return false;
+    }
     this._poll();
-    return ok;
+    return ok && !this._failed;
   }
 
   _dispose() {
-    if (this._booted) native.destroyWebView();
-    this._booted = false;
-    this._ready = false;
-    this._loaded = null;
-    this._pendingSend.length = 0;
+    try {
+      if (this._booted) this._transport.destroyWebView();
+    } finally {
+      this._booted = false;
+      this._ready = false;
+      this._failed = false;
+      this._initError = null;
+      this._loaded = null;
+      this._pendingSend.length = 0;
+      this._handlers.clear();
+    }
   }
 }

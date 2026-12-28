@@ -91,6 +91,7 @@ class Lane {
     return slot;
   }
   _reply(slot, { id, data, error }) {
+    if (this._gone) return;
     const t = this.tasks.get(id); if (!t) return;
     this.tasks.delete(id); slot.busy--; slot.last = this._seen = performance.now(); this.fails = 0;   // wall-clock: the worker watchdog counts real time
     if (error) t.rej(new Error(error)); else t.res(data);
@@ -98,15 +99,17 @@ class Lane {
   }
   /** One worker failed (crash, silence, bad reply): replace only that one and send its tasks again; too many in a row -> the whole lane goes to the main thread */
   _fail(slot, msg) {
-    if (!this.workers.includes(slot)) return;
+    if (this._gone || !this.workers.includes(slot)) return;
     warnOnce(coded('threads-crash', fmt(STRINGS.crashed, { msg, lane: this.name, n: MAX_FAILS })));
     slot.w.terminate(); this.workers.splice(this.workers.indexOf(slot), 1);
     this.restarts++;
     if (++this.fails >= MAX_FAILS) return this._fallback(msg);
     const mine = [...this.tasks].filter(([, t]) => t.slot === slot);
     for (const [id, t] of mine) {
-      if (t.moved) { this.tasks.delete(id); t.rej(codedError('threads-transfer', STRINGS.transfer)); }
-      else { this.tasks.delete(id); this._retry(t.msg).then(t.res, t.rej); }
+      // Spawning a replacement may itself fail and drain the entire lane.
+      if (!this.tasks.delete(id)) continue;
+      if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer));
+      else this._retry(t.msg).then(t.res, t.rej);
     }
   }
   /** Give up on workers: stop them all and finish every open task on the main thread (results are the same, only slower); a task that transferred buffers rejects instead (its data is gone) */
@@ -114,7 +117,7 @@ class Lane {
     if (this.max <= 0) return;   // already on the main thread (a lane on workers, even with a main-thread handler left from an earlier "this time", must still give up)
     if (!this.fails) warnOnce(coded('threads-crash', fmt(STRINGS.crashed, { msg, lane: this.name, n: MAX_FAILS })));
     for (const s of this.workers) s.w.terminate();
-    this.workers = []; this.max = 0; clearTimeout(this._watch); this._watch = 0;
+    this.workers = []; this.max = 0; this.wants = false; clearTimeout(this._watch); this._watch = 0;
     for (const [id, t] of this.tasks) { this.tasks.delete(id); if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer)); else this._runLocal(t.msg).then(t.res, t.rej); }
   }
   /** @internal Tests: kill every worker of the lane at once, as if it had failed for good (the lane runs on the main thread from now on) @param {string} msg */
@@ -123,26 +126,45 @@ class Lane {
   _retry(msg) { return this._send(msg) ?? this._runLocal(msg); }
   _local() {
     if (!this.handler) {
-      this.handler = this.local();
-      this._localReady = Promise.resolve();
+      // Reserve the setup order now, but only construct a handler for a live lane.
+      const init = Promise.resolve().then(() => {
+        if (this.handler !== init) return;
+        try { return this.local(); }
+        catch (err) {
+          // Only tasks have a reply. Reject each of them without rejecting a trailing broadcast.
+          this.handler = null;
+          return () => { throw err; };
+        }
+      });
+      this.handler = this._localReady = init;
       for (const m of this.bcast.values()) this._queueLocalBcast(m);
     }
-    return this.handler;
   }
   /** Forget the main-thread handler once the lane has a worker and no local task is open (it is rebuilt, with the broadcasts, if the lane ever needs it again) */
   _dropLocal() { if (this.handler && !this._localOpen) { this.handler = null; this._localReady = null; } }
   _queueLocalBcast(m) {
-    const copy = structuredClone(m);
-    this._localReady = (this._localReady ?? Promise.resolve()).then(() => this.handler?.(copy)).catch(err => warnOnce(coded('threads-crash', fmt(STRINGS.crashed, { msg: err?.message ?? String(err), lane: this.name, n: MAX_FAILS }))));
+    const copy = structuredClone(m), handler = this.handler;
+    this._localReady = this._localReady.then(async fn => {
+      if (this.handler !== handler) return fn;
+      try { await fn(copy); }
+      catch (err) { warnOnce(coded('threads-crash', fmt(STRINGS.crashed, { msg: err?.message ?? String(err), lane: this.name, n: MAX_FAILS }))); }
+      return fn;
+    });
   }
   // The message is cloned like postMessage would, so a handler that changes its input behaves the same in both places
   // A lane disposed meanwhile answers nothing, like a worker it terminated: the code after this wait belongs to a dead engine (lifecycle.js)
   _runLocal(msg) {
-    const copy = structuredClone(msg);
+    // Subscribe to the current setup chain at dispatch. A later broadcast must follow this call.
+    let copy;
+    try { copy = structuredClone(msg); this._local(); }
+    catch (err) { return Promise.reject(err); }
     this._localOpen = (this._localOpen || 0) + 1;   // counted for open: a local answer also comes back only after the synchronous step() returns
     const done = () => { this._localOpen--; if (this.workers.length) this._dropLocal(); };
     return new Promise((res, rej) => {
-      Promise.resolve().then(() => { this._local(); return this._localReady; }).then(() => this.handler(copy)).finally(done).then(v => { if (!this._gone) res(v); }, err => { if (!this._gone) rej(err); });
+      this._localReady
+        .then(handler => (this._gone ? undefined : handler(copy)))
+        .finally(done)
+        .then(v => { if (!this._gone) res(v); }, err => { if (!this._gone) rej(err); });
     });
   }
   /** @internal tasks sent and not yet answered (workers and the local handler) */
@@ -162,10 +184,10 @@ class Lane {
   }
   /** Post the task to the least busy worker, borrowing another one while all are busy; null when this lane has no worker (the caller runs it on the main thread) */
   _send(msg, transfer) {
-    let slot = this.workers.find(s => !s.drain) ?? this.workers[0];   // a worker being handed to another lane (drain) gets no new task, so it can empty
+    let slot = this.workers.find(s => !s.drain);   // a worker being handed to another lane (drain) gets no new task, so it can empty
     for (const s of this.workers) if (!s.drain && s.busy < slot.busy) slot = s;
     if (!slot || slot.busy) slot = this._spawn() ?? slot;   // all busy: borrow one more when the budget has it
-    if (!slot) return null;
+    if (!slot || this.max <= 0) return null; // an unsuccessful expansion can also have retired the previous slot
     const id = ++this._id;
     return new Promise((res, rej) => {
       slot.w.postMessage({ id, data: msg }, transfer || []);   // first: a message that cannot be sent rejects here and leaves no task for the watchdog to call stuck
@@ -183,6 +205,7 @@ class Lane {
     const due = performance.now() + this.timeout / 2;   // wall-clock
     this._watch = setTimeout(() => {   // wall-clock
       this._watch = 0;
+      if (this._gone) return;
       const now = performance.now();   // wall-clock
       if (now - due > this.timeout / 2) { for (const s of this.workers) if (s.busy) s.last = now; }
       else {
@@ -190,8 +213,9 @@ class Lane {
         const stuck = over?.slot ?? this.workers.find(s => s.busy > 0 && now - s.last >= this.timeout);
         if (stuck) this._fail(stuck, over ? `a task open for ${this.timeout * TASK_LIMIT} ms` : `no reply or heartbeat for ${this.timeout} ms`);
       }
-      if (this.tasks.size) this._arm();
+      if (!this._gone && this.tasks.size) this._arm();
     }, this.timeout / 2);
+    this._watch.unref?.();
   }
   /**
    * Send setup data to every worker (no reply). With a key, a later broadcast of the same key replaces it for workers started afterwards.
@@ -200,6 +224,7 @@ class Lane {
    */
   broadcast(msg, key = '#' + this._k++) {
     if (this._gone) return;
+    msg = structuredClone(msg);   // later workers must receive the same snapshot
     if (!this.workers.length) this._spawn();   // first: a worker started here replays what was broadcast before, then gets this one below, once
     this.bcast.delete(key); this.bcast.set(key, msg);   // workers started later replay it
     for (const s of this.workers) s.w.postMessage({ id: 0, data: msg });
@@ -213,17 +238,18 @@ class Lane {
    */
   restart(msg, key) {
     if (this._gone || !this.workers.length) return this.broadcast(msg, key);
+    msg = structuredClone(msg);
     this.bcast.delete(key); this.bcast.set(key, msg);
     const old = this.workers; this.workers = [];
     for (const s of old) s.w.terminate();
     for (const [id, t] of [...this.tasks].filter(([, t]) => old.includes(t.slot))) {
-      this.tasks.delete(id);
+      if (!this.tasks.delete(id)) continue;
       if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer)); else this._retry(t.msg).then(t.res, t.rej);
     }
     if (this.handler) this._queueLocalBcast(msg);
   }
   /** Stop the workers; open tasks never settle */
-  dispose() { this._gone = true; clearTimeout(this._watch); for (const s of this.workers) s.w.terminate(); this.workers = []; this.tasks.clear(); this.bcast.clear(); this.handler = null; this.max = 0; this.threads.lanes.delete(this); }
+  dispose() { if (this._gone) return; this._gone = true; clearTimeout(this._watch); this._watch = 0; for (const s of this.workers) s.w.terminate(); this.workers = []; this.tasks.clear(); this.bcast.clear(); this.handler = null; this._localReady = null; this.max = 0; this.threads.lanes.delete(this); }
 }
 
 /**
@@ -248,7 +274,8 @@ export class Threads {
   /** @internal Lanes in use (asked for a worker once or hold one), best first: higher priority, then created earlier */
   _order() { return [...this.lanes].filter(l => l.wants || l.workers.length).sort((a, b) => b.priority - a.priority || a._n - b._n); }
   /** @internal Does the budget (minus what the decoders hold) have a place for this lane? The first `size - decoders` lanes in use do; the rest are pinned to the main thread */
-  _entitled(lane) { return this._order().indexOf(lane) < this.size - this.decoders.size; }
+  _entitled(lane) { return this._eligible().includes(lane); }
+  _eligible(order = this._order()) { return order.slice(0, Math.max(0, this.size - this.decoders.size)); }
   /**
    * @internal A lane (null: a decoder, which must have one) asks for one more worker. Free budget is always given. Otherwise only a lane the budget has a place for may take a
    * worker, and only an idle one (idleMs) from a lane that does not need it: one the budget has no place for, or the spare workers (beyond its first) of a lane that ranks lower.
@@ -257,21 +284,21 @@ export class Threads {
    */
   _grant(lane, first) {
     if (this.used < this.size) return true;
-    if (lane && !this._entitled(lane)) return false;
-    if (lane && this._takeFair(lane)) return true;
+    const order = this._order(), mine = order.indexOf(lane), eligible = this._eligible(order);
+    if (lane && !eligible.includes(lane)) return false;
+    if (lane && this._takeFair(lane, eligible)) return true;
     const now = performance.now();   // wall-clock
-    const order = this._order(), mine = order.indexOf(lane);
     for (const l of this.lanes) {
       if (l === lane) continue;
       const spare = l.workers.length > 1 && (first || order.indexOf(l) > mine);
-      if (lane && !spare && this._entitled(l)) continue;
+      if (lane && !spare && eligible.includes(l)) continue;
       const idle = l.workers.find(s => !s.busy && now - s.last >= this.idleMs);
       if (idle) { idle.w.terminate(); l.workers.splice(l.workers.indexOf(idle), 1); return true; }
     }
     return false;
   }
   /** @internal Lanes sharing the budget now: those the budget has a place for that are working (open tasks or very recent ones), plus `also` (the one asking) @returns {Lane[]} */
-  _active(also) { return this._order().filter(l => this._entitled(l) && (l.working || l === also)); }
+  _active(also, eligible = this._eligible()) { return eligible.filter(l => l.working || l === also); }
   /**
    * @internal Workers each active lane should hold: 1 each, the rest of the budget (minus the decoders') by weight 1 + priority (priority below 0 counts as 0), rounding left over to the earlier lanes.
    * No lane's share is over its `max`: a lane that would get more is held at its max and the rest is shared again among the others (a share it cannot use would make the pool
@@ -298,9 +325,8 @@ export class Threads {
    * @internal The budget is full and this lane is below its share: take an idle worker now from a lane that has no open task or holds more than its share. True: one was freed for the caller.
    * A lane the budget has no place for never gets here (it is pinned to the main thread), so this keeps "no lane takes one back from a lane that outranks it".
    */
-  _takeFair(lane) {
-    if (!this._entitled(lane)) return false;
-    const shares = this._shares(this._active(lane));
+  _takeFair(lane, eligible) {
+    const shares = this._shares(this._active(lane, eligible));
     if (lane.workers.length >= shares.get(lane)) return false;
     for (const l of this.lanes) {
       if (l === lane) continue;
@@ -315,15 +341,17 @@ export class Threads {
   }
   /** @internal A worker of `lane` just finished its last task: when the lane holds more than its share and another working lane is below its own, the worker moves there (it starts a new one) */
   _rebalance(lane, slot) {
+    if (this.used < this.size) { slot.drain = false; return; }
     const shares = this._shares(this._active());
-    const need = this.used < this.size || lane.workers.length <= (shares.get(lane) ?? 0) ? null : [...shares].find(([l, n]) => l !== lane && l.workers.length < n);   // shares are capped at max, so a lane short of its share can start the worker
+    const need = lane.workers.length <= (shares.get(lane) ?? 0) ? null : [...shares].find(([l, n]) => l !== lane && l.workers.length < n);   // shares are capped at max, so a lane short of its share can start the worker
     if (!need) { slot.drain = false; return; }   // nobody short (any more): the worker takes tasks again
     slot.w.terminate(); lane.workers.splice(lane.workers.indexOf(slot), 1);
     need[0]._spawn();
   }
   // A decoder may put the pool one over budget (it cannot run without its worker): idle lane workers are returned, one check per idleMs, until the pool fits again
   _sweep() {
-    if (this._sweepTimer || this.used <= this.size) return;
+    // Mandatory decoders cannot be reclaimed by the lane sweep.
+    if (this._sweepTimer || this.used <= Math.max(this.size, this.decoders.size)) return;
     this._sweepTimer = setTimeout(() => {   // wall-clock
       this._sweepTimer = 0;
       const now = performance.now();   // wall-clock

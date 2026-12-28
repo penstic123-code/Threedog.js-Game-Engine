@@ -112,14 +112,17 @@ export function createRadianceCascades2D(engine, options = {}) {
 
   const draw = (/** @type {MeshBasicNodeMaterial} */ m, /** @type {RenderTarget} */ rt) => { quad.material = m; renderer.setRenderTarget(rt); quad.render(renderer); };
 
-  // The meshes on `layer` drawn with a flat material each: colour = their emissive (0 for walls), alpha 1 = solid. Cached per source material.
-  /** @type {WeakMap<THREE.Material, THREE.MeshBasicMaterial>} */
-  const proxies = new WeakMap();
+  // The meshes on `layer` drawn with a flat material each: colour = their emissive (0 for walls), alpha 1 = solid. Reuse one proxy per distinct material in a frame, without retaining old sources.
+  /** @type {Map<THREE.Material, THREE.MeshBasicMaterial>} */
+  const proxies = new Map();
+  const pool = /** @type {THREE.MeshBasicMaterial[]} */ ([]);
   const swapped = /** @type {[THREE.Mesh, any][]} */ ([]);
   const proxyOf = (/** @type {any} */ m) => {
     let p = proxies.get(m);
     // a flat stand-in whose colour is the source material's emissive, not art
-    if (!p) { p = new THREE.MeshBasicMaterial({ fog: false, toneMapped: false }); proxies.set(m, p); }
+    if (p) return p;
+    p = pool[proxies.size] ??= new THREE.MeshBasicMaterial({ fog: false, toneMapped: false });
+    proxies.set(m, p);
     p.color.setRGB(0, 0, 0);
     if (m.emissive) p.color.copy(m.emissive).multiplyScalar(m.emissiveIntensity ?? 1);   // read every frame: flicker and day / night keep working
     p.side = m.side;
@@ -128,20 +131,24 @@ export function createRadianceCascades2D(engine, options = {}) {
   const clear = new THREE.Color();
   function drawScene(/** @type {THREE.Camera} */ camera) {
     if (!t) return;
-    scene.traverse((/** @type {any} */ obj) => {
-      if (!obj.isMesh || !obj.layers.isEnabled(o.layer)) return;
-      swapped.push([obj, obj.material]);
-      obj.material = Array.isArray(obj.material) ? obj.material.map(proxyOf) : proxyOf(obj.material);
-    });
     // what is saved here is put back before the frame renders, so the engine's own per-frame writes (sky background) never see a change
     const mask = camera.layers.mask, bg = scene.background, alpha = renderer.getClearAlpha(), auto = renderer.shadowMap.autoUpdate;
     renderer.getClearColor(clear);
-    camera.layers.set(o.layer); scene.background = null; renderer.shadowMap.autoUpdate = false;
-    renderer.setClearColor(0x000000, 0);
-    renderer.setRenderTarget(t.scene); renderer.clear(); renderer.render(scene, camera);
-    renderer.setClearColor(clear, alpha); renderer.shadowMap.autoUpdate = auto; scene.background = bg; camera.layers.mask = mask;
-    for (const [obj, m] of swapped) obj.material = m;
-    swapped.length = 0;
+    try {
+      scene.traverse((/** @type {any} */ obj) => {
+        if (!obj.isMesh || !obj.layers.isEnabled(o.layer)) return;
+        swapped.push([obj, obj.material]);
+        obj.material = Array.isArray(obj.material) ? obj.material.map(proxyOf) : proxyOf(obj.material);
+      });
+      camera.layers.set(o.layer); scene.background = null; renderer.shadowMap.autoUpdate = false;
+      renderer.setClearColor(0x000000, 0);
+      renderer.setRenderTarget(t.scene); renderer.clear(); renderer.render(scene, camera);
+    } finally {
+      renderer.setClearColor(clear, alpha); renderer.shadowMap.autoUpdate = auto; scene.background = bg; camera.layers.mask = mask;
+      for (const [obj, m] of swapped) obj.material = m;
+      swapped.length = 0;
+      proxies.clear();
+    }
   }
 
   let frameMs = 0;
@@ -150,31 +157,33 @@ export function createRadianceCascades2D(engine, options = {}) {
     const t0 = performance.now();   // measure: CPU-side submit time only (describe().ms); GPU time needs the perf tool
     build();
     if (!t) return;
-    drawScene(camera);
-    // jump flood: seed, then steps of half the largest power of two down to 1, ping-ponging the two float targets
-    tScene.value = t.scene.texture; draw(mats.seed, t.seed[0]);
-    let src = 0;
-    uSize.value.copy(size);
-    for (let step = 2 ** Math.floor(Math.log2(Math.max(size.x, size.y))); step >= 1; step /= 2) {
-      tSeed.value = t.seed[src].texture; uStep.value = step;
-      draw(mats.jfa, t.seed[1 - src]); src = 1 - src;
-    }
-    tSeed.value = t.seed[src].texture; draw(mats.dist, t.dist);
-    // cascades from the coarsest (longest rays, fewest probes) to cascade 0, each merging the one above it
-    tScene.value = t.scene.texture; tDist.value = t.dist.texture;
-    for (let i = t.cascades.length - 1; i >= 0; i--) {
-      const c = t.cascades[i], up = t.cascades[i + 1];
-      cu.tile.value.copy(c.tile); cu.s.value = c.s; cu.spacing.value = c.spacing; cu.start.value = c.start; cu.len.value = c.len;
-      cu.hasUpper.value = up ? 1 : 0;
-      if (up) { tUpper.value = up.rt.texture; cu.upperTile.value.copy(up.tile); cu.upperS.value = up.s; }
-      else tUpper.value = dummyHalf;   // never the target being written
-      draw(mats.cascade, c.rt);
-    }
-    const c0 = t.cascades[0];
-    tC0.value = c0.rt.texture; uTile0.value.copy(c0.tile); uTex0.value.set(c0.rt.width, c0.rt.height);
-    draw(mats.gather, t.gi);
-    tGI.value = t.gi.texture;
-    renderer.setRenderTarget(null);
+    const previous = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
+    try {
+      drawScene(camera);
+      // jump flood: seed, then steps of half the largest power of two down to 1, ping-ponging the two float targets
+      tScene.value = t.scene.texture; draw(mats.seed, t.seed[0]);
+      let src = 0;
+      uSize.value.copy(size);
+      for (let step = 2 ** Math.floor(Math.log2(Math.max(size.x, size.y))); step >= 1; step /= 2) {
+        tSeed.value = t.seed[src].texture; uStep.value = step;
+        draw(mats.jfa, t.seed[1 - src]); src = 1 - src;
+      }
+      tSeed.value = t.seed[src].texture; draw(mats.dist, t.dist);
+      // cascades from the coarsest (longest rays, fewest probes) to cascade 0, each merging the one above it
+      tScene.value = t.scene.texture; tDist.value = t.dist.texture;
+      for (let i = t.cascades.length - 1; i >= 0; i--) {
+        const c = t.cascades[i], up = t.cascades[i + 1];
+        cu.tile.value.copy(c.tile); cu.s.value = c.s; cu.spacing.value = c.spacing; cu.start.value = c.start; cu.len.value = c.len;
+        cu.hasUpper.value = up ? 1 : 0;
+        if (up) { tUpper.value = up.rt.texture; cu.upperTile.value.copy(up.tile); cu.upperS.value = up.s; }
+        else tUpper.value = dummyHalf;   // never the target being written
+        draw(mats.cascade, c.rt);
+      }
+      const c0 = t.cascades[0];
+      tC0.value = c0.rt.texture; uTile0.value.copy(c0.tile); uTex0.value.set(c0.rt.width, c0.rt.height);
+      draw(mats.gather, t.gi);
+      tGI.value = t.gi.texture;
+    } finally { renderer.setRenderTarget(previous, face, mip); }
     frameMs = performance.now() - t0;
   }
   const hook = engine.onRender(update);
@@ -194,6 +203,8 @@ export function createRadianceCascades2D(engine, options = {}) {
       disposed = true;
       hook.remove();
       freeTargets();
+      for (const m of pool) m.dispose();
+      pool.length = 0;
       for (const m of Object.values(mats)) m.dispose();
       dummyHalf.dispose(); dummyFloat.dispose();
       quad.dispose();

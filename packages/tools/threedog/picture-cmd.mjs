@@ -6,7 +6,7 @@ import { paletteText, compareText, pictureArgs } from '../picture.mjs';
 /** args like the CLI after `picture palette|compare`; → { ok, text } (never throws: a bad picture or region is a ✗ line) */
 export async function pictureCommand(dir, cmd, args) {
   let a;
-  try { a = pictureArgs(args); } catch (e) { return { ok: false, kind: 'command-error', text: '✗ ' + e.message }; }
+  try { a = pictureArgs(args, cmd.slice('picture-'.length)); } catch (e) { return { ok: false, kind: 'command-error', text: '✗ ' + e.message }; }
   const { val, flag } = a, pos = a.pos.map(p => resolve(dir, p));
   const mark = flag('--json') ? '' : '✓ ';   // --json stays parseable: no status mark in front
   try {

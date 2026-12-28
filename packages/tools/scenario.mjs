@@ -102,7 +102,7 @@ export async function runScenario(driver, sc, { check, file = sc.name, snapDir, 
   for (const [i, s] of sc.steps.entries()) {
     const n = `${i + 1}. `;
     let ok = true;
-    const layer = 'op' in s || 'expect' in s || 'snapshot' in s ? 'direct' : 'press' in s ? 'simulated-input' : null;
+    const layer = 'op' in s || 'expect' in s || 'until' in s || 'snapshot' in s ? 'direct' : 'press' in s ? 'simulated-input' : null;
     if (layer) layers.push({ step: i + 1, layer });
     if ('op' in s) {
       const want = s.expect ?? 'ok', r = await ev(pageOp, s), got = r.ok ? 'ok' : r.code;
@@ -112,7 +112,7 @@ export async function runScenario(driver, sc, { check, file = sc.name, snapDir, 
       const r = await ev(`a => (${STEPPED})(window.engine, a.seconds)`, { seconds: s.step });
       ok = !r.short; if (!ok) check(`${n}step ${s.step}`, false, `stepped ${r.moved} of ${s.step} s: ${r.why}`);
     }
-    else if ('until' in s) { const why = await reach(ev, s.until, s.within); ok = !why; if (!ok) check(`${n}until ${JSON.stringify(s.until)}`, false, why); }
+    else if ('until' in s) { const why = await reach(ev, s.until, s.within); ok = !why; check(`${n}until ${JSON.stringify(s.until)}`, ok, why); }
     else if ('press' in s) { await ev(() => 0); const r = await guarded(() => command(driver, 'press', [String(s.press), ...('for' in s ? ['--for', String(s.for)] : [])])); ok = r.ok && !r.blocked?.length; if (!ok) check(`${n}press ${s.press}`, false, r.text); }
     else if ('state' in s) { const refused = await ev(pageState, { state: s.state }); ok = !refused.length; if (!ok) check(`${n}state`, false, refusedText('state', refused)); }
     else if ('expect' in s) {

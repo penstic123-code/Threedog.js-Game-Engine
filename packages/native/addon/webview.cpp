@@ -47,6 +47,7 @@ static ComPtr<IWICImagingFactory> g_wic;
 static int g_wvW = 0, g_wvH = 0;
 static bool g_wvClassReg = false;
 static bool g_wvNavDone = false;
+static UINT64 g_wvPendingNav = 0;
 static std::wstring g_wvPendingUrl;
 static std::vector<std::pair<std::wstring, std::wstring>> g_wvHostMappings;
 static std::deque<std::wstring> g_wvOutQueue;
@@ -63,7 +64,7 @@ static std::string g_wvFailure;
 // 那时可能已经建了下一个 WebView：只认发起时的那一代，免得旧回调的失败码或旧控制器落到新的 WebView 上
 static uint32_t g_wvGen = 0;
 
-static uint64_t g_uiDirtySeq = 0;
+static uint64_t g_uiDirtySeq = 0, g_navigationSeq = 0;
 static uint64_t g_uiCapturedSeq = 0;
 static bool g_captureInFlight = false;
 static uint64_t g_observedSeq = 0;
@@ -100,8 +101,9 @@ static std::string toUtf8(const wchar_t* s) {
     if (!s || !*s) return {};
     int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
     if (n <= 1) return {};
-    std::string out(n - 1, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n - 1, nullptr, nullptr);
+    std::string out(n, '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr) != n) return {};
+    out.pop_back(); // the terminating NUL was part of the requested size
     return out;
 }
 
@@ -257,15 +259,34 @@ static void kickCaptureIfNeeded(bool demand) {
 
 struct NavHandler final : ICoreWebView2NavigationCompletedEventHandler {
     std::atomic<ULONG> ref{1};
+    uint32_t gen = g_wvGen;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2NavigationCompletedEventHandler) { *ppv = this; AddRef(); return S_OK; }
         *ppv = nullptr; return E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++ref; }
     ULONG STDMETHODCALLTYPE Release() override { ULONG r = --ref; if (!r) delete this; return r; }
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) override {
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) override {
+        UINT64 id = 0;
+        if (gen != g_wvGen || !args || FAILED(args->get_NavigationId(&id)) || !g_wvPendingNav || id != g_wvPendingNav) return S_OK;
+        g_wvPendingNav = 0;
+        BOOL ok = FALSE;
+        HRESULT hr = args->get_IsSuccess(&ok);
+        ComPtr<ICoreWebView2NavigationCompletedEventArgs2> detail;
+        int status = 0;
+        if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&detail)))) detail->get_HttpStatusCode(&status);
+        if (FAILED(hr) || !ok || status >= 400) {
+            COREWEBVIEW2_WEB_ERROR_STATUS reason{};
+            args->get_WebErrorStatus(&reason);
+            if (FAILED(hr)) recordInitFailure("Navigate", hr);
+            else if (g_wvFailure.empty()) {
+                g_wvFailure = "webview-init-failed: Navigate failed for " + toUtf8(g_wvPendingUrl.c_str())
+                    + " (HTTP " + std::to_string(status) + ", WebErrorStatus " + std::to_string((int)reason) + ")";
+            }
+            return S_OK;
+        }
         g_wvNavDone = true;
-        g_uiDirtySeq++;
+        g_navigationSeq = ++g_uiDirtySeq;
         flushOutgoing();
         kickCaptureIfNeeded();
         return S_OK;
@@ -288,6 +309,7 @@ static bool navAllowed(const std::wstring& uri) {
 
 struct NavStartHandler final : ICoreWebView2NavigationStartingEventHandler {
     std::atomic<ULONG> ref{1};
+    uint32_t gen = g_wvGen;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2NavigationStartingEventHandler) { *ppv = this; AddRef(); return S_OK; }
         *ppv = nullptr; return E_NOINTERFACE;
@@ -298,7 +320,14 @@ struct NavStartHandler final : ICoreWebView2NavigationStartingEventHandler {
         LPWSTR uri = nullptr;
         bool ok = false;
         if (SUCCEEDED(args->get_Uri(&uri)) && uri) { ok = navAllowed(uri); CoTaskMemFree(uri); }
-        if (!ok) args->put_Cancel(TRUE);
+        // A blocked link must leave the current local page usable. Ignore its
+        // completion and any late completion from a replaced WebView.
+        UINT64 id = 0;
+        if (gen != g_wvGen || !ok || FAILED(args->get_NavigationId(&id))) args->put_Cancel(TRUE);
+        else {
+            g_wvPendingNav = id;
+            g_wvNavDone = false;
+        }
         return S_OK;
     }
 };
@@ -601,7 +630,7 @@ void webViewCompositeOver(nvrhi::ITexture* sceneSrc, uint32_t srcId, nvrhi::ITex
         }, total);
     }
     const auto& dd = dst->getDesc();
-    auto* psoPtr = fullscreenPipeline(g_uiCompPass, "webviewComposite",
+    auto pipeline = fullscreenPipeline(g_uiCompPass, "webviewComposite",
         nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::Pixel).setRegisterSpace(0)
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(0))
             .addItem(nvrhi::BindingLayoutItem::Texture_SRV(1))
@@ -638,9 +667,9 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
     if (dstId) rgWrite(dstId);
     rgUseFramebuffer(fb);
     float w = (float)dd.width, h = (float)dd.height;
-    rgFn([psoPtr, fb, bs, w, h] {
+    rgFn([pipeline, fb, bs, w, h] {
         nvrhi::GraphicsState gs;
-        gs.pipeline = psoPtr; gs.framebuffer = fb; gs.bindings = { bs };
+        gs.pipeline = pipeline.Get(); gs.framebuffer = fb; gs.bindings = { bs };
         gs.viewport.addViewportAndScissorRect(nvrhi::Viewport(0.f, w, 0.f, h, 0.f, 1.f));
         g_cl->setGraphicsState(gs);
         nvrhi::DrawArguments da; da.vertexCount = 3; da.instanceCount = 1;
@@ -696,7 +725,7 @@ static COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS heldToVKeys(uint32_t held) {
     return vk;
 }
 
-bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY) {
+bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY, double wheelX) {
     if (!g_wvComp || !g_wvNavDone || !type) return false;
     if (strcmp(type, "mousemove") == 0) {
         g_lastMouseX = x;
@@ -737,9 +766,12 @@ bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY
         return true;
     }
     if (strcmp(type, "wheel") == 0) {
-        if (!hitTestAlpha(g_lastMouseX, g_lastMouseY)) return false;
-        g_wvComp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL, heldToVKeys(g_uiHeldButtons),
-            (UINT32)(int32_t)(wheelY * 120.0), POINT{ g_lastMouseX, g_lastMouseY });
+        if (!hitTestAlpha(x, y)) return false;
+        const auto keys = heldToVKeys(g_uiHeldButtons);
+        if (wheelY) g_wvComp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL, keys,
+            (UINT32)(int32_t)(wheelY * 120.0), POINT{ x, y });
+        if (wheelX) g_wvComp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL, keys,
+            (UINT32)(int32_t)(wheelX * 120.0), POINT{ x, y });
         g_uiDirtySeq++;
         return true;
     }
@@ -772,6 +804,7 @@ void ShutdownWebView() {
     g_clickSeq = g_maskWaits = 0;
     g_lastMaskWaitMs = 0;
     g_wvNavDone = false;
+    g_wvPendingNav = 0;
     g_wvFailure.clear();
     g_wvGen++;
     g_wvPendingUrl.clear();
@@ -779,7 +812,7 @@ void ShutdownWebView() {
     g_wvOutQueue.clear();
     g_wvInQueue.clear();
     g_wvInBytes = 0;
-    g_uiDirtySeq = 0;
+    g_uiDirtySeq = g_navigationSeq = 0;
     g_uiCapturedSeq = 0;
     g_observedSeq = 0;
     g_captureCount = 0;
@@ -834,26 +867,55 @@ static uint64_t processStartTime(HANDLE proc) {
 // 第一个宿主一退，浏览器进程跟着被杀，接在上面的其他宿主的页面就静悄悄地停了（正在起的那个永远等不到 NavigationCompleted）。
 // 文档对不需要共享数据的 WebView 推荐用不同的目录（同页「Avoid running too many folders at once」）；一个游戏进程只有一个，不算多。
 // 页面没有要跨次保留的数据（存档、设置走 Node 侧的文件），所以按进程分开不丢东西。
-// 已经退出的进程留下的目录在这里顺手删掉；删不掉的（它的浏览器进程还在收尾）留到下一次。
-static std::wstring perProcessUserDataFolder(const std::wstring& base) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
-        unsigned long pid = 0; unsigned long long start = 0;
-        std::error_code dec;
-        if (!it->is_directory(dec) || swscanf_s(it->path().filename().c_str(), L"%lu-%llx", &pid, &start) != 2) continue;
-        bool alive = false;
-        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
-            DWORD code = 0;
-            alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE && processStartTime(h) == start;
-            CloseHandle(h);
-        }
-        std::error_code rec;
-        if (!alive) fs::remove_all(it->path(), rec);
-    }
+// Reclaim only a directory we created. A PID prefix, an inaccessible process
+// or a relative fallback next to the game does not establish ownership.
+static constexpr auto kWebViewOwner = L".3dog-webview-owner-v1";
+
+static std::wstring sessionFolderName(DWORD pid, uint64_t start) {
     wchar_t name[48];
-    swprintf_s(name, L"%lu-%llx", GetCurrentProcessId(), (unsigned long long)processStartTime(GetCurrentProcess()));
-    return base + L"\\" + name;
+    swprintf_s(name, L"%lu-%llx", pid, (unsigned long long)start);
+    return name;
+}
+
+static bool ordinaryPath(const std::filesystem::path& p, bool directory) {
+    const DWORD attr = GetFileAttributesW(p.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)
+        && !!(attr & FILE_ATTRIBUTE_DIRECTORY) == directory;
+}
+
+static bool exitedSession(const std::wstring& name) {
+    unsigned long pid = 0;
+    unsigned long long start = 0;
+    if (swscanf_s(name.c_str(), L"%lu-%llx", &pid, &start) != 2 || !pid || !start ||
+        name != sessionFolderName(pid, start)) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return GetLastError() == ERROR_INVALID_PARAMETER;
+    const auto actual = processStartTime(h);
+    DWORD code = 0;
+    const bool exited = GetExitCodeProcess(h, &code) && (code != STILL_ACTIVE || (actual && actual != start));
+    CloseHandle(h);
+    return exited;
+}
+
+static std::wstring perProcessUserDataFolder(const std::filesystem::path& base) {
+    namespace fs = std::filesystem;
+    if (base.is_absolute() && ordinaryPath(base.parent_path(), true) && ordinaryPath(base, true)) {
+        std::error_code ec;
+        for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& p = it->path();
+            if (!ordinaryPath(p, true) || !ordinaryPath(p / kWebViewOwner, false) ||
+                !exitedSession(p.filename().wstring())) continue;
+            // Browser shutdown may still lock a child. Leave the marker for a later retry.
+            std::error_code cleanup;
+            for (fs::directory_iterator child(p, cleanup); !cleanup && child != end; child.increment(cleanup)) {
+                if (child->path().filename() == kWebViewOwner) continue;
+                fs::remove_all(child->path(), cleanup);
+                if (cleanup) break;
+            }
+            if (!cleanup && fs::remove(p / kWebViewOwner, cleanup)) fs::remove(p, cleanup);
+        }
+    }
+    return (base / sessionFolderName(GetCurrentProcessId(), processStartTime(GetCurrentProcess()))).wstring();
 }
 
 static Napi::Value JsCreateWebView(const Napi::CallbackInfo& i) {
@@ -883,7 +945,9 @@ static Napi::Value JsCreateWebView(const Napi::CallbackInfo& i) {
         if (g_wvCtrl) g_wvCtrl->put_Bounds(RECT{ 0, 0, w, h });
         applyHostMappings();
         g_wvNavDone = false;
-        g_wv->Navigate(url.c_str());
+        g_wvPendingNav = 0;
+        const HRESULT hr = g_wv->Navigate(url.c_str());
+        if (FAILED(hr)) { recordInitFailure("Navigate", hr); throwIfFailed(); }
         return i.Env().Undefined();
     }
 
@@ -925,11 +989,23 @@ static Napi::Value JsCreateWebView(const Napi::CallbackInfo& i) {
     // 用 GetEnvironmentVariableW 而不是 _wgetenv：Node 改 process.env 走的是 Win32 环境块，CRT 的副本看不到删除
     wchar_t forced[MAX_PATH * 4];
     DWORD fn = GetEnvironmentVariableW(L"THREEDOG_WEBVIEW_DATA_DIR", forced, (DWORD)std::size(forced));
-    if (fn > 0 && fn < std::size(forced)) {
+    const bool managed = fn == 0;
+    if (!managed) {
+        if (fn >= std::size(forced)) {
+            recordInitFailure("WebView data directory", HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE));
+            throwIfFailed();
+        }
         userData = forced;
     } else {
-        const wchar_t* lad = _wgetenv(L"LOCALAPPDATA");
-        userData = perProcessUserDataFolder(lad ? std::wstring(lad) + L"\\threedog-native\\webview2" : std::wstring(L"webview2-data"));
+        wchar_t root[MAX_PATH * 4];
+        DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", root, (DWORD)std::size(root));
+        if (!size || size >= std::size(root) || !std::filesystem::path(root).is_absolute())
+            size = GetTempPathW((DWORD)std::size(root), root);
+        if (!size || size >= std::size(root) || !std::filesystem::path(root).is_absolute()) {
+            recordInitFailure("WebView cache root", HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME));
+            throwIfFailed();
+        }
+        userData = perProcessUserDataFolder(std::filesystem::path(root) / L"threedog-native" / L"webview2");
     }
 
     // 先自己把目录建出来：目录建不出来（没有写权限、路径上有同名文件）时 WebView2 不会马上报错，
@@ -943,6 +1019,11 @@ static Napi::Value JsCreateWebView(const Napi::CallbackInfo& i) {
             throwIfFailed();
         }
         userData = full;
+        if (managed && err == ERROR_SUCCESS && ordinaryPath(full, true)) {
+            const auto marker = std::filesystem::path(full) / kWebViewOwner;
+            HANDLE f = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_HIDDEN, nullptr);
+            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        }
     }
 
     auto opts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
@@ -1016,29 +1097,36 @@ static Napi::Value JsWebViewHitTest(const Napi::CallbackInfo& i) {
 static Napi::Value JsWebViewSendMouse(const Napi::CallbackInfo& i) {
     std::string type = str(i[0]);
     int button = i[1].As<Napi::Number>().Int32Value();
-    int x = i[2].As<Napi::Number>().Int32Value();
-    int y = i[3].As<Napi::Number>().Int32Value();
+    const bool fallback = type == "wheel" && (!i[2].IsNumber() || !i[3].IsNumber());
+    int x = fallback ? g_lastMouseX : i[2].As<Napi::Number>().Int32Value();
+    int y = fallback ? g_lastMouseY : i[3].As<Napi::Number>().Int32Value();
     double wheelY = (i.Length() >= 5 && i[4].IsNumber()) ? i[4].As<Napi::Number>().DoubleValue() : 0.0;
-    return Napi::Boolean::New(i.Env(), webViewRouteMouse(type.c_str(), button, x, y, wheelY));
+    double wheelX = i[5].IsNumber() ? i[5].As<Napi::Number>().DoubleValue() : 0.0;
+    return Napi::Boolean::New(i.Env(), webViewRouteMouse(type.c_str(), button, x, y, wheelY, wheelX));
 }
 
 static Napi::Value JsWebViewSyncCapture(const Napi::CallbackInfo& i) {
     int timeoutMs = (i.Length() >= 1 && i[0].IsNumber()) ? i[0].As<Napi::Number>().Int32Value() : 5000;
     bool force = (i.Length() >= 2 && i[1].IsBoolean()) ? i[1].As<Napi::Boolean>().Value() : false;
-    if (g_wv && g_wvNavDone && (force || g_uiCapturedSeq == 0)) g_uiDirtySeq++;
-    // Screenshots only need the requested revision, even while the next frame is animating.
-    const auto requested = g_uiDirtySeq;
-    kickCaptureIfNeeded(true);
+    // Drain queued page changes first. Wait for this page's requested image,
+    // not for an animation to stop producing newer revisions.
+    uint64_t requested = 0;
+    const auto generation = g_wvGen;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 0);
     for (;;) {
         pumpWebViewMessages();
         throwIfFailed();
+        if (!g_wvHost) return Napi::Boolean::New(i.Env(), true);
+        if (generation != g_wvGen) return Napi::Boolean::New(i.Env(), false);
         flushOutgoing();
-        kickCaptureIfNeeded(true);
-        const bool captured = webViewDirect() && requested ? g_uiCapturedSeq >= requested :
-            !g_captureInFlight && g_uiCapturedSeq == g_uiDirtySeq;
-        bool settled = (!g_wvHost) || (g_wvNavDone && g_wvOutQueue.empty() && captured);
-        if (settled) return Napi::Boolean::New(i.Env(), true);
+        if (g_wvNavDone && g_wvOutQueue.empty()) {
+            if (!requested || requested < g_navigationSeq) {
+                if (force || !g_uiDirtySeq) ++g_uiDirtySeq;
+                requested = g_uiDirtySeq;
+            }
+            if (g_uiCapturedSeq >= requested) return Napi::Boolean::New(i.Env(), true);
+            kickCaptureIfNeeded(true);
+        }
         if (std::chrono::steady_clock::now() >= deadline) return Napi::Boolean::New(i.Env(), false);
         Sleep(2);
     }

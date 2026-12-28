@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -28,8 +29,9 @@ if (process.argv[2] === '--host') {
       if (performance.now() > stopAt + 1000) late += n;   // 先起的退出 1 s 之后还收到的
       await sleep(20);
     }
+    assert.ok(Number.isFinite(stopAt), 'timed out waiting for stop');
     console.log(`late ${late}`);
-  } catch (e) { console.log(`error ${e.message}`); }
+  } catch (e) { console.log(`error ${e.message}`); process.exit(1); }
   process.exit(0);
 }
 
@@ -40,9 +42,9 @@ delete env.THREEDOG_WEBVIEW_DATA_DIR;   // 走默认目录：要测的就是默�
 function host() {
   const p = spawn(process.execPath, [fileURLToPath(import.meta.url), '--host', dir], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = [];
-  p.stdout.on('data', d => lines.push(...String(d).split(/\r?\n/).filter(Boolean)));
-  const until = async (re, ms) => { const t0 = Date.now(); while (!lines.some(l => re.test(l)) && Date.now() - t0 < ms) await sleep(50); return lines.find(l => re.test(l)); };
-  return { p, lines, until, exited: new Promise(r => p.once('exit', r)) };
+  createInterface({ input: p.stdout }).on('line', line => lines.push(line));
+  const until = async (re, ms) => { const t0 = Date.now(); while (p.exitCode === null && p.signalCode === null && !lines.some(l => re.test(l)) && Date.now() - t0 < ms) await sleep(50); return lines.find(l => re.test(l)); };
+  return { p, lines, until, exited: new Promise(r => p.once('close', r)) };
 }
 // 后起的要等先起的页面起来再开：这样浏览器进程一定是先起的那个启动的（同时开的话谁先启动说不准）
 const a = host();
@@ -51,12 +53,15 @@ try {
   assert.ok(await a.until(/^up/, 60000), 'first host page came up: ' + a.lines);
   b = host();
   assert.ok(await b.until(/^up/, 60000), 'second host page came up: ' + b.lines);
-  a.p.stdin.write('stop\n');             // 先起的结束（它自己退出，Job 随之关闭）
-  await a.exited;
-  b.p.stdin.write('stop\n');             // 后起的从现在起再取 3 s
-  const res = await b.until(/^(late|error)/, 20000);
-  console.log(`[webview-two-hosts-check] second host after the first exited: ${res}`);
-  assert.match(res ?? '', /^late [1-9]/, 'the second host page keeps posting after the first host exits');
+  for (const h of [a, b]) assert.ok(h.p.exitCode === null && h.p.signalCode === null, 'both hosts must still be alive');
+  for (const h of [a, b]) {
+    h.p.stdin.end('stop\n');
+    const res = await h.until(/^(late|error)/, 20000);
+    assert.match(res ?? '', /^late [1-9]/, 'live page after stop: ' + h.lines);
+    const code = await Promise.race([h.exited, new Promise(r => setTimeout(() => r('timeout'), 10000).unref())]);
+    assert.equal(code, 0, 'normal host shutdown: ' + h.lines);
+    if (h === a) assert.ok(b.p.exitCode === null && b.p.signalCode === null, 'second host must outlive the first');
+  }
   console.log('[webview-two-hosts-check] ok');
 } finally {
   const hosts = [a, b].filter(Boolean);

@@ -1,5 +1,6 @@
 // gallery --mode silhouette|value: the parts that run in node. Why: the facts are what an AI reads instead of the pictures, so a wrong mask or
 // percentile would mislead silently; and the material swap touches the game's cached assets, so the restore must be exact.
+import { ownDrawTools } from '../picture/probe-draws.mjs';
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import { parseModes, parseGalleryOptions, fileStems, escapeHtml, swapMaterials, silhouetteFacts, valueFacts, MODES } from '../gallery/index.js';
@@ -16,6 +17,13 @@ function picture(w, h, [x0, y0, x1, y1]) {
 }
 
 export async function run({ check }) {
+  const scene = new THREE.Scene(), parent = new THREE.Mesh(), child = new THREE.Mesh();
+  scene.add(parent); parent.add(child); parent.layers.mask = 9;
+  const { only } = ownDrawTools({ scene });
+  const failure = throws(() => only([child], () => {
+    if (parent.visible && parent.layers.mask === 0 && child.layers.mask === 1) throw new Error('isolated');
+  }));
+  check('a drawable parent leaves its child visible and regains its layers after a probe error', failure === 'isolated' && parent.layers.mask === 9);
   // ── options ──
   check('no --mode: no extra pictures', parseModes(undefined, true).length === 0);
   check('a list, duplicates dropped; the channels are modes too', parseModes('silhouette,value,value,roughness', true).join() === 'silhouette,value,roughness' && MODES.length === 7);

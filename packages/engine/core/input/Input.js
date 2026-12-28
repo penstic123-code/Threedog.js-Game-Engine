@@ -132,10 +132,11 @@ export class Input {
     }
     // a second declaration in the same context (same owner or sharing owner) reuses the entry and increments users
     const entry = cur?.by && cur.context === context ? cur : { labelKey: label || cur?.labelKey || name, context, optional, by: owner, users: 0 };
+    // Publish the declaration only once binding has succeeded. A rejected binding acquires no user.
+    const bound = keys !== undefined ? this.bind(name, keys, { owner }) : null;
     if (entry !== cur) this.actions.set(name, entry);
     entry.users = (entry.users ?? 0) + 1;
     this._readable = null;
-    const bound = keys !== undefined ? this.bind(name, keys, { owner }) : null;
     let gone = false;
     return { name, remove: () => {
       if (gone) return; gone = true;
@@ -166,7 +167,7 @@ export class Input {
    * Binding again as the same owner replaces; a DIFFERENT owner binding the same action throws input-bound-twice in dev (release: the later wins).
    * An action nobody declared yet is created in context 'walk' (a module declaring it later sets its context; order does not matter).
    * @param {string | Readonly<Record<string, string | readonly string[]>>} name an action, or { action: keys }
-   * @param {string | readonly string[]} [keys] key names (KeyboardEvent.code, 'PadA', 'Mouse0'); [] = deliberately no key
+   * @param {string | readonly string[] | null} [keys] key names (KeyboardEvent.code, 'PadA', 'Mouse0'); [] = deliberately no key
    * layer 'settings' is the player's rebinding (the settings menu calls it and saves it): it replaces the game's keys of ONE action on the settings layer of 'input.keys';
    * keys null takes the player's choice away (the game's or the default keys show again). Works before the action is declared (a saved binding is restored at start,
    * the module declaring the action comes later).
@@ -213,11 +214,35 @@ export class Input {
     const k = this.keysOf(action)[0]; if (k) { if (down) this._keyDown(k, this.lastDevice); else this._keyUp(k); }
   }
   _keyDown(code, device) {
-    if (this.keys.has(code) || this._muted.has(code)) return;
+    // A real device taking over a scripted hold owns the eventual release.
+    this._scriptOwners?.delete(code);
+    if (this.keys.has(code) || this._muted.has(code)) return false;
     this.keys.add(code); this.justPressed.add(code); this._accP.add(code); this.lastDevice = device;
+    return true;
+  }
+  /** @internal A scripted press may release only its own key, even after blur or a physical re-press. */
+  _scriptPress(code) {
+    if (this._scriptOwners?.has(code)) return null;
+    const device = this.lastDevice, presses = this._accP, frame = this.frameCount;
+    const live = this.justPressed.has(code), pending = presses.has(code);
+    if (!this._keyDown(code, 'keyboard')) return null;
+    const owners = this._scriptOwners ??= new Map();
+    const release = (cancel = false) => {
+      if (owners.get(code) !== release) return;
+      // beginFixed swaps the accumulated set. Once observed, a normal release is required.
+      if (!cancel || presses !== this._accP || frame !== this.frameCount) return this._keyUp(code);
+      if (this.lastDevice === 'keyboard') this.lastDevice = device;
+      owners.delete(code);
+      this.keys.delete(code);
+      if (!live) this.justPressed.delete(code);
+      if (!pending) this._accP.delete(code);
+    };
+    owners.set(code, release);
+    return release;
   }
   /** @internal A muted key is released for good when it is physically up; a trigger that is only eased below the held threshold (analog still above the dead zone) is not up yet */
   _keyUp(code) {
+    this._scriptOwners?.delete(code);
     if (!this.analog.has(code)) this._muted.delete(code);
     if (this.keys.delete(code)) { this.justReleased.add(code); this._accR.add(code); }
   }
@@ -257,8 +282,6 @@ export class Input {
     const k = this._keys.value(action, BASIC_KEYS[action] ?? null) ?? NONE, t = this._touchKeys.get(action);
     return t ? [...k, t] : k;
   }
-  /** @internal Every key that can drive an action: its bound keys, plus each seat's own keys and its '@pad' gamepad keys. The context switch lets go of all of them @param {string} action @returns {string[]} */
-  _sourcesOf(action) { return [...new Set([...this.keysOf(action), ...this.seats.flatMap(s => s._keysOf(action))])]; }
   /** @internal reading an undeclared action is most likely a misspelled name; a declared one nobody bound says how to bind it (dev, once) */
   _known(action) {
     const a = this.actions.get(action);
@@ -329,7 +352,7 @@ export class Input {
    */
   push(name, opts) {
     const h = this.pushOwn(name, opts);
-    this.engine.session.adopt(h);   // a context the game pushed in play is popped when the playthrough ends (session.js scope); one pushed in boot stays
+    this.engine._runtime.adopt(h);   // a context the game pushed in play is popped when the playthrough ends (session.js scope); one pushed in boot stays
     return h;
   }
   /** @internal push() for the engine's own holds (a window's, a cutscene's, a ride's): they end with their owner, not with the playthrough */

@@ -85,6 +85,12 @@ export const specs = [
         const { createTerrain } = threedogTerrain;
         const out = {};
         // 两块相邻的 (lod, skirtLod)：细挨粗、粗挨更粗，以及编辑过的全精度孤块（skirtLod = 远处该有的 lod）挨粗块
+        const flat = createTerrain({ chunkSize: 16, resolution: 16, height: () => 0 });
+        const edge = () => flat.buildChunk(0, 0, null, 0, 1).pos;
+        const before = edge();
+        flat.useEdits(new Map([[flat.key(0, -5), -20]]), new Map());
+        const after = edge();
+        out.corner = flat.gridH(0, -5) === -20 && before.length === after.length && before.every((v, i) => v === after[i]);
         const combos = [[[0, 0], [1, 1]], [[1, 1], [2, 2]], [[0, 2], [2, 2]], [[0, 1], [2, 2]], [[2, 2], [3, 3]], [[3, 3], [4, 4]]];
         const cases = {
           steep: { height: (x, z) => Math.sin(x * 0.1) * 60 + Math.cos(z * 0.08) * 40 },   // 坡度到 6:1（固定两格深的裙边只够 2:1）
@@ -124,6 +130,7 @@ export const specs = [
       })()`));
       const s = JSON.stringify(r);
       console.log('  terrain far seams:', s);
+      check('a pit beyond the shared corner leaves the skirt unchanged', r.corner, s);
       for (const k of ['steep', 'texture', 'island']) check(`${k}：精度不同的接缝都被裙边盖住`, r[k].n > 0 && r[k].bad === 0, s);
       check('岛形块海岸段的裙边挂到岛底', r.coast > 0 && r.short === 0, s);
       check('texture 模式的裙边抄表面 uv、顶点色白', r.tex.skirts > 0 && r.tex.uvSame && r.tex.white, s);

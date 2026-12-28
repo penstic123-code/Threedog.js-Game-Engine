@@ -14,7 +14,7 @@ import { writeAtomic } from '../lib/atomic.mjs';
 import { readBody, jsonReply, orderedQueue, sameToken } from '../vite/local.js';
 
 const file = dir => join(dir, '.threedog/session.json');
-const DEFAULT_MINUTES = 30;   // as long as a dev server that play started keeps running idle (THREEDOG_AUTOSTOP_MIN): the session ends that server with itself
+const DEFAULT_MINUTES = 30;   // independent of the play server's THREEDOG_AUTOSTOP_MIN
 const CALL_MS = 600000;   // a long verify may run minutes: a shorter client wait would give up on a command that is still running, and the retry would run it twice
 const MAX_BODY = 1 << 20;
 
@@ -56,21 +56,19 @@ async function serve(dir, minutes) {
   const token = randomBytes(16).toString('hex');
   const inOrder = orderedQueue();
   let last = Date.now(), busy = 0, exiting = false, idle = null;   // busy: commands accepted and not finished (never exit under one)
-  // the dev server that threedog play started belongs to this working run: it goes down with the session (play.json exists only for servers play started)
-  const cleanup = async () => {
+  const cleanup = () => {
     if (exiting) return;
     exiting = true;
     clearInterval(idle);
-    try { if (existsSync(join(dir, '.threedog/play.json'))) await (await import('./play.mjs')).stopServer(dir, { session: false }); } catch { /* best effort */ }
     try { if (JSON.parse(readFileSync(file(dir), 'utf8')).token === token) rmSync(file(dir), { force: true }); } catch { /* already gone */ }
   };
-  const bye = async () => { await cleanup(); process.exit(0); };
+  const bye = () => { cleanup(); process.exit(0); };
   const server = http.createServer((req, res) => {
     const reply = jsonReply(res);
     if (!sameToken(req.headers['x-threedog-token'], token)) { res.writeHead(403).end(); return; }
     readBody(req, MAX_BODY).then(buf => {
       last = Date.now();
-      if (req.url === '/stop') { cleanup().finally(() => { res.end('bye', () => process.exit(0)); }); return; }
+      if (req.url === '/stop') { cleanup(); res.end('bye', () => process.exit(0)); return; }
       busy++;
       inOrder(async () => {
         let out;

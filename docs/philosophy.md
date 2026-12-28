@@ -45,7 +45,7 @@ The frame order, module requirements, shared values with one formula, the engine
 
 ## WebGPURenderer and TSL
 
-The engine runs exclusively on three.js's `WebGPURenderer`, using TSL (Three.js Shading Language) and node materials. Without WebGPU in the browser, `WebGPURenderer` automatically falls back to its built-in WebGL2 backend and compiles TSL to GLSL, so games write picture code once in TSL and run on both WebGPU and WebGL2. Classic `WebGLRenderer` and hand-written GLSL dual paths are not carried by the engine.
+[Web](WEB-OVERVIEW.md) uses Three.js WebGPURenderer and its built-in WebGL2 fallback. [Native](NATIVE-OVERVIEW.md) uses a Direct3D 12 backend. Both use node materials and TSL. Check effect support and output on each target.
 
 ## What the evidence says so far
 

@@ -39,8 +39,10 @@ export class Calendar {
    * @param {any} engine
    * @param {CalendarOptions} [opts]
    */
-  constructor(engine, { time = 0.33, dayLength = Infinity, day = 1, daysPerSeason = 7, seasons = [], hoursPerDay = 24, latitude = 0, axisTilt = 0 } = {}) {
+  constructor(engine, opts = {}) {
+    const { time = 0.33, dayLength = Infinity, day = 1, daysPerSeason = 7, seasons = [], hoursPerDay = 24, latitude = 0, axisTilt = 0 } = opts;
     /** @internal */ this.engine = engine;
+    /** @internal whether the caller explicitly passed calendar({ time }) */ this._explicitTime = opts?.time !== undefined;
     if (!(dayLength > 0)) throw codedError('calendar-option', fmt(STRINGS.badDayLength, { got: String(dayLength) }));
     if (!(Number.isInteger(day) && day >= 1)) throw codedError('calendar-option', fmt(STRINGS.badDay, { got: String(day) }));
     if (!(latitude >= -90 && latitude <= 90)) throw codedError('calendar-option', fmt(STRINGS.badLatitude, { got: String(latitude) }));
@@ -67,6 +69,23 @@ export class Calendar {
     /** @internal */ this._sched = new Schedule(this);
   }
 
+  /**
+   * Seed the calendar's starting time from another module (e.g. `sky({ time })`) only when the caller
+   * did not pass an explicit `calendar({ time })`. Returns true when seeded or already matching, false on conflict.
+   * @internal
+   * @param {number} tod fraction of day in [0, 1)
+   * @returns {boolean}
+   */
+  seedDefaultTime(tod) {
+    const norm = tod - Math.floor(tod);
+    if (!this._explicitTime) {
+      this.timeOfDay = norm;
+      this._sched.rebase();
+      return true;
+    }
+    return Math.abs(norm - this.timeOfDay) <= 1e-4;
+  }
+
   /** @internal days since the origin, fractional (0 while dayLength is Infinity) */
   _x() { return this._tod0 + (this.engine.time.now('calendar') - this._t0) / this._dayLength; }
   /** @internal move the origin to `day` at `tod` now */
@@ -81,11 +100,11 @@ export class Calendar {
     if (typeof v !== 'number' || !Number.isFinite(v)) throw codedError('calendar-option', fmt(STRINGS.badTimeOfDay, { got: JSON.stringify(v) ?? String(v) }));
     this._origin(this.day, v - Math.floor(v));
   }   // not ((v % 1) + 1) % 1: that turns 0.3 into 0.30000000000000004
-  /** Day number (1-based); writing it fires no day:start @type {number} */
+  /** Day number (1-based); writing it fires no day:start and resets clock-time timers' baseline @type {number} */
   get day() { return this._day0 + Math.floor(this._x()); }
   set day(v) {
     if (!(Number.isInteger(v) && v >= 1)) throw codedError('calendar-option', fmt(STRINGS.badDay, { got: String(v) }));
-    this._origin(v, this.timeOfDay); this._lastDay = v; this._season = this.season;
+    this._origin(v, this.timeOfDay); this._lastDay = v; this._season = this.season; this._sched.rebase();
   }
   /**
    * Calendar seconds per day (1 hour = dayLength / hoursPerDay calendar seconds; at time.rate 1 calendar seconds equal real seconds); Infinity = the time of

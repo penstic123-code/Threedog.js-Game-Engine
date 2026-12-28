@@ -6,6 +6,8 @@
 // every node before its children, depth first. Mesh names come later, asynchronously, so they are taken after all node names. loadOrder is that order, once.
 import { sanitize } from 'threedog/spelling';
 
+export const loadedScene = doc => doc.getRoot().getDefaultScene() ?? doc.getRoot().listScenes()[0];
+
 /** Where a node sits, so two nodes with one name can be told apart: Armature/spine/weapon (mesh) */
 const pathOf = n => { const up = []; for (let x = n; x; x = x.getParentNode()) up.unshift(sanitize(x.getName() || '(unnamed)')); return `${up.join('/')}${n.getMesh() ? ' (has mesh)' : ''}`; };
 
@@ -23,11 +25,13 @@ function loadOrder(doc) {
  * @returns {Map<any, string>} node -> loader name
  */
 export function loaderNames(doc) {
-  const seen = new Map(), out = new Map();
+  // Reserve names across all scenes, but expose only nodes reachable from gltf.scene.
+  const seen = new Map(), out = new Map(), loaded = new Set();
+  loadedScene(doc)?.traverse(node => loaded.add(node));
   for (const { raw, node } of loadOrder(doc)) {
     if (!raw) continue;
     const s = sanitize(raw), k = seen.get(s) ?? 0; seen.set(s, k + 1);
-    if (node && raw) out.set(node, k ? `${s}_${k}` : s);
+    if (loaded.has(node)) out.set(node, k ? `${s}_${k}` : s);
   }
   return out;
 }

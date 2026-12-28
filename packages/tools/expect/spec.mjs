@@ -8,7 +8,7 @@ import { evaluate, rangeText, whyText, backendText, reasonText } from './evaluat
 import { findPoint, pointUrl } from '../hub/points.mjs';
 import { pagePicture } from '../picture/check.mjs';
 import { drawnBy } from '../lib/page-url.mjs';
-import { SOFTWARE_RENDERER } from '../browser.mjs';
+import { rendererKind } from '../browser.mjs';
 import { viewSize } from '../lib/shot-name.mjs';
 import { settleUi } from '../lib/shot-page.mjs';
 import { waitLoaded } from '../wait-engine.mjs';
@@ -45,7 +45,7 @@ const readingRun = (mine, point, size = null) => async ({ ev, page, check }) => 
   }
   // the kind written next to the renderer (as shot writes it) is the one the page really drew with: GPU by default, software under --software
   const r = await ev(() => engine.describe().renderer);
-  const backend = `${drawnBy(r)} · ${SOFTWARE_RENDERER.test(r?.gpu ?? '') ? 'software' : 'gpu'}`;
+  const backend = `${drawnBy(r)} · ${rendererKind(r?.gpu)}`;
   checkResults(evaluate(mine, assemble({ describe, halted, picture, backend, seen }), { point }), { point, check });
 };
 
