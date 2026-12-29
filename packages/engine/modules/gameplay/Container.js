@@ -10,6 +10,7 @@ import { fmt, DEV } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { failure } from '../../core/ops/opsFail.js';
 import { sig, freeze, checkCount, canTrade, acceptsFrom, putIn, placeIn, recordChange, publishChanges, loadEntries } from './boxOps.js';
+import { validCountId } from './countStore.js';
 import { codedError } from '../../core/base/errorHints.js';
 
 // Developer messages (warned once in DEV): add doesn't throw when full, which an AI would hardly notice
@@ -32,6 +33,18 @@ export function checkCapacity(capacity) {
     throw codedError('container', `capacity must be a non-negative integer or Infinity, got ${capacity}`);
 }
 
+function slotsUsed(inv, rows) {
+  let n = 0;
+  for (const e of rows) n += Math.ceil(e.count / inv.item(e.id).stack);
+  return n;
+}
+
+function totalWeight(inv, rows) {
+  let w = 0;
+  for (const e of rows) w += e.count * (inv.item(e.id).weight ?? 0);
+  return w;
+}
+
 export class Container {
   /** @internal Get it via inventory.of(id, opts); don't use new directly */
   constructor(inv, id, { capacity = Infinity, maxWeight = Infinity } = {}) {
@@ -40,22 +53,31 @@ export class Container {
     /** Slot limit (Infinity = no limit) */ this.capacity = capacity;
     /** Weight limit, sum of item weight × count (Infinity = no limit) */ this.maxWeight = maxWeight;
     /** @internal { key, id, count, data, sig } in insertion order */ this._entries = [];
+    /** @internal */ this._counts = null;
     this.seeded = false;      // starting contents were placed on creation: still saved when emptied, so a load doesn't treat it as new and place them again
     /** @internal authored starting goods (container(id, { items })): what a save older than the content puts back */ this._start = null;
   }
 
+  /** @internal Plain counts resolve against the current game save object. */
+  get _rows() { return this._counts ? this._counts.entries() : this._entries; }
+
   /** How many of an item (all entries of that id) or of one entry (key). @param {string} x @returns {number} */
-  count(x) { let n = 0; for (const e of this._entries) if (e.key === x || e.id === x) n += e.count; return n; }
+  count(x) {
+    if (this._counts) return this._counts.count(x);
+    let n = 0;
+    for (const e of this._entries) if (e.key === x || e.id === x) n += e.count;
+    return n;
+  }
   /** At least n (default 1) of an item or key? @param {string} x @param {number} [n] @returns {boolean} */
   has(x, n = 1) { return this.count(x) >= n; }
   /** One entry by key: { key, id, count, data, def }, or undefined. @param {string} key */
   get(key) { const e = this._find(key); return e ? this._view(e) : undefined; }
   /** Every entry: [{ key, id, count, data, def }] (data is undefined for plain items; for custom UI). */
-  list() { return this._entries.map(e => this._view(e)); }
+  list() { return this._rows.map(e => this._view(e)); }
   /** Slots used (an entry of 150 arrows with stack 99 uses 2). */
-  get slotsUsed() { let n = 0; for (const e of this._entries) n += Math.ceil(e.count / this.inv.item(e.id).stack); return n; }
+  get slotsUsed() { return slotsUsed(this.inv, this._rows); }
   /** Total weight (item weight × count; items without weight weigh 0). */
-  get weight() { let w = 0; for (const e of this._entries) w += e.count * (this.inv.item(e.id).weight ?? 0); return w; }
+  get weight() { return totalWeight(this.inv, this._rows); }
 
   /**
    * How many more fit (0 = none, Infinity = no limit): of an item without data, of an item with this data, or of the same kind as an existing entry key.
@@ -65,10 +87,10 @@ export class Container {
    * @returns {number}
    */
   room(x, data) {
-    if (!isKey(x)) return this._room(x, data === undefined ? undefined : copyData('room', x, data));
+    if (!isKey(x)) return this._room(x, data === undefined ? undefined : copyData('room', x, data), this, true);
     const src = this.inv._containers.entry(x);
     if (!src) throw codedError('container', fmt(STRINGS.noKey, { fn: 'room', key: x, box: this.id, keys: this._keys() }));
-    return this._room(src.id, src.data);
+    return this._room(src.id, src.data, this, true);
   }
 
   /**
@@ -162,6 +184,7 @@ export class Container {
    */
   setData(key, data, n) {
     DEV && this.inv.engine.ops.guard('container.setData');
+    if (this._counts) throw codedError('container', 'setData cannot store piece data in counts. Use a regular container.');
     const e = this._find(key);
     if (!e) throw codedError('container', fmt(STRINGS.noKey, { fn: 'setData', key, box: this.id, keys: this._keys() }));
     if (n !== undefined) checkCount(`setData('${key}')`, 'n', n);
@@ -193,21 +216,36 @@ export class Container {
   // ---------- internal ----------
 /** Dry run of trade: true, or 'notEnough' / 'full'. Removes A from a copy, then asks that copy whether B fits (the same trick transfer uses) @internal */
   _canTrade(take, give, takeN, giveN, data) { return canTrade(this, take, give, takeN, giveN, data); }
-  /** @internal */ _find(key) { return this._entries.find(e => e.key === key) || null; }
-  /** @internal */ _keys() { return this._entries.map(e => e.key).join(', ') || 'none'; }
+  /** @internal */ _find(key) { return this._counts ? this._counts.entry(key) : this._entries.find(e => e.key === key) || null; }
+  /** @internal */ _keys() { return this._rows.map(e => e.key).join(', ') || 'none'; }
   /** @internal */ _view(e) { return { key: e.key, id: e.id, count: e.count, data: e.data, def: this.inv.item(e.id) }; }
   /** Entries an item id or key refers to; for an id, plain entries first @internal */
   _of(x) {
+    if (this._counts) {
+      const row = this._counts.entry(x);
+      return row ? [row] : [];
+    }
     if (isKey(x)) return this._entries.filter(e => e.key === x);
     const all = this._entries.filter(e => e.id === x);
     return [...all.filter(e => e.data === undefined), ...all.filter(e => e.data !== undefined)];
   }
-  /** Room for an item with this (already copied) data @internal */
-  _room(id, data) {
-    const def = this.inv.item(id), st = def.stack, s = sig(data);
-    const into = (data === undefined || st > 1) && this._entries.find(e => e.id === id && e.sig === s);
-    let n = (into ? (st - into.count % st) % st : 0) + Math.max(0, this.capacity - this.slotsUsed) * st;
-    if (def.weight > 0) n = Math.min(n, Math.floor((this.maxWeight - this.weight) / def.weight + 1e-9));
+  /** Apply this destination's limits to current stock or a detached trial after payment. @internal */
+  _room(id, data, stock = this, query = false) {
+    if (this._counts && (data !== undefined || !validCountId(id))) return 0;
+    const def = this.inv.item(id), weigh = def.weight > 0 && this.maxWeight !== Infinity;
+    // Writes and their trials must round-trip through the save format. Keep room()'s
+    // Infinity for an unrestricted ordinary bag until it reaches the numeric limit.
+    let n = Math.max(0, Number.MAX_SAFE_INTEGER - stock.count(id));
+    if (query && !this._counts && n && this.capacity === Infinity && !weigh) return Infinity;
+    if (this.capacity === Infinity && !weigh) return n;
+    const rows = stock._rows;
+    if (this.capacity !== Infinity) {
+      const st = def.stack, s = sig(data);
+      const into = (data === undefined || st > 1) && rows.find(e => e.id === id && e.sig === s);
+      const partial = into ? (st - into.count % st) % st : 0;
+      n = Math.min(n, partial + Math.max(0, this.capacity - slotsUsed(this.inv, rows)) * st);
+    }
+    if (weigh) n = Math.min(n, Math.floor((this.maxWeight - totalWeight(this.inv, rows)) / def.weight + 1e-9));
     return Math.max(0, n);
   }
 /**
@@ -217,6 +255,7 @@ export class Container {
   _accepts(src, item, n) { return acceptsFrom(this, src, item, n); }
   /** Put k pieces in at index at, merging with an equal entry where the item stacks; returns the key of the last entry used @internal */
   _place(id, k, data, key, at) {
+    if (this._counts) { this._counts.change(id, k); return id; }
     const s = sig(data), st = this.inv.item(id).stack;
     if (data === undefined || st > 1) {
       let e = this._entries.find(x => x.id === id && x.sig === s);
@@ -231,11 +270,12 @@ export class Container {
   /** Take k out of an entry without the guard @internal */
   _take(e, k, changes) {
     e.count -= k;
-    if (!e.count) this._entries.splice(this._entries.indexOf(e), 1);
+    if (this._counts) this._counts.change(e.id, -k);
+    else if (!e.count) this._entries.splice(this._entries.indexOf(e), 1);
     recordChange(this, changes, 'remove', e.id, k, e.key);
   }
   /** Save form: plain { id, count }, with data { id, count, key, data } @internal */
-  _save() { return this._entries.map(e => e.data === undefined ? { id: e.id, count: e.count } : { id: e.id, count: e.count, key: e.key, data: e.data }); }
+  _save() { return this._rows.map(e => e.data === undefined ? { id: e.id, count: e.count } : { id: e.id, count: e.count, key: e.key, data: e.data }); }
 /** Read a saved list. Saves can come from a file the player imported, so each row is checked; a bad row is dropped with a warning @internal */
   _load(list) { loadEntries(this, list); }
 }

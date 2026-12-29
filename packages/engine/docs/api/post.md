@@ -10,15 +10,15 @@
   - `active: boolean` Whether the post chain runs: an effect is on
 
 ## Data structures
-- **PostEffect** An effect as data, the form post.add() takes. node (WebGPURenderer): returns the effect's output color node built on input (the color node so far); called again only when a param that is not a number, boolean, color or vector changes (those are live in ctx.p). slot: a PostSlot; typed as any string too because a slot in a plain JS object (an effect returned from a function) is a string to TypeScript, and the chain throws on an unknown slot naming the valid ones. order: position inside the slot, low first; ties keep the order the names were first added in (a name keeps that place when it is switched off and on: handle.enabled = false pauses it in place). update: apply new params in place; without it set() rebuilds the implementation.
+- **PostEffect** An effect as data, the form post.add() takes. node() builds the output color from input and can run again on graph changes. Use ctx.p for live uniform parameters. slot: a PostSlot; typed as any string too because a slot in a plain JS object (an effect returned from a function) is a string to TypeScript, and the chain throws on an unknown slot naming the valid ones. order: position inside the slot, low first; ties keep the order the names were first added in (a name keeps that place when it is switched off and on: handle.enabled = false pauses it in place). update is accepted for compatibility. Node effects use ctx.p and ctx.params and do not call update().
   - `name: string`
   - `node?: (input: any, ctx: PostNodeContext) => any`
   - `slot?: PostSlot | (string & {})`
   - `order?: number`
   - `enabled?: boolean`
-  - `needsBuffers?: ("normal" | "diffuse" | "velocity" | …)[] | ((params) => ("normal" | "diffuse" | "velocity" | …)[]) | …`
+  - `needsBuffers?: ("normal" | "diffuse" | "velocity" | …)[] | ((params) => ("normal" | "diffuse" | "velocity" | …)[] | undefined | …) | …`
   - `backend?: "webgpu"`
-  - `levels?: Partial<Record<"low" | "medium" | "high" | "ultra", Record<…`
+  - `levels?: Partial<Record<"low" | "medium" | "high", Record<string, an…`
   - `facts?: () => Record<string, any> | null`
   - `about?: Record<string, any>`
   - `params?: Record<string, any>`

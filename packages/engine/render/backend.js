@@ -13,6 +13,7 @@ import { moduleOwnerOf } from '../core/scene/things.js';
 import { checkVertexInputs } from './vertexInputs.js';
 import { checkBindingLimits } from './bindingLimits.js';
 import { canvasViewportOf } from './threeCompat.js';
+import { hookRendererMethod } from './rendererHooks.js';
 import { whyNoWebGPU, addWebGPURule, webglOnlyOn } from './backendCheck.js';
 
 export { whyNoWebGPU, addWebGPURule, webglOnlyOn };
@@ -69,13 +70,15 @@ const NODE_PROGRAMS = new WeakMap(), BUILD_COUNT = new WeakMap(), RECENT = [], R
 notePatch('node-builder-hook', "renderer.debug.onNodeBuilderCreated of a WebGPURenderer: remembers the render object built per material and counts each program's vertex inputs, sampled textures and samplers " +
   "before its code is written (that builder's buildCode), a game's own hook still runs (render/backend.js)", () => {},
   { scope: 'engine renderer', lost: "on WebGPU: shader errors no longer name the material, shaderCost and the program costs in inspect.perf stay empty, and a program over the device's vertex inputs or texture bindings fails with three's raw pipeline error" });
-/** @internal core/engine/Engine.js: on WebGPURenderer, remember the render object three builds per material (a game's own hook still runs) @param {any} r */
-export function watchNodePrograms(r) {
-  const d = r?.debug;
-  if (!d || d._threedogPrograms) return;
-  const prev = d.onNodeBuilderCreated;
+const PROGRAM_HOOKS = new WeakMap();
+/** @internal core/engine/Engine.js: remember the render object per material while attached. @param {any} r @param {AbortSignal} [signal] */
+export function watchNodePrograms(r, signal) {
+  hookRendererMethod(PROGRAM_HOOKS, r?.debug, 'onNodeBuilderCreated', signal, r, prev => programHook(r, prev));
+}
+
+function programHook(r, prev) {
   BUILD_COUNT.set(r, 0);
-  d.onNodeBuilderCreated = (builder, ro) => {
+  return (builder, ro) => {
     BUILD_COUNT.set(r, (BUILD_COUNT.get(r) ?? 0) + 1);
     if (!PROD) noteLightKey(r, ro);   // a dev reading (describe().perf.compiles): a production build leaves the recorder out
     if (ro?.material && patchOn('node-builder-hook')) {
@@ -86,7 +89,6 @@ export function watchNodePrograms(r) {
     }
     prev?.(builder, ro);
   };
-  d._threedogPrograms = true;
 }
 
 // Light set key changes (describe().perf.compiles): three's LightsNode.customCacheKey puts each built-in light's id, castShadow and shadow node version into the

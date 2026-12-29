@@ -13,6 +13,14 @@ export function run({ check }) {
     '}',
   ].join('\n'));
   check('a repeated schema default belongs to the function that reads the options', repeatedDefaults(sf).map(x => x.line).join() === '3');
+  const quoted = src([
+    'function foo(opts) {',
+    "  const p = readParams('foo', { 'radius': { 'default': 7 }, color: { default: 'red' }, mark: {} }, opts);",
+    "  const { radius = 5, 'color': tint = 'blue', mark = 0 } = p;",
+    '}',
+  ].join('\n'));
+  check('quoted schema keys and destructured labels identify the same defaults',
+    repeatedDefaults(quoted).map(x => x.msg.split("'")[1]).join() === 'radius,color');
   const call = text => src('function x({ keys, pad, xKeys: fire, ...rest }) { ' + text + ' }').statements[0].body.statements[0].expression;
   for (const c of [call("checkOptions('x()', rest, ['radius']);"), call("readParams('x', { radius: {} }, rest);")]) {
     const { js } = optionKeys(c.getSourceFile(), c, c.expression.getText() === 'readParams');

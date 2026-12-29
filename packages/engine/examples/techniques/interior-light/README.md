@@ -59,7 +59,7 @@ window dark but still readable if the game needs it readable. Check from the cam
 - **Baked (static rooms)**: lightmaps from Blender give per-surface bounce at no run-time cost when the room does not change (recipe 19).
 
 ## The engine helper (optional convenience)
-`threedog lib pull interior-light` copies `interiorLight.js` and this README into the game; the probes are `engine.gfx.probes.bake` itself.
+`threedog lib pull interior-light --examples` copies `interiorLight.js` and this README into the game; the probes are `engine.gfx.probes.bake` itself.
 - The room's exposure and ambient are the engine's own area: `engine.gfx.areas.add({ box, blend, exposure: { compensation, min, max }, ambient })` (picture/index.js). While the camera
   is inside the box the area applies, fading in over `blend` metres from its edge (the doorway), and out again when the camera leaves; `.remove()` on the handle undoes it. `ambient` is one factor
   on `scene.environmentIntensity` and on the hemisphere lights (`engine.gfx.areas.scale(hemi)` for the game's own); the auto exposure reads the exposure part,

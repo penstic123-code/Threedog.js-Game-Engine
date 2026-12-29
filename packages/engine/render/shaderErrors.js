@@ -3,6 +3,7 @@
 // (render/fx/patchNodes.tsl.js); a node build error carries the same name (render/fx/nodeErrors.tsl.js). Compile / pipeline errors come later,
 // from code three generated from nodes, so this names the material, mesh and patches on it.
 import { setConsoleFunction, getConsoleFunction } from 'three/webgpu';
+import { subscribe } from './rendererHooks.js';
 import { findNodeBuild } from './backend.js';
 import { nodeBuilderStateOf } from './threeCompat.js';
 import { materialPatches } from './patches.js';
@@ -66,9 +67,15 @@ function explainPipelineError(message) {
 // renderer -> what the engine does about a pipeline that failed for one material (core/engine/Engine.js gives it): the post chain holds the effect
 // that draws with it. Why here: the device reports a failed pipeline by its label only, and this file is where a label becomes a material and its owner.
 const ON_FAIL = new WeakMap();
-/** "[threedog] WebGPU pipeline failed for <owner>: <what the engine did about it, or how to find the cause>." @param {number} id material id @param {any} [r] the renderer, when the report came with one */
-function pipelineFailed(id, r) {
-  const ro = findNodeBuild(x => x.material?.id === id), did = ON_FAIL.get(r ?? ro?.renderer)?.(id);
+/** @param {number} id material id @param {Iterable<any>} [renderers] live renderers on the device */
+function pipelineFailed(id, renderers) {
+  const ro = findNodeBuild(x => x.material?.id === id);
+  let did;
+  // Each post chain checks ownership by material id. A shared device has no single renderer.
+  for (const r of renderers ?? [ro?.renderer]) {
+    did = ON_FAIL.get(r)?.(id);
+    if (did) break;
+  }
   return `[threedog] WebGPU pipeline failed for ${ro ? nodeOwner(ro) : `material #${id} (not among the recent builds)`}: ${did || NODE_HINT}.`;
 }
 
@@ -78,7 +85,7 @@ function pipelineFailed(id, r) {
 // uses for it. three's async path (compileAsync) reports such a failure itself, through the console line explainPipelineError reads.
 notePatch('pipeline-internal-scope', "createRenderPipeline of the WebGPURenderer's GPUDevice: an 'internal' error scope around three's call, so a pipeline the driver's compiler refuses is named with its material, and a post effect that owns it is held", () => {},
   { scope: 'engine renderer', lost: 'a pipeline the driver refuses keeps failing every frame with no name, and its post effect stays on' });
-const scoped = new WeakSet(), memoryWatched = new WeakSet();
+const scoped = new WeakMap(), memoryWatched = new WeakMap();
 
 // The device raises an out-of-memory error outside every scope (a texture, buffer or render target that did not fit): three's own onuncapturederror hands it to
 // renderer.onError, which prints the browser's one line, and the picture shows black textures. This listens next to it (addEventListener does not replace
@@ -109,17 +116,20 @@ const gpuDevice = r => { const d = r?.backend?.device; return d?.pushErrorScope 
  */
 export function watchGpuMemory(r, onMemory, signal) {
   const device = gpuDevice(r);
-  if (!device?.addEventListener || memoryWatched.has(device)) return;
-  memoryWatched.add(device);
-  signal?.addEventListener('abort', () => memoryWatched.delete(device), { once: true });   // a later engine on the same device watches it again
+  if (device?.addEventListener) subscribe(memoryWatched, device, signal, r, { r, onMemory }, installMemoryWatcher);
+}
+
+function installMemoryWatcher(device, owners) {
   let said = false;   // one report per device: an exhausted device raises the error on every allocation, which would fill the console
-  device.addEventListener('uncapturederror', ev => {
+  const report = ev => {
     // the standard WebGPU class (a global where WebGPU exists); no global, no WebGPU device to raise one
     if (said || typeof GPUOutOfMemoryError === 'undefined' || !(ev?.error instanceof GPUOutOfMemoryError)) return;
     said = true;
-    console.error(memoryText(r, ev.error));
-    onMemory?.();
-  }, { signal });
+    console.error(memoryText(owners.values().next().value.r, ev.error));
+    for (const owner of owners.values()) owner.onMemory?.();
+  };
+  device.addEventListener('uncapturederror', report);
+  return () => device.removeEventListener('uncapturederror', report);
 }
 
 /**
@@ -129,27 +139,30 @@ export function watchGpuMemory(r, onMemory, signal) {
  */
 export function watchPipelineBuilds(r, signal) {
   const device = gpuDevice(r);
-  if (!device || scoped.has(device)) return;
-  scoped.add(device);
+  if (device) subscribe(scoped, device, signal, r, r, installPipelineScope);
+}
+
+function installPipelineScope(device, owners) {
   const create = device.createRenderPipeline;
   const scopedCreate = function (desc) {
-    if (!r || !patchOn('pipeline-internal-scope')) return create.call(this, desc);
-    const label = String(desc?.label ?? '');   // read now: three reuses one descriptor object and resets it after the call
+    if (!owners.size || !patchOn('pipeline-internal-scope')) return create.call(this, desc);
+    // An internal scope consumes the error. Only take ownership of material pipelines
+    // we can report, leaving texture passes and the caller's own pipelines alone.
+    const material = /^renderPipeline_.*_(\d+)$/.exec(desc?.label ?? '');
+    if (!material) return create.call(this, desc);
+    const id = Number(material[1]);   // three resets the descriptor after the call
     this.pushErrorScope('internal');
     try { return create.call(this, desc); }
     finally {
       this.popErrorScope().then(err => {
-        const m = err && /^renderPipeline_.*_(\d+)$/.exec(label);
-        if (m && r) console.error(`${pipelineFailed(+m[1], r)} The device said: ${err.message}`);
+        if (err && owners.size) console.error(`${pipelineFailed(id, owners.values())} The device said: ${err.message}`);
       }, () => { /* the device was lost: its own report covers it */ });
     }
   };
   device.createRenderPipeline = scopedCreate;
-  signal?.addEventListener('abort', () => {
-    r = null;
-    scoped.delete(device);
+  return () => {
     if (device.createRenderPipeline === scopedCreate) device.createRenderPipeline = create;
-  }, { once: true });
+  };
 }
 
 /** The explanation for three's node build-error log ('THREE.TSL: TypeError: ...', NodeManager), or '' (another message) @param {string} message */

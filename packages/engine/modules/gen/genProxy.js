@@ -43,7 +43,7 @@ export async function runProxy(graph, msg, o) {
   const protos = new Map(await Promise.all([...models].map(async ([k, m]) => [k, await protoOf(E, graph, m)])));
   const it = steps(outs, protos, msg);
   let r;
-  if (E.jobs && (o.stream || E.jobs.live)) r = await E.jobs.add(it, { priority: o.priority });
+  if (E.jobs && (o.stream || E.jobs.live)) r = await E.jobs.add(it, { priority: o.priority, label: 'gen:' + msg.kind + ' merge' });
   else { let s; while (!(s = it.next()).done); r = s.value; }
   graph._stats.merges += r.merged;   // mergeCommon calls: what a second start with the output in the cache does not make
   return r;

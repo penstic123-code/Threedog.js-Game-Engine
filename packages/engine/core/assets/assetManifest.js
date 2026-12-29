@@ -14,7 +14,8 @@ const STRINGS = {
 /** Keys of a manifest / asset pack: anything else is a typo (readParams throws with "did you mean") */
 const MANIFEST_KEYS = ['name', 'base', 'models', 'textures', 'sounds', 'fonts'];
 /** Keys of one fonts entry: the file, the CSS family it registers (default: the asset name), FontFace descriptors, and the usual asset flags */
-const FONT_KEYS = ['url', 'family', 'weight', 'style', 'stretch', 'unicodeRange', 'display', 'featureSettings', 'variationSettings', 'critical', 'preload'];
+const FONT_FACE_KEYS = ['family', 'weight', 'style', 'stretch', 'unicodeRange', 'display', 'featureSettings', 'variationSettings'];
+const FONT_KEYS = ['url', ...FONT_FACE_KEYS, 'critical', 'preload'];
 /** What the 'optimized' pack replaces in an entry: the file (so a generator or Texture it replaces goes too: build is checked before url). Everything else stays the game's */
 const FILE_KEYS = new Set(['url', 'lods', 'node', 'build', 'texture']);
 const without = (o, keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.has(k)));
@@ -85,6 +86,7 @@ function sameSource(old, next) {
   if (x.fallback !== y.fallback || !!x.critical !== !!y.critical) return false;
   if (old.url !== next.url || x.build !== y.build || x.texture !== y.texture || x.node !== y.node || (x.cache === false) !== (y.cache === false)) return false;
   if (next.type === 'texture' && ((x.color === false) !== (y.color === false) || !!x.pixelated !== !!y.pixelated || JSON.stringify(x.repeat) !== JSON.stringify(y.repeat))) return false;
+  if (next.type === 'font' && FONT_FACE_KEYS.some(k => x[k] !== y[k])) return false;
   return JSON.stringify(x.params ?? null) === JSON.stringify(y.params ?? null);
 }
 
@@ -110,7 +112,11 @@ function applyEntry(a, fresh, hot) {
     // Selection and residency affect future requests, not the decoded value.
     // Keep the options identity used by an in-flight publication. Entries
     // own their options even when the caller supplied a frozen descriptor.
-    if (type === 'model') old.opts.lods = opts.lods;
+    if (type === 'model') {
+      old.opts.lods = opts.lods;
+      old.opts.animation = opts.animation;
+    }
+    if (type === 'sound') old.opts.bus = opts.bus;
     if (old.opts.preload !== opts.preload) {
       old.opts.preload = opts.preload;
       if (type === 'texture') for (const v of a.entries.values()) {

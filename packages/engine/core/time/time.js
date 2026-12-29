@@ -91,7 +91,7 @@ export class Time {
     const v = saveValues('time'), chans = Object.create(null);
     for (const [name, now] of Object.entries(d?.channels ?? {})) chans[name] = v.num(now, `channels.${name}`, { min: 0, max: SAVE_MAX_SECONDS, fallback: 0 });
     const timers = (Array.isArray(d?.timers) ? d.timers : []).filter(t => {
-      if (Number.isFinite(t?.due) && t.due >= 0 && t.due <= SAVE_MAX_SECONDS && typeof t.event === 'string' && typeof t.channel === 'string' && (t.name == null || typeof t.name === 'string') && (t.every == null || t.every === 0 || (Number.isFinite(t.every) && t.every >= MIN_EVERY))) return true;
+      if (Number.isFinite(t?.due) && t.due >= 0 && t.due <= SAVE_MAX_SECONDS && typeof t.event === 'string' && t.event && typeof t.channel === 'string' && (t.name == null || typeof t.name === 'string') && (t.every == null || t.every === 0 || (Number.isFinite(t.every) && t.every >= MIN_EVERY))) return true;
       v.drop('timers[]', t); return false;
     });
     v.done();
@@ -115,14 +115,16 @@ export class Time {
     if (this._ch.has(name)) return this;
     if (name === 'real' || name === 'ambient') throw codedError('unknown-name', `engine.time.channel('${name}'): '${name}' is a built-in view of the time source, pick another name`);
     if (parent != null && !this._ch.has(parent)) throw codedError('unknown-name', `engine.time.channel('${name}', { parent: '${parent}' }): no channel '${parent}'. Channels: ${this.channels().join(', ')}`);
-    const saved = this._pending[name]; delete this._pending[name];
+    const saved = this._pending[name];
     // put now in place before defining the speed stack: entries in the stack saved against this channel's clock restore the remaining time from its now
     const ch = { name, parent, now: saved ?? 0, stack };
     this._ch.set(name, ch);
+    try { this.engine.mod.define(stack, { min: 0 }); }
+    catch (error) { this._ch.delete(name); throw error; }
+    delete this._pending[name];
     this._chList.push(ch);
     if (this._chList.length > this._scales.length) this._scales = new Float64Array(this._chList.length * 2);
     this._order = null;
-    this.engine.mod.define(stack, { min: 0 });
     return this;
   }
   /**
@@ -133,8 +135,9 @@ export class Time {
    * @example ctx.track(engine.time.onMove(() => { if (engine.time.now('calendar') > nextTide) tide.turn(); }))
    */
   onMove(fn) {
-    this._onMove = [...this._onMove, fn];
-    return { remove: () => { const i = this._onMove.indexOf(fn); if (i >= 0) { const next = this._onMove.slice(); next.splice(i, 1); this._onMove = next; } } };
+    const listener = () => fn();
+    this._onMove = [...this._onMove, listener];
+    return { remove: () => { const i = this._onMove.indexOf(listener); if (i >= 0) { const next = this._onMove.slice(); next.splice(i, 1); this._onMove = next; } } };
   }
   /** Channel names */
   channels() { return [...this._ch.keys()]; }
@@ -228,6 +231,9 @@ export class Time {
    */
   schedule(ch, seconds, fnOrEvent, data, every = 0) {
     if (ch !== 'real') this._get(ch);
+    if (typeof fnOrEvent !== 'function' && !(typeof fnOrEvent === 'string' && fnOrEvent)) {
+      throw codedError('time-interval', 'A timer needs a function or a non-empty event name', TypeError);
+    }
     const t = typeof fnOrEvent === 'string' ? { ch, due: this.now(ch) + seconds, event: fnOrEvent, data, every, dead: false }
       : { ch, due: this.now(ch) + seconds, fn: fnOrEvent, every, dead: false };
     this._q.add(t);

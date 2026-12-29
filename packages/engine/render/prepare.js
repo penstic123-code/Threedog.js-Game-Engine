@@ -3,6 +3,7 @@
 // renderer.compileAsync(object, camera, scene) against the scene's own lights and environment and the target the scene draws into, as start() does.
 // Shown only once that settles; content whose materials are all known (the common case: kits, terrain, plants) is shown at once.
 // Plain three.js equivalent: for (const t of textures) renderer.initTexture(t); await renderer.compileAsync(obj, camera, scene); scene.add(obj)
+import { codedError } from '../core/base/errorHints.js';
 import { freeParts } from '../core/base/freeParts.js';
 import { programCount } from './backend.js';
 import { compileForFrame } from './passCompile.js';
@@ -32,6 +33,22 @@ function visitDraws(root, camera, visit) {
       const m = material[group.materialIndex];
       if (m?.visible) visit(m, kind);
     }
+  });
+}
+
+// A tool can halt after a batch has already subscribed to the next frame.
+// Release both subscriptions on every exit. The caller checks the abort reason.
+function nextBatch(engine, signal) {
+  return new Promise(resolve => {
+    const finish = () => {
+      frame.remove();
+      halt.remove();
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const frame = engine.onFrame(finish);
+    const halt = engine.mod.get('halt').watch(() => { if (engine._runtime.halted) finish(); });
+    signal.addEventListener('abort', finish, { once: true });
   });
 }
 
@@ -87,12 +104,32 @@ export class Prepare {
   mark(root) {
     visitDraws(root, this.engine.camera, (m, kind) => this._know(m, kind, true));
   }
+  // The array overload explicitly opts into precompiling independent geometry,
+  // including chunks that share an already compiled material. No reparenting.
+  async batch(roots, { perFrame = 1, signal } = {}) {
+    if (!Number.isSafeInteger(perFrame) || perFrame < 1)
+      throw codedError('gfx-prepare-arg', 'gfx.prepare: perFrame must be a positive integer, e.g. 2.', TypeError);
+    const e = this.engine, list = [...roots];
+    if (list.some(o => !o?.isObject3D))
+      throw codedError('gfx-prepare-arg', 'gfx.prepare: pass an array of Object3D chunks (meshes or groups).', TypeError);
+    const stop = signal ? AbortSignal.any([e.signal, signal]) : e.signal;
+    stop.throwIfAborted();
+    if (!e.ready) return;
+    for (let i = 0; i < list.length; i++) {
+      if (i && i % perFrame === 0 && !e._runtime.headless && !e._runtime.halted) {
+        await nextBatch(e, stop);
+        stop.throwIfAborted();
+      }
+      await this.run(list[i], false, true);
+      stop.throwIfAborted();
+    }
+  }
   /**
    * Upload obj's textures and compile its unseen materials. null: nothing to wait for, show it now. Otherwise a Promise that resolves (never rejects:
    * a shader error is the renderer's to report, and the object is shown as it would have been) when it may be shown.
-   * @param {any} obj @param {boolean} [placed] @returns {Promise<void> | null}
+   * @param {any} obj @param {boolean} [placed] @param {boolean} [geometry] @returns {Promise<void> | null}
    */
-  run(obj, placed = false) {
+  run(obj, placed = false, geometry = false) {
     const e = this.engine, r = e.renderer;
     if (!e.ready || e.phase === 'disposed' || r.initialized === false) return null;   // loading: start() compiles everything in the scene; a WebGPURenderer before init has no device
     const t0 = performance.now();   // measure: the 'upload' stage of engine._runtime.budget?.cost
@@ -113,7 +150,7 @@ export class Prepare {
       for (const t of tex) r.initTexture(t);
     } catch (err) { if (shapes) release(); throw err; }
     if (shapes && !fresh.length) release();
-    if (fresh.length) {
+    if (fresh.length || (geometry && seen.size)) {
       this.compiles++;
       // idle: compiled now, inside the caller's job (its node build is timed below). Busy: chained after the one in flight.
       // shortcut: a chained compile's node build runs in a promise callback, outside the job budget; batch the waiting objects into one call if that shows in applyUploadMs
@@ -131,7 +168,7 @@ export class Prepare {
       for (const [m, kind] of fresh) this._know(m, kind, done);
       waits.add(done);
     }
-    if (tex.size || fresh.length) e._runtime.budget?.cost.add('upload', performance.now() - t0);   // measure
+    if (tex.size || fresh.length || geometry) e._runtime.budget?.cost.add('upload', performance.now() - t0);   // measure
     return waits.size ? Promise.all(waits).then(() => {}) : null;
   }
 }

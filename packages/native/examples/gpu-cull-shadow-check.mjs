@@ -29,9 +29,21 @@ const spot = new THREE.SpotLight(0xffffff, 1, 0, Math.PI / 3); spot.castShadow =
 spot.shadow.camera.far = 3;
 
 let threw = null;
-try { gpuCull(new THREE.InstancedMesh(mesh.geometry, mesh.material, 1), camera); } catch (e) { threw = e.code ?? e.message; }
+const single = new THREE.InstancedMesh(mesh.geometry.toNonIndexed(), mesh.material, 1);
+single.geometry.setDrawRange(30, Infinity);
+let singleCull;
+try { singleCull = gpuCull(single, camera); } catch (e) { threw = e.code ?? e.message; }
 // 上面那个没设 castShadow：不该报错
 check(threw === null, `castShadow 为 false 的网格不用给 shadowLights（${threw}）`);
+
+if (singleCull) {
+  singleCull.update(renderer);
+  const args = new Uint32Array(await renderer.getArrayBufferAsync(single.geometry.indirect));
+  check(args[0] === 6 && args[2] === 30, `非索引绘制范围 ${args[2]} + ${args[0]}`);
+  singleCull.dispose();
+}
+single.dispose();
+single.geometry.dispose();
 
 const cull = gpuCull(mesh, camera, { shadowLights: [sun, lamp, spot] });
 const kept = async () => { cull.update(renderer); return cull.readVisibleCount(renderer); };
@@ -43,6 +55,10 @@ check(mapOff === 0, `shadowMap 关着：只按相机，留 ${mapOff}（0）`);
 renderer.shadowMap.enabled = true;
 const behind = await kept();
 check(behind === COUNT, `太阳在相机身后：影子落进画面，留 ${behind}（${COUNT}）`);
+for (const count of [17, 0, COUNT]) {
+  mesh.count = count;
+  check(await kept() === count, `更新 mesh.count 后只保留前 ${count} 个投影实例`);
+}
 sun.position.set(0, 3, -10);
 const ahead = await kept();
 check(ahead === 0, `太阳在相机前面：影子落向身后，留 ${ahead}（0）`);
@@ -65,6 +81,26 @@ check(spotKept === spotWant && spotWant > reach(3), `distance 0 的聚光、far 
 spot.castShadow = false;
 
 cull.dispose();
+
+// Non-uniform mesh scale after instance rotation. Check HLSL plane and light projections.
+{
+  const cam = new THREE.OrthographicCamera(-4, 4, 4, -4, 0.1, 30);
+  cam.position.z = 10;
+  const edge = new THREE.InstancedMesh(new THREE.SphereGeometry(1), new THREE.MeshBasicMaterial(), 1);
+  edge.setMatrixAt(0, new THREE.Matrix4().makeRotationZ(Math.PI / 4));
+  edge.scale.set(4, 1, 1);
+  edge.castShadow = true;
+  const light = new THREE.SpotLight(0xffffff, 1, 1);
+  light.position.x = 3.9;
+  const handle = gpuCull(edge, cam, { shadowLights: [light] });
+  for (const [x, shadow, expected] of [[7.4, false, 1], [8.5, false, 0], [8.5, true, 1], [10, true, 0]]) {
+    edge.position.x = x;
+    light.castShadow = shadow;
+    handle.update(renderer);
+    check(await handle.readVisibleCount(renderer) === expected, `scaled rim x=${x} spot=${shadow} expected=${expected}`);
+  }
+  handle.dispose(); edge.geometry.dispose(); edge.material.dispose(); edge.dispose();
+}
 
 // 真画一帧（T12 验收原话「影子还在画面里」）：相机朝 -z 看地面，一排 4 m 高的柱子全在相机身后，太阳在更后面低处，影子朝前落到画面里的地面上。
 // 同一场景画两次：shadowLights: [sun] 与 []（只按相机剔，柱子一根不留），比画面下半（地面）的平均亮度。

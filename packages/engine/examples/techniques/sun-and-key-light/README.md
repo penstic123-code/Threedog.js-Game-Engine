@@ -74,7 +74,7 @@ off once) and how much darker the shadowed areas are, with the light parameters 
 - **Pixel art**: `basic` shadows, hard and aliased on purpose, with a map sized so a texel matches the art's pixel.
 
 ## The helper (optional convenience)
-`threedog lib pull sun-and-key-light` copies `keyLight.js` and this README into the game. It writes plain three.js on your own lights:
+`threedog lib pull sun-and-key-light --examples` copies `keyLight.js` and this README into the game. It writes plain three.js on your own lights:
 `applyKeyFill({ sun, hemi, scene }, route, { tint })` sets key and fill colors and strengths, `aimSun(sun, { elevation, azimuth, camera })` places
 the sun relative to the camera, `fitSunShadow(sun, { extent, biasCm, normalBias })` fits the box and converts the bias from centimeters.
 `applyKeyFill` and `fitSunShadow` return `{ remove() }`, which writes back the values they found. The demo's own picture is in `picture/`.

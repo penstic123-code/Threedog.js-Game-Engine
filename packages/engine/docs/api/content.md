@@ -50,7 +50,7 @@ Conditions are used in quest step done, dialogue option if and line variant if; 
 - Files content/ recognizes:
   - `actions.js` own key actions of the game (action name -> default key, label)
   - `audio.js` sounds by asset name, ambience and music rules as data, footsteps (sounds, ambience, music: { tracks, rules }, footsteps)
-  - `containers.js` chests / shelves (container id -> { capacity, items: starting goods }; starting goods are placed only the first time, then saved)
+  - `containers.js` chests / shelves (container id -> { capacity, maxWeight, items: starting goods }; starting goods are placed only the first time, then saved)
   - `dialogues.js` dialogues (id -> speaker, nodes)
   - `gen.js` designer overrides of generated things (list of { id: 'kind:cx,cz:anchor', set: { fields } } or { id, remove: true }); the generator applies them with ctx.apply
   - `grids.js` placement grids (name -> { cell, origin, size, zone?, flat? }); layout rules, not saved

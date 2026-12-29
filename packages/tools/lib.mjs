@@ -42,6 +42,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { copyArt, importedPackages, exportsOf, gameRoot, listArt, artListText } from './art.mjs';
 import { listExamples, pullExample } from './examples.mjs';
+import { nativeCommands } from './project.mjs';
 import { changeWords, contentFiles, pullStatus, readRecords, recordPull } from './lib/lib-records.mjs';
 import { backendsOf, cardLines, cardOf, sizeNotes } from './lib/lib-card.mjs';
 import { checkGame, misfit, rendererOf } from './lib/lib-check.mjs';
@@ -100,7 +101,7 @@ export async function listText(o, cwd) {
   if (o.examples) {
     const l = listExamples(), w = Math.max(...l.map(x => x.name.length));
     return { ok: true, data: l, text: l.map(x => `${x.name.padEnd(w)}  ${x.summary}`).join(nl) + nl
-      + "threedog lib pull <name> --examples [--to dir] copies one into this game (techniques/<name>/). Learn the technique, then adapt it to the game's own picture." };
+      + nativeCommands(cwd).tools + "lib pull <name> --examples [--to dir] copies one into this game (techniques/<name>/). Learn the technique, then adapt it to the game's own picture." };
   }
   if (o.from) {
     const r = listArt(o.from, cwd);
@@ -110,7 +111,10 @@ export async function listText(o, cwd) {
   const lib = libraryDir({ lib: o.lib }), pos = o.query ?? [], { entries: all, broken: bad } = readLibrary(lib), list = listEntries(lib, pos, all), broken = brokenLine(bad);
   const game = await gameOf(o.workspace, cwd).catch(() => null);   // at a repository root there is no game to compare with, the list still stands
   const here = game ? pullStatus(game, all) : [], lines = [];
-  if (!list.length) lines.push(pos.length ? `no entry matches "${pos.join(' ')}" in ${lib}` : broken ? `no readable entry in ${lib}` : `the library is empty (${lib}): threedog lib add <file|folder|exportName> -w <game>`);
+  if (!list.length) {
+    lines.push(pos.length ? `no entry matches "${pos.join(' ')}" in ${lib}` : broken ? `no readable entry in ${lib}` : `the library is empty (${lib}): threedog lib add <file|folder|exportName> -w <game>`);
+    lines.push('Only the personal library was searched. For engine examples: ' + nativeCommands(cwd).tools + 'lib list --examples');
+  }
   for (const e of list) {
     const st = here.find(x => x.entry === e.name);
     lines.push(`${e.name}  [${e.kind}]  ${e.summary}  (${(e.backends ?? []).join(', ')})${e.kind === 'system' ? (e.proof?.ok ? '  proved' : '  not proved') : ''}${st ? `  pulled here, ${changeWords(st)}` : ''}`);

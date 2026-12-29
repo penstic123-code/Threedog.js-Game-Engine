@@ -32,6 +32,26 @@ const count = () => [a, b, c, d].reduce((n, m) => n + (renderer.records._byObjec
 const fastNow = () => { settled(); return renderer.records.summary().fast; };
 
 const f0 = fastNow();
+// Debug single-stepping submits each DRAW immediately. Verify the fallback itself,
+// and keep all record creation, replay and release checks mandatory for normal runs.
+if (process.env.THREEDOG_NATIVE_DEBUG && process.env.THREEDOG_NATIVE_DEBUG !== '0') {
+  const fallback = () => {
+    const { fast, js, reasons } = renderer.records.summary();
+    // Include renderer-owned draws such as the final output quad in the check.
+    return fast === 0 && js >= scene.children.length && reasons.some(r => r.reason === 'stream step mode' && r.count === js) && count() === 0;
+  };
+  check(fallback(), 'debug: every stepped draw bypasses replay and capture');
+  const before = picture();
+  const old = b.material;
+  b.material = d.material = std(0x00ffff);
+  old.dispose();
+  b.position.y += 0.5;
+  c.geometry.dispose();
+  const after = settled();
+  check(fallback() && !same(before, after) && same(after, truth()), 'debug: replacement and disposal preserve the ordinary draw path');
+  await renderer.dispose();
+  process.exit(failed ? 1 : 0);
+}
 check(f0 === 2, `steady state: the two non-representative boxes take the fast road (fast ${f0})`);
 // The index can change identity without changing its version or length.
 const previous = c.geometry.index, visible = picture(), empty = previous.clone();

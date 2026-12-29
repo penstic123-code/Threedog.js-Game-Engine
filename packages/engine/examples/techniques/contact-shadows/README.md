@@ -54,7 +54,7 @@ How strongly shadows should read is a decision for DESIGN.md, not a fixed value.
 `contactShadows.js` writes plain three.js on the lights you pass in. `applyContactShadows(engine, { sun, hemi })` does steps 1-3 below (and 5 with
 `ao: true`); it returns `{ remove(), describe() }`, and `remove()` writes back the values it found. `groundStatic(geometry)` bakes vertex AO with
 the ground as occluder (wraps `bakeVertexAO`). `shadowTexelCm()` gives one texel in centimeters. The starting values sit in `PARAMS` (tied to this
-example's 16 m scene; your game picks its own); `threedog lib pull contact-shadows` copies the file, then tune `PARAMS` against your DESIGN.md picture.
+example's 16 m scene; your game picks its own); `threedog lib pull contact-shadows --examples` copies the file, then tune `PARAMS` against your DESIGN.md picture.
 
 | Step | What | Cost (1280x720, laptop GPU, this demo) |
 |---|---|---|

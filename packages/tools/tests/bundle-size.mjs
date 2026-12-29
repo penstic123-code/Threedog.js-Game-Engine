@@ -4,7 +4,7 @@
 // The engine and its picture code import three/webgpu only: the classic WebGLRenderer (three.module.js) must not be in the first load. The second check below counts
 // the three.module.js code in the first-load chunks (only re-exports are allowed), so a stray `from 'three'` that brings it back fails here, not in a player's download.
 // On failure the detail lists the largest source modules of the build (rendered bytes, before gzip), so what grew is visible without another tool.
-import { mkdirSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { metadata } from 'threedog/metadata';
@@ -45,9 +45,8 @@ export async function run({ check }) {
 /** @param {any} check @param {'webgpu'} route */
 async function measure(check, route) {
   // inside the repo's .threedog so `threedog` and `@threedog/tools/vite` resolve through the root node_modules, as in a real game workspace
-  const dir = join(ROOT, '.threedog', 'bundle-size');
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(ROOT, '.threedog'), { recursive: true });
+  const dir = mkdtempSync(join(ROOT, '.threedog', 'bundle-size-'));
   try {
     copyTemplates(dir, { name: 'sizecheck' });
     const { build } = await import('vite');

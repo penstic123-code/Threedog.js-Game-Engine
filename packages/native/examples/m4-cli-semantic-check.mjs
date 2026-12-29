@@ -2,7 +2,7 @@
 // 1. Unified 7-verb CLI (inspect --schema vs inspect <entity>, observe handoff/record/compare, init --native, pack --help)
 // 2. Portable --init project moved to an out-of-repo Chinese + space path (schema, handoff, observe, shot, tsc --noEmit)
 // 3. §2.7 budgeted dev hints (0 / 1 / 0 / 0 world-clock -> setTimeout replacement + hint-off / env / pkg disable)
-// 4. §2.8 THREEDOG_SEMANTIC_HOME adapter in how-answer.mjs & MCP (0 spawn when unset/strong/exact/card/read/browse,
+// 4. §2.8 THREEDOG_SEMANTIC_HOME adapter in how-answer.mjs & MCP (0 spawn when off/strong/exact/card/read/browse,
 //    Chinese+space out-of-repo path, fault isolation: missing/corrupt/timeout/crash/unknown-id/NaN, MCP circuit breaker)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -159,12 +159,12 @@ const run = (cmd, args, opts = {}) => spawnSync(cmd, args, {
   }
 }
 
-// ---- 4. M4-4 §2.8 THREEDOG_SEMANTIC_HOME adapter (unset, gating, Chinese+space dir, faults, MCP circuit breaker) ----
+// ---- 4. M4-4 §2.8 THREEDOG_SEMANTIC_HOME adapter (off, gating, Chinese+space dir, faults, MCP circuit breaker) ----
 {
   const prevHome = process.env.THREEDOG_SEMANTIC_HOME;
   const semRoot = mkdtempSync(join(tmpdir(), '3dog-语义 目录-'));
   try {
-    delete process.env.THREEDOG_SEMANTIC_HOME;
+    process.env.THREEDOG_SEMANTIC_HOME = 'off';
     resetSemanticSession();
     // The path tests Unicode handling. The task itself must reach the
     // English-only retrieval path, and MCP must see the same Native host.
@@ -175,7 +175,7 @@ const run = (cmd, args, opts = {}) => spawnSync(cmd, args, {
     const qMiss = 'reduce the cost of thousands of pine trees';
     const baseMiss = await answer(semRoot, qMiss, { platform: 'native' });
     assert.ok(baseMiss.ok && !baseMiss.data?.recommended && !baseMiss.data?.native, 'expected an accepted weak task');
-    assert.equal(baseMiss.data?.semantic, undefined, 'unset THREEDOG_SEMANTIC_HOME must never add data.semantic');
+    assert.equal(baseMiss.data?.semantic, undefined, 'explicit off must never add data.semantic');
 
     // Build synthetic fault/protocol fixture component in out-of-repo Chinese + space directory
     const compDir = join(semRoot, 'semantic comp 部件');

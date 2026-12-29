@@ -692,6 +692,9 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
 
   function step(dt = 1 / tickRate) {
     if (disposed || (time && !ordered.length && !bornThisTick.length)) return undefined;
+    // Registration replaces the schedule and removal marks its old entries.
+    // An async readback must resume this tick, even if reset installed a new scene.
+    const scheduled = ordered;
     const mask = maskWords[0];
     // Entities born since the last step become runnable now; the ones this step spawns stay NEW until the next step starts.
     if (bornThisTick.length > 0) {
@@ -702,23 +705,23 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     if (!entityCount) scanEnd = 0;
     while (scanEnd && !(mask[scanEnd - 1] & ALIVE)) scanEnd--;
     const count = entityCount;
-    const ids = ordered.some(s => s.runSparse && (s.target === 'js' || s.auto)) ? liveSlots(mask) : null;
+    const ids = scheduled.some(s => s.runSparse && (s.target === 'js' || s.auto)) ? liveSlots(mask) : null;
     // Route system execution through Commits so results land at the tick boundary.
     let stepPromise;
-    for (const s of ordered) if (s.auto) s.target = autoPick(s);
+    for (const s of scheduled) if (s.auto) s.target = autoPick(s);
     function runFrom(startIdx) {
       // Stop async sync/trial continuations if the world was disposed mid-step.
       if (disposed) return undefined;
       let i = startIdx;
-      while (i < ordered.length) {
-        const s = ordered[i];
+      while (i < scheduled.length) {
+        const s = scheduled[i];
         if (s.removed) { i++; continue; }
         if (s.target === 'gpu') {
           const batch = [];
           let trial = null;
           const t0 = performance.now(); // measure
-          while (i < ordered.length && ordered[i].target === 'gpu') {
-            const g = ordered[i];
+          while (i < scheduled.length && scheduled[i].target === 'gpu') {
+            const g = scheduled[i];
             if (g.removed) { i++; continue; }
             if (g.auto?.cur && batch.length > 0) break; // a system being timed runs alone so its cost is its own
             if (scanEnd > 0) {
@@ -779,10 +782,10 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   function dispose() {
     disposed = true;
     for (const s of systems) freeSystem(s);
-    for (const node of maskGpuNodes) node?.value.dispose();
+    for (const node of maskGpuNodes) if (node) releaseResource(() => node.value.dispose());
     maskGpuNodes.length = 0;
     for (const comp of components.values()) {
-      for (const node of Object.values(comp.gpuNodes)) node.value.dispose();
+      for (const node of Object.values(comp.gpuNodes)) releaseResource(() => node.value.dispose());
       comp.gpuNodes = Object.create(null);
       comp.where = 'cpu';
     }

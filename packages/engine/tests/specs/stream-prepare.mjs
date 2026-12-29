@@ -42,4 +42,17 @@ const frameCases = {
     check('switched off (threePatches.off): prepare compiles for the canvas, settles, puts the state back; the first draw through the chain then builds programs', r.off.on === false && r.off.stateBack && r.off.firstDraw > 0, JSON.stringify(r.off));
   },
 };
-export const specs = [cases('WebGPU', true), frameCases];
+const liveChunks = {
+  name: '[guard] prepare chunks on a live loop, shared materials and cancellation',
+  url: '/tests/backend/index.html',
+  async run({ check, ev }) {
+    const r = await ev(() => window.livePrepareCases());
+    check('shared-material geometry starts on three different live frames and is still detached',
+      r.seen.length === 3 && r.seen[0] < r.seen[1] && r.seen[1] < r.seen[2] && r.detached, JSON.stringify(r));
+    check('a gameplay freeze keeps pacing on live frames',
+      r.frozen.length === 3 && r.frozen[0] < r.frozen[1] && r.frozen[1] < r.frozen[2], JSON.stringify(r));
+    check('cancelling on the next live frame prevents the second and third compile',
+      r.error === 'AbortError' && r.cancelled === 1, JSON.stringify(r));
+  },
+};
+export const specs = [cases('WebGPU', true), frameCases, liveChunks];

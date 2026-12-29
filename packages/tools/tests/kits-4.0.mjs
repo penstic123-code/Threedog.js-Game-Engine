@@ -12,7 +12,7 @@ import { metadata } from 'threedog/metadata';
 import { ADDONS_REL, ENGINE, ROOT, TOOLS } from '../paths.mjs';
 import { copyTemplates, parseArgs } from '../lib/scaffold.mjs';
 import { npm } from '../lib/proc.mjs';
-import { leaveGames } from './fixtures/games-dir.mjs';
+import { temporaryGames } from './fixtures/games-dir.mjs';
 
 export const name = 'kits 4.0: threedog/core zero-L3 guard, @threedog/kits subpaths and catalog, init --blank scaffold, migrate-4.0 AST split and npm pack hygiene';
 
@@ -315,25 +315,21 @@ export async function run({ check }) {
   }
 
   // Real monorepo check on a temporary --blank workspace game (cleaned up in finally)
-  const gamesDir = join(ROOT, 'games');
-  const hadGames = existsSync(gamesDir);
-  const blankGameDir = join(gamesDir, 'zz-blank-a4');
+  const { dirs: [blankGameDir], dispose } = temporaryGames('zz-blank-a4');
   try {
-    rmSync(blankGameDir, { recursive: true, force: true });
     copyTemplates(blankGameDir, { name: 'zz-blank-a4', blank: true });
     const pkgPath = join(blankGameDir, 'package.json');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
     for (const k of Object.keys(pkg.dependencies ?? {})) if (k === 'threedog' || k.startsWith('@threedog/')) pkg.dependencies[k] = '*';
     writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
     const bin = join(TOOLS, 'bin', 'threedog.mjs');
-    const mapRun = spawnSync(process.execPath, [bin, 'map', '-w', 'games/zz-blank-a4'], { cwd: ROOT, encoding: 'utf8' });
-    const chkRun = spawnSync(process.execPath, [bin, 'check', '-w', 'games/zz-blank-a4'], { cwd: ROOT, encoding: 'utf8' });
+    const mapRun = spawnSync(process.execPath, [bin, 'map', '-w', blankGameDir], { cwd: ROOT, encoding: 'utf8' });
+    const chkRun = spawnSync(process.execPath, [bin, 'check', '-w', blankGameDir], { cwd: ROOT, encoding: 'utf8' });
     check('init --blank workspace passes threedog map and threedog check with 0 errors',
       mapRun.status === 0 && chkRun.status === 0,
       `map=${mapRun.status} check=${chkRun.status}\n${(chkRun.stdout + chkRun.stderr).slice(0, 400)}`);
   } finally {
-    rmSync(blankGameDir, { recursive: true, force: true });
-    leaveGames(hadGames);
+    dispose();
   }
 
   // ── 4. MIGRATING-4.0.md + AST migration script migrate-4.0.mjs ──

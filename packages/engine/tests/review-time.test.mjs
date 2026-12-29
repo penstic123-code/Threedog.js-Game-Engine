@@ -3,6 +3,54 @@ import assert from 'node:assert/strict';
 import {Time} from '../core/time/time.js';
 import {spawnSync} from 'node:child_process';
 const clock = () => new Time({mod:{define:()=>({point:{}})}, _runtime:{adopt:()=>false,release(){}}});
+test('a failed speed definition leaves its saved clock available for a retry', () => {
+  const t = clock();
+  t._load({ channels: { late: 13 } });
+  const define = t.engine.mod.define;
+  t.engine.mod.define = () => { throw Error('busy'); };
+  assert.throws(() => t.channel('late'), /busy/);
+  assert.equal(t.channels().includes('late'), false);
+  t.engine.mod.define = define;
+  t.channel('late');
+  assert.equal(t.now('late'), 13);
+  assert.equal(t._fireOrder().filter(n => n === 'late').length, 1);
+});
+test('releasing a listener twice leaves a newer registration of the same function', () => {
+  const t = clock();
+  t.scale = () => 1;
+  let n = 0;
+  const fn = () => n++;
+  const a = t.onMove(fn);
+  a.remove();
+  t.onMove(fn);
+  a.remove();
+  t._endStep();
+  assert.equal(n, 1);
+});
+test('a timer with no callback cannot erase an existing cooldown', () => {
+  const t = clock();
+  t.after(10, 'ready', { name: 'stun' });
+  for (const bad of [null, '', 5]) assert.throws(() => t.after(2, bad, { name: 'stun' }), /time-interval/);
+  assert.equal(t.left('stun'), 10);
+  assert.equal(t.size, 1);
+});
+test('skip releases input and freeze when a transition fails synchronously', async () => {
+  const t = clock(), e = t.engine;
+  let active = 0;
+  const hold = () => { active++; return { remove() { active--; } }; };
+  Object.assign(e, { input: { pushOwn: hold }, events: { on: hold }, usable: () => true,
+    flow: { transition() { throw Error('busy'); } } });
+  t.freeze = hold;
+  assert.throws(() => t.skip({ seconds: 1, fade: 1 }), /busy/);
+  assert.equal(active, 0);
+  e.flow.transition = () => Promise.reject(Error('later'));
+  await assert.rejects(t.skip({ seconds: 1, fade: 1 }), /later/);
+  assert.equal(active, 0);
+  t.freeze = () => { throw Error('freeze'); };
+  assert.throws(() => t.skip({ seconds: 1 }), /freeze/);
+  assert.equal(active, 0);
+  assert.equal(t._skipping, false);
+});
 test('a due callback replaces a later timer even inside nested delivery', () => {
   const t=clock(), calls=[];
   t.after(1,()=>{ t.after(0,()=>t.after(2,()=>calls.push('fresh'),{name:'B'})); t._runTimers(); });

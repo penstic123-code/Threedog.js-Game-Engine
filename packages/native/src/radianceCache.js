@@ -281,8 +281,10 @@ function createTable(capacity, maxPaths, u) {
 /** The cache's GPU side. The owner (the rtGI wheel, wheels/rtGI.js) hands it to Quality, which calls update() once a frame after the ray scene went up
  *  (raytracing.js updateRaytracingScene) and before the scene pass, and clear() when the lighting jumps. The table is sized once
  *  (radianceCacheCapacity: the densest tier's capped paths count, not the window, not the current tier). The buffers are three's storage attributes and the passes are compute nodes: dispose() frees both (the renderer outlives a Quality, so
- *  its attribute and pipeline caches would otherwise keep the buffers and the passes' bindings per Quality ever built). */
-export function createRadianceCache() {
+ *  its attribute and pipeline caches would otherwise keep the buffers and the passes' bindings per Quality ever built).
+ * @param {object} [_options] Registry context. The owner supplies cache settings at update time.
+ */
+export function createRadianceCache(_options = null) {
   const u = {
     cap: uniform(0, 'uint'), radScale: uniform(RC_RADIANCE_SCALE, 'float'), framesMax: uniform(FRAMES_MAX, 'uint'), staleMax: uniform(STALE_MAX, 'uint'),
     dimsX: uniform(1, 'uint'), dimsY: uniform(1, 'uint'), down: uniform(4, 'uint'), count: uniform(0, 'uint'),

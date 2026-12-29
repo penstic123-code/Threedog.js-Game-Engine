@@ -230,7 +230,7 @@ export const REGIR_DIMS = [32, 8, 32];
 // The engine's cloud shadow shape (render/fx/cloudShadow.tsl.js cloudFactor) as one shader function under this name: _rtCloud below calls it, includeRTCode
 // compiles it into every shader that takes the hit library, in front of it. The same TSL the 'clouds' patch draws on screen, so the two cannot drift apart.
 const RT_CLOUD_FN = 'tdRtCloudFactor';
-const rtCloudFactor = Fn(([p, drift, dark]) => cloudFactor(p, drift, dark)).setLayout({
+const rtCloudFactor = Fn(/** @param {Parameters<typeof cloudFactor>} inputs */ ([p, drift, dark]) => cloudFactor(p, drift, dark)).setLayout({
   name: RT_CLOUD_FN, type: 'float', inputs: [{ name: 'p', type: 'vec3' }, { name: 'drift', type: 'vec4' }, { name: 'dark', type: 'float' }] });
 
 const HLSL_RT_HIT_SRC = `${dfgTableHlsl()}

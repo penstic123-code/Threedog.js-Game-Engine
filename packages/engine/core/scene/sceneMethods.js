@@ -38,9 +38,9 @@ const STILL = new Set(['stream', 'level']);
 
 export const sceneMethods = {
   /**
-   * Add objects to the scene and register them (engine.thing). The last argument may be an options object: id makes the object's thing.set /
-   * thing.remove changes saved (unique, no '#'; with several objects pass id for one object only); without it a unique obj.name is used, else a
-   * session id obj#n. save: true says you expect it to be saved: dev warns when it cannot be (no id, or added during play). Returns the first object.
+   * Add objects to the scene and return the first object. To save thing.set / thing.remove changes, pass a unique id without '#' for one
+   * object at setup. Without an id, the object registry assigns a session id obj#n even when obj.name is unique.
+   * Pass save: true for a dev warning when changes cannot be saved.
    * @example engine.add(windmill, { id: 'windmill' });   // at setup: thing.set changes to it are saved
    * @example engine.add(spark);                          // fine for effects: lives this session only
    * @template {import('three/webgpu').Object3D} T
@@ -71,7 +71,7 @@ export const sceneMethods = {
     return objs[0];
   },
   /**
-   * What a thing is and what a save keeps: a world record id, an id / name given to engine.add, or any Object3D (its registered ancestor).
+   * What a thing is and what a save keeps: a world record id, an id given to engine.add, or any Object3D (its registered ancestor).
    * Returns { id, kind, owner, at, phase, saved: 'record' | 'code' | 'session' | 'engine', keeps, loses, edit, object } (object is the live
    * Object3D); throws with the closest id when nothing matches. Change it with ops.run('thing.set', { id, position }) or 'thing.remove'.
    * @example engine.thing('windmill').saved   // 'code': rebuilt by code each start, thing.set changes saved

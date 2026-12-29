@@ -85,7 +85,8 @@ export function targetAt(tg, out) {
   return out.set(tg.x, tg.y ?? 0, tg.z);
 }
 export function checkTarget(where, tg) {
-  const ok = tg == null || tg.isObject3D || (Array.isArray(tg) && tg.length === 3 && tg.every(Number.isFinite)) || (Number.isFinite(tg.x) && Number.isFinite(tg.z));
+  const ok = tg == null || tg.isObject3D || (Array.isArray(tg) && tg.length === 3 && tg.every(Number.isFinite))
+    || (Number.isFinite(tg.x) && Number.isFinite(tg.y ?? 0) && Number.isFinite(tg.z));
   if (!ok) throw codedError('engine-misuse', `${where}: target is an Object3D, a Vector3, [x, y, z] or null (look ahead again), got ${JSON.stringify(tg) ?? typeof tg}`);
 }
 export const nonNeg = (where, k, v) => { if (v !== undefined && !(Number.isFinite(v) && v >= 0)) throw codedError('engine-misuse', `${where}: ${k} is a number >= 0, got ${JSON.stringify(v)}`); };

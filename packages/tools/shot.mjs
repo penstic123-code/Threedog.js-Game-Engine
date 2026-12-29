@@ -61,7 +61,7 @@ process.env.THREEDOG_TEST = '1';
 import { withBrowser, newGamePage, buildAndPreview, rendererKind } from './browser.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { cli, rel } from './paths.mjs';
+import { cli, rel, browserTargetProblem } from './paths.mjs';
 import { sceneCounts } from './wait-engine.mjs';
 import { openShotPage } from './lib/shot-page.mjs';
 import { camPose, shotName, shotFile, viewSize, wrongServer } from './lib/shot-name.mjs';
@@ -94,6 +94,8 @@ const nativeOnly = ['frames', 'no-rt', 'warp'].find(k => opt[k] !== undefined);
 if (nativeOnly) { console.error(`✗ --${nativeOnly} is only supported with --native`); process.exit(1); }
 const json = !!opt.json;
 if (opt.image !== undefined) process.exit(await imageOnly(opt));
+const issue = browserTargetProblem(dir, 'verify');
+if (issue) { console.error('✗ ' + issue); process.exit(1); }
 
 
 /** --image: the picture check's pixel facts on a picture taken any other way (a self-written screenshot script, a browser's own capture) */
@@ -159,7 +161,7 @@ try {
   else if (grew.length) say(`  Waited ${(tail.ms / 1000).toFixed(1)} s for the game's code after await engine.start() (${grew.join(', ')})`);
   const perfEval = (src, arg) => page.evaluate(`(${src})(${JSON.stringify(arg)})`);
   await loadBaseline(perfEval, dir);   // before describeText, so its perf line compares against the game's perf-baseline.json too
-  const text = await ev(() => { engine.dev.step(1 / 30, { render: true }); return engine.describe.text(); });
+  const text = await ev(() => { window.engine.dev.step(1 / 30, { render: true }); return window.engine.describe.text(); });
   const perf = result.perf = await perfNotice(perfEval, dir, !!opt['save-baseline']);
   if (!opt['describe-only']) {
     // --keep: a timestamp in a generated name (an explicit --out is the name the caller chose and wants to find again, so it is used as given), so a new shot never replaces an earlier one (to compare before / after a change)
@@ -171,15 +173,15 @@ try {
     mkdirSync(dirname(file), { recursive: true });
     const pictured = await sceneCounts(page);
     await page.screenshot({ path: file, timeout: loadTimeout * 1000 });
-    const info = await ev(() => engine.describe().renderer);
+    const info = await ev(() => window.engine.describe().renderer);
     const backend = drawnBy(info), renderer = rendererKind(info?.gpu);
     // the preset the page runs at, not the one asked for: a page may pick its own above it (settings.applyPreset)
-    const running = presetRunning(await ev(() => ({ device: engine.gfx.quality.preset, picked: engine.settings?.get('quality') })));
+    const running = presetRunning(await ev(() => ({ device: window.engine.gfx.quality.preset, picked: window.engine.settings?.get('quality') })));
     Object.assign(result, { file, size: [W, H], renderer, backend, preset: running });
     say(`Screenshot: ${rel(file)} (${W}×${H}, ${renderer} rendering, ${running} preset, drawn by ${backend})`);
     if (opt.hdr) {   // the same view as linear radiance (core/inspect/InspectHdr.js); the floats cross as base64
       const r = await ev(async ([w, h]) => {
-        const { width, height, data } = await engine.dev.inspect.hdr({ width: w, height: h }), bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const { width, height, data } = await window.engine.dev.inspect.hdr({ width: w, height: h }), bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
         return { width, height, b64: btoa(bin) };
       }, [W, H]);
@@ -189,7 +191,7 @@ try {
       say(`HDR: ${rel(hdr)} (${r.width}×${r.height} RGBA float, linear scene radiance, no tone mapping or post)`);
     }
     // the picture numbers below would measure the start screen, not the game's picture
-    if (!opt.play && await ev(() => engine.ui.isOpen('title'))) say('  ' + TITLE_COVERS);
+    if (!opt.play && await ev(() => window.engine.ui.isOpen('title'))) say('  ' + TITLE_COVERS);
     if (opt.compare && opt.compare !== true) {   // before / after: the earlier picture against this one
       const { compareImages, formatCompare, pixelDiff } = await import('./picture/compare.mjs');
       const diff = await pixelDiff(opt.compare, file), cmp = await compareImages(opt.compare, file);

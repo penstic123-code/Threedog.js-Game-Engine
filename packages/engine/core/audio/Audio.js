@@ -104,8 +104,12 @@ export class Audio {
     /** The master GainNode (every bus ends here) @type {any} @internal */
     this.master = this.buses.master = ctx.createGain(); this.master.gain.value = this._vol.get('master').value(); this.master.connect(ctx.destination);
     for (const name of this._vol.keys()) if (name !== 'master') this._makeBus(name);
-    for (const e of this._inserts) { try { e.node = e.make(ctx); } catch (err) { e.node = null; warnOnce(`audio.addNode('${e.bus}') failed: ${err?.message ?? err}`); } }
-    for (const bus of new Set(this._inserts.map(e => e.bus))) this._relink(bus);
+    // Unlock has no caller to retry a rejected link. Keep the other registrations and finish initializing audio.
+    for (const e of [...this._inserts]) {
+      if (!this._inserts.includes(e)) continue;
+      try { this._connectInsert(e); }
+      catch (err) { warnOnce(`audio.addNode('${e.bus}') failed: ${err?.message ?? err}`); }
+    }
     this._applyDucks(0);
     if (this._filters.size) this._applyFilters(0);
     this._reverb?.build();
@@ -193,9 +197,25 @@ export class Audio {
   addNode(bus, make) {
     if (bus !== 'master' && !this._vol.has(bus)) this._bus(bus);   // throws, listing the buses
     const e = { bus, make, node: null };
-    this._inserts.push(e);
-    if (this.ctx) { e.node = make(this.ctx); this._relink(bus); }
+    this._insert(e);
     return { remove: () => this._unwire(e) };
+  }
+  /** @internal Do not keep a failed registration that never returned a removal handle. */
+  _insert(e) {
+    this._inserts.push(e);
+    if (this.ctx) this._connectInsert(e);
+  }
+  /** @internal Apply the same registration rollback both before and after unlock. */
+  _connectInsert(e) {
+    try {
+      e.node = e.make(this.ctx);
+      if (!e.bypassed) this._relink(e.bus);
+    } catch (err) {
+      this._unwire(e, false);
+      if (e.dsp && e.node) safeDisconnect(e.node);
+      e.node = null;
+      throw err;
+    }
   }
   /**
    * Lightweight declarative Web Audio DSP insert on a bus (`lowpass`, `highpass`, `bandpass`, `lowshelf`, `highshelf`, `peaking`, `compressor`, `gain`).
@@ -223,10 +243,19 @@ export class Audio {
   _relink(bus) {
     const master = bus === 'master', head = master ? this.master : this._duckNodes[bus], tail = master ? this.ctx.destination : this._tails[bus];
     const flt = master ? null : this._filterNodes[bus];
-    this._chains[bus] ??= [head, tail];
+    const previous = this._chains[bus] ??= [head, tail];
     this._cut(bus);
     const chain = [head, ...(flt ? [flt] : []), ...this._inserts.filter(e => e.bus === bus && !e.bypassed && e.node).map(e => e.node), tail];
-    for (let i = 1; i < chain.length; i++) chain[i - 1].connect(chain[i]);
+    let i = 1;
+    try {
+      for (; i < chain.length; i++) chain[i - 1].connect(chain[i]);
+    } catch (err) {
+      // A foreign context or a node without outputs can reject a link. Leave external taps alone.
+      while (--i > 0) safeDisconnect(chain[i - 1], chain[i]);
+      for (let j = 1; j < previous.length; j++) previous[j - 1].connect(previous[j]);
+      this._chains[bus] = previous;
+      throw err;
+    }
     this._chains[bus] = chain;
   }
   /**

@@ -12,6 +12,7 @@ import { managedScene, launchPolicy, nativePicture, sunAttribution } from './pic
 import { createNativeHost } from './nativeHost.js';
 import NativeRenderer from './NativeRenderer.js';
 import { assertSingleThreeScene } from './singleThreeGuard.js';
+import { transformHint } from './scene/transformHint.js';
 import { routeWindowEvent } from './NativeBackend.js';
 import { bindings, selectedFeatures } from './services.js';
 const load = createRequire(import.meta.url);
@@ -32,6 +33,7 @@ function resolveServices(options, metaFn = null) {
     }
   }
   if (services.state) {
+    /** @type {typeof import('../../engine/core/engine/stateServices.js').installState} */
     const install = services.state;
     services.state = (e, opts) => install(e, opts, options.state === true ? {} : options.state);
   }
@@ -44,7 +46,7 @@ import { NativeFrameGen } from './framegen.js';
 import { resolveExposure } from './quality/exposurePost.js';
 import { Quality, defaultRays, devicePreset, resolveMethod, methodChoices, invalidateSceneMaterials } from './quality.js';
 import { compileForFrame } from '../../engine/render/passCompile.js';
-import { PRESETS, forcedPreset } from '../../engine/render/graphics.js';
+import { PRESETS, forcedPreset, hasPreset } from '../../engine/render/graphics.js';
 import { native } from './addon.js';
 import { saveFrame } from './png.js';
 import { frameCapture } from './frameCapture.js';
@@ -120,7 +122,7 @@ export function createEngine(rawInput = {}) {
   }
   if (typeof quality === 'object' && 'tier' in quality) throw codedError('native-quality-option', "createEngine({ quality: { tier } }): tiers are gone, the preset is { preset: 'low' | 'medium' | 'high' | 'ultra' } (the engine's graphics presets, render/graphics.js)", TypeError);
   const presetAsked = typeof quality === 'string' ? quality : quality.preset ?? 'auto';
-  if (presetAsked !== 'auto' && !(typeof presetAsked === 'string' && Object.hasOwn(PRESETS, presetAsked))) throw codedError('native-quality-option', `createEngine({ quality }): unknown preset '${presetAsked}' (expected auto | ${Object.keys(PRESETS).join(' | ')})`, TypeError);
+  if (presetAsked !== 'auto' && !hasPreset(PRESETS, presetAsked)) throw codedError('native-quality-option', `createEngine({ quality }): unknown preset '${String(presetAsked)}' (expected auto | ${Object.keys(PRESETS).join(' | ')})`, TypeError);
   if (typeof quality === 'object') {
     if (quality.rt !== undefined && typeof quality.rt !== 'boolean') throw codedError('native-quality-option', 'quality.rt expects a boolean (true or false)', TypeError);
     resolveExposure(quality.exposure);
@@ -663,6 +665,12 @@ export function createEngine(rawInput = {}) {
   });
   engine.quality = draw ? null : pendingQuality();
   engine.events.once('engine:ready', followPoints);
+  if (!packed && !draw && engineOpts.validate !== false) {
+    engine.events.once('engine:ready', () => {
+      const hint = transformHint(engine.scene);
+      if (hint) console.info(hint);
+    });
+  }
   // the render path and the upscaler as shared points: the player's choice lands on the settings layer, a change goes to switchQuality (a method, not a precision: presets never pick them)
   // (the points are core's, render/graphics.js defineMethodPoints, so the menu shows them on every backend; here they start at what createEngine({ quality }) asked)
   for (const [name, base] of [['render.rayTracing', method.rt], ['render.upscaler', method.upscaler]]) { const p = engine.mod.get(name); p.setBase(base); p.watch(followPoints); }
@@ -771,7 +779,7 @@ export function createEngine(rawInput = {}) {
         requested = queryForced;
       }
       const ceiling = engine.quality?.caps?.ceiling ?? null;
-      const clamped = ceiling && effective && PRESETS[effective] && PRESETS[ceiling]
+      const clamped = hasPreset(PRESETS, effective) && hasPreset(PRESETS, ceiling)
         ? Object.keys(PRESETS).indexOf(effective) > Object.keys(PRESETS).indexOf(ceiling)
         : false;
       return {

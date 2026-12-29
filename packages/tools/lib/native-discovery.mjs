@@ -187,6 +187,19 @@ const symbols = text => text.match(/\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\b/
 function namedTopic(cards, text) {
   const module = /^modules\.(\w+)$/.exec(text)?.[1];
   if (module && Object.hasOwn(metadata.modules, module)) return text;
+  // A public engine field can also be the suffix of an unrelated topic.
+  // Use the mounted name. An explicit engine.foo means the module, while
+  // bare foo must preserve other documented meanings.
+  const field = /^(?:engine\.)?(\w+)$/.exec(text)?.[1];
+  if (field) {
+    const id = Object.keys(metadata.modules).find(k => (metadata.modules[k].mount ?? k) === field);
+    if (id) {
+      const path = 'modules.' + id;
+      if (text !== field) return path;
+      const topics = cards.filter(c => c.host === 'game code' && c.topic.endsWith('.' + field));
+      return topics.length ? [path, ...topics.map(c => c.topic)] : path;
+    }
+  }
   const group = module || text.trim();
   if (/^\w+$/.test(group)) {
     const api = cards.filter(c => c.host === 'game code');
@@ -210,6 +223,7 @@ function namedTopic(cards, text) {
       && !api.some(c => word.startsWith(c.topic.split('.')[0] + '.'))) {
       const mentions = api.filter(c => c.host === 'game code' && symbols(c.summary)
         .some(name => name === word || name.endsWith('.' + word)));
+      if (mentions.length === 1) return mentions[0].topic;
       if (mentions.length > 1) return mentions.map(c => c.topic);
     }
     const symbol = { alts: [{ a: key, k: 1 }] };
@@ -291,6 +305,15 @@ function lookupTask(text, dir, cards) {
   const exact = cards.find(c => c.topic.toLowerCase() === text.toLowerCase()
     || c.host === 'optional package' && c.topic.split('.').at(-1) === text);
   if (exact) return withCommand(exact);
+  // Resolve a fully qualified game symbol only when the installed card
+  // actually uses that symbol. A module name still opens its own setup.
+  const member = /^engine\.(\w+(?:\.\w+)*)$/.exec(text)?.[1];
+  if (member && !Object.hasOwn(metadata.modules, member)) {
+    const card = cards.find(c => c.host === 'game code' &&
+      (c.topic === member || c.topic === 'services.' + member) &&
+      symbols(c.summary).some(name => name === text || name.startsWith(text + '.')));
+    if (card) return withCommand(card);
+  }
   // "use" is dropped as a stop word. A literal request for a named service
   // can open its local setup, never an RPC or a qualified task.
   const service = /^(?:how to )?use (\w+)\??$/i.exec(text)?.[1];
@@ -311,6 +334,13 @@ function lookupTask(text, dir, cards) {
   const guide = !mode && !read && avoid && /^without\b/i.test(text.slice(wanted.length)) && concepts.length >= 2
     ? { task: wanted.trim(), condition: text.slice(wanted.length) } : null;
   const uncertain = { hint: null, constrained: !!(mode || avoid), guide };
+  // A leading exclusion never requests an operation. Point only to a unique
+  // documented mitigation of the entire symptom, never to a session action.
+  if (!concepts.length && /^avoid\s/i.test(text) && constraints.length === 1 && constraints[0].length >= 2) {
+    const help = cards.filter(c => c.host === 'game code' && c.summary.split(/\.\s|\n/).some(s =>
+      /^(reduce|prevent) /i.test(s) && constraints[0].every(t => conceptHit(s.split(/\b(?:by|with|using)\b/i)[0], t) >= .9)));
+    if (help.length === 1) return { ...uncertain, related: help[0].topic };
+  }
   if (!concepts.length) return uncertain;
   if (mode || concepts.length + constraints.length >= 2) {
     const ranked = rank(cards, { read, mode, concepts, constraints, verb: leadingAction(text) });

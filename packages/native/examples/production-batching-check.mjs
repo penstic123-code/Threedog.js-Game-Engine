@@ -36,6 +36,8 @@ async function measure(out) {
     const x = i%size+0.5, z = Math.floor(i/size)+0.5;
     const y = Math.round(16*(2.6+1.25*Math.cos((x+z)/4)+Math.sin(z/3)))/16;
     const obj = new T.Mesh(geometry,mat);
+    // The backend can still merge adjacent draws with scene batching disabled.
+    if (mode === 'single') obj.userData.batch = false;
     obj.scale.y = y; obj.position.set(x,y/2,z); obj.updateMatrix();
     obj.castShadow = obj.receiveShadow = true;
     if (field) field.setMatrixAt(i,obj.matrix);
@@ -59,7 +61,9 @@ async function measure(out) {
       const t=performance.now();
       await runFrames(e,1);
       times.push(performance.now()-t);
-      gpu.push(e.renderer.frame.describe().gpuMs);
+      const frame = e.renderer.frame.describe();
+      if (mode === 'single') assert.equal(frame.scene.mergedDraws, 0, 'single mode merged draws');
+      gpu.push(frame.gpuMs);
     }
     const f=e.renderer.frame.describe(), b=e.gfx.batching, stats=b.stats;
     const result = {label,mode,width,height,count,adapter:e.quality.caps.adapter,renderer:e.quality.describe().path,

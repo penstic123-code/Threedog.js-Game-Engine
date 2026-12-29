@@ -32,15 +32,17 @@ const TRIGGER_PRESS = 0.5;
  */
 function feedButtons(input, gp, suffix) {
   const btns = gp.buttons, tz = input.engine.mod.get('pad.triggerDeadzone').value();
-  for (let i = 0; i < btns.length && i < PAD_BUTTONS.length; i++) {
+  // A replacement can have fewer buttons with no intervening disconnected poll.
+  for (let i = 0; i < PAD_BUTTONS.length; i++) {
     const k = PAD_BUTTONS[i] + suffix, b = btns[i];
-    let down = b.pressed;
+    let down = b?.pressed;
     if (TRIGGERS.includes(i)) {
-      const raw = b.value ?? (b.pressed ? 1 : 0), v = raw > tz ? Math.min(1, (raw - tz) / (1 - tz)) : 0;
+      const raw = b?.value ?? (down ? 1 : 0), v = raw > tz ? Math.min(1, (raw - tz) / (1 - tz)) : 0;
       if (v > 0) { input.analog.set(k, v); input.lastDevice = 'pad'; } else input.analog.delete(k);
       down = raw >= TRIGGER_PRESS;
     }
-    if (down) input._keyDown(k, 'pad'); else input._keyUp(k);
+    if (down) input._keyDown(k, 'pad');
+    else if (!input._scriptOwners?.has(k)) input._keyUp(k);   // idle polls are not physical releases
   }
 }
 
@@ -65,7 +67,7 @@ export function releasePad(input, suffix, forget = false) {
   for (const button of PAD_BUTTONS) {
     const key = button + suffix;
     input.analog.delete(key);
-    input._keyUp(key);
+    if (forget || !input._scriptOwners?.has(key)) input._keyUp(key);
     if (forget) {
       input.justPressed.delete(key); input.justReleased.delete(key);
       input._accP.delete(key); input._accR.delete(key);

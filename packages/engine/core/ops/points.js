@@ -17,7 +17,7 @@ export class Points {
     this.engine = engine;
     /** @type {Map<string, Stack>} */ this._all = new Map();
     this._version = 0;
-    /** @internal now on a clock ('real' or a channel); core/time/time.js replaces it */ this._nowOf = () => 0;
+    /** @internal now on a clock ('real' or a channel); core/time/time.js replaces it */ this._nowOf = (_clock) => 0;
     // since = game clock time of the take (calendar seconds), not engine.time.now('real'): session.newGame resets the clock, so an entry a fresh
     // playthrough makes reads the same in every new game
     this._at = () => this._nowOf('calendar');
@@ -44,7 +44,12 @@ export class Points {
     if (name.startsWith('gfx.')) o = this.engine.gfx.quality.pointOptions(name, o);
     const s = new Stack(this, name, o);
     this._all.set(name, s);
-    if (this._pending?.[name]) { this._loadOne(s, this._pending[name]); delete this._pending[name]; }   // checked now that the kind is known
+    if (this._pending && Object.hasOwn(this._pending, name)) {
+      // A deferred value is checked only now that the kind is known. Leave it available for a corrected definition.
+      try { this._loadOne(s, this._pending[name]); }
+      catch (error) { this._all.delete(name); throw error; }
+      delete this._pending[name];
+    }
     if (name.startsWith('gfx.')) this.engine.gfx.quality._changedPoints(name, true);
     return { point: s, remove: () => this._undefine(s) };
   }
@@ -118,7 +123,7 @@ export class Points {
    * { important: true } (then also at base). Only number / value points: a hold or the camera slot has no base to be off. Two owners setting one
    * layer throws at take, so a conflict never exists to list here.
    * describeText's "Values being changed now" line and the dev panel's folder both read this, nothing computes it a second way.
-   * @param {number} [max] @param {ReturnType<Stacks['_rows']>} [snap] rows already taken (describe passes its own)
+   * @param {number} [max] @param {ReturnType<Points['_rows']>} [snap] rows already taken (describe passes its own)
    * @example engine.mod.changed() // [{ name: 'move.speed[player]', base: 6, now: 4.2, how: 'default 6 × haste 1.4 × mud 0.5' }]
    */
   changed(max = 5, snap = this._rows()) {

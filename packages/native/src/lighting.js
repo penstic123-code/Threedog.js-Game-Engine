@@ -80,6 +80,7 @@ class NativeLightsNode extends ClusteredLightsNode {
   constructor(lighting, ...args) {
     super(...args);
     this.nativeLighting = lighting;
+    this._emptyClusters = [];
     this.analytic = new Set();   // real shadow-casting lights that keep their shadow this frame (each one shown by a slot)
     this.slots = [];             // Slot[]: a slot's kind never changes (the node class is part of the shader); the list only grows
     this.stats = { analytic: 0, clustered: 0, other: 0 };
@@ -127,13 +128,14 @@ class NativeLightsNode extends ClusteredLightsNode {
   }
 
   // ReSTIR active: the cluster grid is built from an empty list (count 0), so the clustered road adds nothing; the lights are still compiled in
-  // shortcut: 临时截断父类 clusteredLights.length 来让格子为空（只有 updateBefore 里 _updateLightsTexture 读它；在 setLights 里清空簇则会改灯光哈希而重编译，没试，推断如此），three 升级后复核；长期给 three 提「本帧是否建簇」的钩子
+  // Borrow an empty list for the update. Truncating the original and restoring
+  // its length leaves holes when the same node draws another view.
   updateBefore(frame) {
     this.lastFrame = frame.frameId;   // describe() reads only the nodes the last frame used: a replaced node (the light list changed) lives on until the GC
     if (!this.nativeLighting.restir || this.nativeLighting.offGBufferLit) return super.updateBefore(frame);   // a material off the G-buffer reads the grid
-    const kept = this.clusteredLights.length;
-    this.clusteredLights.length = 0;
-    try { return super.updateBefore(frame); } finally { this.clusteredLights.length = kept; }
+    const kept = this.clusteredLights;
+    this.clusteredLights = this._emptyClusters;
+    try { return super.updateBefore(frame); } finally { this.clusteredLights = kept; }
   }
 
   // shortcut: frees the cluster grid's GPU resources through ClusteredLightsNode's private fields (its compute, the light-index buffer and the two data textures: three has no

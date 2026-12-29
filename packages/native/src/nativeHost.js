@@ -36,15 +36,22 @@ let handler = null;
 const early = [];
 const deliver = d => {
   const ev = { data: d };
+  const listeners = [...msgListeners];
   if (typeof handler === 'function') handler(ev);
-  for (const fn of [...msgListeners]) fn(ev);
+  for (const fn of listeners) if (msgListeners.has(fn)) fn(ev);
+};
+// Let the module finish installing its listeners before replaying startup messages.
+const drainEarly = () => {
+  if (early.length) queueMicrotask(() => {
+    while (early.length && (typeof handler === 'function' || msgListeners.size)) deliver(early.shift());
+  });
 };
 Object.defineProperty(globalThis, 'onmessage', {
   configurable: true,
   get() { return handler; },
   set(f) {
     handler = f;
-    if (typeof f === 'function') while (early.length && (typeof handler === 'function' || msgListeners.size)) deliver(early.shift());
+    if (typeof f === 'function') drainEarly();
   },
 });
 globalThis.addEventListener = (type, fn, opts) => {
@@ -55,11 +62,11 @@ globalThis.addEventListener = (type, fn, opts) => {
     msgRemovers.delete(fn);
     o.signal?.removeEventListener('abort', remove);
   };
-  const wrap = o.once ? ev => { remove(); fn(ev); } : fn;
+  const wrap = o.once ? ev => { remove(); fn(ev); } : ev => fn(ev);
   msgRemovers.set(fn, remove);
   msgListeners.add(wrap);
   o.signal?.addEventListener('abort', remove, { once: true });
-  while (early.length && (typeof handler === 'function' || msgListeners.size)) deliver(early.shift());
+  drainEarly();
 };
 globalThis.removeEventListener = (type, fn) => {
   if (type !== 'message') return;
@@ -87,21 +94,14 @@ export class WebWorkerShim {
     this._w = new NodeWorker(new URL('data:text/javascript,' + encodeURIComponent(WORKER_ENTRY)), {
       workerData: { url: href, blob: href.startsWith('blob:') ? resolveObjectURL(href) : null, hooksUrl: HOOKS_URL, gameRoot: WebWorkerShim.gameRoot },
     });
-    this._w.on('message', d => {
-      const ev = { data: d };
-      this.onmessage?.(ev);
-      for (const fn of [...this._listeners.message]) fn(ev);
-    });
-    this._w.on('error', e => {
-      const ev = { message: e.message || String(e), error: e, preventDefault() {} };
-      this.onerror?.(ev);
-      for (const fn of [...this._listeners.error]) fn(ev);
-    });
-    this._w.on('messageerror', () => {
-      const ev = {};
-      this.onmessageerror?.(ev);
-      for (const fn of [...this._listeners.messageerror]) fn(ev);
-    });
+    const emit = (type, ev) => {
+      const set = this._listeners[type], listeners = [...set];
+      this['on' + type]?.(ev);
+      for (const fn of listeners) if (set.has(fn)) fn(ev);
+    };
+    this._w.on('message', d => emit('message', { data: d }));
+    this._w.on('error', e => emit('error', { message: e.message || String(e), error: e, preventDefault() {} }));
+    this._w.on('messageerror', () => emit('messageerror', {}));
   }
   addEventListener(type, fn, opts) {
     const set = this._listeners[type], removers = this._removers[type];
@@ -112,7 +112,7 @@ export class WebWorkerShim {
       removers.delete(fn);
       o.signal?.removeEventListener('abort', remove);
     };
-    const wrap = o.once ? ev => { remove(); fn(ev); } : fn;
+    const wrap = o.once ? ev => { remove(); fn(ev); } : ev => fn(ev);
     removers.set(fn, remove);
     set.add(wrap);
     o.signal?.addEventListener('abort', remove, { once: true });
@@ -281,7 +281,17 @@ export function createNativeHost(opts) {
     acceptCamera: opts.acceptCamera,
     services: opts.services,
     shutdown: opts.onShutdown,
-    boot: opts.onBoot,
+    // Loading WebAudio and opening the physical device are synchronous. Pay that
+    // cost during startup, before SDL dispatches the first input. Audio._init
+    // still owns the graph and audio:ready. Leave injected factories lazy.
+    async boot(engine) {
+      if (opts.headless || !opts.services?.audio || opts.audioContext) return opts.onBoot(engine);
+      const start = performance.now();
+      this.audioContext();
+      const audioOutput = Math.round(performance.now() - start);
+      const steps = await opts.onBoot(engine);
+      return { ...steps, audioOutput };
+    },
     prepare: opts.onPrepare,
     // events of the window: SDL events, resize, the UI bridge's own poll; once per frame cycle, also while halted (opts.poll is engine.js's)
     poll: () => opts.poll(),
@@ -362,6 +372,7 @@ export function createNativeHost(opts) {
     // a window: the real device, and when there is none the game runs on a 'none' sink too (time, music rules and onended still go) with one fault told.
     // shortcut: native decodes a long music track whole (a 4 min ogg: ~300 ms wall, but the library decodes off the JS thread: ~1 ms stall), and the decoded PCM stays resident (~21 MB per minute); a worker decode was measured and is worse (main thread must rebuild the AudioBuffer, 17-21 ms stall). Upgrade to a host.audioStream through node-web-audio-api's MediaElement binding when upstream issue #91 ships
     audioContext() {
+      if (audioCtx && audioCtx.state !== 'closed' && !opts.audioContext) return audioCtx;
       if (!awa && !awaError && !opts.audioContext) {
         try { awa = loadAudio('node-web-audio-api'); } catch (err) { awaError = err; }
       }
@@ -371,7 +382,10 @@ export function createNativeHost(opts) {
         if (opts.audioContext) audioCtx = opts.audioContext();
         else if (!awa) throw awaError;
         else audioCtx = new awa.AudioContext(opts.headless ? { sinkId: { type: 'none' } } : { latencyHint: 'interactive' });
-      } catch (err) { unavailable(err); audioCtx = quiet(); }
+      } catch (err) {
+        unavailable(err);
+        try { audioCtx = quiet(); } catch { audioCtx = null; }
+      }
       if (audioCtx) watchDevice(audioCtx, unavailable, quiet);
       return audioCtx;
     },
@@ -408,10 +422,15 @@ export function createNativeHost(opts) {
     async fetch(url, init) {
       const raw = url instanceof URL ? url.href : String(url);
       if (/^(https?|data|blob):/i.test(raw)) return globalThis.fetch(url, init);
+      const signal = init?.signal ?? undefined;
+      signal?.throwIfAborted();
       const filePath = gameFile(raw);
       try {
-        return new Response(await readFile(filePath), { status: 200 });
+        const bytes = await readFile(filePath, { signal });
+        signal?.throwIfAborted();
+        return new Response(bytes, { status: 200 });
       } catch (err) {
+        signal?.throwIfAborted();
         if (err?.code === 'ENOENT') return new Response(null, { status: 404 });
         throw err;
       }

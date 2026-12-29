@@ -127,7 +127,7 @@ try {
       const mat = new THREE.MeshStandardMaterial({ color: 0x5c8a66, roughness: 0.7 });
       e.scene.add(new THREE.HemisphereLight(0xdff2ff, 0x554433, 1.4));
       const rootGrp = new THREE.Group();
-      if (batched) rootGrp.userData.batch = true;
+      rootGrp.userData.batch = batched;
       const COUNT = 6425;
       const cols = 85;
       for (let i = 0; i < COUNT; i++) {
@@ -146,7 +146,9 @@ try {
         const t0 = performance.now();
         await runFrames(e, 1);
         wall.push(performance.now() - t0);
-        gpu.push(e.renderer.frame.describe().gpuMs);
+        const frame = e.renderer.frame.describe();
+        if (!batched) assert.equal(frame.scene.mergedDraws, 0, 'unbatched scatter merged draws');
+        gpu.push(frame.gpuMs);
       }
       const f = e.renderer.frame.describe();
       report.scatter6425[key] = {
@@ -160,6 +162,7 @@ try {
         batches: e.gfx.batching.stats.batches,
         instances: e.gfx.batching.stats.instances,
         savedCalls: e.gfx.batching.stats.saved,
+        mergedDraws: f.scene.mergedDraws,
         memMB: +(f.memory?.trackedMB ?? f.memory?.totalMB ?? 0).toFixed?.(2) || f.memory,
       };
       assert.ok(gpu.every(v => Number.isFinite(v) && v >= 0), 'missing scatter GPU samples');

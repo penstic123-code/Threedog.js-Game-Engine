@@ -63,7 +63,7 @@ that shapes hold.
 - **Pixel art**: hard-edged pools in two or three palette steps, no bloom. A texture lookup.
 
 ## The engine helper (optional convenience)
-`threedog lib pull night-lights` copies it. Only `nightLights.js` is the technique (defaults in `NIGHT_LIGHTS_DEFAULTS`) and it stands alone; `main.js` is the
+`threedog lib pull night-lights --examples` copies it. Only `nightLights.js` is the technique (defaults in `NIGHT_LIGHTS_DEFAULTS`) and it stands alone; `main.js` is the
 demo scene and `picture/` its picture (sun, ambient, sky, fog, bloom, tone curve). In a game:
 ```js
 engine.use(lightPool({ point: 4, spot: 8 }));      // real lights for the nearest lamps; the rest wait their turn

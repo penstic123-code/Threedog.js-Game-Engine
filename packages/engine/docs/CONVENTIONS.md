@@ -89,7 +89,7 @@ into, or a convenience for after.
 
 | Task | First | Go down a layer when |
 |---|---|---|
-| Keep objects changing while nobody is nearby | `engine.world` records with `world.define` and a far simulation (recipe 16) | Use local JS for objects that only exist on screen |
+| Keep objects changing while nobody is nearby. Simulate distant NPCs in a persistent world | `engine.world` records with `world.define` and `simulate.far` (recipe 16) | Use local JS for objects that only exist on screen |
 | Show file download progress or a loading bar | Read `engine.loading.list()` for task phase and progress (recipe 20 §9) | Use `engine.loading.track` to include custom work |
 | Windows, signs, screens glow at night | a material whose `emissiveIntensity` reads `engine.gfx.uniforms.uNight` (recipe 23 §2) | `lightPool.add(obj, { glow })` is something else: the stand-in a pooled lamp shows while it holds no real light |
 | Set or read the time of day | Start with `calendar({ time })`. Read or change `engine.calendar.timeOfDay` (fraction of one day). | For a fixed scene without a calendar use `sky({ time })`. For timers and rates use `engine.time` and its channels. |

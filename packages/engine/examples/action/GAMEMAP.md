@@ -35,7 +35,7 @@ Content: actions 4 · audio 1 · items 1 · places 1 · props 8 (from templates 
 
 ## Read for this game (per installed module: recipe · api page; core API: `node_modules/threedog/docs/api/engine.md`)
 
-- world: `node_modules/threedog/docs/recipes/01-start.md` · `node_modules/threedog/docs/api/world.md`
+- world: `node_modules/threedog/docs/recipes/16-world.md` · `node_modules/threedog/docs/api/world.md`
 - calendar: `node_modules/threedog/docs/recipes/02-time-events.md` · `node_modules/threedog/docs/api/calendar.md`
 - sky: `node_modules/threedog/docs/recipes/18-sky-weather-water.md` · `node_modules/threedog/docs/api/sky.md`
 - colliders: `node_modules/threedog/docs/recipes/01-start.md` · `node_modules/threedog/docs/api/colliders.md`

@@ -107,6 +107,7 @@ export function releaseQualityGI(q) {
     const owned = q._ownedGI;
     if (!owned) return;
     q._ownedGI = null;
+    q._customGIScene = null;
     if (q.renderer.engineGI === owned) q.renderer.engineGI = q._was.engineGI;
     try { (owned.perPixel ?? owned.ddgi ?? owned.custom)?.dispose?.(); }
     catch (error) { warnOnce(coded('module-dispose', 'Quality GI cleanup failed: ' + String(error)), 'quality-gi-dispose'); }
@@ -126,7 +127,9 @@ export function setupQualityGI(q, scene) {
     scene.traverseVisible(o => { anyMesh ||= !!o.isMesh && (!q._autoProbes || receivesProbes(o, scene)); });
     q._probeDemand = anyMesh;
     const r = q.renderer;
-    if (q._ownedGI && q._ownedGI !== r.engineGI) releaseQualityGI(q);
+    // Custom factories receive a scene at creation. They cannot retarget
+    // through update(renderer, camera). Built-in passes reuse their buffers.
+    if (q._ownedGI && (q._ownedGI !== r.engineGI || (q._customGIScene && q._customGIScene !== scene))) releaseQualityGI(q);
     if (!anyMesh) {
       if (!q._ownedGI) return 'none';
       releaseQualityGI(q);
@@ -143,6 +146,7 @@ export function setupQualityGI(q, scene) {
     }
     if (spec.stage === 'custom') {
       r.engineGI = { set: id, custom: createGiPass(id, { renderer: r, scene }) };
+      q._customGIScene = scene;
     } else if (spec.stage === 'per-pixel' && rays) {
       r.engineGI = { set: q.giPassOpt ?? 'rays', perPixel: createGiPass(id) };
     } else if (spec.stage === 'probe' && q.ddgiOn) {

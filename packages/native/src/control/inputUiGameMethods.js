@@ -1,5 +1,7 @@
 // input.*, ui.*, and game.* control methods (real sdlDevices input path, WebView2 UI bridge, generic game state).
 import { native } from '../addon.js';
+import { requireUiCapture } from '../ui.js';
+import { invalidateScreen } from '../host/devBridge.js';
 import { RpcError, frameMeta, validateParams } from './index.js';
 
 const MAX_UI_MSGS = 256;
@@ -14,6 +16,12 @@ function needsSlots(engine) {
 }
 
 export function registerInputUiGameMethods(reg, engine, ctx) {
+  // A provider can edit the scene without advancing time, even on a rejected scenario.
+  async function replaceState(apply) {
+    invalidateScreen(engine);
+    try { return await apply(); }
+    finally { invalidateScreen(engine); }
+  }
   const sdl = ctx.sdl;
   const heldKeys = new Set();
   const heldButtons = new Set();
@@ -266,7 +274,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     summary: 'Check whether screen pixel (x, y) hits the WebView2 overlay.',
     params: { x: { type: 'number', required: true }, y: { type: 'number', required: true }, sync: { type: 'boolean' } },
     handler({ x, y, sync = false }) {
-      if (sync) native.webviewSyncCapture?.(2000, false);
+      if (sync) requireUiCapture();
       return { x, y, hit: !!native.webviewHitTest?.(x, y) };
     },
   });
@@ -429,7 +437,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
     async handler({ path, set }) {
       if (set) {
         if (typeof engine.dev?.state?.apply !== 'function') throw new RpcError('unavailable', 'engine.dev.state.apply is not available');
-        const result = await engine.dev.state.apply(set);
+        const result = await replaceState(() => engine.dev.state.apply(set));
         if (result?.ok !== true) throw new RpcError('state', 'Scenario refused. Check the current state before retrying. Some fields may have changed.', result);
       }
       if (!path) return engine.describe();
@@ -466,7 +474,7 @@ export function registerInputUiGameMethods(reg, engine, ctx) {
       params: { [named ? 'name' : 'slot']: { type: 'string' } },
       async handler({ name = 'default', slot = 'ai-slot' }) {
         if (named) slot = `ai-ckpt-${name}`;
-        const ok = await engine.saves[action](slot);
+        const ok = write ? await engine.saves.save(slot) : await replaceState(() => engine.saves.load(slot));
         return { ...(named ? { checkpoint: name } : {}), slot, [write ? 'saved' : 'loaded']: ok === true,
           providers: Object.keys(engine.saves.versions) };
       },

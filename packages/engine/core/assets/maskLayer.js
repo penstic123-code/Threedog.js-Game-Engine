@@ -23,14 +23,9 @@ const ARM_NECK = /clavicle|collar|shoulder|arm|hand|finger|thumb|wrist|neck|head
 const LOWER_ROOT = /thigh|up.?leg|upper.?leg|leg|hip.?[lr]|^[lr].?hip/i;
 const PELVIS_SKIP = /hips|pelvis|root|armature/i;
 
-/** Parse the target node name out of a three.js track name (supports 'Armature|Spine.quaternion' and '.bones[Spine].quaternion') */
-function trackBoneName(trackName) {
-  const parsed = THREE.PropertyBinding.parseTrackName(trackName).nodeName;
-  if (parsed) return parsed;
-  const dot = trackName.lastIndexOf('.');
-  const path = dot >= 0 ? trackName.slice(0, dot) : trackName;
-  const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('|'));
-  return slash >= 0 ? path.slice(slash + 1) : path;
+/** @internal 'Rig.bones[Spine].position' targets Spine, not the containing Rig. */
+export function trackBoneName(parsed) {
+  return (parsed.objectName === 'bones' ? parsed.objectIndex : parsed.nodeName) ?? '';
 }
 
 function addSubtree(node, set, excluded) {
@@ -181,9 +176,6 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     warnOnce(p);
   }
   const bones = resolveBoneMask(anim.root, o.mask ?? 'upper', `anim.addLayer('${name}')`);
-  const boneNames = new Set(bones.map(b => b.name));
-  for (const b of bones) boneNames.add(THREE.PropertyBinding.sanitizeNodeName(b.name));
-
   const boneByName = new Map();
   for (const b of bones) { boneByName.set(b.name, b); boneByName.set(THREE.PropertyBinding.sanitizeNodeName(b.name), b); }
   // Why the mixer animates stand-in nodes, never the real bones: three's PropertyMixer writes a binding only when its value changed since the
@@ -229,9 +221,25 @@ export function createMaskLayer(anim, findClip, opts = {}) {
     let sub = filteredClips.get(src);
     if (!sub) {
       // only TRS tracks: the stand-ins are plain Object3Ds, and a bone has nothing else to animate
-      const tracks = src.tracks.filter(t => boneNames.has(trackBoneName(t.name)) && PROP_BIT[THREE.PropertyBinding.parseTrackName(t.name).propertyName]);
+      const tracks = [], keys = [];
+      for (const track of src.tracks) {
+        const path = THREE.PropertyBinding.parseTrackName(track.name);
+        const target = trackBoneName(path);
+        // A literal pipe name elsewhere in the rig still belongs to that node.
+        const name = target.includes('|') && !boneByName.has(target) && !anim.root.getObjectByName(target)
+          ? target.slice(target.lastIndexOf('|') + 1) : target;
+        if (!name || !boneByName.has(name) || !Object.hasOwn(PROP_BIT, path.propertyName)) continue;
+        // The proxy has no skeleton. Bind aliases directly to its named child,
+        // leaving the source track for the base mixer and other instances.
+        if (path.objectName === 'bones' || target !== name) {
+          const copy = track.clone();
+          copy.name = name + track.name.slice(track.name.lastIndexOf('.'));
+          tracks.push(copy);
+        } else tracks.push(track);
+        keys.push(slotFor(name), PROP_BIT[path.propertyName]);
+      }
       sub = new THREE.AnimationClip(`${src.name}__mask_${name}`, src.duration, tracks);
-      keysOf.set(sub, tracks.flatMap(t => [slotFor(trackBoneName(t.name)), PROP_BIT[THREE.PropertyBinding.parseTrackName(t.name).propertyName]]));
+      keysOf.set(sub, keys);
       filteredClips.set(src, sub);
     }
     const act = mixer.clipAction(sub);

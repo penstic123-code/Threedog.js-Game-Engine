@@ -60,7 +60,12 @@ export class UrlState {
       if (s) delete p.state;
     }
     if (p.fresh != null && !freshOn(p.fresh) && !FRESH_OFF.includes(p.fresh)) throw codedError('state-value', `applyState({ fresh: ${JSON.stringify(p.fresh)} }): fresh takes true or 1 (delete the saves), false or 0 (keep them)`);
-    if (typeof p.pos === 'string') { const [x, z] = p.pos.split(',').map(Number); if (!Number.isFinite(x) || !Number.isFinite(z)) throw codedError('state-value', `applyState({ pos: ${JSON.stringify(params.pos ?? p.pos)} }): pos takes 'x,z' in meters, two finite numbers`); p.pos = { x, z }; }
+    if (typeof p.pos === 'string') {
+      const pair = p.pos.split(',').map(s => s.trim() ? Number(s) : NaN);
+      if (pair.length !== 2 || !pair.every(Number.isFinite)) throw codedError('state-value', `applyState({ pos: ${JSON.stringify(p.pos)} }): pos takes 'x,z' in meters, two finite numbers`);
+      p.pos = { x: pair[0], z: pair[1] };
+    }
+    if (p.pos != null) xzOf(p.pos);   // before fresh or save changes the current playthrough
     if (p.wait != null) {
       const seconds = typeof p.wait === 'string' && p.wait.trim() ? Number(p.wait) : p.wait;
       if (!Number.isFinite(seconds) || seconds < 0 || !Number.isSafeInteger(Math.ceil(seconds / STEP)))

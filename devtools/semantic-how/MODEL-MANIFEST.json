@@ -32,7 +32,7 @@
   "thresholds": {
     "minScore": 0.62,
     "minMargin": 0.04,
-    "maxCandidates": 2,
+    "maxCandidates": 1,
     "timeoutMs": 2000,
     "status": "provisional-dev-pending-real-onnx-calibration"
   }

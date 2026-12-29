@@ -31,6 +31,14 @@ const CMD = {
 
 export const DRAW_INDEXED = 1, DRAW_INDEX16 = 2, DRAW_VIEWPORT = 4, DRAW_SLICE = 8, DRAW_FIRST_INSTANCE = 16;
 
+// A cached DRAW may have been captured under a different camera or with
+// culling disabled. Replace both fields, including the full-span case.
+export function setRecordInstances(draw, first, count) {
+  draw[1] = first ? draw[1] | DRAW_FIRST_INSTANCE : draw[1] & ~DRAW_FIRST_INSTANCE;
+  draw[4] = count;
+  draw[6] = first;
+}
+
 export class CommandStream {
   constructor(native, words = 1 << 16) {
     this.native = native;
@@ -48,6 +56,7 @@ export class CommandStream {
     this.u32 = new Uint32Array(this.buf);
     this.i32 = new Int32Array(this.buf);
     this.f32 = new Float32Array(this.buf);
+    this.view = new DataView(this.buf);
   }
 
   /** 保证还能再写 extra 个字 */
@@ -176,19 +185,25 @@ export class CommandStream {
   /**
    * 捷径绘制（src/scene/records.js）：PATCH 后紧跟上次 three 原路径编出的 DRAW 字原样重放。
    * @param {Uint32Array} dst 本物体非共享 uniform 组的句柄  @param {Uint32Array} src 代表的同序句柄
-   * @param {Int32Array} patches [组序号, 种类, 字节偏移]*  @param {Uint32Array} mat32 matCount 个 f64 x16 矩阵按字看
+   * @param {Int32Array} patches [组序号, 种类, 字节偏移]*
+   * @param {number[]} world @param {number[]|null} previous Matrix4 elements
+   * @param {Uint32Array} draw complete DRAW command
    */
-  recordDraw(dst, src, patches, matCount, mat32, draw, drawLen) {
-    const n = dst.length, np = patches.length / 3, mw = matCount * 32;
-    this.reserve(4 + n * 2 + patches.length + mw + drawLen);
+  recordDraw(dst, src, patches, world, previous, draw) {
+    const n = dst.length, np = patches.length / 3, matCount = previous === null ? 1 : 2;
+    this.reserve(4 + n * 2 + patches.length + matCount * 32 + draw.length);
     const u32 = this.u32;
     let p = this.pos;
     u32[p++] = CMD.PATCH; u32[p++] = n; u32[p++] = np; u32[p++] = matCount;
     for (let i = 0; i < n; i++) { u32[p++] = dst[i]; u32[p++] = src[i]; }
-    for (let i = 0; i < patches.length; i++) u32[p++] = patches[i];
-    for (let i = 0; i < mw; i++) u32[p++] = mat32[i];
-    for (let i = 0; i < drawLen; i++) u32[p++] = draw[i];
-    this.pos = p;
+    u32.set(patches, p); p += patches.length;
+    // The stream is only four-byte aligned. Write doubles directly at either
+    // alignment, without first packing a separate array and copying it again.
+    const view = this.view;
+    for (let i = 0; i < 16; i++, p += 2) view.setFloat64(p * 4, world[i], true);
+    if (previous !== null) for (let i = 0; i < 16; i++, p += 2) view.setFloat64(p * 4, previous[i], true);
+    u32.set(draw, p);
+    this.pos = p + draw.length;
     this.pendingGpu = true;
   }
 

@@ -12,7 +12,7 @@ for (const stage of ['scan', 'upload', 'compile', 'success']) test('batch warmup
   for (const part of [geometry, material, texture]) part.addEventListener('dispose', () => borrowed++);
   const fail = at => { if (stage === at) throw new Error(at); };
   Object.defineProperty(material, 'map', { enumerable: true, get() { fail('scan'); return texture; } });
-  const prepare = new Prepare({ ready: true, renderer: { initTexture() { fail('upload'); } },
+  const prepare = new Prepare({ ready: true, camera: new T.PerspectiveCamera(), renderer: { initTexture() { fail('upload'); } },
     gfx: { batching: { warmup: () => shapes } }, _runtime: {} });
   prepare._compile = async () => fail('compile');
   const run = () => prepare.run(new T.Group(), true);

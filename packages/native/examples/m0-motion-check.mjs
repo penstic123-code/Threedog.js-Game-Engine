@@ -278,6 +278,7 @@ await captureRun(out, async dir => {
       const first = performance.now();
       const q = e.quality?.describe?.();
       const draws = size(e.renderer);
+      const target = e.quality?.scenePass?.renderTarget;
       if (draws) assert.deepEqual(draws, [width, height]);
       const stylesSeen = new Set();
       const results = {
@@ -286,8 +287,8 @@ await captureRun(out, async dir => {
           startMs: running - created, firstScriptedStepMs: first - running, totalFromFixtureMs: first - start,
           processCold: workload === workloads[0], note: 'includes first explicit stepped frame, start() may prepare or draw before it' },
         adapter: e.quality?.caps?.adapter ?? null, path: q?.path ?? null,
-        outputSize: draws, internalSize: q?.levers?.upscaleMode === 'off' ? draws : null,
-        internalSizeSource: 'drawing buffer size when Native reports upscaler off',
+        outputSize: draws, internalSize: target ? [target.width, target.height] : null,
+        internalSizeSource: 'scene pass render target after first scripted step',
         segments: [],
       };
       if (mode !== 'picture') {
@@ -311,7 +312,7 @@ await captureRun(out, async dir => {
             sample.resource.dxgiEndpointBudgetMB = [before?.budgetMB ?? null, after?.budgetMB ?? null];
             results.segments.push({ round, style, warmed, end: signal(e), ...sample });
             assert.equal(sample.count, frames);
-            assert.equal(sample.resource.aliasViolations ?? 0, 0, 'render-graph alias violations');
+            assert.equal(sample.resource.aliasViolations, 0, 'render-graph alias violations');
           }
         }
       }

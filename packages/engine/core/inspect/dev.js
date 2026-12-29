@@ -132,7 +132,7 @@ export class Dev {
    */
   profile(on) {
     const e = this.e;
-    if (on !== undefined) { e._prof = on ? { cur: {}, step: {}, fix: {}, ring: {} } : null; return this; }
+    if (on !== undefined) { e._prof = on ? { cur: {}, step: {}, fix: {}, ring: {}, frame: 0 } : null; return this; }
     const p = e._prof;
     if (!p) return null;
     const r = {};
@@ -418,7 +418,8 @@ export class Dev {
 
   /** @internal Add one entry at the end of the chain: applied all-or-nothing, pushed only once it applied */
   _add(o) {
-    this._apply(o);   // throws with nothing left changed (see _apply)
+    try { this._apply(o); }
+    catch (err) { if (o.patch.material) this._freeStands(); throw err; }
     this._l.push(o);
     return { remove: () => this._drop(o) };
   }
@@ -449,7 +450,13 @@ export class Dev {
   /** @internal Apply one entry; when a step throws, the steps already done are undone before the error goes on (all-or-nothing) */
   _apply(o) {
     const { patch, obj } = o, undos = [];
-    const undo = () => { for (const u of undos.reverse()) u(); };
+    const undo = () => {
+      // A custom cleanup can throw. Still restore visibility, materials and batch membership.
+      const failures = [];
+      for (let i = undos.length - 1; i >= 0; i--) try { undos[i](); } catch (err) { failures.push(err); }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, 'Debug override cleanup failed');
+    };
     try {
       // each undo puts back only what is still ours: a swap the game made meanwhile (a hit flash, a model change) stays
       if (patch.visible !== undefined) { const was = obj.visible; obj.visible = patch.visible; undos.push(() => { if (obj.visible === patch.visible) obj.visible = was; }); }
@@ -470,7 +477,11 @@ export class Dev {
         undos.unshift(refresh);
         refresh();
       }
-    } catch (err) { undo(); throw err; }
+    } catch (err) {
+      try { undo(); }
+      catch (undoError) { throw new AggregateError([err, undoError], 'Debug override and restoration both failed'); }
+      throw err;
+    }
     o.undo = undo;
   }
   /** @internal One cached unlit stand-in per material and kind. Beside the material, not on its userData: the stand-in points back (_dbgOf), and cloning a material

@@ -17,17 +17,21 @@ function ensureIndex(anim) {
       if (!Number.isInteger(i) || i < 0 || i >= inf.length) continue;
       let list = idx.get(name);
       if (!list) idx.set(name, list = []);
-      list.push({ mesh: o, index: i, base: inf[i] ?? 0 });
+      list.push({ mesh: o, index: i, base: 0 });
     }
   });
   anim._morphIndex = idx;
   return idx;
 }
 
-function writeBindings(bindings, v) {
+function capture(bindings) {
+  for (const b of bindings) b.base = b.mesh.morphTargetInfluences?.[b.index] ?? 0;
+}
+
+function writeBindings(bindings, v = null) {
   for (let i = 0; i < bindings.length; i++) {
     const b = bindings[i];
-    if (b.mesh.morphTargetInfluences) b.mesh.morphTargetInfluences[b.index] = v;
+    if (b.mesh.morphTargetInfluences) b.mesh.morphTargetInfluences[b.index] = v ?? b.base;
   }
 }
 
@@ -59,11 +63,8 @@ export function setMorph(anim, name, weight, opts = {}) {
     return false;
   }
   if (weight == null) {
-    anim._morphs?.delete(name);
-    for (let i = 0; i < bindings.length; i++) {
-      const b = bindings[i];
-      if (b.mesh.morphTargetInfluences) b.mesh.morphTargetInfluences[b.index] = b.base;
-    }
+    if (!anim._morphs?.delete(name)) return true;
+    writeBindings(bindings);
     if (!anim._morphs?.size && !anim._ik.length && !anim._maskLayers.length && !anim.hasClips) anim._leave();
     return true;
   }
@@ -73,6 +74,7 @@ export function setMorph(anim, name, weight, opts = {}) {
   const target = Math.max(0, Math.min(1, weight));
   const map = anim._morphs ?? (anim._morphs = new Map());
   const prev = map.get(name);
+  if (!prev) capture(bindings);
   const start = prev ? prev.cur : (bindings[0].mesh.morphTargetInfluences?.[bindings[0].index] ?? bindings[0].base);
   const cur = fade === 0 ? target : start;
   const rate = fade > 0 ? Math.abs(target - start) / fade : Infinity;
@@ -80,6 +82,11 @@ export function setMorph(anim, name, weight, opts = {}) {
   if (fade === 0 && !anim.held) writeBindings(bindings, target);
   anim._join();
   return true;
+}
+
+/** @internal Three skips writes for unchanged samples. Start each mix from the last unmodified sample. */
+export function morphRestore(anim) {
+  for (const st of anim._morphs.values()) writeBindings(st.bindings);
 }
 
 /** @internal Advance active morph fades and apply overrides after mixer.update (skipped while held) */
@@ -95,6 +102,7 @@ export function morphStep(anim, dt) {
         st.cur = st.cur < st.target ? Math.min(st.target, st.cur + step) : Math.max(st.target, st.cur - step);
       }
     }
+    if (anim.hasClips) capture(st.bindings);
     writeBindings(st.bindings, st.cur);
   }
 }
@@ -103,12 +111,7 @@ export function morphStep(anim, dt) {
 export function morphClear(anim) {
   const map = anim._morphs;
   if (!map?.size) return;
-  for (const st of map.values()) {
-    for (let i = 0; i < st.bindings.length; i++) {
-      const b = st.bindings[i];
-      if (b.mesh.morphTargetInfluences) b.mesh.morphTargetInfluences[b.index] = b.base;
-    }
-  }
+  morphRestore(anim);
   map.clear();
 }
 

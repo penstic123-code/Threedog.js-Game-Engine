@@ -76,3 +76,79 @@ test('decoder-only overflow has no reclaimable worker to poll', t => {
   pool.release('draco');
   assert.equal(pool.used, 1);
 });
+
+for (const cause of ['error', 'restart']) test(cause + ' with a failed worker replacement preserves task order and replays setup once', async t => {
+  const pool = new Threads(1, 4);
+  t.after(() => pool.dispose());
+  const calls = [];
+  let first;
+  const lane = pool.lane({
+    create() {
+      if (first) throw Error('worker unavailable');
+      return first = { postMessage() {}, terminate() {} };
+    },
+    local: () => msg => { calls.push(msg); return msg; },
+  });
+  lane.broadcast('initial', 'source');
+  const results = [lane.run('task1'), lane.run('task2')];
+  const moved = assert.rejects(lane.run('transferred', [new ArrayBuffer(8)]), { code: 'threads-transfer' });
+  if (cause === 'error') first.onerror({ message: 'interrupted' });
+  else lane.restart('updated', 'source');
+  assert.deepEqual(await Promise.all(results), ['task1', 'task2']);
+  await moved;
+  assert.equal(await lane.run('task3'), 'task3');
+  assert.deepEqual(calls, [cause === 'error' ? 'initial' : 'updated', 'task1', 'task2', 'task3']);
+  assert.equal(lane.open, 0);
+  assert.equal(pool.used, 0);
+});
+
+test('failure to replay setup on a replacement worker retires that worker and answers locally', async t => {
+  const pool = new Threads(1, 4);
+  t.after(() => pool.dispose());
+  const workers = [], removed = [];
+  const lane = pool.lane({
+    create() {
+      const number = workers.length;
+      const worker = {
+        postMessage(m) { if (number && !m.id) throw Error('replay rejected'); },
+        terminate() { removed.push(number); },
+      };
+      workers.push(worker);
+      return worker;
+    },
+    local() { let state; return msg => msg.setup ? (state = msg.setup) : state; },
+  });
+  lane.broadcast({ setup: 1 }, 'source');
+  const reply = lane.run({});
+  lane.restart({ setup: 2 }, 'source');
+  assert.equal(await reply, 2);
+  assert.deepEqual(removed, [0, 1]);
+  assert.equal(pool.open, 0);
+  assert.equal(pool.used, 0);
+});
+
+test('a healthy restart replays only the latest keyed setup before each retried task', async t => {
+  const pool = new Threads(1, 4), messages = [];
+  t.after(() => pool.dispose());
+  let generation = 0;
+  const lane = pool.lane({
+    create() {
+      const g = generation++;
+      return {
+        postMessage({ id, data }) {
+          messages.push([g, data]);
+          if (id) queueMicrotask(() => this.onmessage({ data: { id, data: g } }));
+        },
+        terminate() {},
+      };
+    },
+    local: () => () => assert.fail('a healthy worker should answer'),
+  });
+  lane.broadcast('old', 'source');
+  const pending = lane.run('first');
+  lane.restart('new', 'source');
+  assert.equal(await pending, 1);
+  assert.equal(await lane.run('next'), 1);
+  assert.deepEqual(messages, [[0,'old'], [0,'first'], [1,'new'], [1,'first'], [1,'next']]);
+  assert.equal(lane.open, 0);
+});

@@ -1,6 +1,6 @@
 {
   "name": "@threedog/shaders",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Pure TSL shaders, procedural tsl-textures, 3D LUT color grading, and 3D volumetric clouds with Beer cloud shadows for threedog",
   "license": "MIT",
   "repository": {

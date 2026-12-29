@@ -1,6 +1,6 @@
 // Performance comparison: npm run perf (run this before writing results into docs/testing/perf.md)
 // Build (including test pages) → open the packages/engine/tests/perf/ pages in a headless browser and measure:
-//   1. native three.js vs the engine (no modules) on the same scene: 2000 cubes + 1 directional light with shadows, CPU milliseconds per frame and draw calls
+//   1. plain three.js vs the Web engine (no modules) on the same scene: 2000 cubes + 1 directional light with shadows, CPU milliseconds per frame and draw calls
 //   2. per-module time per frame with openWorld fully on
 //   3. shadow updateEvery 1 vs 3, cascades at the level's count vs count 1: shadow update count, shadow draw calls, milliseconds per frame
 //   4. first frame (engine.dev.startup.firstFrameMs and its phases) for the examples, a WebGPU page and the blank game template
@@ -9,7 +9,7 @@
 //   7. the two real pages (world example, city test page) on WebGL and WebGPU: frame time, draw calls, programs, memory
 // A game: threedog perf -w my-game [--seconds N]: its page in play, standing still: 2 s warm-up, 3 runs of N s (default 4), avg FPS, 1% low, spike frames, JS heap start -> end, run spread, then the numbers of section 7 (frame ms, JS ms, draw calls, memory);
 //   the sections above measure the engine's own test pages, so --only, --shading and --renderer do not apply to a game.
-// Run one section only: npm run perf -- --only=props (sections: native, world, startup, props, stream, pages)
+// Run one section only: npm run perf -- --only=props (sections: baseline, world, startup, props, stream, pages)
 // Terrain shading for the stream section: npm run perf -- --only=stream --shading=texture
 // Renderer: the hardware GPU when headless can reach it, else SwiftShader (--gpu / --software force one); the first line says which. Under SwiftShader
 // GPU work counts as CPU time, so only look at relative differences. Pages section route: --renderer=webgl|webgpu|both (default both).
@@ -20,7 +20,7 @@
 //   threedog perf --frame [page] [--top N] [--time HH:MM] [--pos x,z] [--out dir]   one frame: draw calls, shadow draws, render passes, the largest draws by name (capture.mjs)
 //   threedog perf --stress [-w game] [--only a,b] [--frames 30] [--json]             load ramps, one axis at a time, until the frame crosses 33 ms (stress.mjs)
 process.env.THREEDOG_TEST = '1';
-import { rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { withBrowser, buildAndPreview, newGamePage, withTimeout } from './browser.mjs';
 import { waitEngine } from './wait-engine.mjs';
@@ -32,18 +32,20 @@ import { copyTemplates } from './lib/scaffold.mjs';
 // Without -w (and outside a game folder) it measures the engine package (test pages in tests/perf/ and the two examples)
 // --only one section (`--only world` and `--only=world` both work; perf and stress used to read opposite spellings); a frame count as `--frames 120`
 // or a bare number. A wrong section or shading fails before the build instead of measuring nothing and exiting 0
-const SECTIONS = ['native', 'world', 'startup', 'props', 'stream', 'pages'], ROUTES = ['webgl', 'webgpu', 'both'], SHADINGS = ['smooth', 'flat', 'texture'];
-const { dir, named, opt, rest } = cli(process.argv.slice(2), { workspace: 'scope', positional: true, flags: ['gpu', 'software', 'impostor'], values: ['only', 'shading', 'frames', 'renderer', 'size', 'seconds'] });
+const SECTIONS = ['baseline', 'world', 'startup', 'props', 'stream', 'pages'], ROUTES = ['webgl', 'webgpu', 'both'], SHADINGS = ['smooth', 'flat', 'texture'];
+const { dir, named, opt, rest } = cli(process.argv.slice(2), { nativeTopic: 'profiler.status', workspace: 'scope', positional: true, flags: ['gpu', 'software', 'impostor'], values: ['only', 'shading', 'frames', 'renderer', 'size', 'seconds'] });
 const GAME = MODE === 'game' ? dir ?? ROOT : named && dir !== ENGINE ? dir : null;   // a game in its own repo has no engine pages to fall back on
 const fail = m => { console.error('✗ ' + m); process.exit(1); };
 if (opt.seconds && !(+opt.seconds > 0)) fail('perf --seconds: a positive number');
 if (GAME && (opt.frames || rest.length)) fail('perf -w <game> measures for a duration, not a frame count: use --seconds N');
 if (GAME && (opt.only || opt.shading || opt.renderer)) fail('perf -w <game> measures the game\'s own page: --only, --shading and --renderer choose among the engine\'s test pages');
-if (opt.only && !SECTIONS.includes(opt.only)) fail(`perf --only: unknown section "${opt.only}". Sections: ${SECTIONS.join(', ')}`);
+const ONLY = opt.only === 'native' ? 'baseline' : opt.only;
+if (opt.only === 'native') console.warn('perf --only=native is the legacy browser benchmark. Use --only=baseline for plain three.js vs the Web engine. This command does not run 3Dog Native.');
+if (ONLY && !SECTIONS.includes(ONLY)) fail(`perf --only: unknown section "${ONLY}". Sections: ${SECTIONS.join(', ')}`);
 if (opt.shading && !SHADINGS.includes(opt.shading)) fail(`perf --shading: "${opt.shading}" is not one of ${SHADINGS.join(', ')}`);
 if (opt.renderer && !ROUTES.includes(opt.renderer)) fail(`perf --renderer: "${opt.renderer}" is not one of ${ROUTES.join(', ')}`);
 if (rest.length > 1 || (rest[0] && opt.frames)) fail(`perf takes one frame count, got ${[...rest, opt.frames].filter(Boolean).join(' ')}`);
-const ONLY = opt.only, want = k => !GAME && (!ONLY || ONLY === k);
+const want = k => !GAME && (!ONLY || ONLY === k);
 const SHADING = opt.shading;   // world / stream pages: terrain shading 'smooth' | 'flat' | 'texture' (default: the page's)
 let W, H; try { [W, H] = viewSize(opt.size ?? '1280x720'); } catch (e) { fail(e.message); }   // --size WxH as in shot / capture; perf kept its own 1280x720 default
 let FRAMES = 60;
@@ -74,14 +76,14 @@ await withBrowser(async ({ base, launch }) => {
   }
   const row = (...c) => console.log('| ' + c.join(' | ') + ' |');
 
-  if (want('native')) {
-  console.log(`\n## 1. native three.js vs the engine (${FRAMES} frames, 2000 cubes + directional light shadow)\n`);
+  if (want('baseline')) {
+  console.log(`\n## 1. Browser comparison: plain three.js vs the Web engine (${FRAMES} frames, 2000 cubes + directional light shadow)\n`);
   row('', 'CPU ms/frame', 'render ms/frame', 'draw calls', 'triangles', 'shadow draw calls');
   row('---', '---', '---', '---', '---', '---');
-  for (const mode of ['native', 'engine', 'native', 'engine']) {   // two alternating rounds, to see whether order matters
+  for (const mode of ['baseline', 'engine', 'baseline', 'engine']) {   // two alternating rounds, to see whether order matters
     const page = await open(`/tests/perf/index.html?mode=${mode}`);
     const r = await median(page, n => window.bench.run(n), FRAMES);
-    row(mode === 'native' ? 'native three.js' : 'engine (no modules)', r.cpuMs, r.renderMs, r.drawCalls, r.triangles, r.shadowCalls);
+    row(mode === 'baseline' ? 'plain three.js (WebGL)' : 'Web engine (no modules)', r.cpuMs, r.renderMs, r.drawCalls, r.triangles, r.shadowCalls);
     await page.close();
   }
 
@@ -99,7 +101,14 @@ await withBrowser(async ({ base, launch }) => {
   row('updateEvery', 'maps', 'shadow updates', 'shadow draw calls per update', 'CPU ms/frame', 'render ms/frame');
   row('---', '---', '---', '---', '---', '---');
   for (const [updateEvery, maps] of [[1, 'level'], [3, 'level'], [1, 1], [3, 1]]) {   // the engine sun's cascades at the level's count, or one map that follows the camera
-    const r = await median(world, async ([n, o]) => { const sun = engine.gfx.lights.sun, h = [engine.gfx.shadows.add({ kind: 'budget', light: sun, every: o.updateEvery }), engine.gfx.shadows.add({ kind: 'cascades', light: sun, ...(o.maps === 1 ? { count: 1 } : {}) })], r = await window.bench.run(n, { move: 6 }); h.forEach(x => x.remove()); return r; }, [FRAMES, { updateEvery, maps }]);
+    const r = await median(world, async ([n, o]) => {
+      const { lights, shadows } = window.engine.gfx;
+      const budget = shadows.add({ kind: 'budget', light: lights.sun, every: o.updateEvery });
+      const cascades = shadows.add({ kind: 'cascades', light: lights.sun, ...(o.maps === 1 ? { count: 1 } : {}) });
+      const result = await window.bench.run(n, { move: 6 });
+      budget.remove(); cascades.remove();
+      return result;
+    }, [FRAMES, { updateEvery, maps }]);
     row(updateEvery, maps, `${r.shadowRenders}/${FRAMES}`, r.shadowCalls, r.cpuMs, r.renderMs);
   }
   await world.close();
@@ -118,6 +127,7 @@ await withBrowser(async ({ base, launch }) => {
       let page;
       try { page = await open(url, host, webgl); } catch (e) { row(name, 'failed: ' + String(e.message ?? e).split('\n')[0].slice(0, 120)); return; }
       runs.push(await page.evaluate(async () => {
+        const engine = window.engine;
         for (const t0 = performance.now(); engine.dev.startup?.firstFrameMs == null;) {
           if (performance.now() - t0 > 30000) throw new Error('no first frame 30 s after ready');
           await new Promise(r => setTimeout(r, 20));
@@ -137,15 +147,17 @@ await withBrowser(async ({ base, launch }) => {
     await firstFrame(name, url, base, webgl);
   // The blank game template: scaffolded into a throwaway games/ folder (so it resolves this repo's packages like a real game), built, removed.
   // games/ itself is removed too when this run made it and it is empty again (the repo has no games/; an empty one used to be left behind)
-  const blank = join(GAMES, 'perf-blank-template'), madeGames = !existsSync(GAMES);
-  rmSync(blank, { recursive: true, force: true });
+  const madeGames = mkdirSync(GAMES, { recursive: true });
+  const blank = mkdtempSync(join(GAMES, 'perf-blank-'));
   try {
     copyTemplates(blank, { name: 'perf-blank-template' });
     const srv = await buildAndPreview(blank);
     try { await firstFrame('blank template', '/', srv.base); } finally { await srv.close(); }
   } finally {
     rmSync(blank, { recursive: true, force: true });
-    if (madeGames && existsSync(GAMES) && !readdirSync(GAMES).length) rmSync(GAMES, { recursive: true, force: true });
+    if (madeGames) {
+      try { rmdirSync(GAMES); } catch (err) { if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(err.code)) throw err; }
+    }
   }
 
   }
@@ -156,7 +168,7 @@ await withBrowser(async ({ base, launch }) => {
     for (const batch of ['0', '1', '0', '1']) {
       const page = await open(`/tests/perf/index.html?mode=props&n=3000&batch=${batch}`);
       const r = await median(page, n => window.bench.run(n), FRAMES);
-      const st = await page.evaluate(() => engine.gfx.batching.stats);
+      const st = await page.evaluate(() => window.engine.gfx.batching.stats);
       row(batch === '0' ? 'batching off' : 'batching on', r.cpuMs, r.renderMs, r.drawCalls, r.shadowCalls, st.batches, st.instances);
       await page.close();
     }
@@ -177,6 +189,7 @@ await withBrowser(async ({ base, launch }) => {
 
   /** In the page: n frames of the running loop, the numbers of section 7 and of a game */
   async function sampleFrames(arg) {
+    const engine = window.engine;
     const n = typeof arg === 'number' ? arg : Infinity, ms = arg?.ms ?? 0;   // a frame count, or { ms }: a fixed duration (a game: frame counts of 1 s made 130-185 fps swing)
     await new Promise(res => setTimeout(res, arg?.warmMs ?? 500));   // let start-up streaming settle a little before sampling
     const heap0 = performance.memory?.usedJSHeapSize;
@@ -220,7 +233,7 @@ await withBrowser(async ({ base, launch }) => {
   if (GAME) {
     // the real loop, past the title: a built page reads no ?play, so the same call the title's Start ends in. Headless mode would stop the loop being measured
     let page;
-    try { page = await open('/'); await page.evaluate(() => engine.dev.state.apply({ play: 1 })); }
+    try { page = await open('/'); await page.evaluate(() => window.engine.dev.state.apply({ play: 1 })); }
     catch (e) { startFail = `the game's page did not start: ${String(e.message ?? e).split('\n')[0]}`; return; }   // fail() after withBrowser has closed everything
     // fixed warm-up (2 s) then 3 runs of a fixed duration: the median run is the result, the spread says how far to trust a difference
     const SECS = opt.seconds ? +opt.seconds : 4, rs = [];
@@ -258,7 +271,7 @@ await withBrowser(async ({ base, launch }) => {
         // Standing still means the camera too: the world example flies an intro camera for 5 s after ready (the built page reads no ?cutscene=skip),
         // and draw calls follow the view, so a route whose samples fell inside the flight showed ~60 more than one whose samples came after it
         const still = await withTimeout(page.evaluate(async () => {
-          const m = engine.camera.matrixWorld, last = m.clone(), t0 = performance.now();
+          const m = window.engine.camera.matrixWorld, last = m.clone(), t0 = performance.now();
           for (let same = 0; same < 30 && performance.now() - t0 < 20000;) {
             await new Promise(r => requestAnimationFrame(r));
             same = m.equals(last) ? same + 1 : 0; last.copy(m);

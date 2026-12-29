@@ -36,6 +36,9 @@ import { BASIC_KEYS, BASIC_LABELS, BOUND_LABELS } from './inputDefaults.js';
 import { initContexts, pushContext, readableMap, blockers, applyContexts, settledStack, BASE_CONTEXT } from './inputContext.js';
 
 const NONE = Object.freeze([]);
+// Polling a missing binding every frame is one configuration issue. Key by the
+// declaration so a later installer can report its own issue without leaking IDs.
+const reportedUnbound = DEV ? new WeakSet() : null;
 
 const ACTION_OPTS = ['context', 'label', 'optional', 'keys', 'owner'];
 
@@ -103,7 +106,14 @@ export class Input {
     /** @internal the connected gamepads, polled each frame (the host's; a device layer without gamepads has none) */ this._pads = pads;
     devices(this, canvas, engine.signal);
     // Losing focus swallows the keyup events, so release everything when the page goes away (window blur or tab hidden; core/engine/page.js owns those listeners)
-    engine.events.on('page:blur', () => { for (const k of [...this.keys]) this._keyUp(k); this._muted.clear(); this.analog.clear(); this.stick.x = this.stick.y = 0; this.padStick.x = this.padStick.y = 0; this._resetPointer?.(); });   // a muted key's keyup, the trigger's pull and the stick's pointerup are lost the same way
+    engine.events.on('page:blur', () => {
+      for (const k of [...this.keys]) this._keyUp(k);
+      this._scriptOwners?.clear();   // muted keys have already left keys, but still own a release
+      this._muted.clear(); this.analog.clear();
+      this.stick.x = this.stick.y = this.padStick.x = this.padStick.y = 0;
+      for (const s of this.seats) s.padStick.x = s.padStick.y = 0;
+      this._resetPointer?.();
+    });
 
     /** @internal */ this.joystick = joystick;
   }
@@ -209,23 +219,30 @@ export class Input {
    * @example engine.input.simulate('moveForward'); engine.dev.step(1); engine.input.simulate('moveForward', false)
    */
   simulate(action, down = true) {
+    // Release exactly the press this action acquired, including after a rebind or removal.
+    if (typeof action === 'string' && this._scriptOwners) for (const release of this._scriptOwners.values()) {
+      if (release.action !== action) continue;
+      if (!down) release();
+      return;
+    }
     // throws (reading only warns): a driver pressing a wrong name would otherwise "succeed" with nothing moving, and a script rarely shows warnings
     if (!this.actions.has(action)) throw codedError('unknown-name', `engine.input.simulate('${action}'): ${missingText('action', action, [...this.actions.keys()])}`);
-    const k = this.keysOf(action)[0]; if (k) { if (down) this._keyDown(k, this.lastDevice); else this._keyUp(k); }
+    const k = this.keysOf(action)[0];
+    if (down && k) this._scriptPress(k, action);
   }
   _keyDown(code, device) {
     // A real device taking over a scripted hold owns the eventual release.
-    this._scriptOwners?.delete(code);
+    if (this._scriptOwners?.delete(code)) this.lastDevice = device;
     if (this.keys.has(code) || this._muted.has(code)) return false;
     this.keys.add(code); this.justPressed.add(code); this._accP.add(code); this.lastDevice = device;
     return true;
   }
   /** @internal A scripted press may release only its own key, even after blur or a physical re-press. */
-  _scriptPress(code) {
+  _scriptPress(code, action = null) {
     if (this._scriptOwners?.has(code)) return null;
     const device = this.lastDevice, presses = this._accP, frame = this.frameCount;
     const live = this.justPressed.has(code), pending = presses.has(code);
-    if (!this._keyDown(code, 'keyboard')) return null;
+    if (!this._keyDown(code, action == null ? 'keyboard' : device)) return null;
     const owners = this._scriptOwners ??= new Map();
     const release = (cancel = false) => {
       if (owners.get(code) !== release) return;
@@ -237,6 +254,7 @@ export class Input {
       if (!live) this.justPressed.delete(code);
       if (!pending) this._accP.delete(code);
     };
+    release.action = action;
     owners.set(code, release);
     return release;
   }
@@ -286,7 +304,8 @@ export class Input {
   _known(action) {
     const a = this.actions.get(action);
     if (!a) { warnMissing('action', action, [...this.actions.keys()]); return; }
-    if (DEV && this.isUnbound(action)) {
+    if (DEV && this.engine._validate !== false && !reportedUnbound.has(a) && this.isUnbound(action)) {
+      reportedUnbound.add(a);
       warnOnce(coded('input-unbound', `input: '${action}' (context '${a.context}'${a.by ? `, declared by '${a.by}'` : ''}) is read but no key is bound, so it never fires. `
         + `Fix: engine.input.bind('${action}', ['KeyX']) or createEngine({ bindings: { ${action}: ['KeyX'] } }); a presets.bindings.* map may cover it`), `input-unbound:${action}`);
     }

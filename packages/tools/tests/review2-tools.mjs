@@ -118,7 +118,7 @@ export async function run({ check }) {
 const engine = createEngine({});
 `);
   const cold = await answer(stale, 'quests.start');
-  check('how: a game without the module is told to install it', /Not installed: quests\(\)/.test(cold.text), cold.text.split('\n').slice(0, 3).join(' | '));
+  check('how: missing calls prompt a check before installing', /Not found in source: quests\(\).*Verify before adding/.test(cold.text), cold.text.split('\n').slice(0, 3).join(' | '));
   check('how: a local variable in an example is no module', !routeModules('const water = make();\nwater.update(1);').length);
   check('how: a miss points at the docs by the path of this install', tryNext([]).includes(docPath('AI.md')), tryNext([]));
 

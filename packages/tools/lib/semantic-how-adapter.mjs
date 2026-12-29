@@ -1,11 +1,15 @@
 // Lightweight optional offline semantic retrieval adapter for `how-answer.mjs` (§2.8 B).
-// Zero overhead, zero imports, zero disk/process I/O when THREEDOG_SEMANTIC_HOME is unset.
+// No catalog scan, model imports or subprocesses without a configured component.
 // Never spawns a shell; never reads executables from game folders; never alters stdout/exit code on fault.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { ENGINE, TOOLS, findNativeDir } from '../paths.mjs';
+import { listExamples } from '../examples.mjs';
 import { englishTask } from '../how-words.mjs';
+import { queryTokens, conceptHit, recipeForHost } from '../how.mjs';
 import { nativeCommands } from '../project.mjs';
 
 const DEFAULT_TIMEOUT_MS = 2000;
@@ -32,34 +36,53 @@ export function shutdownSemanticWorker() {
   try { w.proc.kill(); } catch { /* ignore */ }
 }
 
-/** Read and validate THREEDOG_SEMANTIC_HOME: must be an explicit absolute path (never auto-discovered from cwd/gameDir). */
-export function resolveSemanticHome(env = process.env) {
-  const raw = env?.THREEDOG_SEMANTIC_HOME;
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || !isAbsolute(trimmed)) return null;
-  return resolve(trimmed);
+/** Explicit overrides win, including "off". Only the user's selected local
+ * installation can supply a default. Never scan projects for workers. */
+export function resolveSemanticHome(env = process.env, root = join(homedir(), '.threedog', 'semantic')) {
+  if (!env) return null;
+  if (Object.hasOwn(env, 'THREEDOG_SEMANTIC_HOME')) {
+    const raw = env.THREEDOG_SEMANTIC_HOME;
+    return typeof raw === 'string' && isAbsolute(raw.trim()) ? resolve(raw.trim()) : null;
+  }
+  try {
+    const { version } = JSON.parse(readFileSync(join(root, 'active.json'), 'utf8'));
+    return typeof version === 'string' && /^[a-z0-9][a-z0-9_-]*$/i.test(version)
+      ? join(root, version, 'component') : null;
+  } catch { return null; }
 }
 
 /** Decide whether a weak or unmatched English query is eligible for optional semantic retrieval. */
 export function shouldQuerySemantic(query, baseResult, { platform = 'native', mode = 'answer', env = process.env } = {}) {
   if (mode !== 'answer') return false;
   if (platform !== 'native') return false;
-  if (!resolveSemanticHome(env)) return false;
   const q = String(query ?? '').trim();
   if (!q || !englishTask(q)) return false;
-  if (EXACT_ID_RE.test(q)) return false;
+  if (EXACT_ID_RE.test(q) || (/^[\w$]+$/.test(q) && /[a-z][A-Z]/.test(q))) return false;
   // Strong existing match: never spawn worker
   if (baseResult?.data?.recommended && !baseResult?.data?.weak) return false;
-  return true;
+  return !!resolveSemanticHome(env);
 }
 
-function loadKnownIds(home) {
+// Compare public catalog inputs without loading the Native runtime or model.
+export function catalogDigest(dir) {
+  const hash = createHash('sha256');
+  const add = (root, name) => hash.update(name + '\0').update(readFileSync(join(root, name), 'utf8').replaceAll('\r\n', '\n')).update('\0');
+  add(findNativeDir(undefined, dir), 'bin/control.generated.json');
+  add(ENGINE, 'core/inspect/metadata.generated.js');
+  add(TOOLS, 'how-tasks.mjs');
+  add(TOOLS, 'lib/native-hint-platform.mjs');
+  const recipes = join(ENGINE, 'docs/recipes');
+  for (const name of readdirSync(recipes).filter(n => n.endsWith('.md')).sort()) add(recipes, name);
+  return hash.update(JSON.stringify(listExamples())).digest('hex');
+}
+
+function loadKnownIds(home, dir) {
   try {
     const manifestPath = join(home, 'manifest.json');
     if (!existsSync(manifestPath)) return null;
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     if (manifest?.formatVersion !== 1) return null;
+    if (manifest.corpusDigest && manifest.catalogDigest !== catalogDigest(dir)) return { stale: true };
     const rowsFile = manifest.files?.rows?.file ?? 'rows.json';
     const rowsPath = join(home, rowsFile);
     if (!existsSync(rowsPath)) return null;
@@ -71,6 +94,7 @@ function loadKnownIds(home) {
     }
     return {
       byId,
+      maxCandidates: manifest.thresholds?.maxCandidates === 1 ? 1 : MAX_CANDIDATES,
       minScore: Number.isFinite(manifest.thresholds?.minScore) ? manifest.thresholds.minScore : 0.45,
       minGap: Number.isFinite(manifest.thresholds?.minMargin)
         ? manifest.thresholds.minMargin
@@ -134,6 +158,14 @@ function queryOnceSubprocess(workerPath, home, req, timeoutMs) {
   });
 }
 
+// The process and both stdio pipes own separate event-loop handles.
+function referenceWorker(proc, active) {
+  for (const handle of [proc, proc.stdin, proc.stdout]) {
+    if (active) handle.ref?.();
+    else handle.unref?.();
+  }
+}
+
 export function queryPooledWorker(workerPath, home, req, timeoutMs) {
   return new Promise(resolvePromise => {
     let settled = false, timer;
@@ -142,7 +174,7 @@ export function queryPooledWorker(workerPath, home, req, timeoutMs) {
       settled = true;
       clearTimeout(timer);
       if (sharedWorker && sharedWorker.pending.size === 0) {
-        sharedWorker.proc.unref?.();
+        referenceWorker(sharedWorker.proc, false);
       }
       resolvePromise(val);
     };
@@ -189,10 +221,10 @@ export function queryPooledWorker(workerPath, home, req, timeoutMs) {
       }
     }
     const w = sharedWorker;
-    w.proc.ref?.();
+    referenceWorker(w.proc, true);
     timer = setTimeout(() => {
       w.pending.delete(req.id);
-      shutdownSemanticWorker();
+      if (sharedWorker === w) shutdownSemanticWorker();
       finish({ ok: false, reason: 'timeout' });
     }, timeoutMs);
     w.pending.set(req.id, finish);
@@ -212,6 +244,8 @@ export function shownDestinations(existingText) {
     shown.add((mode === 'schema' ? 'native:' : 'card:') + ref);
   }
   for (const [, id] of existingText.matchAll(/\b(?:recipes|api)\/([\w-]+)\.md\b/g)) shown.add('card:' + id);
+  for (const [, ref] of existingText.matchAll(/--read\s+(recipes\/[\w-]+\.md#[\w-]+)/g)) shown.add('recipe:' + ref);
+  for (const [, name] of existingText.matchAll(/\blib pull\s+([\w-]+)\s+--examples\b/g)) shown.add('example:' + name);
   return shown;
 }
 
@@ -221,6 +255,7 @@ export function shownDestinations(existingText) {
  */
 export async function querySemanticCandidates(query, baseResult, {
   platform = 'native',
+  dir,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   reuseWorker = false,
   env = process.env,
@@ -233,7 +268,8 @@ export async function querySemanticCandidates(query, baseResult, {
   if (!existsSync(workerPath)) {
     return recordFailure(reuseWorker, 'worker-missing');
   }
-  const indexMeta = loadKnownIds(home);
+  const indexMeta = loadKnownIds(home, dir);
+  if (indexMeta?.stale) return { ok: false, candidates: [], reason: 'stale-index' };
   if (!indexMeta) {
     return recordFailure(reuseWorker, 'manifest-invalid');
   }
@@ -278,19 +314,30 @@ export async function querySemanticCandidates(query, baseResult, {
 
   sessionFailures = 0;
   valid.sort((a, b) => (b.score - a.score) || a.id.localeCompare(b.id));
+  return selectSemanticCandidates(valid, indexMeta, shown, query);
+}
+
+// The offline evaluator uses this same confidence gate. A single-result
+// index never promotes the runner-up when the winner is already on screen.
+export function selectSemanticCandidates(valid, indexMeta, shown = new Set(), query = '') {
   if (!valid.length || valid[0].score < indexMeta.minScore) {
     return { ok: true, candidates: [], reason: 'below-threshold' };
   }
   // An already shown top hit cannot establish confidence for its replacements.
-  const fresh = valid.filter(c => !shown.has(c.id.startsWith('native:') ? 'native:' + c.ref : c.id));
-  const ambiguous = ([a, b]) => b && a.score - b.score < indexMeta.minGap && a.score < indexMeta.minScore + 0.15;
+  const pool = indexMeta.maxCandidates === 1 ? valid.slice(0, 1) : valid;
+  const fresh = pool.filter(c => !shown.has(c.id.startsWith('native:') ? 'native:' + c.ref : c.id));
+  const strong = indexMeta.minScore + 0.15;
+  const ambiguous = ([a, b]) => b && a.score - b.score < indexMeta.minGap && a.score < strong;
   if (ambiguous(valid) || (fresh[0] !== valid[0] && ambiguous(fresh))) {
     return { ok: true, candidates: [], reason: 'ambiguous-gap' };
   }
-  // Eligibility is per candidate at full precision. Round only for display.
-  const filtered = fresh.filter(c => c.score >= indexMeta.minScore)
-    .slice(0, MAX_CANDIDATES).map(c => ({ ...c, score: +c.score.toFixed(4) }));
-  return { ok: true, candidates: filtered, reason: filtered.length ? 'ok' : 'already-present' };
+  // A long recipe can mention the subject in passing. Weak hits also need
+  // evidence for the task in the section heading.
+  const supported = c => !c.id.startsWith('recipe:') || (recipeForHost(c.title, 'native') &&
+    (c.score >= strong || queryTokens(query).concepts.filter(term => conceptHit(c.title, term) > .8).length >= 2));
+  const filtered = fresh.filter(c => c.score >= indexMeta.minScore && supported(c))
+    .slice(0, indexMeta.maxCandidates).map(c => ({ ...c, score: +c.score.toFixed(4) }));
+  return { ok: true, candidates: filtered, reason: filtered.length ? 'ok' : fresh.length ? 'insufficient-evidence' : 'already-present' };
 }
 
 function recordFailure(reuseWorker, reason) {
@@ -310,10 +357,14 @@ export function formatSemanticLines(candidates, dir) {
   const { schema, tools } = nativeCommands(dir);
   return candidates.slice(0, MAX_CANDIDATES).map(c => {
     const reqNote = c.requires?.length ? ` (requires: ${c.requires.join(', ')})` : '';
-    const inspectCmd = c.id.startsWith('native:')
-      ? schema + c.ref
-      : tools + 'how --card ' + c.ref;
+    let inspectCmd;
+    if (c.id.startsWith('native:')) inspectCmd = schema + c.ref;
+    else if (c.id.startsWith('example:')) inspectCmd = tools + 'lib pull ' + c.ref + ' --examples --dry';
+    else if (c.id.startsWith('recipe:')) inspectCmd = tools + 'how --read ' + c.ref;
+    else inspectCmd = tools + 'how --card ' + c.ref;
     const desc = c.summary ? ` · ${c.summary.slice(0, 72)}` : '';
-    return `Semantic candidate (语义候选): ${c.ref}${desc}${reqNote} · ${inspectCmd}`;
+    const note = /^(example|recipe):/.test(c.id) ? ' (verify Native compatibility)' : '';
+    const label = c.id.startsWith('recipe:') ? c.title || c.ref : c.ref;
+    return `Semantic candidate (语义候选): ${label}${desc}${reqNote}${note} · ${inspectCmd}`;
   });
 }

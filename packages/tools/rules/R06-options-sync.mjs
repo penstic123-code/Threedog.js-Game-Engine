@@ -29,7 +29,7 @@
 // Limitation: A only understands known-key arrays resolvable in the same file (literals, ...constants, ...Object.keys(constant)); B ignores variable shadowing
 // and cannot see reads in a game repo.
 import { metadata } from 'threedog/metadata';
-import { ts, parse, visit, engineFiles, projectFiles, lineOf, read, stringArray, objectKeys, constInit, dtsProgram, dtsFiles, abs, P } from './_lib.mjs';
+import { ts, parse, visit, engineFiles, projectFiles, lineOf, read, stringArray, objectKeys, hasProp, constInit, dtsProgram, dtsFiles, abs, P } from './_lib.mjs';
 
 // Allowlist: [label, key, reason] (part A); [file, name, reason] (part B)
 const ALLOW_KEYS = [];
@@ -120,6 +120,8 @@ function schemaKeys(sf, node, depth = 0) {
   return { vals: r.keys, complete: r.complete };
 }
 
+const propertyKey = node => node.text ?? node.getText();
+
 /** Names destructured next to `...name` in the enclosing function's parameters (the keys a rest-checked object has already lost) */
 function restSiblings(call, arg) {
   if (!arg || !ts.isIdentifier(arg)) return [];
@@ -127,7 +129,7 @@ function restSiblings(call, arg) {
     if (!ts.isObjectBindingPattern(p.name)) continue;
     const els = p.name.elements;
     if (!els.some(el => el.dotDotDotToken && ts.isIdentifier(el.name) && el.name.text === arg.text)) continue;
-    return els.filter(el => !el.dotDotDotToken).map(el => el.propertyName?.text ?? (el.propertyName ?? el.name).getText());
+    return els.filter(el => !el.dotDotDotToken).map(el => propertyKey(el.propertyName ?? el.name));
   }
   return [];
 }
@@ -138,7 +140,7 @@ function defaultedKeys(sf, node, depth = 0) {
   if (ts.isIdentifier(node)) return defaultedKeys(sf, constInit(sf, node.text), depth + 1);
   if (!ts.isObjectLiteralExpression(node)) return [];
   return node.properties.filter(p => ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)
-    && p.initializer.properties.some(q => q.name?.getText() === 'default')).map(p => p.name.getText());
+    && hasProp(p.initializer, 'default')).map(p => propertyKey(p.name));
 }
 export function repeatedDefaults(sf) {
   const out = [], f = sf.fileName;
@@ -153,7 +155,7 @@ export function repeatedDefaults(sf) {
       const fromSame = init && (init === n || names.has(init.getText()));
       if (!fromSame || !ts.isObjectBindingPattern(d.name) || enclosingFn(d) !== fn) return;
       for (const el of d.name.elements) {
-        const k = (el.propertyName ?? el.name).getText();
+        const k = propertyKey(el.propertyName ?? el.name);
         if (el.initializer && keys.has(k)) out.push({ level: 'error', file: f, line: lineOf(el),
           msg: `'${k}' has a default in the readParams schema and again here (= ${el.initializer.getText()})`, fix: 'drop the "= value": readParams already filled the schema default in' });
       }

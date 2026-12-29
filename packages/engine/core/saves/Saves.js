@@ -121,6 +121,7 @@ export class Saves extends SaveWriter {
    * engine.saves.define('garden', { version: 2, migrate: { 1: d => ({ ...d, beds: [] }) }, save: () => garden.toJSON(), load: d => garden.fromJSON(d) });
    */
   define(key, provider) {
+    if (typeof key !== 'string') throw codedError('module-params', 'saves.define(key, provider) requires a string key.');
     checkTypeRule(this.engine, 'saves.define', `defined save part '${key}'`);
     // told, not taken: the first owner would stop being saved with nothing said. A module that goes gives the key back first (ctx.saves.define), so a swap never lands here
     if (this.providers.has(key)) throw codedError('save-key-taken', fmt(DEV_STRINGS.keyTaken, { key }));
@@ -340,7 +341,7 @@ export class Saves extends SaveWriter {
    * taking its parts writes nothing (it resolves false), one already queued for the disk is written first and then deleted.
    * @param {string} slot @returns {Promise<void>}
    */
-  erase(slot) { this._requireFiles(); return this._replace.submit(() => this._erase(slot)); }
+  erase(slot) { this._requireFiles(); needSlot(slot, 'erase'); return this._replace.submit(() => this._erase(slot)); }
   /** Export as a piece of text (can be copied as a backup; reads the save from storage, so it is async; without binary attachments) @param {string} slot @returns {Promise<string>} @experimental */
   async export(slot) { this._requireFiles(); const text = await this._text(needSlot(slot, 'export')); try { return btoa(unescape(encodeURIComponent(text || ''))); } catch { return ''; } }
   /**
@@ -350,7 +351,7 @@ export class Saves extends SaveWriter {
    * @param {string} [slot]
    * @returns {Promise<boolean>}
    */
-  import(text, slot = 'imported') { this._requireFiles(); return this._replace.submit(() => importText(this, text, slot)); }
+  import(text, slot = 'imported') { this._requireFiles(); needSlot(slot, 'import'); return this._replace.submit(() => importText(this, text, slot)); }
 
   // ---------- files ----------
   /**
@@ -372,7 +373,7 @@ export class Saves extends SaveWriter {
    * @param {string} [slot]
    * @returns {Promise<string | null>}
    */
-  importFile(file, slot) { this._requireFiles(); return this._replace.submit(() => importSaveFile(this, file, slot)); }
+  importFile(file, slot) { this._requireFiles(); if (slot !== undefined) needSlot(slot, 'importFile'); return this._replace.submit(() => importSaveFile(this, file, slot)); }
 
   /**
    * Autosave every `minutes` minutes of play: counted in fixed seconds, so it waits while paused, frozen or in a menu that freezes the game,

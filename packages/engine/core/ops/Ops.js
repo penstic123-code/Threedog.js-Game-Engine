@@ -285,8 +285,13 @@ export class Ops {
    */
   route(fn) {
     if (this._route) throw codedError('engine-misuse', STRINGS.routedTwice);
+    if (typeof fn !== 'function') throw codedError('engine-misuse', 'engine.ops.route(fn) needs a function (def, args, opts) => result or null');
     this._route = fn; this._client = true;
-    return { remove: () => { if (this._route !== fn) return; this._route = null; this._client = false; } };
+    let removed = false;
+    return { remove: () => {
+      if (removed || this._route !== fn) return;
+      removed = true; this._route = null; this._client = false;
+    } };
   }
   /**
    * Put a refused request into the op history (describe().ops, ops.history) without running it: a host refusing a peer's op keeps the refusal visible

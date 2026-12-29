@@ -56,7 +56,7 @@ leave streaks on it; every puddle fades out over a band of pixels; streaks are n
 The parts that carry over to every route are the wetness-from-weather state, the shared mask, and placing reflections at the mirror point.
 
 ## The engine helper (optional convenience)
-`threedog lib pull wet-road` copies it. Only `wetRoad.js` is the technique (defaults in `WET_ROAD_DEFAULTS`); `main.js` and `picture/` are the
+`threedog lib pull wet-road --examples` copies it. Only `wetRoad.js` is the technique (defaults in `WET_ROAD_DEFAULTS`); `main.js` and `picture/` are the
 demo scene and its picture, plain three.js. In a game:
 ```js
 const wet = createWetRoad(engine, { materials: [roadMaterial], bounds: [-5, -130, 5, 30] });

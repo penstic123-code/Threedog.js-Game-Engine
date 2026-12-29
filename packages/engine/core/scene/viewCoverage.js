@@ -6,7 +6,7 @@ const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]], COVER_STEP = 8;
 /**
  * How far from the focus the ground in view reaches (meters, horizontal): the four corner rays of the camera's frustum against the horizontal plane through the focus,
  * a ray that does not come down ignored (sky), the result capped at the view's far. Pure plane intersections, no raycast; three's projection matrices already hold the frustum
- * @param {THREE.Camera} camera @param {{ x: number, y: number, z: number }} focus @param {number} far
+ * @param {import('three/webgpu').Camera} camera @param {{ x: number, y: number, z: number }} focus @param {number} far
  */
 export function viewCover(camera, focus, far) {
   camera.updateWorldMatrix(true, false);

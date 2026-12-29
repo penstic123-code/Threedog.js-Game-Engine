@@ -1431,7 +1431,10 @@ export interface Inventory {
    * returns the same one; deleting the world record does not delete the container automatically. Default actor: the local player; inside an op pass ctx.actor. opts set limits
    * (capacity in slots, maxWeight) and starting contents (items, placed only when first created)
    */
-  of(actor?: string | { id: string }, opts?: { capacity?: number; maxWeight?: number; items?: Record<string, number> }): Container;
+  of(actor?: string | { id: string }, opts?: { capacity?: number; maxWeight?: number; items?: Record<string, number>;
+    /** Bind once before loading. Game-owned writable quantities, saved by an atomic game part. No items option or per-piece data.
+     * @example engine.inventory.of('player', { counts: () => state.bag }) */
+    counts?: () => Record<string, number> }): Container;
   action: string;
   /** Define an item; the handle's remove() drops the definition (the items in bags stay) */
   define(id: string, def: ItemDef): { name: string; remove(): void };

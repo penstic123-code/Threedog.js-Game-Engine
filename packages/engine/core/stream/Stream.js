@@ -373,7 +373,7 @@ export class Stream {
       if (this.engine.phase === 'disposed' || !this.entries.has(h)) return;
       const R = this._reach(h, this.activeRadius, this.engine.gfx.quality.shareOf('viewDistance'));
       if (h.built && !h.def.keep && this._dist(h, this.sources(FULL), R) > R * this.unloadFactor) this._unload(h);
-    }, { release: true }).catch(err => reportError(this.engine, err, 'stream unload', { soft: true }));
+    }, { release: true, label: `stream:${h.x},${h.z} release` }).catch(err => reportError(this.engine, err, 'stream unload', { soft: true }));
   }
 
   /** @internal Queue h's build through the one build pipeline (buildJob.js); queued stays counted until it ends, so ready and teleport wait for it */
@@ -383,6 +383,7 @@ export class Stream {
     this.queued++;
     const wanted = () => h.attempt === attempt && !this.engine._runtime.closed;
     buildJob(this.engine, {
+      label: `stream:${h.x},${h.z}`,
       build: () => h.def.build(),
       priority: (h.def.priority ?? 0) - near,
       wanted,

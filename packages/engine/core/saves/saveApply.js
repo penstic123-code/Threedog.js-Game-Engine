@@ -172,6 +172,15 @@ function copySnapshot(data) {
       if (!(v.buffer instanceof SharedArrayBuffer)) return v;
       const view = /** @type {any} */ (v);
       out = new view.constructor(isolate(view.buffer), view.byteOffset, view instanceof DataView ? view.byteLength : view.length);
+    } else if (v instanceof Map) {
+      // In-memory snapshots can have collection entries invisible to Object.keys.
+      seen.set(v, out = new Map());
+      for (const [key, value] of v) out.set(isolate(key), isolate(value));
+      return out;
+    } else if (v instanceof Set) {
+      seen.set(v, out = new Set());
+      for (const value of v) out.add(isolate(value));
+      return out;
     } else {
       seen.set(v, v);
       for (const k of Object.keys(v)) v[k] = isolate(v[k]);

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { join } from 'node:path';
 import { createEngine, THREE } from 'threedog-native/core';
 const { world, grids, colliders } = await import('threedog');
+const { inventory } = await import('@threedog/kits/rpg');
 const { createModularBuilding } = await import('@threedog/arch');
 const { isolateTestSession, tempProject } = await import('./fixtures/tempProject.mjs');
 
@@ -19,6 +20,33 @@ test('custom ground height is available without gameplay modules', t => {
   const e = setup(t, {});
   e.ground.set({ height: (x, z) => x - z });
   assert.equal(e.ground.height(4, 1), 3);
+});
+
+test('one game save part owns bound counts across a failed item use and a reload', async t => {
+  const e = setup(t, { gameplay: true, state: true });
+  const state = { bag: { herb: 3 }, rounds: 0 };
+  e.saves.define('round', { state, atomic: true });
+  e.use(inventory());
+  const bag = e.inventory.of('player', { counts: () => state.bag });
+  e.inventory.define('herb', { name: 'Herb', consume: true, use() {
+    state.rounds++;
+    return { ok: false, code: 'refused' };
+  } });
+  const initial = e.saves.collect();
+  assert.deepEqual(initial.parts.inventory.items, []);
+  assert.deepEqual(initial.parts.round.bag, { herb: 3 });
+  const result = e.ops.run('inventory.use', { item: 'herb' });
+  assert.equal(result.code, 'refused');
+  assert.equal(state.rounds, 0);
+  assert.equal(bag.count('herb'), 3);
+  const chest = e.inventory.of('chest');
+  assert.ok(e.ops.run('inventory.transfer', { from: 'player', to: 'chest', item: 'herb' }).ok);
+  assert.equal(state.bag.herb, 2);
+  assert.equal(chest.count('herb'), 1);
+  assert.ok(await e.saves.apply(initial));
+  assert.equal(chest.count('herb'), 0);
+  assert.equal(state.bag.herb, 3);
+  assert.equal(bag.count('herb'), 3);
 });
 
 test('streaming alone supports records and enforces record IDs', t => {

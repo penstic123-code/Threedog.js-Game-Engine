@@ -77,6 +77,17 @@ export class Loading {
 
   /** @internal keep a late module init in flight until it ends (wait() waits for these) */
   _track(p, into = this._inits) { into.add(p); const clean = () => into.delete(p); p.then(clean, clean); }
+  // Unloading must wake existing waiters too. Removing a task from the map alone
+  // does not release a startup await or an earlier Promise.allSettled snapshot.
+  _whileInstalled(p, signal) {
+    let stop;
+    const unloaded = new Promise(resolve => {
+      stop = () => resolve(undefined);
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    });
+    return Promise.race([p, unloaded]).finally(() => signal.removeEventListener('abort', stop));
+  }
   /**
    * Resolves when every module installed after start() has finished its init() (also when one failed: its state is then 'failed' in engine.moduleStates and the error went through the error tiers),
    * and its save parts took back what the last save kept for them, afterLoad round included: until then the load holds gameplay, as any load does (core/saves/stateReplace.js).
@@ -150,9 +161,20 @@ export class Loading {
    * @example const data = await engine.loading.track('level-data', () => fetch('/levels/1.json').then(r => r.json()));
   */
   async track(name, fn, { critical = true } = {}) {
-    const t = this._begin(name, 'step', { critical });
+    // Every in-flight call must stay visible to readiness, even when two steps share a label.
+    // A new call retries a completed step. Only a critical retry can clear a critical failure.
+    const t = new Task(name, 'step', { critical }, now => this._touch(now));
+    const prior = this.tasks.get(t.id);
+    if (critical || !prior?.critical || prior.state !== 'failed') this.tasks.delete(t.id);
+    this.tasks.set(t, t);
     t.phase('build');
     try { const v = await fn(); this._done(t); return v; } catch (err) { this._fail(t, err); throw err; }
+    finally {
+      this.tasks.delete(t);
+      // Keep one result per label, with the most severe failure of overlapping calls.
+      const saved = this.tasks.get(t.id);
+      if (saved?.state !== 'failed' || (t.state === 'failed' && critical && !saved.critical)) this.tasks.set(t.id, t);
+    }
   }
 
   /**
@@ -233,4 +255,4 @@ export function failureText(t) {
 
 export const handRolled = [{ kind: 'loading', docRef: 'recipes/05-flow.md §2', seen: 'a loading screen of its own', use: 'engine.loading: tracks what is loading, shows progress and has a view you can replace', quiet: /\bengine\.loading\b/, code: /\b(createElement|innerHTML|className|classList|getElementById|querySelector|\.id)\b/, raw: /(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)[^,;{}]*(?:loading|loader|load-?bar|progress-?bar)|(?:loading|loader|load-?bar|progress-?bar)[^,;{}]*(?:createElement|innerHTML|className|classList|getElementById|querySelector|\.id\b)/i },
   // A 'the picture is finished' flag of the game's own is a second readiness that start(), the loading screen and shot cannot see
-  { kind: 'ready', docRef: 'recipes/29-modules.md §1', seen: 'a ready / flush flag of your own (read from the URL or hung on window)', use: 'a module isReady(e) and engine.loading.track(name, promise): start() and shot wait for them, no flag to set', quiet: /\bisReady\b|\bloading\.track\b/, raw: /URLSearchParams\([^)]*\)\s*\.get\(\s*['"][^'"]*(?:flush|ready|settle|finish)[^'"]*['"]|\(?window\)?\.\w+\s*=\s*\{[^}]*\b(?:finish|flush|ready|settle)\w*\b/i }];
+  { kind: 'ready', docRef: 'recipes/29-modules.md §1', seen: 'a ready / flush flag of your own (read from the URL or hung on window)', use: 'start() and shot wait for a module with isReady(e) or a task registered with engine.loading.track(name, () => load())', quiet: /\bisReady\b|\bloading\.track\b/, raw: /URLSearchParams\([^)]*\)\s*\.get\(\s*['"][^'"]*(?:flush|ready|settle|finish)[^'"]*['"]|\(?window\)?\.\w+\s*=\s*\{[^}]*\b(?:finish|flush|ready|settle)\w*\b/i }];

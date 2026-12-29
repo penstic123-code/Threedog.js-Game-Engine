@@ -52,7 +52,7 @@ async function callTool(name, input = {}) {
 const failed = (code, msg) => ({ content: [{ type: 'text', text: '✗ ' + msg }], structuredContent: { ok: false, code, summary: msg, runtime: NONE, data: null }, isError: true });
 /** Run one tool → MCP CallToolResult. Bridge failures (no dev server, page error, ✗ results) come back as isError with the CLI's text */
 async function callToolRaw(name, input = {}) {
-  const t = TOOLS[name];
+  const t = Object.hasOwn(TOOLS, name) ? TOOLS[name] : null;
   if (!t) {
     const cliHint = name === 'js' ? ' (js needs threedog mcp --allow-js)' : CLI_ONLY.has(name) ? ` ("${name}" is a CLI command: run npx threedog ${name})` : '';
     return { content: [{ type: 'text', text: `No tool "${name}"${cliHint}. Available: ${Object.keys(TOOLS).join(', ')}` }],

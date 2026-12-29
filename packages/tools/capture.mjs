@@ -29,7 +29,7 @@ import { rendererLine, headlessUrl } from './lib/page-url.mjs';
 // Per-draw state snapshots and stack traces make a frame 10+ MB; the default file keeps the command list (names, arguments, text) only
 const slim = cap => ({ ...cap, commands: cap.commands.map(({ id, name, commandArguments, status, text }) => ({ id, name, commandArguments, status, text })) });
 
-const { dir, page: url, opt } = cli(process.argv.slice(2), { page: '/', flags: ['no-spector', 'full', 'no-build', 'gpu', 'software'], values: ['top', 'out', 'time', 'weather', 'pos', 'size', 'spector-url'] });
+const { dir, page: url, opt } = cli(process.argv.slice(2), { nativeTopic: 'profiler.status', page: '/', flags: ['no-spector', 'full', 'no-build', 'gpu', 'software'], values: ['top', 'out', 'time', 'weather', 'pos', 'size', 'spector-url'] });
 let W, H; try { [W, H] = viewSize(opt.size); } catch (e) { console.error('✗ ' + e.message); process.exit(1); }
 const TOP = +(opt.top || 8);
 // resolve, not join: join(cwd, 'D:/caps') glued an absolute --out under the current folder ("<cwd>/D:/caps")
@@ -50,12 +50,12 @@ await withBrowser(async ({ base, launch }) => {
     await waitEngine(page, { timeout: 60000, errors });
     await refuseState(page, ['time', 'weather', 'pos']);
     await waitLoaded(page);   // the same wait as shot: loading done, and the game's code after start() has run
-    await page.evaluate(() => engine.ui.wait());
+    await page.evaluate(() => window.engine.ui.wait());
     // halted first: a page with a live loop would render between our calls and mix several frames into the capture. The warm-up step compiles
     // the shaders and does the first uploads, so the captured frame is a steady one
-    await page.evaluate(() => { engine.dev.halt(); engine.dev.step(1 / 30); });
+    await page.evaluate(() => { window.engine.dev.halt(); window.engine.dev.step(1 / 30); });
 
-    const backend = await page.evaluate(() => engine.describe().renderer);
+    const backend = await page.evaluate(() => window.engine.describe().renderer);
     console.log(rendererLine(backend, browser.render.kind));
     if (!await page.evaluate(hookScript)) throw new Error('capture cannot hook this renderer: it has neither renderBufferDirect nor _renderObjectDirect, so no draw can be listed');   // the hook records the draws of the next render
     let spector = null;
@@ -68,7 +68,7 @@ await withBrowser(async ({ base, launch }) => {
           const S = window.SPECTOR; if (!S) return false;
           const sp = window.__spector = new S.Spector();
           window.__captured = null; sp.onCapture.add(c => { window.__captured = c; });
-          const canvas = engine.renderer.domElement;
+          const canvas = window.engine.renderer.domElement;
           sp.startCapture(canvas, 1e6, quick);
           return true;
         }, !opt.full);
@@ -76,7 +76,7 @@ await withBrowser(async ({ base, launch }) => {
         if (!ok) spectorNote = 'Spector bundle loaded but window.SPECTOR is missing';
       } catch (e) { spectorNote = 'Spector not available: ' + String(e.message).split('\n')[0]; }
     }
-    const frame = await page.evaluate(() => { engine.dev.step(1 / 60); return JSON.parse(JSON.stringify(window.__draws)); });
+    const frame = await page.evaluate(() => { window.engine.dev.step(1 / 60); return JSON.parse(JSON.stringify(window.__draws)); });
     let captured = null;
     if (spector) {
       captured = await page.evaluate(async () => {

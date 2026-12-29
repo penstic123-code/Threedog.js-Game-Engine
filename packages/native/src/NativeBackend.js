@@ -19,7 +19,9 @@ import {
   MaterialBlending, NoBlending,
 } from 'three/src/constants.js';
 import { native, isDeviceLost } from './addon.js';
+import { requireUiCapture } from './ui.js';
 import { CommandStream, DRAW_INDEXED, DRAW_INDEX16, DRAW_SLICE, DRAW_FIRST_INSTANCE } from './CommandStream.js';
+import { instanceRange } from './scene/instanceRange.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
 import { validIndex, indexFormat, indexUpload, indexReadback } from './indexBuffer.js';
 import { disposeRaytracing } from './raytracing.js';
@@ -32,6 +34,24 @@ function uploadBuffer(id, array) {
   return id;
 }
 
+function rejectReadback(read, error) {
+  // A failed poll may already have lost its ticket. Still settle the caller
+  // with the original failure and leave other tickets free to complete.
+  try { native.cancelReadback(read.ticket); } catch { /* ticket or device gone */ }
+  read.reject(error);
+}
+
+function releaseFrame(frame) {
+  if (frame.color !== null) native.release(frame.color);
+  if (frame.msaaColor !== null) native.release(frame.msaaColor);
+  if (frame.depth !== null) native.release(frame.depth);
+}
+
+// Match nativeEnvEnabled in addon/device.cpp, including named debug modes such as clobber.
+const enabled = value => !!value && value !== '0';
+const samplerWrap = { [RepeatWrapping]: 'repeat', [MirroredRepeatWrapping]: 'mirror-repeat' };
+const filter = f => (f === NearestFilter || f === NearestMipmapNearestFilter || f === NearestMipmapLinearFilter ? 'nearest' : 'linear');
+const mip = f => (f === NearestMipmapLinearFilter || f === LinearMipmapLinearFilter ? 'linear' : 'nearest');
 const COMPARE = {
   [NeverCompare]: 'never', [LessCompare]: 'less', [EqualCompare]: 'equal', [LessEqualCompare]: 'less-equal',
   [GreaterCompare]: 'greater', [GreaterEqualCompare]: 'greater-equal', [AlwaysCompare]: 'always', [NotEqualCompare]: 'not-equal',
@@ -111,7 +131,7 @@ export default class NativeBackend extends Backend {
     this._cameraIndexBufs = [];
     this._frame = null;   // default framebuffer {color, depth, width, height}
     this._stream = new CommandStream(native);
-    this._stream.step = !!process.env.THREEDOG_NATIVE_DEBUG;
+    this._stream.step = enabled(process.env.THREEDOG_NATIVE_DEBUG);
     this._stream.onPassAbandoned = () => { if (this._passDepth > 0) this._passDepth--; };
     this._passDepth = 0;
     /** pipelines DXC or D3D12 refused since the fault exit last took them (faults.js drains this once a frame) */
@@ -123,7 +143,7 @@ export default class NativeBackend extends Backend {
     this._lastDrawWords = new Uint32Array(64);   // DRAW 字在 draw 时当场拷出来：流在 _sync()/flush 后会复位重写，不能存流里的偏移
     this._lastDrawLen = 0;
     this.textureBytes = 0;
-    this._markers = !!(process.env.THREEDOG_NATIVE_DEBUG || process.env.THREEDOG_NATIVE_DRED);   // 每个 dispatch / pass 打 DRED 标记，设备丢失时报出卡在哪
+    this._markers = this._stream.step || enabled(process.env.THREEDOG_NATIVE_DRED);   // 每个 dispatch / pass 打 DRED 标记，设备丢失时报出卡在哪
     this._readbacks = [];   // 异步回读：{ ticket, out, resolve, reject }，每帧开头查一次
     this._readbackTimer = null;
     /** Ids of upscale nodes that made native upscaler state (DLSS viewports and features, FSR3 contexts) through this backend and have not been disposed.
@@ -248,12 +268,12 @@ export default class NativeBackend extends Backend {
     const pending = this._readbacks;
     this._readbacks = [];
     // the staging buffers belong to the device: with another window still on it they would stay until the device goes
-    for (const r of pending) { native.cancelReadback(r.ticket); r.reject(codedError('native-readback-disposed', 'NativeBackend disposed before the readback finished')); }
+    for (const r of pending) rejectReadback(r, codedError('native-readback-disposed', 'NativeBackend disposed before the readback finished'));
     super.dispose?.();
     disposeRaytracing(this);
     // the default framebuffer and the sampler cache are this backend's own: with another renderer still on the device (a second window) nothing else would free them
     if (this._frame) {
-      for (const id of [this._frame.color, this._frame.msaaColor, this._frame.depth]) if (id !== null) native.release(id);
+      releaseFrame(this._frame);
       this._frame = null;
     }
     for (const id of this._samplers.values()) native.release(id);
@@ -304,7 +324,12 @@ export default class NativeBackend extends Backend {
   _pollReadbacks() {
     if (!this._readbacks.length) return;
     this._readbacks = this._readbacks.filter(r => {
-      if (!native.readbackPoll(r.ticket, new Uint8Array(r.out))) return true;
+      try {
+        if (!native.readbackPoll(r.ticket, new Uint8Array(r.out))) return true;
+      } catch (error) {
+        rejectReadback(r, error);
+        return false;
+      }
       r.resolve(r.out);
       return false;
     });
@@ -494,34 +519,36 @@ export default class NativeBackend extends Backend {
   /** Fast-clear value of a depth texture (D3D12 optimized clear): the far depth three clears to each frame, 0 with reversed depth, else 1; a mismatch takes the slow clear */
   _farDepth() { return this.renderer.reversedDepthBuffer === true ? 0 : 1; }
   createTexture(texture, options = {}) {
-    const data = this.get(texture);
-    let fmt = texture.internalFormat || options.format || getFormat(texture, this.device);
+    const fmt = texture.internalFormat || options.format || getFormat(texture, this.device);
     if (/^(astc|etc2|eac)-/.test(fmt)) unsupported(`texture format '${fmt}'`);
-    data.format = fmt;
     const { width, height, levels = 1 } = options;
     const { dimension, depth } = this._texDim(texture, options);
     const isCompressed = texture.isCompressedTexture === true || texture.isCompressedArrayTexture === true;
     const isStorage = texture.isStorageTexture === true;
     const isRT = (texture.isDepthTexture === true || texture.isRenderTargetTexture === true || texture.isFramebufferTexture === true) && !isCompressed;
-    data.id = native.createTexture(width, height, data.format, isRT, levels, { dimension, depth, storage: isStorage, clearDepth: this._farDepth() });
-    if (isStorage) data.uavId = native.createTextureUav(data.id, 0);
-    data.width = width; data.height = height; data.depth = depth; data.levels = levels; data.dimension = dimension; data.storage = isStorage;
-    this._countTexture(data);
+    this._allocateTexture(this.get(texture), { width, height, levels, format: fmt, dimension, depth, storage: isStorage, isRT });
   }
-  /** Keeps `textureBytes` (renderer.info.memory.textureBytes) equal to what the live textures take: called on create, re-create and destroy */
-  _countTexture(data) {
+  // Three replaces an async placeholder without calling destroyTexture. Native
+  // owns each placeholder, so keep its lifetime identical to a streamed resize.
+  _allocateTexture(data, { width, height, levels, format, dimension, depth, storage, isRT = false }) {
+    const replacing = data.id !== undefined;
+    if (replacing) this._sync();
+    const id = native.createTexture(width, height, format, isRT, levels, { dimension, depth, storage, clearDepth: this._farDepth() });
+    let uavId;
+    try { if (storage) uavId = native.createTextureUav(id, 0); }
+    catch (err) { native.release(id); throw err; }
+    if (replacing) {
+      this._releaseTexture(data);
+      this._texReallocGen++;
+    }
+    Object.assign(data, { id, uavId, width, height, levels, format, dimension, depth, storage });
     this.textureBytes += (data.bytes = textureByteSize(data)) - (data.countedBytes ?? 0);
     data.countedBytes = data.bytes;
   }
   createDefaultTexture(texture) {
-    const data = this.get(texture);
-    data.format = getFormat(texture, this.device);
     const { dimension, depth } = this._texDim(texture);
-    const isStorage = texture.isStorageTexture === true;
-    data.id = native.createTexture(1, 1, data.format, false, 1, { dimension, depth: dimension === 'cube' ? 6 : Math.max(1, depth), storage: isStorage });
-    if (isStorage) data.uavId = native.createTextureUav(data.id, 0);
-    data.width = 1; data.height = 1; data.depth = depth; data.levels = 1; data.dimension = dimension; data.storage = isStorage;
-    this._countTexture(data);
+    this._allocateTexture(this.get(texture), { width: 1, height: 1, levels: 1, format: getFormat(texture, this.device),
+      dimension, depth: Math.max(1, depth), storage: texture.isStorageTexture === true });
   }
   updateTexture(texture, options = {}) {
     const data = this.get(texture);
@@ -547,11 +574,8 @@ export default class NativeBackend extends Backend {
         // A streamed texture (assets/stream.js) changes its top level in place: a different size or level count is a new GPU texture, bind groups are rebuilt
         const top = texture.mipmaps[0];
         if (data.dimension === '2d' && (top.width !== data.width || top.height !== data.height || texture.mipmaps.length !== data.levels)) {
-          native.release(data.id);
-          data.id = native.createTexture(top.width, top.height, data.format, false, texture.mipmaps.length, { dimension: '2d', depth: 1, storage: false });
-          data.width = top.width; data.height = top.height; data.levels = texture.mipmaps.length;
-          this._countTexture(data);
-          this._texReallocGen++;
+          this._allocateTexture(data, { width: top.width, height: top.height, levels: texture.mipmaps.length,
+            format: data.format, dimension: '2d', depth: 1, storage: false });
         }
         for (let i = 0; i < texture.mipmaps.length; i++) {
           const m = texture.mipmaps[i];
@@ -604,14 +628,8 @@ export default class NativeBackend extends Backend {
       const pixels = ext.pixels;
       if (!w || !h) throw codedError('native-texture-data', 'updateTexture zero dimensions');
       if (data.dimension === '2d' && (w !== data.width || h !== data.height)) {
-        if (data.id !== undefined) native.release(data.id);
-        this._releaseTextureUavs(data);
-        const levels = options.levels ?? data.levels ?? 1;
-        data.id = native.createTexture(w, h, data.format, false, levels, { dimension: '2d', depth: 1, storage: data.storage });
-        if (data.storage) data.uavId = native.createTextureUav(data.id, 0);
-        data.width = w; data.height = h; data.levels = levels;
-        this._countTexture(data);
-        this._texReallocGen++;
+        this._allocateTexture(data, { width: w, height: h, levels: options.levels ?? data.levels ?? 1,
+          format: data.format, dimension: '2d', depth: 1, storage: data.storage });
       }
       const buf = (texture.flipY && data.dimension === '2d') ? flipRows(pixels, w, h) : pixels;
       native.writeTexture(data.id, w, h, buf, 0, 0);
@@ -627,16 +645,16 @@ export default class NativeBackend extends Backend {
     if (id === undefined) views.set(key, id = native.createTextureUav(td.id, mip, readOnly));
     return id;
   }
-  _releaseTextureUavs(td) {
+  _releaseTexture(td) {
+    if (td.msaaId !== undefined) native.release(td.msaaId);
     if (td.uavId !== undefined) native.release(td.uavId);
     if (td.uavViews) for (const id of td.uavViews.values()) native.release(id);
-    td.uavId = td.uavViews = undefined;
+    if (td.id !== undefined) native.release(td.id);
+    td.id = td.msaaId = td.uavId = td.uavViews = undefined;
   }
   destroyTexture(texture) {
     const d = this.get(texture);
-    if (d.msaaId !== undefined) native.release(d.msaaId);
-    this._releaseTextureUavs(d);
-    if (d.id !== undefined) native.release(d.id);
+    this._releaseTexture(d);
     this.textureBytes -= d.countedBytes ?? 0;
     this.delete(texture);
   }
@@ -777,11 +795,13 @@ export default class NativeBackend extends Backend {
   get materialAnisotropy() { return this._materialAnisotropy; }
 
   updateSampler(binding) {
+    return this._resolveSampler(binding, false);
+  }
+
+  // A draw-record guard must not change the sampler before Three sees a miss.
+  _resolveSampler(binding, keyOnly) {
     const t = binding.texture;
     const isCmp = t.isDepthTexture === true && t.compareFunction !== null && t.compareFunction !== undefined && binding.textureNode?.isSampleCompare?.() === true;
-    const wrap = { [RepeatWrapping]: 'repeat', [MirroredRepeatWrapping]: 'mirror-repeat' };
-    const filter = f => (f === NearestFilter || f === NearestMipmapNearestFilter || f === NearestMipmapLinearFilter ? 'nearest' : 'linear');
-    const mip = f => (f === NearestMipmapLinearFilter || f === LinearMipmapLinearFilter ? 'linear' : 'nearest');
     const depthNoCmp = t.isDepthTexture === true && !isCmp;
     const magFilter = depthNoCmp ? 'nearest' : filter(t.magFilter);
     const minFilter = depthNoCmp ? 'nearest' : filter(t.minFilter);
@@ -794,16 +814,27 @@ export default class NativeBackend extends Backend {
     const compare = isCmp ? COMPARE[t.compareFunction] : null;
     // an upscaler renders at a lower resolution, so mip selection must look at the display's texel density (negative bias): only on material textures (not render targets, whose mips the post passes read on purpose)
     const mipBias = this.textureLodBias !== 0 && mipmapFilter === 'linear' && !depthNoCmp && !isCmp && !t.isRenderTargetTexture && !t.isStorageTexture ? this.textureLodBias : 0;
-    const key = [minFilter, magFilter, mipmapFilter, t.wrapS, t.wrapT, t.wrapR || 0, maxAnisotropy, compare || '', mipBias].join();
+    // Dynamic texture contents change every view without changing the sampler.
+    // Compare the resolved descriptor, including renderer policy and depth mode.
+    const d = this.get(binding), last = d.resolvedSampler;
+    const u = t.wrapS, v = t.wrapT, w = t.wrapR || 0;
+    if (last && last.minFilter === minFilter && last.magFilter === magFilter &&
+        last.mipmapFilter === mipmapFilter && last.u === u && last.v === v && last.w === w &&
+        last.maxAnisotropy === maxAnisotropy && last.compare === compare && last.mipBias === mipBias) {
+      if (!keyOnly) d.samplerGen = this._texReallocGen;
+      return last.key;
+    }
+    const key = [minFilter, magFilter, mipmapFilter, u, v, w, maxAnisotropy, compare || '', mipBias].join();
+    if (keyOnly) return key;
     let id = this._samplers.get(key);
     if (id === undefined) {
       id = native.createSampler({
-        addressModeU: wrap[t.wrapS] ?? 'clamp-to-edge', addressModeV: wrap[t.wrapT] ?? 'clamp-to-edge', addressModeW: wrap[t.wrapR] ?? 'clamp-to-edge',
+        addressModeU: samplerWrap[u] ?? 'clamp-to-edge', addressModeV: samplerWrap[v] ?? 'clamp-to-edge', addressModeW: samplerWrap[w] ?? 'clamp-to-edge',
         magFilter, minFilter, mipmapFilter, maxAnisotropy, compare, mipBias,
       });
       this._samplers.set(key, id);
     }
-    const d = this.get(binding);
+    d.resolvedSampler = { minFilter, magFilter, mipmapFilter, u, v, w, maxAnisotropy, compare, mipBias, key };
     d.sampler = id;
     d.samplerGen = this._texReallocGen;
     return key;
@@ -1085,16 +1116,22 @@ export default class NativeBackend extends Backend {
     const w = ctx.width, h = ctx.height;
     if (!this._frame || this._frame.width !== w || this._frame.height !== h || this._frame.samples !== samples) {
       if (this._frame) {
-        native.release(this._frame.color);
-        if (this._frame.msaaColor !== null) native.release(this._frame.msaaColor);
-        native.release(this._frame.depth);
+        const previous = this._frame;
+        this._frame = null;
+        releaseFrame(previous);
       }
       const colorFmt = this.utils.getPreferredCanvasFormat();
       const depthFormat = this.utils.getCurrentDepthStencilFormat({ depth: true, depthTexture: null, stencil: ctx.stencil });
-      const color = native.createTexture(w, h, colorFmt, true);
-      const msaaColor = samples > 1 ? native.createTexture(w, h, colorFmt, true, 1, { sampleCount: samples }) : null;
-      const depth = native.createTexture(w, h, depthFormat, true, 1, { sampleCount: samples, clearDepth: this._farDepth() });
-      this._frame = { width: w, height: h, samples, color, msaaColor, depth };
+      const frame = { width: w, height: h, samples, color: null, msaaColor: null, depth: null };
+      try {
+        frame.color = native.createTexture(w, h, colorFmt, true);
+        if (samples > 1) frame.msaaColor = native.createTexture(w, h, colorFmt, true, 1, { sampleCount: samples });
+        frame.depth = native.createTexture(w, h, depthFormat, true, 1, { sampleCount: samples, clearDepth: this._farDepth() });
+      } catch (error) {
+        releaseFrame(frame);
+        throw error;
+      }
+      this._frame = frame;
     }
     return {
       colors: [samples > 1 ? this._frame.msaaColor : this._frame.color],
@@ -1313,8 +1350,10 @@ export default class NativeBackend extends Backend {
       }
       return;
     }
+    const range = ro.object.isInstancedMesh ? instanceRange(ro, vertexCount, instanceCount) : null;
+    const drawn = range?.count ?? instanceCount, start = range?.first ?? 0;
     const from = this._stream.pos;
-    this._emitDraw(psoId, vbs, indexBuf, indexFlags, bindGroups, bindCount, vertexCount, instanceCount, firstVertex, 0, false, 0, false, null, null, 0);
+    this._emitDraw(psoId, vbs, indexBuf, indexFlags, bindGroups, bindCount, vertexCount, drawn, firstVertex, start, start !== 0, 0, false, null, null, 0);
     // 简单路径的 DRAW 字留给绘制记录重放（src/scene/records.js）；step 模式下已经 flush 了，没有可重放的字
     if (occIdx < 0 && this._stream.pos > from) {
       const len = this._stream.pos - from;
@@ -1326,7 +1365,8 @@ export default class NativeBackend extends Backend {
     if (occIdx >= 0) {
       this._stream.endOcclusion(occIdx);
     }
-    info.update(ro.object, vertexCount, instanceCount);
+    if (range) ro.renderer.frame.trimmedInstances += instanceCount - drawn;
+    if (drawn > 0) info.update(ro.object, vertexCount, drawn);
   }
 
   beginCompute(computeNodes) {
@@ -1395,7 +1435,7 @@ export default class NativeBackend extends Backend {
   /** The shot tool: RGBA8 pixels of the default framebuffer */
   readFramebuffer() {
     if (!this._frame) throw codedError('native-before-first-render', 'readFramebuffer called before first render');
-    native.webviewSyncCapture?.(2000);
+    requireUiCapture();
     return native.readTexture(this._frame.color, this._frame.width, this._frame.height, { compositeUI: true });
   }
 }

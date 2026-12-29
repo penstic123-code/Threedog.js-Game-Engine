@@ -48,7 +48,7 @@ import { omittedRows, playerValues } from './stored.js';
 import { presetRow, presetValues, pickedOf, matchPreset, pointsChanged } from './choice.js';
 import { bindSettingsDOM, renderSettingsShell } from './view.js';
 import { applySetting, allowed, checkLimits, releaseLimits, releaseRow, gfxRows, levelRows, methodRows } from './apply.js';
-import { mergePresets } from '../../render/graphics.js';
+import { hasPreset, mergePresets } from '../../render/graphics.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
@@ -203,7 +203,7 @@ export class Settings {
    * @param {string} name 'auto' or a key of settings.presets
    */
   applyPreset(name) {
-    if (name !== 'auto' && !this.presets[name]) throw codedError('settings-row', `settings.applyPreset('${name}'): no such preset. Known: auto, ${Object.keys(this.presets).join(', ')}`);
+    if (name !== 'auto' && !hasPreset(this.presets, name)) throw codedError('settings-row', `settings.applyPreset(${JSON.stringify(name)}): no such preset. Known: auto, ${Object.keys(this.presets).join(', ')}`);
     const p = name === 'auto' ? {} : presetValues(this, name), def = k => this.custom.has(k) ? this.custom.get(k).def : this._defaults[k];
     // a level or share this preset does not fill goes back to its default (a level: unpinned, the device's preset runs)
     for (const k of new Set([...Object.keys(this._values), ...levelRows(this.engine).map(r => r.key), ...this._switchKeys(), 'antialias', ...methodRows(this.engine).map(r => r.key)])) {
@@ -325,7 +325,7 @@ export class Settings {
   _leavesWithModule(drop) { trackForModule(this.engine, { remove: drop }); }
   /**
    * Define a tab of your own, or a built-in / optional one by name: defineSection('camera')
-   * @param {string} id @param {SettingsSection} [def]
+   * @param {string} id @param {import('../../types/gameplay.js').SettingsSection} [def]
    * @returns {{ name: string, remove(): void }} remove() takes the tab out again
    */
   defineSection(id, def) {

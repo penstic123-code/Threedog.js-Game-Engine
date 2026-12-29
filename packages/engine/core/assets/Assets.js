@@ -124,8 +124,17 @@ export class Assets {
     if (typeof fn !== 'function') throw codedError('asset-misuse', `assets.onModel(fn): fn must be a function (got ${typeof fn})`);
     if (this._setup) throw codedError('asset-misuse', STRINGS.twoSetups);
     if (this._handedOut) warnOnce(coded('asset-misuse', fmt(STRINGS.lateSetup, { n: this._handedOut })));
-    this._setup = fn;
-    return { remove: () => { if (this._setup === fn) this._setup = null; } };
+    // Both handOut and a hot rebuild use this registration. An old remove handle
+    // must not detach a later registration of the same function.
+    const setup = (root, name) => {
+      const r = fn(root, name);
+      if (typeof r?.then === 'function') {
+        Promise.resolve(r).catch(() => {});   // the synchronous error below already reports the invalid callback
+        throw codedError('asset-misuse', STRINGS.asyncSetup);
+      }
+    };
+    this._setup = setup;
+    return { remove: () => { if (this._setup === setup) this._setup = null; } };
   }
   /**
    * @internal The one door a model leaves by to the game or the scene: runs the onModel setup on it once. Every place that makes a copy for the game calls it
@@ -142,8 +151,7 @@ export class Assets {
     try {
       if (fn) {
         const was = DEV && [...root.position.toArray(), ...root.quaternion.toArray(), ...root.scale.toArray()];
-        const r = fn(root, name);
-        if (typeof r?.then === 'function') throw codedError('asset-misuse', STRINGS.asyncSetup);
+        fn(root, name);
         // the root's transform is the placer's (one writer): a setup that turned it would be undone by content's settle
         if (was && [...root.position.toArray(), ...root.quaternion.toArray(), ...root.scale.toArray()].some((v, i) => v !== was[i])) throw codedError('asset-misuse', fmt(STRINGS.movedRoot, { name }));
       }

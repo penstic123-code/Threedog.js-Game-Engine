@@ -9,7 +9,7 @@ export class Batching {
     get enabled(): boolean;
     /**
      * batches: InstancedMesh count, instances: meshes drawn through them, saved: draw calls saved per pass (instances - batches); note while anything
-     * is batched; hint (dev) while many identical game meshes draw unbatched
+     * is batched; hint (dev) while many identical game meshes are outside placement batches
      * @returns {BatchingStats}
      */
     get stats(): BatchingStats;

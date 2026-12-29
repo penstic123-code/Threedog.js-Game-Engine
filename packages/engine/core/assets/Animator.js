@@ -25,7 +25,7 @@ import { nearestView, viewSet } from './assetLod.js';
 import { readParams, keysSchema } from '../base/params.js';
 import { addAim, addFeet, addLimb, ikRestore, ikRun, ikClear, ikReset } from './ik.js';
 import { addChain, addSpring } from './ikAdvanced.js';
-import { setMorph, getMorph, morphNames, morphStep, morphClear, morphDescribe } from './morphBlend.js';
+import { setMorph, getMorph, morphNames, morphRestore, morphStep, morphClear, morphDescribe } from './morphBlend.js';
 import { createMaskLayer, syncLayerWeights } from './maskLayer.js';
 import { initRootMotion, prepareRootMotion, pinRootBone, rootDelta as sampleRootDelta } from './rootMotion.js';
 import {
@@ -118,7 +118,7 @@ export class Animator {
         const rf = frameId(e.renderer);
         if (rf === undefined || rf !== t.rf) { t.frames++; t.rf = rf; }
         // the mixer gets game time (0 while still), the schedule runs on frame time: a paused game still shows a far model's go() / sync() within its interval
-        viewSet(e.cameras.renderCameras(), t.views);   // the render cameras once a frame for every model (split screen: the nearest one picks the tier)
+        viewSet(e.cameras?.renderCameras() ?? (e.camera ? [e.camera] : []), t.views);   // split screen: the nearest camera picks the tier
         for (const a of t.set) a._frame(e.time.still ? 0 : dt * (a._rate?.() ?? 1), t.frames, dt);
       });
     }
@@ -401,6 +401,7 @@ export class Animator {
   update(dt) {
     if (this.held) { this.afterPose?.(dt); return; }   // physics owns the bones (a ragdoll): the mixer writes nothing, attachments still follow the pose
     if (this._ik.length) ikRestore(this);
+    if (this.hasClips && this._morphs?.size) morphRestore(this);
     for (let i = this._maskLayers.length - 1; i >= 0; i--) this._maskLayers[i].restore();
     stepLayers(this._layers, dt);
     this._weights();

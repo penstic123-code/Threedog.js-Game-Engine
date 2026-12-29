@@ -26,6 +26,26 @@ export const specs = [
         out.wrong = [err(() => p.add({})), err(() => p.add(a, { owner: 'x' })), err(() => p.add({ name: 'bad', node: () => { throw new Error('no'); } })),
           err(() => p.add({ name: 'badFacts', node: c => c, facts: 'x' }))];   // facts is a function: a string once made describe() throw
         out.rolled = p.list().length === n && !p.get('bad') && !p.get('badFacts');
+        const occupied = engine.mod.define('gfx.conflicting', { levels: ['low', 'high'], switch: null });
+        const conflict = p.switchPoint('post.conflicting.enabled');
+        conflict.setBase(false);
+        const watchers = conflict._watchers.size;
+        const failed = err(() => p.add({ name: 'conflicting', levels: { low: null }, node: c => c }));
+        out.levelRollback = failed.includes('already a precision point') && conflict._watchers.size === watchers
+          && !conflict.value() && !p._seq.has('conflicting');
+        occupied.remove();
+        const retry = p.add({ name: 'conflicting', node: c => c });
+        retry.remove();
+        out.retry = conflict._watchers.size === watchers;
+        let refuse = false;
+        const effect = p.add({ name: 'ownerRetry', node: c => { if (refuse) throw new Error('retry'); return c; } });
+        const token = p.take(), key = p._pipe.key, stages = p._pipe.stages;
+        refuse = true;
+        out.failedReturn = !!err(() => token.remove()) && !p._own.on && p._pipe.key === key && p._pipe.stages === stages;
+        refuse = false;
+        token.remove();
+        out.returned = p._own.on && p._pipe.stages.some(s => s.e === effect);
+        effect.remove();
         out.describes = err(() => engine.describe());
         // the settings layer of post.<name>.enabled is above the handle's game layer
         const point = engine.mod.get('post.gateB.enabled');
@@ -44,6 +64,8 @@ export const specs = [
       check('two fuse effects added with add() run in order in the pipeline', r.order.includes('gateA') && r.order.includes('gateB'), j);
       check('set() writes the fuse param uniform in place', Math.abs(r.uniform - 0.25) < 1e-6, j);
       check('add() and get() give the same handle', r.same, j);
+      check('a level conflict preserves the switch, order and listener count even after retry', r.levelRollback && r.retry, j);
+      check('failed hand-back preserves the game chain and allows another try', r.failedReturn && r.returned, j);
       check('a wrong shape, an unknown option and a failing node throw and add nothing', r.wrong.every(Boolean) && r.wrong[3].includes('[post-effect]') && r.wrong[3].includes('facts') && !r.describes && r.wrong[0].includes('[post-effect]') && r.wrong[1].includes('owner') && r.rolled, j);
       check("a settings restriction holds the effect off over the handle's enabled = true, and ending it shows the game's choice", r.held === false && r.stillHeld === false && r.released === true && r.gameEntry === 'game:game', j);
       check('take() keeps the built chain through a change, writer manual:game; remove() rebuilds from the list', r.kept && r.writer === 'manual:game' && r.back, j);

@@ -23,9 +23,20 @@ function restore(node, gate) {
 // With two windows the other one's set is in C++ after its frame, so this one resends, and does not take prunable keys computed for the other.
 let gateOwner = null;
 
+// Node hooks and the device table must move together, including to an empty renderer.
+function takeGates(frame, gates, subs) {
+  native.rgGates(gates, subs);
+  if (gateOwner && gateOwner !== frame) {
+    for (const [node, g] of gateOwner._gates) if (g.saved !== undefined) restore(node, g);
+  }
+  gateOwner = frame;
+}
+
 export class Frame {
   constructor(renderer) {
     this.renderer = renderer;
+    this.mergedDraws = 0;
+    this.trimmedInstances = 0;
     this._gates = new Map();      // node -> { key, on, why, standIn, outputs, auto: null | 原因, saved: 关之前实例上自己的 updateBefore（没有则 null） }
     this._standIns = new Map();   // texture -> kind
     this._nextKey = 1;
@@ -70,9 +81,20 @@ export class Frame {
     else this._standIns.delete(texture);
   }
 
+  dispose() {
+    if (gateOwner === this) takeGates(null, [], []);
+    this._gates.clear();
+    this._standIns.clear();
+  }
+
   /** 每帧开头（renderer.beginFrame，native.beginFrame 之后）：收 C++ 上一帧算出的可剪候选，把开关落到节点上，有变化才交给 C++ */
   update() {
-    if (!this._gates.size && !this._standIns.size && !this._sent) return;
+    this.mergedDraws = 0;
+    this.trimmedInstances = 0;
+    if (!this._gates.size && !this._standIns.size) {
+      if (gateOwner) takeGates(null, [], []);
+      return;
+    }
     const backend = this.renderer.backend;
     // 要换替身的贴图必须已经建好：一开始就关着的节点从没画过，它的输出要等读它的材质第一次绑定才建，那一帧就读到没初始化的内容
     // 属于渲染目标的输出要按渲染目标建（带「可画」标志）：当普通贴图建了，节点第一次打开时往里画就画不进去，读它的材质永远读到 0
@@ -117,9 +139,8 @@ export class Frame {
     }
     const sig = JSON.stringify([gates, subs]);
     if (sig !== this._sent || gateOwner !== this || this._changed) {
-      native.rgGates(gates, subs);
+      takeGates(this, gates, subs);
       this._sent = sig;
-      gateOwner = this;
       for (const [node, g] of this._gates) {
         const off = !g.on || !!g.auto;
         if (off && g.saved === undefined) {
@@ -135,5 +156,10 @@ export class Frame {
   }
 
   // scene：本帧绘制记录的捷径数、走 three 原路径的数与原因前几名（src/scene/records.js）
-  describe() { return { ...native.frameStats(), scene: this.renderer.records.summary() }; }
+  describe(totalsOnly = false) {
+    const scene = this.renderer.records.summary();
+    scene.mergedDraws = this.mergedDraws;
+    scene.trimmedInstances = this.trimmedInstances;
+    return { ...native.frameStats(totalsOnly), scene };
+  }
 }

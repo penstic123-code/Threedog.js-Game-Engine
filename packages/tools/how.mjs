@@ -232,6 +232,7 @@ export function docEntries(docsDir) {
   const rdir = join(docsDir, 'recipes');
   if (existsSync(rdir)) for (const f of readdirSync(rdir).filter(x => x.endsWith('.md')).sort()) {
     const raw = readFileSync(join(rdir, f), 'utf8').split('\n'), examples = new Map(), lines = proseLines(raw, examples);
+    const hosts = recipeHosts(lines);
     let h1 = '', inTasks = false;   // in the tasks recipe only the sections after "Common tasks, complete" are whole examples
     lines.forEach((l, i) => {
       const m = /^(#{1,3})\s+(.*)/.exec(l);
@@ -255,7 +256,7 @@ export function docEntries(docsDir) {
       const ranks = leading && !task && !/^> \*\*Sections:\*\*|^\s*[-*] /.test(snip);
       out.push({ src: 'recipe', title: m[2], h1, where: `recipes/${f}${m[1] === '#' ? '' : sec ? ` §${sec[1]}` : ` "${m[2]}"`}`, snip, name: m[2].replace(/^\d+\.\s*/, ''), text: ranks ? m[2] + ' ' + snip : m[2].replace(SKELETON, ''), head: m[1] === '#' ? '' : h1,
         at: `recipes/${f}${m[1] === '#' ? '' : '#' + slug(m[2])}`, ref: docRef(`recipes/${f}`, m[1] === '#' ? '' : m[2]), para: paragraph(lines, i + 1), body, blocks,
-        task, skeleton, nofit: NOFIT.exec(body)?.[1] });
+        task, skeleton, host: hosts[i], nofit: NOFIT.exec(body)?.[1] });
     });
   }
   // api/*.md: one entry per documented name (the "- `music.playStinger(...)` — what it does" lines). Why: these pages are the only place that names helpers like
@@ -284,8 +285,9 @@ function docLines(docsDir) {
   for (const f of walk(docsDir, { exts: /\.md$/, unscoped: true })) {
     const file = relative(docsDir, f).replaceAll('\\', '/');
     const lines = readFileSync(f, 'utf8').split('\n'), plain = proseLines(lines);
+    const hosts = file.startsWith('recipes/') ? recipeHosts(plain) : [];
     lines.forEach((text, i) => {
-      if (!text.startsWith('```') && text.trim() && !isRule(text)) out.push({ file, n: i + 1, text, code: !plain[i] });
+      if (!text.startsWith('```') && text.trim() && !isRule(text)) out.push({ file, n: i + 1, text, code: !plain[i], host: hosts[i] });
     });
   }
   linesCache.set(docsDir, out);
@@ -309,15 +311,46 @@ function otherRenderer(text, renderer) {
   return renderer === 'webgpu' ? glsl && !tsl : tsl && !glsl;
 }
 
-/** The best `max` hits for a query: [{ score, line }] (ties keep document order, so the output is stable) */
+// Both hosts can use TSL. Only explicit product headings restrict a recipe.
+function recipeHost(title) {
+  if (/^Browser\b/i.test(title)) return 'web';
+  if (/^(?:(?:running )?on )?native\b/i.test(title)) return 'native';
+}
+export function recipeForHost(title, platform) {
+  const host = recipeHost(title);
+  return !host || !platform || host === platform;
+}
+/** Cards, references and ranking use the same inherited section ownership. */
+export function entriesForHost(docsDir, platform) {
+  const all = docEntries(docsDir);
+  return platform ? all.filter(e => !e.host || e.host === platform) : all;
+}
+// Keep body hits and subsections with their owning heading. Fenced code is
+// already blank in proseLines, so a comment cannot change the host.
+function recipeHosts(plain) {
+  const stack = [];
+  return plain.map(line => {
+    const header = /^(#{1,6})\s+(.*)/.exec(line);
+    if (header) {
+      while (stack.length && stack.at(-1).level >= header[1].length) stack.pop();
+      const host = recipeHost(header[2]);
+      if (host) stack.push({ level: header[1].length, host });
+    }
+    return stack.at(-1)?.host;
+  });
+}
+
+/** The best `max` hits for a query: [{ score, line }] */
 export function search(docsDir, q, max = 5, opts = {}) {
-  const qt = queryTokens(q), hits = [], all = docEntries(docsDir), sections = all.filter(e => e.src === 'recipe');
+  const qt = queryTokens(q), hits = [], all = entriesForHost(docsDir, opts.platform);
+  const sections = all.filter(e => e.src === 'recipe');
   // a word weighs by its rarity (simple IDF): words found everywhere, like game or player in a long query, count for almost nothing; rare ones like fps or sidescroller decide the order.
   // why not a plain count: the old version weighed every word the same, so game / find in "game is slow, find why fps drops" ranked action games and new-game above the performance recipe
   const base = all.filter(e => e.src !== 'api' && e.src !== 'cmd'), N = base.length;   // rarity is counted on the rows, not on the thousands of text lines below (they would make every word look rare)
   // full-text floor: every prose line of every docs file is a last-rank candidate ("docs text · file:line"). Why: rows cover tasks and api names; a word that sits only in a
   // recipe body or a COMMANDS.md table row (capture, arrangement, pixelation) must still be found, and a line that holds the rare typed word beats a row that only holds a stem
-  const lines = docLines(docsDir), floor = lines.filter(l => !l.code && !/^- `/.test(l.text) && l.text.length > 24 && !/^#{1,2} /.test(l.text)).map(l => ({ src: 'line', title: l.file, where: l.file + ':' + l.n, text: l.text, use: '' }));
+  const lines = docLines(docsDir), floor = lines.filter(l => (!opts.platform || !l.host || l.host === opts.platform)
+    && !l.code && !/^- `/.test(l.text) && l.text.length > 24 && !/^#{1,2} /.test(l.text)).map(l => ({ src: 'line', title: l.file, where: l.file + ':' + l.n, text: l.text, use: '' }));
   // rarity counts the typed word (and its stem) only, not its synonyms: a group joins slow, fps and perf, and counting the whole group would make a rare word like fps "common"
   const own = c => ({ alts: c.alts.filter(x => x.k > 0.8) });
   // a typed word the docs never use but whose synonym they do (rainy, rain) falls back to the group: alone it would count as the rarest word there is and be reported as unknown
@@ -342,7 +375,9 @@ export function search(docsDir, q, max = 5, opts = {}) {
   const topRows = [...hits].sort((a, b) => b.cov - a.cov).slice(0, 5), missing = qt.concepts.map(c => !topRows.some(h => conceptHit(h.e.text, c) >= 0.9));
   for (const h of lineHits) if (h.cov >= Math.max(0.5, bestRow + (h.e.src === 'api' ? 0.1 : 0.3)) && qt.concepts.reduce((a, c, i) => a + (missing[i] && conceptHit(h.e.text, c) === 1 ? qt.w[i] : 0), 0) / total >= 0.6) hits.push(h);   // the missing word(s) carry 60% of the query's weight
   const entry = e => e.task ? 2 : e.src === 'AI.md' || e.src === 'entry' ? 1 : e.src === 'api' ? -1 : e.src === 'line' ? -2 : 0, band = h => Math.round(h.cov * 20);
-  hits.sort((a, b) => band(b) - band(a) || (b.e.task ? 1 : 0) - (a.e.task ? 1 : 0) || (b.e.plain ? 1 : 0) - (a.e.plain ? 1 : 0) || entry(b.e) - entry(a.e) || b.s - a.s || a.order - b.order);
+  // For tied scores, prefer a section named for the task over a passing mention in its introduction.
+  const named = e => qt.concepts.length >= 2 && e.src === 'recipe' && qt.concepts.every(c => conceptHit(e.title, c) > 0.8) ? 1 : 0;
+  hits.sort((a, b) => band(b) - band(a) || (b.e.task ? 1 : 0) - (a.e.task ? 1 : 0) || (b.e.plain ? 1 : 0) - (a.e.plain ? 1 : 0) || entry(b.e) - entry(a.e) || b.s - a.s || named(b.e) - named(a.e) || a.order - b.order);
   // at most 3 plain three.js hits, so the engine route for the same task (coordination: time, weather, saves...) stays in the list
   const aiRows = all.filter(e => e.src === 'AI.md'), seen = new Set(), out = [], plainMax = Math.max(1, max - 2);
   let plain = 0;
@@ -442,18 +477,22 @@ export function format(h, i) {
  * Cut at a line so the printed lines (each with `indent` spaces in front) stay within max bytes and maxLines (the output-length rule,
  * docs/testing/tool-output-sizes.md). `more` is always the command that prints all of it (docReadCommand: no quotes to break in any shell), with what was left out.
  * An #anchor may be a section number (`#3b`) or the start of a heading's anchor: that is what the command prints for a pointer kept by number or heading start.
- * @param {string} docsDir  @param {string} ref a pointer in any spelling parseDocRef reads  @param {{ max?: number, maxLines?: number, indent?: number }} [o]
+ * @param {string} docsDir  @param {string} ref a pointer in any spelling parseDocRef reads  @param {{ max?: number, maxLines?: number, indent?: number, platform?: string|null }} [o]
  */
-export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, indent = 0 } = {}) {
+export function readSection(docsDir, ref, { max = 3500, maxLines = Infinity, indent = 0, platform } = {}) {
   const r = parseDocRef(ref), p = r && join(docsDir, r.file);
   if (!p || !within(p, docsDir) || !existsSync(p)) return null;   // a pointer names a docs page: ../ out of the docs folder answers nothing
   const L = readFileSync(p, 'utf8').split('\n'), heads = [];
-  proseLines(L).forEach((l, i) => { const m = /^(#{1,4})\s+(.*)/.exec(l); if (m) heads.push({ i, level: m[1].length, title: m[2].trim() }); });
+  const plain = proseLines(L);
+  plain.forEach((l, i) => { const m = /^(#{1,4})\s+(.*)/.exec(l); if (m) heads.push({ i, level: m[1].length, title: m[2].trim() }); });
   const low = s => s.toLowerCase().replace(/[`*]/g, '');
   const h = r.sec ? heads.find(x => x.title.startsWith(r.sec + '.')) : r.title ? heads.find(x => low(x.title).startsWith(low(r.title))) : r.anchor ? heads.find(x => slug(x.title) === r.anchor) ?? heads.find(x => x.title.startsWith(r.anchor + '.') || slug(x.title).startsWith(r.anchor)) : null;
   if ((r.sec || r.title || r.anchor) && !h) return null;
   const start = h ? h.i : 0, level = h ? h.level : 2, end = heads.find(x => x.i > start && x.level <= level)?.i ?? L.length;
-  const all = L.slice(start, end).join('\n').trim().split('\n');
+  // Keep explicitly requested sections readable. Omit foreign subsections
+  // when the user is reading a shared parent from a particular product.
+  const hosts = platform && r.file.startsWith('recipes/') ? recipeHosts(plain) : [];
+  const all = L.slice(start, end).filter((_, i) => hosts[start] || !hosts[start + i] || hosts[start + i] === platform).join('\n').trim().split('\n');
   const lineBytes = l => Buffer.byteLength(l) + indent + 1;
   let out = [], n = 0;
   for (const l of all) { const b = lineBytes(l); if (n + b > max || out.length >= maxLines) break; out.push(l); n += b; }
@@ -515,15 +554,23 @@ export function tryNext(res) {
  * @param {{ name: string, kind?: string, summary?: string }[]} list entries (lib.entries(libraryDir()))
  */
 export function libraryHits(list, q, max = 3) {
+  return rankLibrary(list, q).slice(0, max).map(e => `library · ${e.name} (${e.kind ?? 'other'}) — ${clip(e.summary ?? '', 90)} → threedog lib pull ${e.name}`);
+}
+
+// For first-screen examples, require a whole short task or at least three
+// literal terms, still covering half of a longer query. Exact names qualify.
+export function rankLibrary(list, q, { examples = false } = {}) {
   const { concepts } = queryTokens(q);
   if (!concepts.length) return [];
-  const need = concepts.length <= 2 ? concepts.length : Math.ceil(concepts.length / 2), out = [];
+  const minimum = examples ? Math.max(2, Math.min(3, concepts.length)) : Math.min(2, concepts.length);
+  const need = Math.max(minimum, Math.ceil(concepts.length / 2)), out = [];
   for (const e of list) {
-    const text = `${e.name.replace(/[-_]/g, ' ')} ${e.summary ?? ''}`, n = concepts.filter(c => conceptHit(text, c) > 0).length;
-    if (n >= need) out.push({ n, e });
+    const name = e.name.replace(/[-_]/g, ' '), text = name + ' ' + (e.summary ?? '');
+    const n = concepts.filter(c => conceptHit(text, c) > (examples ? .8 : 0)).length;
+    if (n >= need || examples && q.trim().toLowerCase() === e.name) out.push({ n, e });
   }
   out.sort((a, b) => b.n - a.n || a.e.name.localeCompare(b.e.name));
-  return out.slice(0, max).map(({ e }) => `library · ${e.name} (${e.kind ?? 'other'}) — ${clip(e.summary ?? '', 90)} → threedog lib pull ${e.name}`);
+  return out.map(({ e }) => e);
 }
 
 /**

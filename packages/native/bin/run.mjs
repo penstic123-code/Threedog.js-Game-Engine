@@ -5,7 +5,7 @@ import { gameEntry } from './gameEntry.mjs';
 import { parseArgs, launch, USAGE } from '../src/launch.js';
 
 const rawArgs = process.argv.slice(2);
-const { positional, flags } = parseArgs(rawArgs);
+const { positional, flags, values } = parseArgs(rawArgs);
 if (!positional.length) {
   console.error(`Usage: node bin/run.mjs <entry.js|game-dir> ${USAGE}`);
   process.exit(1);
@@ -17,7 +17,7 @@ catch (err) { console.error(err.message); process.exit(1); }
 
 if (flags.has('--dev') || process.env.THREEDOG_DEV === '1') {
   const { trackSources } = await import('../src/control/devSources.js');
-  trackSources(entryAbs);
+  trackSources(entryAbs, values.get('--dev-root'));
 }
 await launch(entryAbs, rawArgs);
 process.exit(0);

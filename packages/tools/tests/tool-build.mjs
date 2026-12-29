@@ -2,17 +2,19 @@
 // the last successful build of its own kind (browser.mjs buildAndPreview).
 // Fixture: the blank game template scaffolded into a throwaway games/ folder (so it resolves this repo's packages), built a few times.
 // Run: threedog test "tool builds"
-import { existsSync, readdirSync, rmSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildAndPreview } from '../browser.mjs';
 import { copyTemplates } from '../lib/scaffold.mjs';
 import { GAMES } from '../paths.mjs';
+import { leaveGames } from './fixtures/games-dir.mjs';
 
 export const name = 'tool builds: each build has its own folder, a running preview survives another build, --no-build reads only its own kind';
 
 export async function run({ check }) {
-  const dir = join(GAMES, 'tool-build-fixture'), madeGames = !existsSync(GAMES);
-  rmSync(dir, { recursive: true, force: true });
+  const hadGames = existsSync(GAMES);
+  mkdirSync(GAMES, { recursive: true });
+  const dir = mkdtempSync(join(GAMES, 'tool-build-fixture-'));
   const root = join(dir, '.threedog/tool-build');
   const builds = () => readdirSync(root).filter(n => /^(plain|real-webgpu)-/.test(n));
   try {
@@ -45,6 +47,6 @@ export async function run({ check }) {
     check('--no-build of the same kind serves its last build', served === 200, String(served));
   } finally {
     rmSync(dir, { recursive: true, force: true });
-    if (madeGames && existsSync(GAMES) && !readdirSync(GAMES).length) rmSync(GAMES, { recursive: true, force: true });
+    leaveGames(hadGames);
   }
 }

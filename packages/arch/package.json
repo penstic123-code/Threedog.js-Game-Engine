@@ -1,7 +1,7 @@
 {
   "name": "@threedog/arch",
-  "version": "4.0.0",
-  "description": "Zero-dependency 3D WFC solver, modular buildings with interior connectivity and colliders, Delaunay+MST 3D dungeons, and seeded road networks for threedog",
+  "version": "4.0.1",
+  "description": "3D WFC solver, modular buildings, Delaunay+MST dungeons, seeded roads and layout checks for footprints, terrain and connectivity in threedog",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -36,6 +36,10 @@
     "./roads": {
       "types": "./roads.d.ts",
       "default": "./roads.js"
+    },
+    "./layout": {
+      "types": "./layout.d.ts",
+      "default": "./layout.js"
     },
     "./package.json": "./package.json"
   },

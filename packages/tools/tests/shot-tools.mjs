@@ -3,8 +3,8 @@
 //   picture palette --json is JSON only; picture compare never enlarges a picture before measuring detail and says regions are positional;
 //   describe text is English under a zh-CN game; new-game neither builds nor rewrites the lock; R40's documented switches all work (or say why not).
 import { parseResult } from '../lib/result.mjs';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { launchBrowser, newGamePage } from '../browser.mjs';
 import { orphanPids } from '../lib/reap.mjs';
@@ -20,7 +20,7 @@ import { scanText, hintsConfigProblems } from '../rules/R40-bypass-hints.mjs';
 import { pathToFileURL } from 'node:url';
 import { TOOLS, ROOT, ENGINE } from '../paths.mjs';
 import { png } from './picture-tools.mjs';
-import { leaveGames } from './fixtures/games-dir.mjs';
+import { temporaryGames } from './fixtures/games-dir.mjs';
 
 // engine internals by file path (tools reach the engine as a package, R24): the loading view and the describe text are pure enough to run in node
 const { Loading } = await import(pathToFileURL(join(ENGINE, 'core/engine/Loading.js')).href);
@@ -119,23 +119,21 @@ export async function run({ check }) {
     scanText('// hint-off(randoms)\n' + mat).some(r => r.kind === 'switch' && /no hint kind "randoms"/.test(r.msg)) && hintsConfigProblems({ randm: false }).length === 1);
   // The per-game switch needs games: two throwaway ones under games/ (the repo may have none), the same direct material in both, the switch in one;
   // the one without it must still get the hint, so the check cannot pass just because R40 skipped games/. Removed afterwards, with a games/ made for them
-  const gamesDir = join(ROOT, 'games'), hadGames = existsSync(gamesDir);
+  const { dirs: [offDir, onDir], dispose } = temporaryGames('zz-hints-off', 'zz-hints-on');
   const fixture = (dir, threedog) => {
-    mkdirSync(join(gamesDir, dir), { recursive: true });
-    writeFileSync(join(gamesDir, dir, 'package.json'), JSON.stringify({ name: dir, private: true, type: 'module', ...(threedog && { threedog }) }) + '\n');
-    writeFileSync(join(gamesDir, dir, 'main.js'), mat);
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: basename(dir), private: true, type: 'module', ...(threedog && { threedog }) }) + '\n');
+    writeFileSync(join(dir, 'main.js'), mat);
   };
   try {
-    fixture('zz-hints-off', { hints: { random: false } });
-    fixture('zz-hints-on');
+    fixture(offDir, { hints: { random: false } });
+    fixture(onDir);
     (await import('../rules/_lib.mjs')).freshRun();   // the games above were made after any earlier check in this process read the folder
     const r40 = (await import('../rules/R40-bypass-hints.mjs')).default.run();
     const hinted = dir => r40.some(r => r.kind === 'random' && r.file.startsWith(`games/${dir}/`));
     check('R40: a game\'s own package.json "hints": { "random": false } is honored; the same file in a game without it is still hinted',
-      !hinted('zz-hints-off') && hinted('zz-hints-on'));
+      !hinted(basename(offDir)) && hinted(basename(onDir)));
   } finally {
-    for (const d of ['zz-hints-off', 'zz-hints-on']) rmSync(join(gamesDir, d), { recursive: true, force: true });
-    leaveGames(hadGames);
+    dispose();
   }
 
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-shot-'));

@@ -6,6 +6,7 @@ import * as THREE from 'three/webgpu';
 import { materialInfo, infoLine } from './MaterialInfo.js';
 import { describeRender } from './describeRender.js';
 import { r1, cameraFrustum } from '../base/math.js';
+import { isShown } from '../base/util.js';
 
 const KINDS = [['isMesh', 'Mesh'], ['isPoints', 'Points'], ['isLine', 'Line'], ['isSprite', 'Sprite']];
 const kindOf = o => KINDS.find(([k]) => o[k])?.[1] ?? null;
@@ -87,7 +88,7 @@ function materialReasons(o) {
 /** The camera's side: where it is, which way it looks, its frustum */
 function viewOf(cam) {
   if (!cam) return null;
-  cam.updateMatrixWorld();
+  cam.updateWorldMatrix(true, false);
   const me = cam.matrixWorld.elements;
   return { pos: new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld), fwd: new THREE.Vector3(-me[8], -me[9], -me[10]).normalize(), frustum: cameraFrustum(cam) };
 }
@@ -163,8 +164,14 @@ function checkObject(o, type, ctx) {
   const anc = off.find(n => n !== o);
   if (anc) reasons.push(why('hidden-ancestor', `ancestor "${fmt(anc)}" (${pathOf(anc)}) has visible = false, which hides all its children`,
     `${fmt(anc)}.visible = true`));
-  if (cam && !o.layers.test(cam.layers)) {
-    reasons.push(why('layers', `layers do not match the camera (object mask ${o.layers.mask}, camera mask ${cam.layers.mask}): the renderer skips it`,
+  const batch = ctx.batches.get(o);
+  const draw = ctx.logical && batch ? batch : o;
+  if (batch && !ctx.logical) {
+    reasons.push(why('batched', `drawn through ${fmt(batch)} instead of its original mesh`, 'engine.dev.inspect.seen(object) checks the instance'));
+  } else if (batch && !isShown(batch)) {
+    reasons.push(why('hidden-ancestor', `the batch ${fmt(batch)} is hidden`, 'check the batch visibility'));
+  } else if (cam && !draw.layers.test(cam.layers)) {
+    reasons.push(why('layers', `layers do not match the camera (object mask ${draw.layers.mask}, camera mask ${cam.layers.mask}): the renderer skips it`,
       'object.layers.enable(n) for a layer the camera sees, or camera.layers.enable(n)'));
   }
   // here what the state says and what draws can differ, so it comes first. Only where bundles exist: elsewhere a BundleGroup is a plain group
@@ -198,18 +205,27 @@ function lineOf(x) {
     + (hard.length ? '\n    ' + hard.map(r => r.text).join('\n    ') : '') + (soft.length ? `\n    maybe: ${soft.map(r => r.text).join(' · ')}` : '');
 }
 
-/** What every object check reads once per walk; brings the world matrices up to date first @param {any} e */
-function checkContext(e) {
+// One reverse lookup for all the samples in one query. The InstancedMesh
+// draws on the camera layer, while raycasts still hit the original parts.
+export function batchDraws(e) {
+  const b = e.gfx?.batching, draws = new Map();
+  for (const im of b?.root?.children ?? []) {
+    for (let i = 0; i < im.count; i++) draws.set(b.sourcePart(im, i), im);
+  }
+  return draws;
+}
+/** What every object check reads once per walk; brings the world matrices up to date first. */
+function checkContext(e, batches = batchDraws(e), logical = false) {
   e.scene.updateMatrixWorld();
-  return { scene: e.scene, cam: e.camera, view: viewOf(e.camera), memo: new Map(), replays: !!e.renderer?.backend?.beginBundle };
+  return { scene: e.scene, cam: e.camera, view: viewOf(e.camera), memo: new Map(), replays: !!e.renderer?.backend?.beginBundle, batches, logical };
 }
 
 /**
  * The drawable objects under root (root included), each checked as inspectScene checks it: one rule for "drawn", shared with engine.dev.inspect.seen (InspectSeen.js)
- * @param {any} e @param {THREE.Object3D} root @returns {any[]} records with { name, path, drawn, reasons? } and the rest of an inspectScene item
+ * @param {any} e @param {THREE.Object3D} root @param {Map<any, any>} [batches] @returns {any[]} records with { name, path, drawn, reasons? } and the rest of an inspectScene item
  */
-export function drawChecks(e, root) {
-  const ctx = checkContext(e), out = /** @type {any[]} */ ([]);
+export function drawChecks(e, root, batches) {
+  const ctx = checkContext(e, batches, true), out = /** @type {any[]} */ ([]);
   root.traverse(o => { const type = kindOf(o); if (type) out.push(checkObject(o, type, ctx)); });
   return out;
 }
@@ -232,7 +248,7 @@ export function inspectScene(e, { hidden = false, limit = 40 } = {}) {
   });
   // Undrawn first, and among them the surprising ones (visible=false, empty geometry, NaN, material flags) before plain view culling: most of a big
   // world is off-screen on purpose, and listing 60 culled terrain chunks first buried the one mesh that was really broken.
-  const culledOnly = x => !x.drawn && (x.reasons ?? []).filter(r => r.level === 'hidden').every(r => CULLED.has(r.code));
+  const culledOnly = x => !x.drawn && (x.reasons ?? []).filter(r => r.level === 'hidden').every(r => CULLED.has(r.code) || r.code === 'batched');
   items.sort((a, b) => a.drawn - b.drawn || culledOnly(a) - culledOnly(b));
   // one count per first reason over ALL undrawn objects (not just the listed ones), so a short listing still says what the rest are
   const byReason = {};

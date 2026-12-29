@@ -12,7 +12,7 @@
 import { DEV, fmt } from './validate.js';
 import { errorInfo, hintText } from './errorHints.js';
 
-const STRINGS = { once: '[engine] {key} threw (later errors at the same place are not reported again)', disabled: '[engine] {type} module {name} threw and was disabled (the game continues) [module-disabled]', halted: '[engine] {key} threw and gameplay is frozen (in dev / tests a gameplay error fails hard; see engine._runtime.error for details) [gameplay-frozen]', listener: 'listener of event {name}',
+const STRINGS = { once: '[engine] {key} threw (later errors at the same place are not reported again)', disabled: '[engine] {type} module {name} threw and was disabled (the game continues) [module-disabled]', halted: '[engine] {key} threw and gameplay is frozen (in dev / tests a gameplay error fails hard; see engine.dev.error for details) [gameplay-frozen]', listener: 'listener of event {name}',
   rejected: '[engine] a promise rejected and nothing caught it (e.g. audio.play() of a missing file, an async callback that threw); reported once, the game continues. Add .catch or await it in try. ' };
 
 const SOFT_MAX = 20;

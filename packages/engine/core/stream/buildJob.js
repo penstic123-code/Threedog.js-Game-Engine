@@ -31,14 +31,14 @@ const attaching = new WeakMap();
  *   now               true: the build step runs inside this call, not as a queued job; default false
  *   haltedNow         true: on a halted engine outside a step, an async result runs its next step as it arrives instead of queueing it; default false
  * @param {any} engine
- * @param {{ build: () => any, priority?: number, wanted?: () => boolean, done: (obj: any) => void, fail: (err: any) => void, dispose: (obj: any, late: boolean) => void, arrived?: () => void, prepare?: boolean, now?: boolean, haltedNow?: boolean }} o
+ * @param {{ build: () => any, label?: string, priority?: number, wanted?: () => boolean, done: (obj: any) => void, fail: (err: any) => void, dispose: (obj: any, late: boolean) => void, arrived?: () => void, prepare?: boolean, now?: boolean, haltedNow?: boolean }} o
  */
 export function buildJob(engine, o) {
   const wanted = o.wanted ?? (() => true), priority = o.priority ?? 0;
   const gone = () => engine.phase === 'disposed';
   const late = obj => { if (obj) try { o.dispose(obj, true); } catch (err) { reportError(engine, err, 'build after dispose', { soft: true }); } };
   // a result that arrived in a promise callback: its next step is a job of its own at the same priority
-  const inJob = (obj, fn) => {
+  const inJob = (obj, stage, fn) => {
     if (gone()) return late(obj);
     // halted, outside a step: no frame will run engine.jobs and there is no frame budget to keep, so a world model is attached as it arrives (what a halted
     // test or tool reads after its step and one await); a stream entry still waits for the next step's jobs phase
@@ -49,30 +49,36 @@ export function buildJob(engine, o) {
     engine.jobs.add(() => {
       if (!set.delete(a)) return;   // dropBuildJobs already handed it to dispose
       if (gone()) late(obj); else fn();
-    }, { priority }).catch(err => { set.delete(a); o.fail(err); });
+    }, { priority, label: o.label ? o.label + ' ' + stage : stage }).catch(err => { set.delete(a); o.fail(err); });
     o.arrived?.();
   };
   const finish = obj => {
     if (!wanted()) { if (obj) o.dispose(obj, false); o.done(null); return; }
     o.done(obj);
   };
+  const prepareFailed = (obj, err) => {
+    if (gone()) return late(obj);
+    try { o.dispose(obj, false); } catch (e2) { reportError(engine, e2, 'build', { soft: true }); }
+    throw err;
+  };
   // ready obj's textures and shaders first, then attach; an object nobody owns yet is freed if readying throws (a retry would build a second one beside it)
   const show = obj => {
     if (gone()) return late(obj);
     let wait = null;
     try { wait = o.prepare !== false && obj && !obj.parent && wanted() ? engine.gfx.prepareStep(obj) : null; }
-    catch (err) { try { o.dispose(obj, false); } catch (e2) { reportError(engine, e2, 'build', { soft: true }); } throw err; }
-    if (wait) wait.then(() => inJob(obj, () => finish(obj))).catch(o.fail); else finish(obj);
+    catch (err) { return prepareFailed(obj, err); }
+    if (wait) wait.then(() => inJob(obj, 'attach', () => finish(obj)), err => prepareFailed(obj, err)).catch(o.fail);
+    else finish(obj);
   };
   const step = () => {
     if (!wanted()) return o.done(null);
     const cost = engine._runtime.budget?.cost;
     const t0 = cost ? performance.now() : 0, r = o.build();   // measure: the streaming build step
     cost?.end('stream', t0);
-    if (r && typeof r.then === 'function') return r.then(obj => inJob(obj, () => show(obj)), o.fail);
+    if (r && typeof r.then === 'function') return r.then(obj => inJob(obj, o.prepare === false ? 'attach' : 'prepare', () => show(obj)), o.fail);
     show(r);   // synchronous build: attached on the spot when nothing needs readying
   };
-  if (!o.now) { engine.jobs.add(step, { priority }).catch(o.fail); return; }
+  if (!o.now) { engine.jobs.add(step, { priority, label: o.label }).catch(o.fail); return; }
   try { step(); } catch (err) { o.fail(err); }
 }
 

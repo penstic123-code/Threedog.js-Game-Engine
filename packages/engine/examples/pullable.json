@@ -1,5 +1,5 @@
 {
-  "about": "Examples `threedog examples list|pull` can copy into a game. The single list: a folder under examples/ is pullable only when it is named here. Summary = the first line of its README.md. files = the game-facing files (the demo page and its main.js stay here). use = the line to print after a pull, paths relative to the pulled folder.",
+  "about": "Examples for `threedog lib list --examples` and `threedog lib pull <name> --examples`. Summary = the first line of README.md. files = the game-facing files. use = the line to print after a pull. Optional related links a Native topic and a shared recipe for discovery only.",
   "examples": {
     "contact-shadows": {
       "dir": "techniques/contact-shadows",
@@ -32,6 +32,7 @@
     },
     "modular-building": {
       "dir": "techniques/modular-building",
+      "related": { "topic": "grid.place", "recipe": "recipes/16-world.md#21" },
       "files": [
         "README.md",
         "kit.js"

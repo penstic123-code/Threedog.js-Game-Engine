@@ -401,6 +401,7 @@ export function registerSceneMethods(reg, engine, ctx) {
       parent: { type: 'string' },
     },
     handler({ kind = 'box', name = '', id, position = [0, 0, 0], scale = [1, 1, 1], color = '#cccccc', parent }) {
+      const target = parent ? requireObject(parent) : engine.scene;
       let obj;
       if (kind === 'group') obj = new Group();
       else {
@@ -412,8 +413,10 @@ export function registerSceneMethods(reg, engine, ctx) {
       if (id) obj.userData.id = id;
       obj.position.fromArray(position);
       obj.scale.fromArray(scale);
-      (parent ? requireObject(parent) : engine.scene).add(obj);
+      // Three dispatches user listeners after attachment or detachment. Even if a
+      // listener throws, the previous framebuffer no longer describes the scene.
       invalidateScreen(engine);
+      target.add(obj);
       return summarize(obj, true);
     },
   });
@@ -432,13 +435,13 @@ export function registerSceneMethods(reg, engine, ctx) {
     },
     handler({ id, name, visible, position, rotation, scale, tags }) {
       const o = requireObject(id);
+      if (name !== undefined || visible !== undefined || position || rotation || scale) invalidateScreen(engine);
       if (name !== undefined) o.name = name;
       if (visible !== undefined) o.visible = visible;
       if (position) o.position.fromArray(position);
       if (rotation) o.rotation.set(rotation[0], rotation[1], rotation[2]);
       if (scale) o.scale.fromArray(scale);
       if (tags) o.userData.tags = tags;
-      if (name !== undefined || visible !== undefined || position || rotation || scale) invalidateScreen(engine);
       o.updateMatrixWorld(true);
       return summarize(o, true);
     },
@@ -451,8 +454,8 @@ export function registerSceneMethods(reg, engine, ctx) {
     handler({ id }) {
       const o = requireObject(id);
       if (o === engine.scene || o === engine.camera) throw new RpcError('arg.invalid', 'cannot delete root scene or active camera');
-      o.removeFromParent();
       invalidateScreen(engine);
+      o.removeFromParent();
       return { deleted: true, id: idOf(o) };
     },
   });
@@ -469,8 +472,8 @@ export function registerSceneMethods(reg, engine, ctx) {
       else delete c.userData.id;
       if (name) c.name = name;
       if (position) c.position.fromArray(position);
-      (o.parent || engine.scene).add(c);
       invalidateScreen(engine);
+      (o.parent || engine.scene).add(c);
       c.updateMatrixWorld(true);
       return summarize(c, true);
     },
@@ -649,13 +652,24 @@ export function registerSceneMethods(reg, engine, ctx) {
     },
     handler({ position, quaternion, lookAt, fov, near, far, hold: take, token, owner }) {
       cameraAccess({ token, owner });
+      // Reject invalid poses before acquiring a hold or interrupting an active follow.
+      const current = hold?.pose ?? engine.camera;
+      if ((near !== undefined || far !== undefined) && (near ?? current.near) >= (far ?? current.far)) {
+        throw new RpcError('arg.range', 'camera.set: near must be less than far');
+      }
+      if (quaternion !== undefined) {
+        if (quaternion.length !== 4 || !quaternion.every(Number.isFinite)) {
+          throw new RpcError('arg.type', 'camera.set: quaternion must be [x, y, z, w] finite numbers');
+        }
+        const length = Math.hypot(...quaternion);
+        if (!length || !Number.isFinite(length)) throw new RpcError('arg.range', 'camera.set: quaternion must have finite, non-zero length');
+        quaternion = quaternion.map(n => n / length);
+      }
       const h = take ? (hold ?? ensureHold(owner || 'ai', 'dev')) : hold;
       const pose = h ? h.pose : snapshotCam();
       if (h) h.followId = null;
       if (position) pose.position = [...position];
-      if (Array.isArray(quaternion) && quaternion.length === 4 && quaternion.every(Number.isFinite)) {
-        pose.quaternion = [...quaternion];
-      }
+      if (quaternion) pose.quaternion = quaternion;
       if (fov !== undefined) pose.fov = fov;
       if (near !== undefined) pose.near = near;
       if (far !== undefined) pose.far = far;

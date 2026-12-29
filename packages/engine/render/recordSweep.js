@@ -26,7 +26,7 @@ notePatch(SWITCH, "'dispose' events sent to objects no longer under a Scene, fou
   { scope: 'engine renderer', lost: 'on WebGPU: a mesh removed while its material stays in use keeps its memory and GPU buffers until the renderer is disposed, unless the game sends the event itself' });
 
 /** @param {any} o */
-const inScene = o => { while (o.parent) o = o.parent; return !!o.isScene; };
+const inScene = o => { for (; o; o = o.parent) if (o.isScene) return true; return false; };
 
 /**
  * Drawn on purpose with no Scene above it, every frame or again later: freeing it would rebuild it over and over (and drop its pipeline, a shader compile, when it was the only user).
@@ -54,8 +54,8 @@ class RecordSweep {
     /** @type {any[] | null} the sweep under way: a copy, so three adding and deleting in the Set never meets a walk spread over frames */
     this._list = null;
     this._at = 0;
-    this._seen = new Set();   // detached in this sweep
-    this._last = new Set();   // detached in the sweep before: only what is in both is released, so a mesh toggled in and out of the scene (a pool) stays
+    this._seen = new Map();   // one candidate record per detached object
+    this._last = new WeakSet();   // a previous sweep must not retain objects whose last record has since been freed
     /** @type {any[]} */
     this._due = [];
   }
@@ -81,7 +81,7 @@ class RecordSweep {
     if (objects === null) return;   // before renderer.init(): three fills the field there
     const set = objects?._renderObjects;
     if (!(set instanceof Set)) { this._stop('renderer._objects._renderObjects is no longer a Set'); return; }
-    if (!set.size) return;
+    if (!set.size) { this._last = new WeakSet(); return; }
     const first = set.values().next().value;
     if (!first.object?.isObject3D || !first.scene?.isObject3D || !('bundle' in first)) { this._stop('a RenderObject no longer has .object, .scene and .bundle'); return; }
     this._list = Array.from(set);
@@ -90,24 +90,25 @@ class RecordSweep {
 
   _look() {
     const list = /** @type {any[]} */ (this._list), end = Math.min(this._at + LOOK, list.length);
-    for (let i = this._at; i < end; i++) if (detached(list[i])) this._seen.add(list[i].object);
+    for (let i = this._at; i < end; i++) if (detached(list[i])) this._seen.set(list[i].object, list[i]);
     this._at = end;
     if (end < list.length) return;
-    const again = new Set();
-    for (const o of this._seen) { if (this._last.has(o)) this._due.push(o); else again.add(o); }
-    this._last = again; this._seen = new Set(); this._list = null; this.sweeps++;
+    const again = new WeakSet();
+    for (const [o, ro] of this._seen) { if (this._last.has(o)) this._due.push(ro); else again.add(o); }
+    this._last = again; this._seen.clear(); this._list = null; this.sweeps++;
   }
 
   _release() {
     for (let n = 0; n < FREE && this._due.length; n++) {
-      const o = this._due.pop();
-      if (!inScene(o)) o.dispatchEvent(DISPOSE);   // back in a scene since it was collected: leave it
+      const ro = this._due.pop();
+      // The record may have been freed, or its bundle reattached, since collection.
+      if (this.r._objects?._renderObjects?.has(ro) && detached(ro) && !inScene(ro.object)) ro.object.dispatchEvent(DISPOSE);
     }
   }
 
   /** @param {string} why */
   _stop(why) {
-    this.off = true; this._list = null; this._due.length = 0; this._seen.clear(); this._last.clear();
+    this.off = true; this._list = null; this._due.length = 0; this._seen.clear(); this._last = new WeakSet();
     warnOnce(coded('webgpu-records-unread', `WebGPURenderer record sweep turned off: ${why}. Meshes removed while their material stays in use now keep their memory until the renderer is disposed`));
   }
 }

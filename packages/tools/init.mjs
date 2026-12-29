@@ -1,13 +1,18 @@
-// threedog init [folder]: make a new game. The folder is the argument (created when missing; the game is named after it) or, without one, the current folder.
-//   threedog init games/my-farm   in this repository: a workspace game (lib/init-repo.mjs: the workspace link, GAMEMAP, a scoped check)
-//   threedog init [folder]        anywhere else (after `npm install threedog @threedog/tools ...`): the steps below
-// Flags --2d (blank unlit 2D pixel start), --blank (zero-L3 threedog/core start with unlit-flat profile), or --example side2d|oblique2d (a tile map starter, see lib/scaffold.mjs). Copies the template (templates/game) without overwriting anything that exists, merges package.json (type, scripts, dependencies),
-// and writes .mcp.json, .cursor/mcp.json and .vscode/mcp.json so Claude Code, Cursor and VS Code Copilot find the threedog MCP server by themselves (plain node: no npx start-up, no `cmd /c`).
+// threedog init [folder] creates a new project. Omitting the folder uses the current directory.
+//   WebGPU (default)  threedog init my-web-game --web     → cd my-web-game → npm install → npm run dev (main.js)
+//   Native (Windows)  threedog init my-native-game --native → cd my-native-game → npm start (main.mjs)
+// Native requires the Native CLI. Use the project's existing launcher when working on an existing game.
+//
+// Web starts also accept one of --2d (unlit pixel scene), --blank (threedog/core), or --example side2d|oblique2d.
+// Web keeps existing template files, merges package.json (including setting type to module) and configures MCP.
+// Give Web and Native projects separate folders. Web init refuses an existing Native launcher.
+// In the engine repository, threedog init games/my-farm --web creates a Web workspace.
 import { readFileSync } from 'node:fs';
 import { writeAtomic } from './lib/atomic.mjs';
 import { join, basename, resolve, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { TOOLS, GAMES, MODE, within } from './paths.mjs';
+import { nativeProject } from './project.mjs';
 import { parseArgs, readInitPackage, copyTemplates, writeMcpConfigs, gameName, pathNote } from './lib/scaffold.mjs';
 
 const USAGE = 'Usage: threedog init [folder] [--native | --web | --2d | --blank | --example side2d|oblique2d]   (folder: where the game goes, default the current folder)';
@@ -22,6 +27,11 @@ if (parsed.native) {
 // A package.json with "workspaces" is a repository root, not a game: the game's files and scripts would be mixed into the repo
 const pkgPath = join(dir, 'package.json');
 const pkg = readInitPackage(dir);
+// Check the starter dispatcher even when its package.json is missing.
+if (nativeProject(dir, pkg ?? {})) {
+  console.error(`✗ ${dir} already has a Native launcher. Create the Web project in a separate folder with threedog init my-web-game --web.`);
+  process.exit(1);
+}
 if (pkg?.workspaces) { console.error(`✗ ${dir} is a repository root (its package.json has "workspaces"), not a game folder. Name the game's own folder: threedog init games/my-game\n${USAGE}`); process.exit(1); }
 // a folder under this repository's games/ becomes a workspace game: its own steps (link, map, check) are in lib/init-repo.mjs
 if (MODE === 'monorepo' && dir !== GAMES && within(dir, GAMES)) process.exit((await import('./lib/init-repo.mjs')).initInRepo(dir, parsed));

@@ -116,13 +116,22 @@ export async function run({ check }) {
     JSON.stringify({ optHints, missingLayer: hintEntries.filter(([, h]) => !VALID_HINT_LAYERS.has(h.layer)).map(([k]) => k).slice(0, 5) }));
   const tablesSrc = read(join(TOOLS, 'apidoc/tables.mjs'));
   const remindSrc = read(join(TOOLS, 'lib/remind.mjs'));
-  const howAnswerSrc = read(join(TOOLS, 'how-answer.mjs'));
+  const howProjectSrc = read(join(TOOLS, 'how-project.mjs'));
+  const howSources = howProjectSrc + '\n' + read(join(TOOLS, 'how-answer.mjs'));
   check('apidoc/tables.mjs derives L1_NAMES and L3_NAMES from threedog/metadata with no hardcoded lists',
     tablesSrc.includes("from 'threedog/metadata'") && tablesSrc.includes('metadata.layers.L1') && tablesSrc.includes('metadata.layers.L3')
     && !/'inventory'/.test(tablesSrc) && !/'quests'/.test(tablesSrc) && !/'dialogue'/.test(tablesSrc));
   check('lib/remind.mjs derives OPTIONAL_PRESETS from threedog/metadata with no hardcoded list',
     remindSrc.includes("from 'threedog/metadata'") && remindSrc.includes('metadata.hints')
     && !/'inventory'/.test(remindSrc) && !/'quests'/.test(remindSrc) && !/'dialogue'/.test(remindSrc));
-  check('how-answer.mjs reads module layers and customAlternative from threedog/metadata',
-    howAnswerSrc.includes('metadata.layers') && !/from '\.\/apidoc\/tables\.mjs'/.test(howAnswerSrc) && !/const CUSTOM_ALT\s*=/.test(howAnswerSrc));
+  check('how-project.mjs reads module layers and customAlternative from threedog/metadata',
+    howProjectSrc.includes("from 'threedog/metadata'") && howProjectSrc.includes('metadata.layers.customAlternative')
+    && !/from '\.\/apidoc\/tables\.mjs'/.test(howSources) && !/const CUSTOM_ALT\s*=/.test(howSources));
+  const { routeLayer, customAlternativeOf } = await import('../how-project.mjs');
+  check('how follows the registered layer for every module and falls back to the shared alternative',
+    Object.entries(metadata.modules).every(([id, mod]) => {
+      const route = { at: `api/${id}.md` };
+      return routeLayer(route).startsWith(mod.layer + ' ')
+        && customAlternativeOf(route, [id]) === 'Custom alternative: ' + (mod.customAlternative ?? metadata.layers.customAlternative);
+    }) && customAlternativeOf({}, []) === 'Custom alternative: ' + metadata.layers.customAlternative);
 }

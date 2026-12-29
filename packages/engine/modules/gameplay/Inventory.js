@@ -14,16 +14,20 @@
 // window UI part 'inventory' (engine.ui.set('inventory', false | { drop: true } | yourPart)); body via ui.templates.inventory(data, { esc, t, icon })
 //   list styling   CSS classes .threedog-win-inventory .threedog-row ... (override in ui.css)
 import { keepTable } from '../../core/base/sections.js';
+/** @import { Container } from './Container.js' */
 import { checkOptions, warnMissing, freezeDef } from '../../core/base/validate.js';
 import { readParams } from '../../core/base/params.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { Container as BaseContainer } from './Container.js';
-import { Containers } from './Containers.js';
+import { Containers, validContainerId } from './Containers.js';
 import { followRuntimeIds } from '../../core/saves/saveIds.js';
 import { refuseSave } from '../../core/base/saveValues.js';
 import { isPlainObject } from '../../core/base/util.js';
 import { uiFocus } from '../../ui/Focus.js';
 import { inventoryWindow, windowData, defineInventoryOps, INVENTORY_STRINGS } from './inventoryOps.js';
+
+// Only a counter beyond the last safe integer uses a decimal string in JSON.
+const overflowSeq = v => typeof v === 'string' && /^[1-9]\d{15,}$/.test(v) && Number(v) > Number.MAX_SAFE_INTEGER;
 
 export class Inventory {
   /** @internal track: the module's ctx.track */
@@ -41,7 +45,7 @@ export class Inventory {
     this._containers = new Containers(this, this.home);
     /** @internal start items of packs loaded after start(), given again at each new game */ this._lateStart = new Set();
     this.action = action;
-    this._seq = 0;              // entry key counter ('sword#7'), saved so keys never repeat
+    /** @type {number | string} */ this._seq = 0;   // entry key counter ('sword#7'), saved so keys never repeat
     engine.i18n.set(INVENTORY_STRINGS);
     // declared only: the game binds the key (presets.bindings.inventory or its own; [] = no key), so every key in a game comes from one bindings table
     track(engine.input.define(action, { label: 'inventory.action', owner: 'inventory' }));
@@ -50,10 +54,11 @@ export class Inventory {
     for (const ev of ['i18n:change', 'input:rebind']) track(engine.events.on(ev, () => this._refresh()));
     // version 1 is the current shape; raise it with a migrate step when it changes. seq: the numbering of entry keys (sword#3); a save without it continues
     // after the highest key it holds
-    ctx.saves?.define('inventory', { atomic: true, initial: { seq: 0, items: [] }, version: 1, save: () => ({ seq: this._seq, items: this.home._save() }), load: d => {
+    ctx.saves?.define('inventory', { atomic: true, initial: { seq: 0, items: [] }, version: 1, save: () => ({ seq: this._seq, items: this.home._counts ? [] : this.home._save() }), load: d => {
       if (d != null && !(isPlainObject(d) && (d.items == null || Array.isArray(d.items)))) refuseSave('inventory', 'the part', 'must be { seq, items: [{ id, count }] }', d);
-      this.home._load(d?.items);
-      this._seq = Number.isSafeInteger(d?.seq) && d.seq > 0 ? d.seq : 0;
+      if (this.home._counts) this.home._counts.checkSave(d?.items);
+      else this.home._load(d?.items);
+      this._seq = (Number.isSafeInteger(d?.seq) && d.seq > 0) || overflowSeq(d?.seq) ? d.seq : 0;
       for (const c of this._containers.map.values()) for (const x of c._entries) this._reserveKey(x.key);
       this._containers._touch(this.home.id);
       this._refresh();
@@ -82,9 +87,12 @@ export class Inventory {
    * // with starting contents: placed only when this container is first created (if the save already has it, the save wins; not refilled after being emptied and loaded)
    * engine.inventory.of('pack', { maxWeight: 30, items: { bandage: 2 } });
    * engine.inventory.transfer(chest, 'player', 'bandage', 1);   // returns how many were actually moved
+   * @example
+   * // Bind once to existing quantities. Save state in the game's atomic save part.
+   * engine.inventory.of('player', { counts: () => state.bag });
    * @param {string | { id: string }} [actor] an id, or a player
-   * @param {{ capacity?: number, maxWeight?: number, items?: Record<string, number> }} [opts] capacity = slots, maxWeight = weight limit, both default Infinity; items = starting
-   * contents { itemId: count } (placed only the first time)
+   * @param {{ capacity?: number, maxWeight?: number, items?: Record<string, number>, counts?: () => Record<string, number> }} [opts] capacity = slots, maxWeight = weight limit, both default Infinity; items = starting
+   * contents { itemId: count } (placed only the first time). counts returns game-owned writable quantities instead. Bind before use and load, omit items and per-piece data.
    * @returns {BaseContainer}
    */
   of(actor = this.engine.players.localId, opts) { return this._containers.get(typeof actor === 'string' ? actor : actor.id, opts); }
@@ -108,8 +116,10 @@ export class Inventory {
    */
   undoPoint() {
     const boxes = this._containers, seq = this._seq, tables = [this.defs, boxes.map, boxes.renames].map(keepTable);
-    const was = [...boxes.map.values()].map(c => [c, { id: c.id, capacity: c.capacity, maxWeight: c.maxWeight, seeded: c.seeded, _start: c._start, _entries: c._entries.map(x => ({ ...x })) }]);
-    return () => { for (const fn of tables) fn(); for (const [c, v] of was) Object.assign(c, v); this._seq = seq; boxes._touchAll(); };
+    const stores = [...boxes.map.values()].filter(c => c._counts).map(c => [c._counts, { ...c._counts.get() }]);
+    const was = [...boxes.map.values()].map(c => [c, { id: c.id, capacity: c.capacity, maxWeight: c.maxWeight, seeded: c.seeded,
+      _start: c._start, _entries: c._entries.map(x => ({ ...x })), _counts: c._counts }]);
+    return () => { for (const fn of tables) fn(); for (const [c, v] of was) Object.assign(c, v); for (const [store, data] of stores) store.restore(data); this._seq = seq; boxes._touchAll(); };
   }
   /**
    * Move n (default 1) of an item, or of one entry by key, between containers (container or id; an actor's bag has the actor's id). Pieces keep their data and key.
@@ -128,8 +138,8 @@ export class Inventory {
   undoBox(id) {
     const boxes = this._containers, box = boxes.map.get(id);
     if (!box) return () => { if (boxes.map.delete(id)) boxes._touch(id); };
-    const { capacity, maxWeight, _start } = box;
-    return () => { Object.assign(box, { capacity, maxWeight, _start }); };
+    const { capacity, maxWeight, _start, _counts } = box;
+    return () => { Object.assign(box, { capacity, maxWeight, _start, _counts }); };
   }
   /** Delete a container with its contents (the home bag 'player' cannot be deleted); returns whether one was deleted. */
   removeContainer(id) { return this._containers.remove(id); }
@@ -147,13 +157,25 @@ export class Inventory {
    * @returns {void}
    */
   setContents(data, { only = false } = {}) {
-    const seen = new Set();
-    for (const id in data) {
-      const c = data[id] ? this.of(id) : this._containers.map.get(id);
-      if (c) { seen.add(c.id); c._load(data[id] ?? []); }
+    const boxes = this._containers, rows = new Map(Object.entries(data ?? {})), staged = [], owners = new Map();
+    if (only) for (const id of boxes.map.keys()) if (!rows.has(id)) rows.set(id, null);
+    // Validate the mirror before creating or emptying any other bag.
+    for (const [id, list] of rows) {
+      const store = boxes.map.get(id)?._counts;
+      if (store) staged.push(store.stage(list === null ? [] : list, owners));
+      else if (!validContainerId(id) || (list !== null && !Array.isArray(list)))
+        throw codedError('container', `inventory.setContents: invalid container '${id}'. Use a non-empty ID other than __proto__ with an array of entries or null.`);
     }
-    if (only) for (const [id, c] of this._containers.map) if (!seen.has(id)) c._load([]);
-    if (only) this._containers._touchAll(); else for (const id of seen) this._containers._touch(id);
+    // After a load an unchanged bag can alias a record written by this diff.
+    if (!only && owners.size) for (const [id, c] of boxes.map) {
+      if (!rows.has(id)) c._counts?.checkOwner(owners);
+    }
+    for (const [id, list] of rows) {
+      const c = list ? this.of(id) : boxes.map.get(id);
+      if (c && !c._counts) c._load(list ?? []);
+    }
+    for (const apply of staged) apply();
+    if (only) boxes._touchAll(); else for (const id of rows.keys()) if (boxes.map.has(id)) boxes._touch(id);
     this._refresh();
   }
   /** @internal Subscribe to container mutations for incremental sync (zero overhead when unwatched) */
@@ -173,7 +195,11 @@ export class Inventory {
     checkOptions(`inventory.define('${id}')`, def, ['name', 'icon', 'iconUrl', 'desc', 'stack', 'color', 'weight', 'use', 'canUse', 'consume', 'model'], { loose: true });   // only near-miss spellings warn
     const stack = def?.stack ?? this.defaultStack;
     if (!Number.isSafeInteger(stack) || stack < 1) throw codedError('inventory-misuse', `inventory.define('${id}'): stack must be a positive integer, got ${stack}`);
-    const frozen = freezeDef({ name: id, ...def, stack });   // shared by every entry of this item: read-only
+    /** @type {Record<string, any> & { name: string, stack: number }} */
+    const item = { name: id, ...def, stack };
+    if (item.weight != null && (!Number.isFinite(item.weight) || item.weight < 0))
+      throw codedError('inventory-misuse', `inventory.define('${id}'): weight must be a finite non-negative number, got ${item.weight}`);
+    const frozen = freezeDef(item);   // shared by every entry of this item: read-only
     this.defs.set(id, frozen);
     // remove() drops the definition only; goods already in bags stay (an undefined id reads as a bare { name, stack } and warns on use), so defining it again finds them
     return { name: id, remove: () => { if (this.defs.get(id) === frozen) this.defs.delete(id); } };
@@ -184,11 +210,17 @@ export class Inventory {
   item(id) { return this.defs.get(id) || { name: id, stack: this.defaultStack }; }
   /** @internal All bags share the same counter, including incremental network imports. */
   _reserveKey(key) {
-    const n = Number(key.split('#')[1]);
-    if (Number.isSafeInteger(n) && n > this._seq) this._seq = n;
+    const suffix = key.split('#')[1], n = Number(suffix);
+    if (Number.isSafeInteger(n)) {
+      if (typeof this._seq === 'number' && n > this._seq) this._seq = n;
+    } else if (overflowSeq(suffix) && BigInt(suffix) > BigInt(this._seq)) this._seq = suffix;
   }
   /** Next entry key for an item with data @internal */
-  _newKey(id) { return `${id}#${++this._seq}`; }
+  _newKey(id) {
+    if (typeof this._seq === 'number' && this._seq < Number.MAX_SAFE_INTEGER) return `${id}#${++this._seq}`;
+    this._seq = String(BigInt(this._seq) + 1n);
+    return `${id}#${this._seq}`;
+  }
   /** Redraw the inventory part if it is open @internal */
   _refresh() { const ui = this.engine.ui; if (ui.isOpen('inventory')) ui.get('inventory')?.update(windowData(this)); }
 }
@@ -212,10 +244,10 @@ const INVENTORY_CONTENT = {
     commit(d, { engine: e }) { e.inventory.giveStart(d, e.session.captured); },   // after start() the new-game state has no such items
   },
   containers: {
-    desc: 'chests / shelves (container id -> { capacity, items: starting goods }; starting goods are placed only the first time, then saved)', undo: keepBag,
+    desc: 'chests / shelves (container id -> { capacity, maxWeight, items: starting goods }; starting goods are placed only the first time, then saved)', undo: keepBag,
     references: d => Object.entries(d).flatMap(([box, c]) => Object.keys(c.items ?? {}).map(id => ({ section: 'items', id, at: `containers.${box}` }))),
     validate(d, { ids }) { for (const id of Object.keys(d)) ids.claim(id, `containers.${id}`); },
-    commit(d, { engine: e }) { for (const [id, c] of Object.entries(d)) e.inventory.of(id, { capacity: c.capacity, items: c.items }); },
+    commit(d, { engine: e }) { for (const [id, c] of Object.entries(d)) e.inventory.of(id, { capacity: c.capacity, maxWeight: c.maxWeight, items: c.items }); },
   },
 };
 
@@ -249,8 +281,8 @@ export function inventory(opts = {}) {
       else if (e.input.pressed(inv.action)) e.ui.open('inventory');   // session-scope: the player's bag window ends with the playthrough
     },
     describe(e) {
-      const show = c => Object.fromEntries(c._entries.map(x => [x.key, x.data === undefined ? x.count : { count: x.count, data: x.data }]));
-      const boxes = Object.fromEntries([...inv._containers.map].filter(([, c]) => c !== inv.of() && c._entries.length).map(([id, c]) => [id, show(c)]));
+      const show = c => Object.fromEntries(c._rows.map(x => [x.key, x.data === undefined ? x.count : { count: x.count, data: x.data }]));
+      const boxes = Object.fromEntries([...inv._containers.map].filter(([, c]) => c !== inv.of() && c._rows.length).map(([id, c]) => [id, show(c)]));
       const noRecord = Object.keys(boxes).filter(id => !e.world?.get(id));
       return { items: show(inv.of()), slots: inv.of().capacity === Infinity ? `${inv.of().slotsUsed}` : `${inv.of().slotsUsed}/${inv.of().capacity}`, ...(inv.of().weight && { weight: `${inv.of().weight}/${inv.of().maxWeight}` }), ...(Object.keys(boxes).length && { containers: boxes }),
         // a container outlives its record on purpose (the game decides whether a searched corpse keeps its goods): listed (with goods, no world record of that id) so a leftover is not invisible

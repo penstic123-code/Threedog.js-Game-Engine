@@ -1,7 +1,8 @@
 // Which renderer and template layers `threedog init` uses: 3D blank (1-file picture/, no content/), 2D blank (--2d), and 2D examples (--example side2d|oblique2d); --webgl is refused.
 // Why here: main.js and the picture modules are assembled from templates and engine examples, so a leftover placeholder or broken overlay shows here before building.
 // Offline: writes the combinations into a temp folder and inspects them.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { copyTemplates, parseArgs } from '../lib/scaffold.mjs';
@@ -26,6 +27,34 @@ export async function run({ check }) {
   }
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-route-'));
   try {
+    // Existing Native projects must never receive Web files, even if package.json was lost.
+    const init = (dir, ...args) => spawnSync(process.execPath, [join(TOOLS, 'bin/threedog.mjs'), 'init', dir, ...args],
+      { cwd: tmp, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    const contents = dir => JSON.stringify(textFiles(dir).sort().map(f => [relative(dir, f), readFileSync(f, 'utf8')]));
+    for (const [project, args] of [['starter', []], ['missing-package', ['--web']], ['legacy', ['--blank']]]) {
+      const dir = join(tmp, project);
+      mkdirSync(dir);
+      if (project !== 'missing-package') writeFileSync(join(dir, 'package.json'), JSON.stringify({
+        scripts: { start: project === 'legacy' ? 'node ../bin/threedog-native.mjs main.mjs' : 'node .threedog/run.mjs native main.mjs' },
+      }));
+      if (project !== 'legacy') {
+        mkdirSync(join(dir, '.threedog'));
+        writeFileSync(join(dir, '.threedog/run.mjs'), 'throw Error("offline only")');
+      }
+      writeFileSync(join(dir, 'main.mjs'), '// Native game');
+      const before = contents(dir), result = init(dir, ...args);
+      check('Web init leaves Native files untouched: ' + project, result.status === 1 && /Native/.test(result.stderr)
+        && /separate folder/.test(result.stderr) && contents(dir) === before, result.stdout + result.stderr);
+    }
+    const existing = join(tmp, 'existing-web');
+    mkdirSync(existing);
+    writeFileSync(join(existing, 'package.json'), JSON.stringify({ scripts: { start: 'vite --base /threedog-native' } }));
+    writeFileSync(join(existing, 'main.js'), '// Existing Web code');
+    const merged = init(existing, '--web');
+    check('Web init still merges Web projects and preserves their entry', merged.status === 0
+      && existsSync(join(existing, 'index.html')) && readFileSync(join(existing, 'main.js'), 'utf8') === '// Existing Web code'
+      && JSON.parse(readFileSync(join(existing, 'package.json'), 'utf8')).scripts.start === 'vite --base /threedog-native',
+      merged.stdout + merged.stderr);
     {
       const label = 'blank default';
       const dir = join(tmp, 'blank');

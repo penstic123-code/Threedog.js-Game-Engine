@@ -49,7 +49,8 @@ export function createGfx(e) {
     markCompiled: root => prep.mark(root),
     /** @internal the main scene pass was rebuilt: what was compiled for the old one is not known any more */
     forgetCompiled: () => prep.forgetAll(),
-    prepare: async obj => {
+    prepare: async (obj, opts) => {
+      if (Array.isArray(obj)) return prep.batch(obj, opts);
       if (!obj?.isObject3D) throw codedError('gfx-prepare-arg', `engine.gfx.prepare(obj): expects a three.js Object3D (a mesh or a group), got ${obj === null ? 'null' : typeof obj}`, TypeError);
       await prep.run(obj);   // run() never rejects on a shader error (the renderer reports it and the object draws as it would have); a throw from the texture upload rejects this Promise
     },

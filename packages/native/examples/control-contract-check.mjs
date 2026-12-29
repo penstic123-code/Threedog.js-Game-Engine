@@ -18,15 +18,17 @@ const { createWorld } = await import('../../engine/core/data/world.js');
 const { attachData } = await import('../../engine/core/data/engineData.js');
 const { StateReplace } = await import('../../engine/core/saves/stateReplace.js');
 
-// Both registrations import the native addon eagerly. No device access is expected here.
+// Replace the addon for the control and hot reload contracts. No device is required.
+const mockAddon = 'data:text/javascript,export const native={},isDeviceLost=()=>false';
+const addonUrl = new URL('../src/addon.js', import.meta.url).href;
 const hooks = registerHooks({ resolve(spec, ctx, next) {
-  if ((spec === './addon.js' && ctx.parentURL?.endsWith('/hotMaterialVerify.js')) ||
-      (spec === '../addon.js' && ctx.parentURL?.endsWith('/inputUiGameMethods.js')))
-    return { shortCircuit: true, url: 'data:text/javascript,export const native={},isDeviceLost=()=>false' };
+  if (spec.endsWith('/addon.js') && new URL(spec, ctx.parentURL).href === addonUrl)
+    return { shortCircuit: true, url: mockAddon };
   return next(spec, ctx);
 } });
-const [{ registerInputUiGameMethods }, { NativeHot }] = await Promise.all([
-  import('../src/control/inputUiGameMethods.js'), import('../src/hot.js'),
+const [{ registerInputUiGameMethods }, { NativeHot }, { registerCaptureMethods }, { native }, { default: NativeBackend }] = await Promise.all([
+  import('../src/control/inputUiGameMethods.js'), import('../src/hot.js'), import('../src/control/captureMethods.js'), import(mockAddon),
+  import('../src/NativeBackend.js'),
 ]).finally(() => hooks.deregister());
 
 function fixture(t, saves, root) {
@@ -40,6 +42,40 @@ function fixture(t, saves, root) {
   registerInputUiGameMethods(reg, e, ctx);
   return { e, reg, sent, call: async (method, params) => (await reg.invoke(method, params)).value };
 }
+
+test('synchronous UI reads reject a stale overlay while scene-only reads stay available', async t => {
+  const { e, call, reg } = fixture(t);
+  registerCaptureMethods(reg, e, {});
+  e.width = e.height = e.renderCount = 1;
+  e.renderer = { backend: { _frame: { color: 1, width: 1, height: 1 }, _sync() {} }, frame: { describe: () => ({}) } };
+  e.gfx = { post: { status: () => ({ effects: [] }) } };
+  e.describe = () => ({ render: {} });
+  e.inspectLighting = () => ({});
+  let ready = false, composites = 0;
+  const mock = {
+    webviewSyncCapture: () => ready,
+    webviewHitTest: () => true,
+    readTexture(id, w, h, opts) {
+      if (opts.compositeUI) composites++;
+      return new Uint8Array([1, 2, 3, 255]);
+    },
+  };
+  Object.assign(native, mock);
+  t.after(() => { for (const key of Object.keys(mock)) delete native[key]; });
+  const pos = { x: 0, y: 0 };
+  const readFrame = () => NativeBackend.prototype.readFramebuffer.call(e.renderer.backend);
+  assert.throws(readFrame, { code: 'native-ui-timeout' });
+  for (const [method, params] of [['capture.frame', {}], ['capture.pixel', { ...pos, withUI: true }], ['ui.hitTest', { ...pos, sync: true }]]) {
+    await assert.rejects(call(method, params), { code: 'native-ui-timeout' });
+  }
+  assert.equal((await call('capture.frame', { withUI: false })).withUI, false);
+  assert.equal((await call('ui.hitTest', pos)).hit, true);
+  assert.equal(composites, 0);
+  ready = true;
+  assert.deepEqual((await call('capture.pixel', { ...pos, withUI: true })).composite, [1, 2, 3, 255]);
+  assert.deepEqual([...readFrame()], [1, 2, 3, 255]);
+  assert.equal(composites, 2);
+});
 
 test('engine.wait uses one deadline and releases its temporary halt on timeout', async t => {
   const { e, call } = fixture(t);
@@ -88,12 +124,64 @@ test('only a requested top-level state section is built when a path is supplied'
   await assert.rejects(call('game.state', { path: 'player.toString' }), err => err.kind === 'not_found');
 });
 
+test('same-tick restores and partial scenario edits invalidate captures while reads and saves keep them', async t => {
+  let score = 0;
+  const { e, call } = fixture(t, {
+    files: true, versions: { round: 1 }, save: () => true,
+    load() { score++; return true; },
+  });
+  e.renderer = { backend: { _frame: { width: 100, height: 100 } } };
+  e.width = e.height = 100;
+  e.describe = () => ({ round: { score } });
+  e.dev.state = { apply({ accept }) { score++; return { ok: accept }; } };
+  const draw = () => { e._lastScreen = { frame: ++e.renderCount, tick: e.time.tick }; };
+  const stale = () => assert.throws(() => requireScreen(e), err => err.kind === 'state');
+  draw();
+  await call('game.save');
+  await call('game.checkpoint');
+  assert.equal(await call('game.state', { path: 'round.score' }), 0);
+  assert.equal(requireScreen(e).drawTick, 0);
+  for (const method of ['game.load', 'game.restore']) {
+    await call(method);
+    stale();
+    draw();
+  }
+  await call('game.state', { set: { accept: true } });
+  stale();
+  draw();
+  await assert.rejects(call('game.state', { set: { accept: false } }), /Scenario refused/);
+  assert.equal(score, 4);
+  stale();
+});
+
 test('a disposed or stopped loop cannot report all requested steps or waits', async t => {
   const { call, e } = fixture(t);
   e.dev.step = () => { e.time.tick++; e.phase = 'disposed'; };
   await assert.rejects(call('engine.step', { frames: 5 }), /disposed/);
   await assert.rejects(call('engine.wait', { frames: 2 }), /disposed/);
   assert.equal(e.time.tick, 1);
+});
+
+test('camera.set validates clipping and rotation before changing the camera or acquiring a hold', async t => {
+  const { call, e, reg } = fixture(t);
+  e.scene = new Scene();
+  e.camera = new PerspectiveCamera(60, 1, 0.1, 100);
+  e.onBeforeDraw = () => ({ remove() {} });
+  registerSceneMethods(reg, e, {});
+  const before = await call('camera.get');
+  for (const params of [{ near: 10, far: 10 }, { near: 101 }, { quaternion: [1, 2] },
+    { quaternion: [0, 0, 0, 0] }, { quaternion: [1, 2, '3', 4] }]) {
+    await assert.rejects(call('camera.set', { ...params, hold: true, position: [1, 2, 3] }),
+      err => err.kind === 'arg.range' || err.kind === 'arg.type');
+    assert.deepEqual(await call('camera.get'), before);
+    assert.ok(e.camera.projectionMatrix.elements.every(Number.isFinite));
+  }
+  await call('camera.set', { near: 2, far: 10, quaternion: [0, 0, 2, 2], hold: true });
+  const held = await call('camera.get');
+  assert.ok(held.held);
+  assert.ok(Math.abs(e.camera.quaternion.length() - 1) < 1e-10);
+  await assert.rejects(call('camera.set', { token: held.held.token, far: 1 }), err => err.kind === 'arg.range');
+  assert.deepEqual(await call('camera.get'), held);
 });
 
 test('sprite raycasts use the active camera before and after picking, including hidden and removed sprites', async t => {
@@ -156,6 +244,14 @@ test('known scene edits invalidate same-tick readback until redraw, queries and 
     await assert.rejects(reg.invoke('entity.set', { id: 'missing', visible: false }));
     assert.equal(requireScreen(e).drawTick, 8);
   }
+  // Three dispatches childadded after attachment. A failing listener still changes the scene.
+  const fail = () => { throw Error('child listener'); };
+  e.scene.addEventListener('childadded', fail);
+  await assert.rejects(reg.invoke('entity.create', { kind: 'group', name: 'partial' }), /child listener/);
+  e.scene.removeEventListener('childadded', fail);
+  assert.ok(e.scene.getObjectByName('partial'));
+  stale();
+  redraw();
   const box = e.scene.children[0], file = 'look.mjs';
   e.hot._materials.set(file, { material: box.material, version: 1 });
   const replace = material => e.hot._reloadMaterial(file, { importFn: async () => ({ createMaterial: () => material }) });
@@ -166,6 +262,82 @@ test('known scene edits invalidate same-tick readback until redraw, queries and 
   assert.equal(box.material, next);
   stale();
   redraw();
+});
+
+test('hot.close retires the last live install, continues after a failure and tolerates re-entry', async t => {
+  const root = mkdtempSync(resolve(tmpdir(), '3dog-close-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const events = new EventTarget();
+  const e = { events, hits: 0, removed: [] };
+  const hot = e.hot = new NativeHot(e, root);
+  const first = resolve(root, 'first.mjs'), other = resolve(root, 'other.mjs');
+  writeFileSync(first, `export function install(e) {
+    const onTick = () => e.hits++;
+    e.events.addEventListener('tick', onTick);
+    const handle = { remove() {
+      e.removed.push('tick');
+      e.events.removeEventListener('tick', onTick);
+    } };
+    return [handle, handle];
+  }`);
+  writeFileSync(other, `export function install(e) {
+    return [{ remove() { e.hot.close(); e.removed.push('bad'); throw Error('cleanup failed'); } },
+      { remove() { e.removed.push('good'); } }];
+  }`);
+  await hot.loadModule(other);
+  await hot.loadModule(first);
+  await hot.loadModule(first);
+  events.dispatchEvent(new Event('tick'));
+  assert.equal(e.hits, 1);
+  assert.throws(() => hot.close(), /cleanup failed/);
+  hot.close();
+  events.dispatchEvent(new Event('tick'));
+  assert.equal(e.hits, 1);
+  assert.deepEqual(e.removed.sort(), ['bad', 'good', 'tick', 'tick']);
+  assert.equal(hot._modules.size, 0);
+});
+
+test('closing mid-install cannot resurrect hot systems when the data edit rolls back', async t => {
+  const root = mkdtempSync(resolve(tmpdir(), '3dog-rollback-close-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const e = { signal: controller.signal, describe: { add() {} }, _runtime: { sync() {} }, removed: 0 };
+  const w = createWorld({ target: 'js', capacity: 8 });
+  attachData(e, w);
+  w.define.component('Move', { x: 'f32' });
+  w.system('game', { rows: true, writes: ['Move'] }, (p, i) => p.x[i]++);
+  const hot = e.hot = new NativeHot(e, root);
+  for (const name of ['first', 'second']) {
+    const file = resolve(root, name + '.mjs');
+    writeFileSync(file, `export function install(e) {
+      return e.data.system('${name}', { rows: true, writes: ['Move'] }, (p, i) => p.x[i]++);
+    }`);
+    await hot.loadModule(file);
+  }
+  const first = resolve(root, 'first.mjs');
+  const other = resolve(root, 'throws.mjs');
+  writeFileSync(other, 'export function install() { return { remove() { throw Error("late cleanup failed"); } }; }');
+  await hot.loadModule(other);
+  const log = t.mock.method(console, 'error', () => {});
+  writeFileSync(first, 'export function install(e) { e.hot.close(); return { remove() { e.removed++; } }; }');
+  await assert.rejects(hot.loadModule(first), /closed/);
+  assert.equal(log.mock.calls[0].arguments[1].message, 'late cleanup failed');
+  hot.close();
+  assert.equal(e.removed, 1);
+  assert.deepEqual(w.describe().systems.map(s => s.name), ['game']);
+});
+
+test('closing in a swap listener stops delivery to the remaining subscribers', async t => {
+  const root = mkdtempSync(resolve(tmpdir(), '3dog-close-event-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hot = new NativeHot({ _runtime: {} }, root);
+  const file = resolve(root, 'swap.mjs'), calls = [];
+  writeFileSync(file, 'export function install() {}');
+  hot.onSwap(() => { calls.push('close'); hot.close(); });
+  hot.onSwap(() => calls.push('stale'));
+  await hot._reloadSystemModule(file);
+  assert.deepEqual(calls, ['close']);
 });
 
 test('hot sources reflect installed code across retries and same-process restarts', async t => {
@@ -421,12 +593,44 @@ test('hot sources reflect installed code across retries and same-process restart
   });
 });
 
-function schema(topic) {
-  const p = spawnSync(process.execPath, [resolve(import.meta.dirname, '../bin/threedog-native.mjs'), '--schema', topic],
+function offline(...args) {
+  return spawnSync(process.execPath, [resolve(import.meta.dirname, '../bin/threedog-native.mjs'), ...args],
     { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+}
+
+function schema(topic) {
+  const p = offline('--schema', topic);
   assert.equal(p.status, 0, topic + ': ' + p.stderr);
   return JSON.parse(p.stdout);
 }
+
+test('offline discovery resolves dotted action keys directly and through the printed chain', () => {
+  const chain = schema('chain');
+  for (const [key, text] of Object.entries(chain)) if (key.includes('.')) {
+    assert.equal(schema(key), text, key);
+    assert.equal(schema('chain.' + key), text, key);
+  }
+  assert.equal(schema('world').call, 'world');
+  assert.equal(schema('rpc.engine.step').name, 'engine.step');
+  const local = schema('lighting.local');
+  assert.match(local, /runGame setup.*new THREE\.PointLight.*engine\.scene\.add\(lamp\)/);
+  assert.match(local, /new THREE\.SpotLight.*engine\.scene\.add\(spot, spot\.target\)/);
+});
+
+test('offline discovery points task queries and mistyped paths to usable Native commands', () => {
+  for (const [args, hint] of [
+    [['rpc.engine.steps'], /engine\.step\b/],
+    [['capture.fram'], /capture\.frame\b/],
+    [['services', 'state'], /--schema services\.state/],
+    [['notACapability'], /tools how --browse/],
+  ]) {
+    const p = offline('--schema', ...args);
+    assert.equal(p.status, 1, args.join(' '));
+    assert.equal(p.stdout, '');
+    assert.match(p.stderr, hint);
+  }
+  assert.match(offline('--help').stdout, /node \.threedog\/run\.mjs tools how /);
+});
 
 test('offline alternatives and runtime validation agree before dispatch, including defaults and zero values', async t => {
   const { e, reg, call, sent } = fixture(t);

@@ -9,6 +9,7 @@
 //              Plain-data outputs (js, describe with a path or --full / --all) get no state line, so their text stays parseable; runtime still has it.
 import { run, options } from './commands.mjs';
 import { parseOptions } from '../lib/cli-args.mjs';
+import { browserTargetProblem } from '../paths.mjs';
 import { COMMANDS, EXTRA } from './command-table.mjs';
 import { bridgeDriver, devServer, errorText } from './connect.mjs';
 import { diagnose, startupFailure } from './diagnose.mjs';
@@ -40,13 +41,18 @@ export const OWN = { play: { flags: ['stop'] }, status: { values: ['task'] }, ve
 
 export async function execute(dir, cmd, args = [], { page, onShot } = {}) {
   // a mistyped command name is answered as that, not as "no dev server" (which is what the bridge check below would say first)
-  if (!ALL[cmd]) {
+  if (!Object.hasOwn(ALL, cmd)) {
     const text = `✗ no command "${cmd}"\nAvailable: ${Object.keys(ALL).filter(c => !c.startsWith('picture-')).join(', ')}`;
     return { ok: false, code: 'command-error', summary: `no command "${cmd}"`, runtime: NONE, data: null, text };
   }
   // the answer to --help needs no page, and a dead or absent page must not stand in the way of reading it
   const dd = args.indexOf('--'), head = dd < 0 ? args : args.slice(0, dd);
   if ((head.includes('--help') || head.includes('-h')) && cmd !== 'shot') return { ok: true, code: 'ok', summary: ALL[cmd], runtime: NONE, data: null, text: `threedog ${cmd}: ${ALL[cmd]}` };
+  const offline = cmd === 'errors' || cmd === 'impact' || cmd.startsWith('picture-') || (cmd === 'play' && head.includes('--stop'));
+  if (!offline) {
+    const issue = browserTargetProblem(dir, cmd === 'verify' || cmd === 'shot' ? 'verify' : 'live');
+    if (issue) return { ok: false, code: 'blocked', summary: issue, runtime: NONE, data: null, text: '✗ ' + issue };
+  }
   let r, driver, runtime = null, thrown = false, code = null;
   const prevErrs = CHECK_NEW_ERRORS.has(cmd) ? errorMark(dir) : null;
   try {

@@ -56,7 +56,7 @@ export class Runtime {
     try {
       this.calling = true;
       owner._beginFixed(dt);
-      const wait = this.compute?.(dt);
+      const wait = this.closed ? null : this.compute?.(dt);
       this.calling = false;
       if (wait && typeof wait.then === 'function') {
         this.flight = Promise.resolve(wait).then(

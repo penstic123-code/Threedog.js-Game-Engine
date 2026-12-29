@@ -157,6 +157,7 @@ export class Things {
     if (!stable) id = `obj#${++this.n}`;
     const e = this.e, play = e.session ? e.session._phase() === 'play' : e._played;
     const en = new Entry(id, stable, owner, play ? 'play' : 'setup', play ? e.ops.running : null, play ? e.time.tick : null, opts?.save, stack);
+    if (old) this.forget(obj);   // changing id also replaces the old playthrough cleanup handle
     this.byObj.set(obj, en);
     if (stable || owner !== 'game') this.byId.set(id, new WeakRef(obj));
     if (owner === 'game') {

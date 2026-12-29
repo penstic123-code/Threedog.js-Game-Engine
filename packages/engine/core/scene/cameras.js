@@ -45,7 +45,7 @@ const LEVELS = { manual: "const h = engine.cameras.add(shotRig({ position, lookA
  */
 export function viewForward(camera, fallback = { x: 0, z: -1 }) {
   camera.getWorldDirection(_d);
-  if (Math.hypot(_d.x, _d.z) < 0.05) _d.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  if (Math.hypot(_d.x, _d.z) < 0.05) _d.set(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(_q));
   const l = Math.hypot(_d.x, _d.z);
   return l < 1e-4 ? { x: fallback.x, z: fallback.z } : { x: _d.x / l, z: _d.z / l };
 }

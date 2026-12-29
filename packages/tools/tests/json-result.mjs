@@ -1,12 +1,12 @@
 // --json on check and test: one result shape { ok, summary, items } on stdout, nothing else there, the exit code unchanged.
 // Why: an AI client parsed the text of check (✗ lines, "Fix:" lines) and test; the shape is defined once (lib/result.mjs) and MCP reads it too.
 // A throwaway game holds a type error and a failing test item, so both failing cases are real runs.
-import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, TOOLS } from '../paths.mjs';
 import { parseResult } from '../lib/result.mjs';
-import { leaveGames } from './fixtures/games-dir.mjs';
+import { temporaryGames } from './fixtures/games-dir.mjs';
 
 export const name = 'check/test --json: the one result shape on stdout only, ok and exit code agree, failed rule/type/test items carry code, file and message';
 
@@ -26,7 +26,7 @@ export async function run({ check }) {
   const m = await STATIC_TOOLS.check.run(ROOT, { rule: 'R999' });
   check('MCP check digest is built from the items (code and Fix line)', !m.ok && /unknown rule/.test(m.text) && /Fix: Rules:/.test(m.text), m.text.slice(0, 300));
 
-  const games = join(ROOT, 'games'), hadGames = existsSync(games), dir = join(games, 'zz-json');
+  const { dirs: [dir], dispose } = temporaryGames('zz-json');
   try {
     mkdirSync(join(dir, 'tests', 'specs'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'zz-json', private: true, type: 'module' }));
@@ -42,7 +42,6 @@ export async function run({ check }) {
       shapeOk(r) && !r.ok && ts.status === 1 && r.items.some(i => /^zz json fails: two is wrong → expected 2, got 3$/.test(i.message)) && /\d+ checks in \d+ items, \d+ passed, \d+ failed/.test(r.summary),
       (ts.stdout + ts.stderr).slice(0, 500));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-    leaveGames(hadGames);
+    dispose();
   }
 }

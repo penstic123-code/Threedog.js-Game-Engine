@@ -95,15 +95,12 @@ export function releaseFar(o, holder) {
   o.layers.mask = unhideMask(o.layers.mask, FAR_BIT, h.before);
 }
 
-const quiet = new WeakSet();
+notePatch('occlusion-readback', 'resolveOccludedAsync of a browser WebGPU backend while attached: an AbortError from a buffer destroyed with the renderer is dropped', null,
+  { scope: 'the renderer in use', lost: 'disposing an engine while occlusion answers are on their way reports an unhandled rejection' });
 /** three starts this readback without keeping its promise, so a renderer disposed while one is on its way rejects with nobody to catch it, and the page reports an error for a game that did nothing wrong */
-function quietReadback(renderer) {
-  const b = renderer.backend;
-  if (!b?.isWebGPUBackend || quiet.has(b)) return;
-  quiet.add(b);
-  notePatch('occlusion-readback', 'resolveOccludedAsync of the WebGPU backend, that one instance, once engine.gfx.occlusion is on: an AbortError from a buffer destroyed with the renderer is dropped', null,
-    { scope: 'the renderer in use', lost: 'disposing an engine while occlusion answers are on their way reports an unhandled rejection' });
-  wrapOcclusionReadback(b, err => err?.name === 'AbortError');
+function quietReadback(engine) {
+  const b = engine.renderer.backend;
+  if (b?.isWebGPUBackend && !b.isNativeBackend) wrapOcclusionReadback(b, err => err?.name === 'AbortError', engine.signal);
 }
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
@@ -123,6 +120,14 @@ export class Occlusion {
     /** @internal */ this._hook = null;
     /** @internal the layer bits this added to each shadow camera, taken back when culling goes off */ this._shadowBits = new Map();
     /** @internal reused Set for _shadowCameras */ this._seen = new Set();
+    this._hiddenLayers = new WeakMap();
+    // Only rebind after publication. A rejected swap must leave the old view intact.
+    this._sceneSwap = engine._viewSwap?.onSceneSwap({ notify: scene => {
+      if (!this._on) return;
+      this._resetView();
+      scene.add(this._root);
+    } });
+    this._cameraSwap = engine._viewSwap?.onCameraSwap({ notify: () => { if (this._on) this._resetView(); } });
     const test = THREE.Layers.prototype.test;
     /** @internal layers.test of a hidden mesh; `this` is its Layers @this {THREE.Layers} @param {THREE.Layers} layers */ this._unseen = function (layers) { return layers !== viewCamera(engine).layers && test.call(this, layers); };
     // a restored context holds none of the old queries: each item starts over and shows until new answers say otherwise
@@ -134,7 +139,6 @@ export class Occlusion {
     if (typeof v !== 'boolean') throw codedError('engine-misuse', `engine.gfx.occlusion.enabled is true or false, got ${JSON.stringify(v)}`);
     if (v === this._on) return;
     this._on = v;
-    const cam = this.engine.camera;
     if (v) {
       this._root ??= engineOwned('occlusion', Object.assign(new THREE.Group(), { name: 'occlusion boxes' }));
       this.engine.scene.add(this._root);
@@ -145,10 +149,18 @@ export class Occlusion {
       this._hook?.remove(); this._hook = null;
       for (const it of this._items) this._unbox(it);
       this._root?.removeFromParent();
-      cam.layers.disable(BOX_LAYER);
-      for (const [c, bits] of this._shadowBits) c.layers.mask &= ~bits;
-      this._shadowBits.clear();
-      this._last = null; this._cam = null;
+      this._resetView();
+    }
+  }
+  _resetView() {
+    this._sceneDrawn();
+    for (const [c, bits] of this._shadowBits) c.layers.mask &= ~bits;
+    this._shadowBits.clear();
+    this._seen.clear();
+    this._last = null; this._cam = null;
+    for (const it of this._items) {
+      this._show(it);
+      it.runs = 0; it.drawn = -1;
     }
   }
   /** What it does now: { watched, hidden, trianglesSkipped } (items, items hidden this frame, triangles not drawn this frame) */
@@ -175,7 +187,7 @@ export class Occlusion {
     const p = it.proxy = drawOnly(new THREE.Mesh(unitBox, this._material));
     p.name = 'occlusion box'; p.layers.set(BOX_LAYER); p.renderOrder = Number.MAX_SAFE_INTEGER; p.matrixAutoUpdate = false; p.raycast = noRaycast;
     p.userData.batch = false;
-    quietReadback(this.engine.renderer);
+    quietReadback(this.engine);
     p.occlusionTest = true;
     p.onBeforeRender = (r, s, camera) => {
       if (camera !== viewCamera(this.engine)) return;
@@ -191,12 +203,29 @@ export class Occlusion {
     it.runs = 0; it.drawn = -1;
   }
   _hide(it) {
+    if (it.hidden) return;
     it.hidden = true;
-    for (const m of it.meshes) m.layers.test = this._unseen;
+    for (const { layers } of it.meshes) {
+      const held = this._hiddenLayers.get(layers);
+      if (held) { held.count++; continue; }
+      const before = layers.test, engine = this.engine;
+      const test = before === THREE.Layers.prototype.test ? this._unseen : function (other) {
+        return other !== viewCamera(engine).layers && before.call(this, other);
+      };
+      this._hiddenLayers.set(layers, { before, test, own: Object.hasOwn(layers, 'test'), count: 1 });
+      layers.test = test;
+    }
   }
   _show(it) {
     if (!it.hidden) return;
-    for (const m of it.meshes) delete m.layers.test;
+    for (const { layers } of it.meshes) {
+      const held = this._hiddenLayers.get(layers);
+      if (!held || --held.count) continue;
+      this._hiddenLayers.delete(layers);
+      if (layers.test !== held.test) continue;
+      if (held.own) layers.test = held.before;
+      else delete layers.test;
+    }
     it.hidden = false;
   }
   /**
@@ -256,7 +285,7 @@ export class Occlusion {
     this._shadowCameras(cam);
   }
   /** Called right after the scene pass draws: takes BOX_LAYER off the view camera so later post passes skip the boxes @internal */
-  _sceneDrawn() { if (this._on) this._cam?.layers.disable(BOX_LAYER); }
+  _sceneDrawn() { this._cam?.layers.disable(BOX_LAYER); }
   /** @internal */
-  dispose() { this.enabled = false; this._restored.remove(); this._items.clear(); this._material?.dispose(); }
+  dispose() { this.enabled = false; this._sceneSwap?.remove(); this._cameraSwap?.remove(); this._restored.remove(); this._items.clear(); this._material?.dispose(); }
 }

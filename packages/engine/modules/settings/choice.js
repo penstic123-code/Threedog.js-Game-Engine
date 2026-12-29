@@ -2,7 +2,7 @@
 // ('auto' | a preset name | 'custom'), and what a precision point defined later receives. Pure functions of the Settings instance `s` (Settings.js owns the state).
 import { warnOnce } from '../../core/base/validate.js';
 import { coded } from '../../core/base/errorHints.js';
-import { levelIn, LEVELS, SHARE_ROWS } from '../../render/graphics.js';
+import { hasPreset, levelIn, LEVELS, SHARE_ROWS } from '../../render/graphics.js';
 import { levelRows, gfxRows, allowed } from './apply.js';
 
 // The shadows row is the player's master switch (off = no shadow at all, the sun's too); no preset turns a switch off, because a roofed room lit through
@@ -17,8 +17,8 @@ export function presetRow(key) { return key.startsWith('gfx.') || SHARE_ROWS.inc
  * made a value. A share of a row nobody offered is left out. Nothing for 'auto' or no preset @param {string} [name]
  */
 export function presetValues(s, name) {
+  if (name === 'auto' || !hasPreset(s.presets, name)) return {};
   const preset = s.presets[name], out = {};
-  if (!preset) return out;
   for (const r of levelRows(s.engine)) if (!s._omit.has(r.key)) out[r.key] = levelIn(preset, r.name, r.levels, s.engine.gfx.quality.unnamedOf(r.key));
   for (const k of SHARE_ROWS) {
     if (s._omit.has(k) || preset[k] == null) continue;
@@ -55,7 +55,7 @@ export function matchPreset(s) {
 }
 /**
  * @internal one effect came or went (a precision point, a post effect): what the player chose reaches a new one (its level and its switch), one that left
- * needs nothing applied; the menu redraws. Only that effect's row: every other row already holds what the player chose. @param {string} name @param {boolean} came
+ * needs nothing applied; the menu redraws. Only that effect's row: every other row already holds what the player chose. @param {string} [name] @param {boolean} [came]
  */
 export function pointsChanged(s, name, came) {
   const picked = pickedOf(s);

@@ -661,7 +661,8 @@ export default class HLSLNodeBuilder extends NodeBuilder {
     return `_tex_${textureProperty}().SampleGrad( _smp_${textureProperty}(), ${uv}, ${gradSnippet[0]}, ${gradSnippet[1]}${off} )`;
   }
 
-  generateTextureLod(texture, textureProperty, uvSnippet, depthSnippet, offsetSnippet, levelSnippet = '0u') {
+  // The TSL sampling hook forwards its stage. Load uses explicit levels in every stage.
+  generateTextureLod(texture, textureProperty, uvSnippet, depthSnippet, offsetSnippet, levelSnippet = '0u', _shaderStage) {
     const off = offsetSnippet ? `, ${offsetSnippet}` : '';
     if (this._is3DTex(texture)) {
       const sz = `tsl_texSize3D( _tex_${textureProperty}(), ${levelSnippet} )`;

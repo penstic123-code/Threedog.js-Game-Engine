@@ -3,12 +3,44 @@
 // Budgets: the game's engine.dev.budget limits where it set one, else a metric's own limit, else REFERENCE (a mid-range desktop browser at 60 fps). The reference is a starting point
 // for reading the numbers, not a rule the engine enforces; engine.dev.budget.enable({...}) sets real ones (and then warns while playing).
 // Plain three.js equivalent: renderer.info.render (calls, triangles), renderer.debug.onNodeBuilderCreated (a count of builds), renderer.info.memory; performance.now() around render.
+import { usedMaterials } from './InspectScene.js';
 import { inspectMaterials } from './InspectMaterials.js';
 import { programCosts } from './shaderCost.js';
 import { mb, shadowMapBytes } from './textureBytes.js';
 import { r1 } from '../base/math.js';
 import { describeCompiles } from './describeRender.js';
-import { stats, memory, gpuMemoryMB, countedTextureBytes, GPU_MEMORY } from '../../render/backend.js';
+import { drawStamps, frameId, stats, memory, gpuMemoryMB, countedTextureBytes, GPU_MEMORY } from '../../render/backend.js';
+
+// On demand. Source triangles are geometry estimates, not per-object GPU time.
+// A draw stamp may come from any pass. Browser renderers generally have none.
+export function sceneWork(e, top) {
+  const limit = Math.max(0, Math.min(100, Math.floor(top) || 0));
+  const recent = e._prof?.jobs?.rows ?? [];
+  const jobs = e._prof ? recent.slice().sort((a, b) => b.ms - a.ms).slice(0, limit)
+    .map(j => ({ ...j, ms: Math.round(j.ms * 1000) / 1000 })) : null;
+  const objects = [], stamps = drawStamps(e.renderer), frame = frameId(e.renderer);
+  if (limit) e.scene.traverseVisible(o => {
+    if (!o.isMesh || o.isBatchedMesh || !o.layers.test(e.camera.layers)) return;
+    const g = o.geometry, dr = g?.drawRange;
+    if (!dr || !usedMaterials(o).some(m => m.visible)) return;
+    const n = g.index?.count ?? g.attributes.position?.count ?? 0;
+    const start = Math.max(0, dr.start), end = Math.min(n, dr.start + dr.count);
+    let faces = 0;
+    if (Array.isArray(o.material)) {
+      for (const group of g.groups) if (o.material[group.materialIndex]?.visible) {
+        const size = Math.min(end, group.start + group.count) - Math.max(start, group.start);
+        faces += Math.max(0, Math.floor(size / 3));
+      }
+    } else faces = Math.floor((end - start) / 3);
+    const instances = o.isInstancedMesh ? o.count : 1, triangles = faces * instances;
+    if (!(triangles > 0) || (objects.length >= limit && triangles <= objects.at(-1).triangles)) return;
+    const drawn = stamps && frame != null ? stamps.get(o) === frame : null;
+    objects.push({ name: o.name || o.parent?.name || o.type, uuid: o.uuid, instances, triangles, drawn });
+    objects.sort((a, b) => b.triangles - a.triangles);
+    if (objects.length > limit) objects.pop();
+  });
+  return { jobs, objects };
+}
 
 /** Reference budgets (desktop, 60 fps) used when the game set none in engine.dev.budget */
 const REFERENCE = { drawCalls: 300, triangles: 1_000_000, programs: 60, textureMB: 256, cpuMs: 8, compileMs: 50 };
@@ -79,11 +111,14 @@ export function inspectPerf(e, { top = 3 } = {}) {
   const prof = e.dev.profile?.(), dear = prof ? Object.entries(prof).filter(([, p]) => p.ms > 0 || p.p95 > 0).sort((a, b) => b[1].ms - a[1].ms) : [];
   // lights: point and spot only, what costs on every lit pixel (core/scene/gameLights.js); a sun or a hemisphere light is not in this count
   const unit = { textureMB: ' MB', cpuMs: ' ms', compileMs: ' ms (worst stall)', lights: ' point + spot' };
+  const work = sceneWork(e, top);
   const text = [
     measured ? `frame: ${values.drawCalls} draw calls (incl. shadow + post passes), ${fmtN(values.triangles)} triangles, ${values.programs == null ? 'programs not counted' : values.programs + ' programs'}, ~${mb(texBytes)} textures `
       + `(${mats.textures}), ${e.dev.halted ? 'JS ms and fps not measured (the loop is halted: only real-time running times them; draw counts are of the last frame drawn)' : `JS ${values.cpuMs ?? '-'} ms (median of ${fm?.n ?? 0} frames; last frame fixed ${r1(p.fixed ?? 0)} / frame ${r1(p.frame ?? 0)} / render ${r1(p.render ?? 0)}), fps ${Math.round(e.dev.fps ?? 0)}${lowLine(gpu.low1, e.dev.fps)}`}`
       : `nothing measured yet: no draw has been counted, so draw calls, triangles, JS ms and compile stalls have no value. Draw a frame first (engine.dev.step(1 / 60), or threedog step 1 / snap --play), then ask again. ~${mb(texBytes)} textures (${mats.textures})`,
     firstFrameLine(e.dev.startup),
+    work.jobs?.length ? 'job steps (ms, last 64): ' + work.jobs.map(j => j.label + ' ' + j.ms).join(', ') : '',
+    work.objects.length ? 'source mesh triangles (estimate): ' + work.objects.map(o => o.name + ' ' + o.triangles).join(', ') : '',
     values.gpuMemoryMB == null ? '' : `GPU memory ~${values.gpuMemoryMB} MB (${GPU_MEMORY})`,
     computeLine(r, compute),
     dear.length ? `modules (ms per frame median / p95, engine.dev.profile()): ${dear.slice(0, 3).map(([k, p]) => `${k} ${p.ms} / ${p.p95}`).join(', ')}${dear.length > 3 ? ` (+${dear.length - 3} more)` : ''}` : '',
@@ -94,6 +129,6 @@ export function inspectPerf(e, { top = 3 } = {}) {
     hint ? `batching: ${hint}` : '',
     programs.length ? `costliest programs (fragment lines + 25 x samplers): ${programs.slice(0, top).map(c => `${c.name} ${c.score} (${c.fragmentLines} lines, ${c.samplers} samplers)`).join(', ')}; see them: engine.dev.viewMode('shaderCost')` : '',
   ].filter(Boolean).join('\n');
-  return { ...values, compute, cpuPhases: { ...p }, modules: prof ?? null, fps: e.dev.halted ? null : r1(e.dev.fps ?? 0), startupCompileMs: e.dev.startup?.compileMs ?? null, compiles: compiles.slice(),
+  return { ...values, ...work, compute, cpuPhases: { ...p }, modules: prof ?? null, fps: e.dev.halted ? null : r1(e.dev.fps ?? 0), startupCompileMs: e.dev.startup?.compileMs ?? null, compiles: compiles.slice(),
     textureCount: mats.textures, memory: memory(r), programCosts: programs.slice(0, top), budgets, measured, ok: measured && budgets.every(b => b.ok), text };
 }

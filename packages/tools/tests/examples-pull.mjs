@@ -19,6 +19,12 @@ export async function run({ check }) {
   const techniques = readdirSync(join(ENGINE, 'examples/techniques'), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => `techniques/${d.name}`);
   check('every examples/techniques/* folder is in pullable.json', techniques.every(d => dirs.includes(d)), 'missing: ' + techniques.filter(d => !dirs.includes(d)).join(', '));
   const list = listExamples();
+  for (const { name, dir } of list) {
+    const readme = readFileSync(join(ENGINE, dir, 'README.md'), 'utf8');
+    for (const [command, args] of readme.matchAll(/`threedog lib pull\s+([^`]+)`/g)) {
+      check(name + ' README pulls from the engine catalog', args.split(/\s+/).includes('--examples'), command);
+    }
+  }
   check('list: each example has a summary (its README\'s first line)', list.length === Object.keys(all).length && list.every(x => x.summary.length > 10), JSON.stringify(list));
   // relative imports of a pulled file must point at another pulled file: the copy has to run where it lands
   const left = [];

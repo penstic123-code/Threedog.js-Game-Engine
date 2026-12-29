@@ -58,6 +58,8 @@ export const specs = [
         let badOpt = null; try { B.dispose({ keep: true }); } catch (e) { badOpt = e.code; } finally { B.dispose(); }
         const own = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') });
         const { render, dispose } = own, reset = own.info.autoReset, shader = own.debug.onShaderError;
+        const builder = own.debug.onNodeBuilderCreated, convert = own.library.fromMaterial;
+        const hooksRestored = () => own.debug.onNodeBuilderCreated === builder && own.library.fromMaterial === convert;
         let released = 0, restored, second;
         own.dispose = () => { ++released; };
         try {
@@ -65,12 +67,13 @@ export const specs = [
           const later = () => {};
           own.onDeviceLost = later;
           first.dispose(); first.dispose();
-          restored = own.render === render && own.onDeviceLost === later && own.info.autoReset === reset && own.debug.onShaderError === shader;
+          restored = own.render === render && own.onDeviceLost === later && own.info.autoReset === reset && own.debug.onShaderError === shader && hooksRestored();
           const next = mk(own.domElement, { renderer: own }); await next.start();
           const before = next._ownFrame.outside;
           own.render(next.scene, next.camera);
           second = next._ownFrame.outside - before;
           next.dispose();
+          restored &&= hooksRestored();
         } finally { own.dispose = dispose; await own.dispose(); }
         return { live: gls.filter(g => g && !g.isContextLost()).length, kept, reuse, badOpt, released, restored, second };
       });

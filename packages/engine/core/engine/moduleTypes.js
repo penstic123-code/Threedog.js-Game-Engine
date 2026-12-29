@@ -52,8 +52,8 @@ const RULES = {
 /** _planUse: no type is 'rules'; any other must be one of MODULE_TYPES (unknown = error naming the fix) */
 export function checkType(m) {
   m.type ??= 'rules';
-  if (!Object.hasOwn(MODULE_TYPES, m.type)) throw codedError('module-type', fmt(STRINGS.unknown, { name: m.name, type: String(m.type), list: Object.keys(MODULE_TYPES).map(t => `'${t}'`).join(' | ') }));
-  if (m.mount !== undefined && !/^(gfx|audio|dev)\.[a-z]\w*$/i.test(m.mount)) throw codedError('module-type', fmt(STRINGS.badMount, { name: m.name, mount: String(m.mount) }));
+  if (typeof m.type !== 'string' || !Object.hasOwn(MODULE_TYPES, m.type)) throw codedError('module-type', fmt(STRINGS.unknown, { name: m.name, type: String(m.type), list: Object.keys(MODULE_TYPES).map(t => `'${t}'`).join(' | ') }));
+  if (m.mount !== undefined && (typeof m.mount !== 'string' || !/^(gfx|audio|dev)\.[a-zA-Z]\w*$/.test(m.mount))) throw codedError('module-type', fmt(STRINGS.badMount, { name: m.name, mount: String(m.mount) }));
   if (m.skipKind !== undefined && !SKIP_KINDS.includes(m.skipKind)) throw codedError('module-type', fmt(STRINGS.badSkip, { name: m.name, kind: String(m.skipKind), list: SKIP_KINDS.map(k => `'${k}'`).join(' | ') }));
 }
 

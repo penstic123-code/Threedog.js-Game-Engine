@@ -10,7 +10,9 @@ import { resolve } from 'node:path';
 
 export const PRIVATE = ['HANDOFF.md', 'docs/README.md', 'docs/workflow.md', 'docs/plans/', 'docs/research/', 'experiments/', 'games/', 'docs/testing/', 'docs/superpowers/',
   'packages/native/thirdparty/nvidia/streamline/', 'packages/native/thirdparty/three-examples/', 'packages/native/out/', 'packages/native/build/', 'packages/native/build-bc/', 'packages/native/build-data/',
-  '.tmp-ktx/', '.threedog/',
+  'packages/native/Grove.html', 'packages/native/grove.mjs',
+  'packages/native/Sun.png', 'packages/native/Sun-small.png', 'packages/native/Moon.png', 'packages/native/Moon-small.png',
+  'out/', '.tmp-ktx/', '.threedog/',
   'shots/'];   // root shots/: measurement pictures (qset-lookshots QP_SHOTS readings), maintainer evidence like docs/testing/
 /** Inside a private entry, what is public: the testing evidence and perf numbers the README cites, and the empty games folder marker */
 export const PUBLIC = ['games/.gitkeep', 'docs/testing/README.md', 'docs/testing/perf.md', 'docs/testing/capability/', 'docs/testing/field/2026-11-05-city/'];

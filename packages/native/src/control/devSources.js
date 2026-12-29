@@ -1,7 +1,7 @@
 // CLI --dev and --observe. Snapshot a local file at first resolution. A synchronous
 // load hook breaks Node 22's CJS cycles (including sharp's semver dependency).
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { dirname, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,18 +9,28 @@ import { bridgeAvailable, setHotImportObserver } from '../host/devBridge.js';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const requireCache = createRequire(import.meta.url).cache;
-const scope = 'Local .js/.mjs at first resolution under the entry directory and applied hot systems/materials. Excludes packages, other query URLs, assets, options, runtime state and edits racing module load.';
+const scope = 'Local .js/.mjs at first resolution under sourceRoot and applied hot systems/materials. Excludes packages, other query URLs, assets, options, runtime state and edits racing module load.';
 function snapshot(path) {
   try { return digest(readFileSync(path)); } catch { return null; }
 }
 let project;
 
-export function trackSources(entry) {
+export function trackSources(entry, devRoot) {
   if (!bridgeAvailable() || project) return;
   const main = realpathSync(entry);
-  const prefix = pathToFileURL(dirname(main) + sep).href;
+  const entryDir = dirname(main);
+  const replay = process.env.THREEDOG_OBSERVE_REVISION ? new Map() : null;
+  // Offline handoff evidence is entry-relative. Only a live project with a known
+  // root may extend inspection to shared code outside an entry's subdirectory.
+  const root = process.env.THREEDOG_DEV_ROOT || devRoot || (existsSync('.threedog/run.mjs') ? process.cwd() : null);
+  let sourceRoot = entryDir;
+  if (!replay && root && existsSync(root)) {
+    const dir = realpathSync(root);
+    if (main.startsWith(dir + sep)) sourceRoot = dir;
+  }
+  const prefix = pathToFileURL(sourceRoot + sep).href;
   const plain = new Map(), pending = new Map();
-  project = { main, plain, replay: process.env.THREEDOG_OBSERVE_REVISION ? new Map() : null };
+  project = { main, plain, replay, sourceRoot };
   setHotImportObserver(async url => {
     const receipt = {};
     pending.set(url, receipt);
@@ -71,7 +81,7 @@ export function observedSources() {
 
 // Only an explicit inspection reads the already known files, never a directory scan.
 export function sourceStatus(hot, root = process.cwd()) {
-  if (!project) return { status: 'unknown', reason: 'No load history. Launch the project through threedog-native with --dev to enable it.' };
+  if (!project) return { status: 'unknown', plan: { action: 'inspect', reload: [], restartOnly: [] }, reason: 'No load history. Launch the project through threedog-native with --dev to enable it.' };
   const { main, plain } = project;
   const label = file => relative(root, file).split(sep).join('/');
   const differences = [], registered = [];
@@ -105,5 +115,14 @@ export function sourceStatus(hot, root = process.cwd()) {
   }
   const status = differences.some(d => d.reason === 'edited' || d.reason === 'missing' || d.reason === 'install-failed')
     ? 'changed' : plain.has(main) && !differences.length ? 'match' : 'unknown';
-  return { status, entry: label(main), checked, differences, hot: registered, scope };
+  // An edited dependency, a mixed import or a failed install invalidates a
+  // reload-only plan. Never suggest a partial sequence as a complete refresh.
+  const restartOnly = new Set([...plain.keys()].map(label));
+  for (const row of differences) if (row.action === 'restart') restartOnly.add(row.file);
+  const action = differences.some(d => d.action === 'restart' || (d.action === 'reload' && restartOnly.has(d.file))) ? 'restart'
+    : status === 'unknown' || differences.some(d => d.action !== 'reload') ? 'inspect'
+    : differences.length ? 'reload' : 'none';
+  const reload = action === 'reload' ? differences.map(d => ({ kind: d.kind, path: d.file })) : [];
+  const plan = { action, reload, restartOnly: [...restartOnly].sort() };
+  return { status, entry: label(main), checked, differences, hot: registered, scope, sourceRoot: label(project.sourceRoot) || '.', plan };
 }

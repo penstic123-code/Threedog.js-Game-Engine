@@ -2,6 +2,24 @@
 
 What changed in each version and how a game upgrades.
 
+## 4.0.1 (2026-12-29)
+
+### Runtime and tools
+
+- WebGPU restores render targets and per-renderer hooks on failure or disposal. Probe updates and instance culling retain their existing API.
+- Worker recovery keeps queued tasks in order when startup fails. Frame capture now accounts for material groups, draw ranges and instance counts.
+
+- The TypeScript declarations for `bloom`, `dof`, `grain`, `lut`, `outline` and `vignette` now describe each factory's actual slot, required node and buffer requests. Pass the factory result directly to `gfx.post.add`. Existing calls need no migration. Custom post nodes can read `ctx.time`, which wraps every 64 seconds.
+- `gpuCull` now rejects instance colors, attributes or morphs added after setup. Dispose the culler before enabling those streams. Recreate it after changing the number of shadow lights.
+- Browser benchmarks report per-frame draw counts and shadow pass draws. Use `threedog perf --only=baseline` for the plain Three.js comparison. The old `--only=native` alias still runs the browser comparison.
+- Corrected job frame numbers during headless steps, pending chunk preparation on tool halt, and transfer previews within one bag. Single-item quantity checks skip unrelated entries when limits permit. The layout SVG now marks obstacles on a candidate connection and circles unreachable endpoints.
+- `inventory.of` accepts a `counts` getter for existing game-owned quantities. Bind an empty bag before loading. Keep its save part atomic and migrate old entries explicitly. Existing containers are unchanged.
+- `gfx.prepare` also accepts arrays of independent chunks with optional `perFrame` and `signal`. The single-root call is unchanged. Startup reports now include `compileParts`.
+- `jobs.add` accepts a diagnostic `label`. The `dev.inspect` performance report adds recent synchronous job steps and source triangle estimates. No migration required.
+- `@threedog/arch/layout` exports `inspectLayout` for footprint, terrain and road connectivity checks. It can export a layered SVG from the same data.
+- Repeated input polls now report the same unbound action once per declaration. Native debug and DRED flags set to `0` leave command stepping and markers off.
+- Native live status reports which files require a restart and which hot edits can be applied. Explicit development roots include shared project imports. The offline schema and task search expose layout checks, inventory binding, prewarming and profiling.
+
 ## 4.0.0 (2026-12-22)
 
 ### Native planar reflections (2026-12-27)
@@ -64,7 +82,7 @@ The declarations now reflect the runtime. Read `frameGen.enable().enabled` inste
 - Use Three 0.188.0 with matching types. Old demos remain pinned in their own archives.
 - `loft` now returns the official LoftGeometry. Side UVs follow distance along the body (U) and around the ring (V). Recheck textured models. Pass Vector3 rings directly to Three for unrestricted paths.
 - Opaque screen reflections use history and a separate guide pass. The material applies its own BRDF. Check metallic surfaces under ambient light. For constant diffuse fill, choose the scene's lighting deliberately.
-- Use LightProbeGrid for sampled harmonics. For frame ownership and the complete migration table see [the boundary review](../../docs/plans/engine/R188.md).
+- Use LightProbeGrid for sampled harmonics. See [using Three.js directly](docs/THREE.md) for frame ownership and render targets.
 
 ### Native M3
 

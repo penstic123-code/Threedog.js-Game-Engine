@@ -32,6 +32,21 @@ Modules: `inventory()` (window = UI part `inventory`; open key is the game's: `p
 
 **Every actor has its own bag**: the container whose id is the actor's id (`inventory.of(actor)`): `'player'` for the local user, a net peer's actor id on the host, an NPC's id. `inventory.of()` with no argument is the local player's bag (the local player can change, so do not keep what it returns across that). Whoever takes a pickup gets it in their bag; inside an op use `inventory.of(ctx.actor)`, never a fixed `'player'`. A pickup can instead give an instant effect (`give: (e, { actor }) => ...`), no inventory needed.
 
+### Use an existing inventory of item counts
+
+Enable state and gameplay. Bind once before loading, on an empty container.
+
+```js fragment
+import { inventory } from '@threedog/kits/rpg';
+engine.use(inventory());
+const state = { bag: { herb: 2, fish: 0 } };
+engine.saves.define('round', { state, atomic: true });
+const bag = engine.inventory.of('player', { counts: () => state.bag });
+engine.ops.define('herb.gather', { run: () => bag.change('herb', 1) });
+```
+
+The getter follows replaced records. Each bag needs its own extensible plain object of writable non-negative safe integers. Zero means empty. Omit `items`. Migrate existing saved entries first. Use a regular container for per-piece data. The atomic game part owns saves and rollback. Direct edits bypass limits, events, UI and incremental sync. Replicate quantities only once.
+
 ## 1. Write data (recommended)
 `games/<game>/content/items.js`:
 ```js

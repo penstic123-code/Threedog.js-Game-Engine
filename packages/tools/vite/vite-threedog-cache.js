@@ -205,9 +205,11 @@ export function genKeys(root, keyOf, dirs = GEN_DIRS) {
  *  (picture/gen/streets.js) has no default export and is left out of the list, but still bundled through the kinds that import it */
 export function genIndex(root, dirs = GEN_DIRS, keyOf = keyMaker(root)) {
   const files = genModules(root, dirs), hashes = kindHashes(files, keyOf);
+  // Only generator kinds need a default export. A static namespace.default read
+  // produces a missing-export diagnostic for every named-only helper.
   return [`import { bundledKinds } from ${JSON.stringify(posix(GEN_JOB))};`,
     ...files.map((f, i) => `import * as m${i} from ${JSON.stringify(posix(f))};`),
-    `export default bundledKinds([${files.map((f, i) => `[m${i}.default, ${JSON.stringify(hashes.get(f).slice(0, 16))}]`).join(', ')}]);`, ''].join('\n');
+    `export default bundledKinds([${files.map((f, i) => `[Reflect.get(m${i}, "default"), ${JSON.stringify(hashes.get(f).slice(0, 16))}]`).join(', ')}]);`, ''].join('\n');
 }
 
 /**

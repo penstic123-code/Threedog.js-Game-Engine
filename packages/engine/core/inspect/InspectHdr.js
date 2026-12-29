@@ -16,10 +16,15 @@ export async function inspectHdr(e, o = {}) {
   if (!sync.synced) throw codedError('inspect-gi-window-stale', `engine.dev.inspect.hdr(): ${sync.why}`);   // the GI window moves in the frame hook, not here
   const c = e.renderer.domElement, width = o.width ?? c.width, height = o.height ?? c.height;
   const rt = new THREE.RenderTarget(width, height, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
-  const cam = e.camera.clone();   // same pose and lens; the engine camera itself keeps its aspect
+  const cam = e.camera.clone(false);   // a detached copy of the lens, without the rig's children
   if (cam.isPerspectiveCamera) { cam.aspect = width / height; cam.updateProjectionMatrix(); }
   try {
-    e.camera.updateMatrixWorld(); cam.updateMatrixWorld();
+    e.camera.updateWorldMatrix(true, false);
+    // Cloning copies the local transform. The detached camera must draw from the original world pose.
+    cam.matrixAutoUpdate = false;
+    cam.matrix.copy(e.camera.matrixWorld);
+    cam.matrix.decompose(cam.position, cam.quaternion, cam.scale);
+    cam.updateMatrixWorld(true);
     e.gfx.renderOnce(rt, cam);
     return { width, height, data: (await readPixels(e.renderer, rt)).data };   // row 0 = top and rows packed on WebGPU and WebGL2 alike
   } finally { rt.dispose(); }

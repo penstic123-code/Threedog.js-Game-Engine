@@ -31,16 +31,14 @@ export function serve(handler) {
     // a handler that must load something first (the path worker loads Recast) may answer with a promise
     if (out && typeof out.then === 'function') {
       open(out);
-      const p = out.then(v => reply(id, v), err => fail(id, err));
-      if (!id) ready = p;
-      return p;
+      return out.then(v => reply(id, v), err => fail(id, err));
     } else reply(id, out);
   };
   self.onmessage = e => {
     const { id, data } = e.data;
-    if (ready) {
-      const p = ready.then(() => run(id, data));
-      if (!id) ready = p;
-    } else run(id, data);
+    // Only receipt advances the setup queue. Starting an older deferred setup
+    // must not replace the tail while newer broadcasts are still waiting.
+    const task = ready ? ready.then(() => run(id, data)) : run(id, data);
+    if (!id) ready = task;
   };
 }

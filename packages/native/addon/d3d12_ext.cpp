@@ -339,12 +339,14 @@ void d3d12WriteComparisonSampler(const SamplerDesc& d, ComparisonFunc cmp, uint3
     g_dev->CreateSampler(&sd, heap->getCpuHandleShaderVisible(heapIdx));
 }
 
-static void ensureOcclusionHeap() {
+void d3d12EnsureOcclusionHeap() {
     if (g_occHeap) return;
+    ComPtr<ID3D12QueryHeap> heap;
+    ComPtr<ID3D12Resource> readback;
     D3D12_QUERY_HEAP_DESC hd{};
     hd.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
     hd.Count = kMaxOccQueries;
-    if (FAILED(g_dev->CreateQueryHeap(&hd, IID_PPV_ARGS(&g_occHeap))) || !g_occHeap) fail("CreateQueryHeap(OCCLUSION) failed");
+    if (FAILED(g_dev->CreateQueryHeap(&hd, IID_PPV_ARGS(&heap))) || !heap) fail("CreateQueryHeap(OCCLUSION) failed");
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_READBACK;
     D3D12_RESOURCE_DESC rd{};
@@ -353,14 +355,16 @@ static void ensureOcclusionHeap() {
     rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
     rd.SampleDesc.Count = 1;
     rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_occReadback))) || !g_occReadback) {
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))) || !readback) {
         fail("CreateCommittedResource(occlusion readback) failed");
     }
+    g_occReadback = std::move(readback);
+    g_occHeap = std::move(heap);
 }
 
 void d3d12BeginOcclusionQuery(ICommandList* cl, uint32_t idx) {
     if (idx >= kMaxOccQueries) fail("occlusion query index exceeds 1024");
-    ensureOcclusionHeap();
+    if (!g_occHeap) fail("beginOcclusionQuery called without active query heap");
     auto* d3dcl = static_cast<ID3D12GraphicsCommandList*>(cl->getNativeObject(ObjectTypes::D3D12_GraphicsCommandList));
     if (!d3dcl) fail("beginOcclusionQuery missing D3D12 command list");
     d3dcl->BeginQuery(g_occHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, idx);

@@ -152,7 +152,7 @@ async function reach(ev, want, within) {
 }
 
 /** One chunk of the wait, run in the page (self-contained: its helpers are sent as source). Answers { done, why } or { done: false, left, r } to go on */
-async function pageReach(a) {
+async function pageReach(a, stepped) {
   const e = window.engine, SLICE = 0.1, started = Date.now();
   let lastYield = started;
   const missing = d => Object.entries(a.want).filter(([p, v]) => !same(atPath(d, p), v)).map(([p]) => `${p} is ${JSON.stringify(atPath(d, p)) ?? 'nothing'}`);
@@ -176,7 +176,7 @@ async function pageReach(a) {
     if (Date.now() - started > a.chunk) return { done: false, left, r };
   }
 }
-const PAGE_REACH = `async a => { const TOL = ${TOL}, sorted = ${sorted}, atPath = ${atPath}, same = ${same}, stepped = ${STEPPED}; return (${pageReach})(a); }`;
+const PAGE_REACH = `async a => { const TOL = ${TOL}, sorted = ${sorted}, atPath = ${atPath}, same = ${same}; return (${pageReach})(a, ${STEPPED}); }`;
 
 /** Scenario files of a workspace (tests/scenarios/*.json) */
 export function scenarioFiles(dir) {

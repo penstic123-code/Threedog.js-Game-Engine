@@ -303,6 +303,7 @@ void d3d12WriteComparisonSampler(const nvrhi::SamplerDesc& d, nvrhi::ComparisonF
 // WebGPU-name parsers (pipeline.cpp), shared by pipeline state and sampler creation.
 nvrhi::SamplerAddressMode samplerAddressMode(const std::string& s);
 nvrhi::ComparisonFunc comparisonFunc(const std::string& s);
+void d3d12EnsureOcclusionHeap();
 void d3d12BeginOcclusionQuery(nvrhi::ICommandList* cl, uint32_t idx);
 void d3d12EndOcclusionQuery(nvrhi::ICommandList* cl, uint32_t idx);
 void d3d12ResolveOcclusionQueries(nvrhi::ICommandList* cl, uint32_t count);

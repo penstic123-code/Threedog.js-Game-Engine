@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TOOLS } from '../paths.mjs';
 import { png } from './picture-tools.mjs';
+import { FogExp2, Scene } from 'three';
+import { probeSettings } from '../picture/probe-setup.mjs';
 
 export const name = 'picture hints: intent from DESIGN.md, pixel contradictions and glare facts (shot, snap, shot --image)';
 
@@ -222,6 +224,16 @@ export async function run({ check }) {
   const failed = { _tools: { probing: false } };
   await (0, eval)(`(${probeSource})`)(failed, {}).catch(() => {});
   check('[guard] a probe that throws in its setup leaves probing off', failed._tools.probing === false);
+  // The helper must resolve both as a module import and in the page assembled from function sources.
+  const scene = new Scene();
+  scene.fog = new FogExp2(0x888888, 0.02);
+  const R = { domElement: { width: 1, height: 1 }, shadowMap: {}, readPixels: () => Uint8Array.of(128, 128, 128, 255) };
+  const e = { renderer: R, scene, gfx: {}, dev: {}, view: {}, has: () => false, _tools: { render() {} } };
+  const ctx = { e, R, scene };
+  probeSettings(ctx);
+  const combined = await (0, eval)(`(${probeSource})`)(e, { size: [1, 1] });
+  check('serialized picture probes resolve fog settings and restore the scene', !combined.error && combined.fog?.setting === 'density 0.02'
+    && ctx.out.params.fog.value === combined.fog.setting && scene.fog.color.getHex() === 0x888888 && !e._tools.probing, combined.error);
   const tmp = mkdtempSync(join(tmpdir(), 'threedog-picture-'));
   try {
     writeFileSync(join(tmp, 'g.png'), png(480, 270, (x, y) => ((x % 60 < 6 && y % 60 < 6) ? [255, 245, 225] : [30, 32, 40])));

@@ -23,7 +23,7 @@ import { createViewSwapBus } from './viewSwap.js';
 import { startupMethods } from './startup.js';
 import { groundMethods, createGround } from '../scene/ground.js';
 import { actorMethods } from '../ops/actor.js';
-import { GfxQuality, deviceDefaults, defineMethodPoints } from '../../render/graphics.js';
+import { GfxQuality, deviceDefaults, defineMethodPoints, requestedPreset } from '../../render/graphics.js';
 import { backendName, ownMsaa, watchNodePrograms } from '../../render/backend.js';
 import { recordSweep } from '../../render/recordSweep.js';
 import { dressNodeTwins } from '../../render/patches.js';
@@ -94,10 +94,13 @@ export class Engine {
     /** @internal This engine's dev checks (createEngine({ validate })); another engine on the page does not change it @type {boolean} */
     this._validate = opts.validate !== false;
     /** @internal */ this._untrackValidate = trackValidate(opts.validate);
+    let restoreFog;
     try {
       const o = readParams('createEngine()', ENGINE_PARAMS, opts);
       if (o.scene !== undefined && !o.scene?.isScene) throw codedError('engine-misuse', 'createEngine({ scene }) expects a THREE.Scene', TypeError);
       if (o.camera !== undefined) checkCamera(o.camera);
+      /** @internal An explicit browser preset survives adapter detection at startup. */
+      this._requestedPreset = requestedPreset(o.quality);
       const profile = resolveRenderProfile(opts, o);
       /** @internal resolved declarative render profile (render/renderProfile.js) */ this._renderProfile = profile;
       /** The machine under the engine: renderer, frame clock, window, page, input devices, audio, storage, fetch, UI root (core/engine/browserHost.js; types EngineHost) @type {import('../../types/core').EngineHost} */
@@ -122,23 +125,23 @@ export class Engine {
       if (alpha != null && !owned) throw codedError('engine-misuse', 'createEngine({ alpha }) sets the canvas of a renderer the engine builds; your own renderer keeps its own: pass alpha to its constructor');
       const adaptiveOn = adaptiveResolution && !headless;
       const r = this.renderer = owned ? host.renderer(canvas, { alpha }) : rendererName;
+      /** @internal */ this._runtime = new Runtime(headless);
+      this._abort = new AbortController();
+      // Register teardown before changing any caller-owned renderer settings.
+      this.signal = this._abort.signal;
       if (owned && r?.isWebGPURenderer) r.frameAutoUpdate = false;   // The engine drives the renderer once per logical frame.
       /** @internal what the game asked for and what to do without WebGPU; start() fills describe().renderer from it */
       this._backendWant = want;
       // the engine made this device's renderer, so its limits are the engine's to ask for (start() fills them from the adapter); a game's own renderer keeps the game's
       if (owned) this._backendWant.limits = r.backend?.parameters?.requiredLimits;
-      watchNodePrograms(r);                      // WebGPU: generated code per material, for debug.view('shaderCost') (render/backend.js)
+      watchNodePrograms(r, this.signal);         // WebGPU: generated code per material, for debug.view('shaderCost') (render/backend.js)
       this._records = recordSweep(r);            // WebGPU: meshes that left the scene free their records (render/recordSweep.js)
-      dressNodeTwins(r);                         // classic materials get their patches as nodes (render/patches.js)
+      dressNodeTwins(r, this.signal);            // classic materials get their patches as nodes (render/patches.js)
       /** The picture wheels (render/gfx.js): post, shadows, occlusion, batching, uniforms, terms, lights, probes, lightmap, renderOnce; the modules that draw mount on it too @type {import('../../types/core').Gfx} */
       this.gfx = createGfx(this);
       /** Every precision point 'gfx.<name>' at a glance, read only; the presets the bases come from (render/graphics.js) */
       const device = deviceDefaults(r, host);
-      this.gfx.quality = new GfxQuality(this, device);
-      if (o.quality != null) {
-        const qPreset = typeof o.quality === 'string' ? o.quality : o.quality.preset;
-        if (qPreset && qPreset !== 'auto') this.gfx.quality.rebase({ preset: qPreset });
-      }
+      this.gfx.quality = new GfxQuality(this, { preset: this._requestedPreset ?? device.preset });
       // The antialias method this game starts with: on by default at every preset (a weak device with FXAA, render/fx/fxaa.tsl.js: a preset lowers precision, it does
       // not drop the edge); pixelSize defaults it off (hard art pixels are the point); a renderer of the game's own keeps its own samples. The player's choice is the
       // settings row's (settings layer of post.antialias). _aaFromDevice: start() picks again once the GPU is known
@@ -152,12 +155,15 @@ export class Engine {
       if (owned) r.setSize(box.w, box.h, !!this._autoSize);
       const autoReset = r.info.autoReset;
       r.info.autoReset = false;
+      if (!owned) this.signal.addEventListener('abort', () => { if (r.info.autoReset === false) r.info.autoReset = autoReset; }, { once: true });
 
       /** @internal */ this._scene = o.scene ?? new THREE.Scene();
       /** @internal */ this._ownsScene = !o.scene;
       if (profile.fog) {
         const { color, near, far } = profile.fog;
-        this.scene.fog = new THREE.Fog(color ?? 0xbcbcbc, near, far);
+        const prior = this.scene.fog, fog = new THREE.Fog(color ?? 0xbcbcbc, near, far);
+        this.scene.fog = fog;
+        restoreFog = () => { if (this.scene.fog === fog) this.scene.fog = prior; };
         if (color === undefined) followHorizon(this.scene.fog);
       }
       // The scene's own transform is identity and never composed: with matrixAutoUpdate on, three flags it every render and that forces every object's world
@@ -200,15 +206,10 @@ export class Engine {
       /** @internal module name -> handles its install / init passed to ctx.track (removed with the module: modules.js) */ this._modTracked = new Map();
       /** @internal object -> property -> its one ctx.borrow holder (modules.js) */ this._borrowed = new WeakMap();
       /** @internal module name -> the token of its current install: ctx and async init check it (modules.js, a stale init must not act on a newcomer) */ this._modInst = new Map();
-      this._abort = new AbortController();
-      // attach DOM listeners to it: addEventListener(type, fn, { signal: engine.signal }); dispose cancels them together
-      this.signal = this._abort.signal;
-      if (!owned) this.signal.addEventListener('abort', () => { if (r.info.autoReset === false) r.info.autoReset = autoReset; }, { once: true });
       nameShaderErrors(r, id => this.gfx.post?._pipelineFailed(id) ?? '', this.signal);
       // UI parts and the UI root element (ui.root, right after the canvas): made before the services, whose canvas measuring and page code place the root
       this.ui = host.ui.create(this, ui);           // every piece of screen UI is replaceable or off (ui/Parts.js)
       /** The tools a test, the dev bridge or an AI uses on a running game: step, halt, inspect, catalog, state, view modes, overrides (core/inspect/dev.js) */
-      /** @internal */ this._runtime = new Runtime(headless);
       /** @internal Four-step scene/camera swap transaction coordinator (prepare -> commit -> notify -> retire) */
       this._viewSwap = createViewSwapBus(this);
       this._services?.tools?.(this);
@@ -222,7 +223,6 @@ export class Engine {
       /** @internal module name -> what it waits for: [{ requires, module, state }], derived from _modState (modules.js) */ this._modBlocked = new Map();
       /** @internal installs (engine._modInst tokens) whose critical block was already reported */ this._modFatal = new WeakSet();
       clearHooks(this);
-      /** @internal lightweight pre-draw hooks (loop.js onBeforeDraw) */ this._beforeDraw = [];
       /** @internal reused render hook context (loop.js _render) */ this._renderCtx = { renderer: null, scene: null, camera: null, dt: 0 };
       /** @internal dev: soft errors reported so far, first 20 (errors.js; describe().softErrors) */ this._softErrors = [];
       this._hookErrors = new Set();              // places that already reported an error (once per place, see errors.js)
@@ -273,8 +273,9 @@ export class Engine {
       this.page = new Page(this, { pauseOnBlur, autoFullscreen });   // window focus, tab visibility, mouse lock, fullscreen, WebGL context: handled only there
       this._born.built = performance.now();   // measure
     } catch (err) {
-      // Until construction succeeds there is no caller to balance the page-wide registration with dispose().
-      this._untrackValidate();
+      // A host cannot call dispose() on a constructor that never returned.
+      if (this.signal) this._disposeCore({ keepContext: true }, { restoreFog });
+      else this._untrackValidate();
       throw err;
     }
   }

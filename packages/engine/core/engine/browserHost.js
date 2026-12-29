@@ -94,9 +94,12 @@ const surface = {
  * The player-machine cache of generated outputs (core/gen/localCache.js): one Cache Storage cache per page path, files by id. quota() is navigator.storage.estimate(): Cache Storage
  * and the saves' IndexedDB share one origin quota, so the cache looks before every write. null where the browser has no Cache Storage.
  */
-const cacheStore = typeof caches === 'object' ? (() => {
+const cacheStore = (() => {
+  let storage;
+  try { storage = globalThis.caches; } catch { return null; }   // sandboxed documents can reject access to the getter
+  if (!storage || !globalThis.location) return null;
   const name = 'threedog-gen:' + location.pathname, at = id => '/__threedog-gen/' + id;
-  const open = () => caches.open(name);
+  const open = () => storage.open(name);
   return {
     get: async id => { const r = await (await open()).match(at(id)); return r ? r.arrayBuffer() : null; },
     put: async (id, bytes) => { await (await open()).put(at(id), new Response(bytes)); },
@@ -105,7 +108,7 @@ const cacheStore = typeof caches === 'object' ? (() => {
     quota: async () => { const e = await navigator.storage?.estimate?.(); return e?.quota ? { usage: e.usage ?? 0, quota: e.quota } : null; },
     persist: async () => (await navigator.storage?.persist?.()) ?? false,
   };
-})() : null;
+})();
 
 export const browserHost = {
   /** Legacy raster brick GI volume manager for the browser host @param {any} engine */
@@ -215,9 +218,11 @@ export const browserHost = {
   /** Decode image bytes (PNG/JPEG/WebP) to RGBA8 pixels @param {Uint8Array} bytes @returns {Promise<{ samples: Uint8ClampedArray | Uint8Array, width: number, height: number }>} */
   async decodeImage(bytes) {
     const bmp = await createImageBitmap(new Blob([bytes]));
-    const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d');
-    g.drawImage(bmp, 0, 0);
-    return { samples: g.getImageData(0, 0, bmp.width, bmp.height).data, width: bmp.width, height: bmp.height };
+    try {
+      const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d');
+      g.drawImage(bmp, 0, 0);
+      return { samples: g.getImageData(0, 0, bmp.width, bmp.height).data, width: bmp.width, height: bmp.height };
+    } finally { bmp.close(); }
   },
   /** The screen UI's root: one DOM element beside the canvas. create() makes engine.ui; dress() runs once the picture and services exist (theme, core parts, loading screen) */
   ui: {

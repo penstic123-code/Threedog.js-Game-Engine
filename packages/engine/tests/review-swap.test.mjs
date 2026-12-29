@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Engine} from '../core/engine/Engine.js';
 import {createViewSwapBus} from '../core/engine/viewSwap.js';
-import {Scene,PerspectiveCamera} from 'three/webgpu';
+import {Mesh, Scene, PerspectiveCamera} from 'three/webgpu';
 function fixture(){
   const e=Object.create(Engine.prototype);
   const log=[];
@@ -56,4 +56,36 @@ test('before-publish failure restores stages, unlocks and accepts retries',()=>{
   e._runtime.beforeSceneChange=null;
   const next=new Scene();e.scene=next;
   assert.equal(e.scene,next);
+});
+test('compatibility checks follow publication, ignoring rejected and retired scenes', t => {
+  const { e, log } = fixture(), old = e.scene;
+  const life = new AbortController();
+  e.signal = life.signal;
+  const unsupported = name => {
+    const mesh = new Mesh();
+    mesh.name = name;
+    mesh.material.onBeforeCompile = () => {};
+    return mesh;
+  };
+  e._checkBackendScene();
+  t.after(() => e._webglOnlyView.remove());
+  const rejected = new Scene().add(unsupported('never-active'));
+  const fail = e._viewSwap.onSceneSwap(() => { throw Error('rejected'); });
+  assert.throws(() => { e.scene = rejected; }, /rejected/);
+  fail.remove();
+  old.add(unsupported('still-active'));
+  e._checkBackendAdds();
+  const next = new Scene().add(unsupported('new-existing'));
+  e.scene = next;
+  old.add(unsupported('retired'));
+  e._checkBackendAdds();
+  next.add(unsupported('new-added'));
+  e._checkBackendAdds();
+  e._checkBackendAdds();
+  assert.deepEqual(log.filter(msg => msg.includes('onBeforeCompile')).map(msg => msg.match(/Mesh '([^']+)'/)[1]),
+    ['still-active', 'new-existing', 'new-added']);
+  const lastView = e._webglOnlyView;
+  life.abort();
+  e.scene = old;
+  assert.equal(e._webglOnlyView, lastView);
 });

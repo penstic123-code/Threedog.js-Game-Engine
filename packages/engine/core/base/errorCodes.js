@@ -45,11 +45,11 @@ export const ERROR_CODES = {
     docs: ['api/saves.md'],
     fix: "Register the part before start() captures the opening state, or pass initial for a late part, for example { state: score, initial: { points: 0 } }. A factory must return data synchronously." },
   'save-provider-changed': {
-    docs: ['api/saves.md'],
-    fix: "Wait for the save or load to finish before replacing its module. Retry with the new provider installed." },
+    docs: ['recipes/04-content-save.md §"Save failures and versions"', 'api/saves.md'],
+    fix: "A save part changed during collection or loading. Wait for the save or load to finish before replacing its module. Retry with the new provider installed." },
   'save-files-disabled': {
     docs: ['api/saves.md'],
-    fix: "Enable file storage with state: true for slots and attachments. Use saves.collect() and saves.apply(data) for in-memory snapshots." },
+    fix: "Enable save slots with state: { files: true }. Browser attachments require IndexedDB. The Native file store supports world saves only. Use saves.collect() and saves.apply(data) for in-memory snapshots." },
   'save-key-taken': {
     docs: ['recipes/04-content-save.md §"Save format"', 'api/saves.md'],
     fix: 'One owner per save key: pick another key, or call remove() on the handle of the first saves.define before defining it again.' },
@@ -182,8 +182,7 @@ export const ERROR_CODES = {
     fix: "A quest step is wrong. In a definition: each step has done (a function) or all: [parts] with at least one part not optional, and step ids are unique. In a save: a step id the definition no longer has restarts the quest from its first step; keep step ids stable, or add a migrate step to the quests save part." },
   'save-write': {
     docs: ['recipes/04-content-save.md §"Save failures and versions"', 'api/saves.md'],
-    fix: 'The browser refused to store the save (storage full, private mode, blocked IndexedDB); the previous save is kept. Free ' +
-      'space or export the save as a file.' },
+    fix: 'Check the storage error and available space. In a browser, check IndexedDB access for attachments. On Native, check write access to the save folder. The Native file store supports world saves only.' },
   'save-bad-record': {
     docs: ['recipes/04-content-save.md §"Save failures and versions"', 'api/saves.md'],
     fix: "A core field of saved data is malformed (a position that is not three finite numbers, a record without kind, a swarm without its columns); the load was refused and rolled back. The save was edited by hand or damaged: fix the field the message names, or load another save." },
@@ -213,7 +212,7 @@ export const ERROR_CODES = {
       'not for the post chain scene pass, and its first draw builds its shaders. The game runs on; until the engine is updated, add new content behind a loading screen.' },
   'gpu-cull-input': {
     docs: ['recipes/15-combat.md §"Pure picture: GPU compute"'],
-    fix: 'Use one live gpuCull handle per mesh, with static matrices only. For per-instance colors, morphs or attributes use an ordinary InstancedMesh.' },
+    fix: 'Use one live gpuCull handle per mesh, a fixed set of matrices and one non-wireframe material. For per-instance colors, morphs or attributes use an ordinary InstancedMesh.' },
   'gpu-cull-webgpu': {
     docs: ['recipes/15-combat.md §"Pure picture: GPU compute"'],
     fix: 'gpuCull (threedog/tsl) needs the WebGPU backend: it uses storage atomics and indirect draw, which WebGL2 does not have. ' +
@@ -486,7 +485,7 @@ export const ERROR_CODES = {
     fix: 'Legacy raster brick GI volumes (engine.gfx.gi) are retired on the Native default path. Use DDGI probes or pass brickGi: true to opt in.' },
   'native-quality-option': {
     docs: [],
-    fix: "createEngine({ quality }) takes 'auto', a tier name (low | medium | high | ultra) or an options object; a game that draws its own picture passes draw: (scene, camera) => { ... } and no quality. Use takeDraw(fn) for temporary ownership of a running managed frame." },
+    fix: "createEngine({ quality }) takes 'auto', a preset name (low | medium | high | ultra) or an options object such as { preset: 'medium' }. For custom drawing, supply draw(scene, camera) and omit quality. Use takeDraw(fn) for temporary ownership of a running managed frame." },
   'native-quality-switch': {
     docs: [],
     fix: "A settings change asked for a render path (ray tracing on / off) or an upscaler that could not be built while the game ran; the engine stayed on, or went back to, the previous one (or the raster path without an upscaler) and keeps running. The message names what was asked and why it failed: an upscaler the card lacks is refused before anything changes; a build error names the first failing step. Pick a method the card supports (engine.describe().render names it), or leave the setting on auto." },
@@ -498,7 +497,7 @@ export const ERROR_CODES = {
     fix: 'engine.scene takes a THREE.Scene and engine.camera a THREE.Camera; assigning them is how a game swaps what is drawn (the quality pipeline follows).' },
   'native-unimplemented': {
     docs: [],
-    fix: "A three.js feature or engine member that 3dog.native has not implemented yet was called; the message names it. Use the 3.x (WebGPU) backend for that feature, or leave the call out: docs/plans/native/status.md lists what native has and what it lacks." },
+    fix: "The named operation is unavailable in Native. Omit that call or use a supported alternative. In a Native project, run npm run --silent schema -- services to inspect the available services." },
   'native-outside-pass': {
     docs: [],
     fix: "A draw, setViewport or setScissor reached the backend outside a render pass: it came from code that bypassed renderer.render. Draw through renderer.render / the quality pipeline, which opens the pass." },
@@ -537,7 +536,7 @@ export const ERROR_CODES = {
     fix: "Verify mode of the native drawing pipeline found a render list that differs from three's own. This is an engine bug: report the scene and the item named in the message; until fixed, a renderer whose drawingPipeline is three's StandardDrawingPipeline draws correctly." },
   'native-raytracing-unsupported': {
     docs: [],
-    fix: "Ray tracing needs DXR 1.1 (RayQuery) on the GPU; this adapter has none. Turn ray tracing off (quality 'low' / 'medium' draw without it) or run on a DXR 1.1 GPU." },
+    fix: "Ray tracing requires DXR 1.1 (RayQuery). Use a compatible GPU or select raster rendering with quality: { rt: false }." },
   'native-camera-not-finite': {
     docs: [],
     fix: "The camera's position or world matrix has NaN or Infinity, so nothing can be drawn. Find the game code that writes it (a division by zero, a missing target, a lookAt on the same point, a parent object with a NaN scale) and keep camera.position finite; engine.describe() shows the camera." },
@@ -567,7 +566,7 @@ export const ERROR_CODES = {
     fix: "DLSS Super Resolution needs an NVIDIA RTX GPU with a current driver and the Streamline DLLs beside the addon; the message gives the reason. Use mode 'fsr3' (any DX12 GPU) instead." },
   'native-dlss-rr-unsupported': {
     docs: [],
-    fix: "DLSS Ray Reconstruction needs an NVIDIA RTX GPU with a current driver and the Streamline DLLs; the message gives the reason. Use mode 'dlss' or 'fsr3', or quality below ultra." },
+    fix: "DLSS Ray Reconstruction needs an NVIDIA RTX GPU with a current driver and the Streamline DLLs. The Native per-pixel ray path requires it. Select raster rendering with quality: { rt: false } before choosing another upscaler." },
   'native-fsr3-unsupported': {
     docs: [],
     fix: "FSR 3 upscaling could not start on this adapter (the message gives the reason: missing FidelityFX DLL or a feature the GPU lacks). Check that the FidelityFX DLLs are beside the addon, or drop the upscale pass." },

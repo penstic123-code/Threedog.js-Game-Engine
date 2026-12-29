@@ -8,8 +8,22 @@
 // A game states it outright with `userData.static`: `false` on an object (or an ancestor, the nearest word wins) takes it out; `true` is what a lightmap
 // bake was told (render/lightmap.js) and changes nothing here, since a plain Mesh is already in. Characters mark their root `false`.
 
-import { Object3D } from 'three/webgpu';
+import { Material, Object3D } from 'three/webgpu';
 import { sceneVisitor } from '../core/scene/sceneDelta.js';
+
+// Both placement batching and Native draw submission must keep object
+// callbacks and custom material behaviour on the original mesh.
+export function perObjectDraw(m, shadows = true) {
+  const proto = Object3D.prototype;
+  return m.onBeforeRender !== proto.onBeforeRender || m.onAfterRender !== proto.onAfterRender
+    || m.occlusionTest === true || (shadows && (m.onBeforeShadow !== proto.onBeforeShadow ||
+      m.onAfterShadow !== proto.onAfterShadow || m.customDepthMaterial || m.customDistanceMaterial));
+}
+export function sharedDraw(mat) {
+  return mat && !mat.transparent && !mat.isShaderMaterial && !mat.isNodeMaterial
+    && !mat.clippingPlanes?.length && mat.onBeforeRender === Material.prototype.onBeforeRender
+    && mat.onBeforeCompile === Material.prototype.onBeforeCompile;
+}
 
 /** The nearest `userData.static` up the tree (true / false), or undefined when nobody said */
 export function staticFlag(object) {

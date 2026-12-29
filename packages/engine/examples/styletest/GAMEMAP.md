@@ -35,7 +35,7 @@ None yet, write them in `DESIGN.md` (why it is designed this way, what not to ch
 
 ## Read for this game (per installed module: recipe · api page; core API: `node_modules/threedog/docs/api/engine.md`)
 
-- world: `node_modules/threedog/docs/recipes/01-start.md` · `node_modules/threedog/docs/api/world.md`
+- world: `node_modules/threedog/docs/recipes/16-world.md` · `node_modules/threedog/docs/api/world.md`
 - terrain: `node_modules/threedog/docs/recipes/17-terrain-plants.md` · `node_modules/threedog/docs/api/terrain.md`
 - vegetation: `node_modules/threedog/docs/recipes/19-level-blender.md` · `node_modules/threedog/docs/api/vegetation.md`
 - calendar: `node_modules/threedog/docs/recipes/02-time-events.md` · `node_modules/threedog/docs/api/calendar.md`

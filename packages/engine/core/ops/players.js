@@ -174,6 +174,7 @@ export class Players {
       for (const p of this._by.values()) {
         const v = p._ride; if (!v) continue;
         const out = (p._drive ?? this._maker.drive)(v, p.input, e.time.dt('player', p.id));
+        if (p._ride !== v) continue;   // drive may itself dismount or replace this player
         if (out && typeof out === 'object' && ('throttle' in out || 'steer' in out)) v.drive(out.throttle ?? 0, out.steer ?? 0, out.brake ?? 0);
       }
     }, { phase: 'late' });
@@ -224,7 +225,7 @@ export class Players {
       save: () => Object.fromEntries(this.list().map(p => [p.id, { body: p._body, home: p.home }])),
       load: d => {
         for (const p of this._by.values()) {
-          const s = d?.[p.id];
+          const s = d && Object.hasOwn(d, p.id) ? d[p.id] : null;
           if (!s) continue;
           const gone = s.body != null && !this._exists(s.body);
           if (gone) warnOnce(coded('possess-gone', `player '${p.id}' was saved in '${s.body}', which does not exist now: back in its home '${p.home}'`));

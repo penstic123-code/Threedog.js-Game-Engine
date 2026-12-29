@@ -18,12 +18,12 @@ export const probeMaxDist = spacingLength => 1.5 * spacingLength;
 
 // Octahedral mapping (unit vector <-> [-1,1]^2), same as HLSL _rtOctEncode / _rtOctDecode
 const signNotZero = v => select(v.greaterThanEqual(0), float(1), float(-1));
-const octEncode = Fn(([v0]) => {
+const octEncode = Fn(/** @param {[import('three/webgpu').Node<'vec3'>]} a */ ([v0]) => {
   const v = v0.div(max(abs(v0.x).add(abs(v0.y)).add(abs(v0.z)), 1e-9));
   const folded = vec2(abs(v.y).oneMinus(), abs(v.x).oneMinus()).mul(vec2(signNotZero(v.x), signNotZero(v.y)));
   return select(v.z.lessThan(0), folded, v.xy);
 });
-export const octDecode = Fn(([e]) => {
+export const octDecode = Fn(/** @param {[import('three/webgpu').Node<'vec2'>]} a */ ([e]) => {
   const z = float(1).sub(abs(e.x)).sub(abs(e.y));
   const folded = vec2(abs(e.y).oneMinus(), abs(e.x).oneMinus()).mul(vec2(signNotZero(e.x), signNotZero(e.y)));
   const xy = select(z.lessThan(0), folded, e);

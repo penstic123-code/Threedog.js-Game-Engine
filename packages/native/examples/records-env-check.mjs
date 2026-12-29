@@ -92,5 +92,38 @@ const gotSw = settled(), wantSw = truth();
 check(diff(gotSw, before) > 0, `envMaps swapped between the two materials: the picture changed (${diff(gotSw, before)} bytes)`);
 check(diff(gotSw, wantSw) === 0, `envMaps swapped between the two materials: picture equals the three-road picture (${diff(gotSw, wantSw)} bytes differ)`);
 
+// Force interleaved draws sharing a shader, but with different per-material UVs and maps.
+// Start fresh after swapping the environment (the old descriptors can be invalidated).
+mat.envMap = mat2.envMap = null;
+mat.needsUpdate = mat2.needsUpdate = true;
+const second = checker.clone();
+second.offset.set(0.02, 0.13);
+second.repeat.set(1, 3);
+second.needsUpdate = true;
+mat2.map = second;
+let even = 0, odd = 1;
+for (const mesh of scene.children) {
+  if (mesh.material === mat) { mesh.renderOrder = even; even += 2; }
+  if (mesh.material === mat2) { mesh.renderOrder = odd; odd += 2; }
+}
+const interleaved = settled();
+const maps = renderer.records.summary();
+check(maps.fast >= 6, `interleaved maps replay after the first of each material: ${JSON.stringify(maps)}`);
+check(diff(interleaved, truth()) === 0, 'interleaved maps match Three');
+mat.map = second;
+mat2.map = checker;
+const swapped = picture();
+check(diff(interleaved, swapped) > 0, 'map swap visible on the first frame');
+check(diff(swapped, truth()) === 0, 'map swap matches Three');
+check(probeClean() === '', 'interleaved texture matrices match Three uniforms');
+const unlit = [checker, second].map(map => new THREE.MeshBasicMaterial({ map }));
+for (const mesh of scene.children) if (mesh.isMesh) mesh.material = unlit[mesh.renderOrder % 2];
+const basic = settled();
+check(renderer.records.summary().fast >= 6, 'unlit materials reuse interleaved maps');
+check(diff(basic, truth()) === 0, 'unlit interleaved maps match Three');
+checker.dispose();
+checker.needsUpdate = true;
+check(diff(picture(), truth()) === 0, 'unlit texture reallocation matches Three');
+
 await renderer.dispose();
 process.exit(failed ? 1 : 0);

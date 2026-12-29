@@ -9,8 +9,8 @@ import '../src/register.js';
 import { checkExposure } from './exposure-trip-report.mjs';
 import { computeRegionStats } from '../src/control/regionStats.js';
 import { createControlRegistry } from '../src/control/index.js';
-import { registerEngineMethods } from '../src/control/engineMethods.js';
 
+const { registerEngineMethods } = await import('../src/control/engineMethods.js');
 const { createEngine, runFrames, THREE: T } = await import('threedog-native/core');
 const { defaultRays } = await import('../src/quality/options.js');
 const { fixedExposure, FIXED_UNITY_EV100 } = await import('../src/quality/exposurePost.js');

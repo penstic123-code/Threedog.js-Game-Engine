@@ -46,6 +46,49 @@ test('optional steps stay observable without blocking',async()=>{
   assert.deepEqual(unsettled(e),[]);
   await start(e);d.resolve();await step;
 });
+test('a same-name optional step cannot hide a critical step or its failure', async () => {
+  const e = fixture(), d = Promise.withResolvers();
+  const first = e.loading.track('route', () => d.promise);
+  await e.loading.track('route', async () => 1, { critical: false });
+  const pending = unsettled(e), view = e.loading.get('route', 'step');
+  const ready = start(e);
+  d.reject(new Error('missing route'));
+  await assert.rejects(first, /missing route/);
+  e._afterTick?.(); e.frame?.();
+  await assert.rejects(ready, tasks => tasks[0].error.message === 'missing route');
+  assert.deepEqual(pending, ['step route']);
+  assert.equal(view.phase, 'build');
+  await e.loading.track('route', async () => 3, { critical: false });
+  assert.equal(e.loading.view().blocked, true);
+  assert.equal(await e.loading.track('route', async () => 2), 2);
+  await start(e);
+  assert.equal(e.loading.view().ok, true);
+  assert.equal(e.loading.tasks.size, 1);
+});
+test('the last completion cannot erase an overlapping failure, independent of priority', async () => {
+  const e = fixture(), a = Promise.withResolvers(), b = Promise.withResolvers();
+  const initial = e.loading.track('map', () => a.promise);
+  const extra = e.loading.track('map', () => b.promise, { critical: false });
+  const last = e.loading.track('map', async () => 3);
+  await last;
+  a.reject(new Error('critical'));
+  await assert.rejects(initial, /critical/);
+  b.reject(new Error('optional'));
+  await assert.rejects(extra, /optional/);
+  assert.deepEqual(e._fatal().map(task => task.error.message), ['critical']);
+  assert.equal(e.loading.tasks.size, 1);
+});
+test('a completed critical step does not make its same-name optional sibling block startup', async () => {
+  const e = fixture(), d = Promise.withResolvers();
+  const extra = e.loading.track('map', () => d.promise, { critical: false });
+  await e.loading.track('map', async () => 1);
+  const pending = e.loading.list({ phase: 'build' });
+  await start(e);
+  d.resolve(); await extra;
+  assert.deepEqual(pending.map(step => step.critical), [false]);
+  assert.equal(e.loading.get('map').phase, 'done');
+  assert.equal(e.loading.tasks.size, 1);
+});
 import { moduleMethods } from '../core/engine/modules.js';
 for (const critical of [true,false]) test('rejected stale startup init cannot disable successor, critical='+critical, async()=>{
   const e=fixture(), stop=new Error('waves finished'), soft=[];

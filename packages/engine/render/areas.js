@@ -21,7 +21,7 @@ export class Areas {
     /** @type {{ spec: AreaSpec, weight: number }[]} */ this._list = [];
     this._comp = 0; this._ambient = 1;
     /** @type {Map<any, { base: number, wrote: number, count: number }>} */ this._lights = new Map();
-    this._env = { scene: engine.scene, base: NaN, wrote: NaN };
+    this._env = { scene: null, base: NaN, wrote: NaN };
     this._at = new Vector3();
     this._hook = engine.onBeforeDraw(ctx => this._frame(ctx.camera));
   }
@@ -154,7 +154,7 @@ export class Areas {
     this._comp = comp;
     const changed = ambient !== this._ambient;
     this._ambient = ambient;
-    if (changed || ambient !== 1 || this._list.length) this._applyAmbient(ambient);
+    if (changed || ambient !== 1) this._applyAmbient(ambient);
   }
 
   /** Writes scale base x factor; whatever the scene holds that is not what was written here is a write by the game and becomes the new base */
@@ -173,11 +173,12 @@ export class Areas {
         st.wrote = o[key];
       };
       const scene = this.e.scene, old = this._env;
-      if (scene !== old.scene) {
+      // Once the original intensity is restored, no future frame needs the old scene.
+      if (scene !== old.scene || f === 1) {
         if (old.scene) put(old.scene, 'environmentIntensity', old, 1);
-        this._env = { scene, base: NaN, wrote: NaN };
+        this._env = { scene: f === 1 ? null : scene, base: NaN, wrote: NaN };
       }
-      put(scene, 'environmentIntensity', this._env);
+      if (f !== 1) put(scene, 'environmentIntensity', this._env);
       for (const [light, st] of this._lights) put(light, 'intensity', st);
     });
   }

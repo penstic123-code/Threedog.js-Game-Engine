@@ -121,11 +121,7 @@ export function createDsp(audio, bus, spec) {
   };
 
   const entry = { bus, make, node: null, bypassed: spec.bypassed ?? false, dsp: true, kind };
-  audio._inserts.push(entry);
-  if (audio.ctx) {
-    entry.node = make(audio.ctx);
-    if (!entry.bypassed) audio._relink(bus);
-  }
+  audio._insert(entry);
 
   return {
     get kind() { return kind; },

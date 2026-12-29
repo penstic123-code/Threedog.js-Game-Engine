@@ -1,6 +1,7 @@
 // Synchronous failure boundaries must not depend on a second successful invocation of the old effect.
 import assert from 'node:assert/strict';
-import { createEngine, THREE } from 'threedog-native/core';
+import { createEngine, THREE, TSL } from 'threedog-native/core';
+import { native } from '../src/addon.js';
 
 const mode = process.argv[2];
 const a = new THREE.Color(0x884422), b = new THREE.Color(0x224488);
@@ -50,6 +51,44 @@ try {
     assert.ok(!before.equals(await draw()));
     e.scene = original;
     assert.ok(before.equals(await draw()));
+  } else if (mode === 'allocated') {
+    // The ordinary rollback case rejects before a texture exists. Draw into a real
+    // offscreen target, then fail both verification and a late dispose listener.
+    const rejection = Error('offscreen verification rejected');
+    const release = native.release, drops = [];
+    let graphDisposals = 0, texture, id;
+    try {
+      native.release = function (handle) {
+        if (id === undefined || handle !== id) return release.apply(this, arguments);
+        const count = native.resourceStats().handles;
+        const result = release.apply(this, arguments);
+        drops.push(count - native.resourceStats().handles);
+        return result;
+      };
+      const tx = e.quality.stagePostCandidate({
+        build: base => ({ outputNode: TSL.renderOutput(base), dispose() { graphDisposals++; } }),
+        verify({ renderer, target, pipeline, backend }) {
+          renderer.setRenderTarget(target);
+          pipeline.render();
+          texture = target.texture;
+          id = backend.get(texture).id;
+          target.addEventListener('dispose', cleanupFault);
+          throw rejection;
+        },
+      });
+      const result = await tx.commitPromise;
+      assert.equal(result.committed, false);
+      assert.equal(result.reason, 'verify-error');
+      assert.equal(result.faults[0], rejection);
+      assert.ok(Number.isInteger(id) && id > 0, 'verification must allocate a native color texture');
+      assert.equal(graphDisposals, 1);
+      assert.equal(cleanupCalls, 1);
+      assert.deepEqual(drops, [1], 'exactly one release must remove the native handle');
+      assert.equal(e.renderer.backend.has(texture), false);
+    } finally { native.release = release; }
+    assert.equal(post.object().pipeline, live.pipeline);
+    assert.ok(before.equals(await draw()));
+    console.log('offscreen color handle', id, 'native release deltas', drops);
   } else if (mode === 'nested') {
     let nestedBuilt = 0;
     const add = () => post.add({ name: 'parent', slot: 'ldr', node(c) {
@@ -85,7 +124,7 @@ try {
     assert.throws(() => { e.scene = next; }, /building/);
     assert.ok(!post.get('unexpected') && e.scene === original && live.pipeline === post.object().pipeline);
     assert.ok(before.equals(await draw()));
-  } else throw Error('expected rollback, commit, nested, handback or scene-edit');
+  } else throw Error('expected rollback, commit, allocated, nested, handback or scene-edit');
   h.remove();
   e.scene = next;
   assert.ok(!first.equals(await draw()));

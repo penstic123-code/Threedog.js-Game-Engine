@@ -5,7 +5,7 @@
 // What it cannot see, by construction: what a shader moves or discards (TSL positionNode, alphaTest cut-outs read as solid), UI over the canvas,
 // post effects, and the shadow map's own resolution and bias (a thin contact shadow can still vanish in the pixels). Those need a shot.
 import * as THREE from 'three/webgpu';
-import { drawChecks, usedMaterials as mats } from './InspectScene.js';
+import { batchDraws, drawChecks, usedMaterials as mats } from './InspectScene.js';
 import { cameraFrustum, r1 } from '../base/math.js';
 import { isShown, isUnder } from '../base/util.js';
 import { lit as takesLight } from '../../render/lit.js';
@@ -26,24 +26,31 @@ const why = (code, text, fix) => ({ code, text, fix });
 const causes = entries => { const by = new Map(); for (const [k, w] of entries) { const id = `${w.code}\0${w.text}\0${w.fix}`; if (by.has(id)) by.get(id)[0].push(k); else by.set(id, [[k], w]); } return [...by.values()]; };
 
 /** Drawn as three draws it (visible up the chain, a layer the camera sees, a material that is drawn): the only parts a ray may meet */
-const drawnPart = (o, cam) => o.layers.test(cam.layers) && isShown(o) && mats(o).some(m => m && m.visible !== false);
+const paints = m => m && m.visible !== false && m.colorWrite !== false && !(m.transparent && m.opacity === 0);
+const drawnPart = (o, cam, batches) => {
+  const draw = batches.get(o) ?? o;
+  return draw.layers.test(cam.layers) && isShown(draw) && isShown(o) && mats(o).some(paints);
+};
 /** A surface that hides what is behind it: a drawn mesh or sprite whose material writes opaque color (see-through glass, lines and points do not cover) */
 const hitMaterial = h => Array.isArray(h.object.material) ? h.object.material[h.face?.materialIndex] : h.object.material;
-const drawnHit = (h, cam) => {
-  const m = hitMaterial(h);
-  return m && m.visible !== false && h.object.layers.test(cam.layers) && isShown(h.object);
+const drawnHit = (h, cam, batches) => {
+  const draw = batches.get(h.object) ?? h.object;
+  return paints(hitMaterial(h)) && draw.layers.test(cam.layers) && isShown(draw) && isShown(h.object);
 };
-const covers = (h, cam) => {
+const covers = (h, cam, batches) => {
   const m = hitMaterial(h);
-  return (h.object.isMesh || h.object.isSprite) && drawnHit(h, cam) && m.colorWrite !== false && !(m.transparent && m.opacity < 1);
+  return (h.object.isMesh || h.object.isSprite) && drawnHit(h, cam, batches) && !(m.transparent && m.opacity < 1);
 };
 /** Drawn into the shadow map: three draws castShadow meshes that are shown, whatever layer the main camera sees */
 const caster = o => o.isMesh && o.castShadow && isShown(o) && mats(o).some(m => m && m.visible !== false);
 
 /** Every hit along the ray on shown objects, nearest first: three's intersectObject minus the hidden ones, which can neither cover nor be met */
-function hitsOf(rc, scene) {
+function hitsOf(rc, scene, batches) {
   const out = [];
-  scene.traverseVisible(o => { if (o.layers.test(rc.layers)) o.raycast(rc, out); });
+  scene.traverseVisible(o => {
+    const batch = batches.get(o);
+    if ((batch ?? o).layers.test(rc.layers) && (!batch || isShown(batch))) o.raycast(rc, out);
+  });
   return out.sort((a, b) => a.distance - b.distance);
 }
 
@@ -73,19 +80,21 @@ function screenRect(box, cam, frustum) {
 }
 
 /** Camera rays over the target's screen rectangle: how much of the screen it covers and how much of it is the first opaque thing a ray meets */
-function cameraSamples(e, root, box, cam, frustum) {
+function cameraSamples(e, root, box, cam, frustum, batches) {
   const rect = screenRect(box, cam, frustum), out = { onTarget: 0, first: 0, rectShare: 0, coveredBy: new Map() };
   if (!rect) return out;
   out.rectShare = ((rect.x1 - rect.x0) * (rect.y1 - rect.y0)) / 4;
-  const rc = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const rc = new THREE.Raycaster(), ndc = new THREE.Vector2(), forward = cam.getWorldDirection(new THREE.Vector3());
   rc.layers.mask = cam.layers.mask;   // what the camera draws, not three's default layer 0 only
   for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) {
     rc.setFromCamera(ndc.set(rect.x0 + ((i + 0.5) / GRID) * (rect.x1 - rect.x0), rect.y0 + ((j + 0.5) / GRID) * (rect.y1 - rect.y0)), cam);
-    rc.near = cam.near; rc.far = cam.far;
-    const hits = hitsOf(rc, e.scene), mine = h => isUnder(h.object, root) && drawnHit(h, cam);
+    // Clip planes measure depth along the optical axis. Off-axis rays travel farther.
+    const depth = cam.isPerspectiveCamera ? rc.ray.direction.dot(forward) : 1;
+    rc.near = cam.near / depth; rc.far = cam.far / depth;
+    const hits = hitsOf(rc, e.scene, batches), mine = h => isUnder(h.object, root) && drawnHit(h, cam, batches);
     if (!hits.some(mine)) continue;
     out.onTarget++;
-    const front = hits.find(h => mine(h) || covers(h, cam));
+    const front = hits.find(h => mine(h) || covers(h, cam, batches));
     if (mine(front)) out.first++;
     else out.coveredBy.set(front.object, (out.coveredBy.get(front.object) ?? 0) + 1);
   }
@@ -97,7 +106,7 @@ function cameraSamples(e, root, box, cam, frustum) {
 function shadowRange(e, light) {
   const original = light.shadow;
   // Ray-traced directional shadows on native trace across the whole TLAS rather than a fixed shadow-camera box.
-  if (original.shadowNode?.lights || (light.isDirectionalLight && e.quality?.levers?.rtShadow)) return () => true;
+  if (original.shadowNode?.lights || (light.isDirectionalLight && e.renderer?.backend?.isNativeBackend && e.quality?.levers?.rtShadow)) return () => true;
   const s = original.clone();
   if (light.isPointLight) { const at = light.getWorldPosition(new THREE.Vector3()); return p => { const d = p.distanceTo(at); return d >= s.camera.near && d <= s.camera.far; }; }
   const frozen = original.map && !original.needsUpdate && (original.autoUpdate === false || e.renderer?.shadowMap?.autoUpdate === false);
@@ -111,7 +120,7 @@ function shadowRange(e, light) {
  * cast / landed: rays where the target casts, and where that shadow falls on a surface that shows it. blocked / misses: who stood in front, and why a
  * cast shadow did not land
  */
-function lightRays(e, light, root, box, cam, shadows) {
+function lightRays(e, light, root, box, cam, shadows, batches) {
   const at = light.getWorldPosition(new THREE.Vector3()), out = { onTarget: 0, reach: 0, cast: 0, landed: 0, blocked: new Map(), misses: new Map() };
   const inRange = shadows ? shadowRange(e, light) : null, rc = new THREE.Raycaster(), size = box.getSize(new THREE.Vector3()), p = new THREE.Vector3();
   const sunDir = light.isDirectionalLight ? light.target.getWorldPosition(new THREE.Vector3()).sub(at).normalize() : null;
@@ -123,7 +132,7 @@ function lightRays(e, light, root, box, cam, shadows) {
     // a sun's rays are parallel and start on the plane of the light's position (its shadow camera starts there too); a point or spot light's start at the light
     if (sunDir) rc.set(p.clone().addScaledVector(sunDir, -p.clone().sub(at).dot(sunDir)), sunDir);
     else rc.set(at, p.clone().sub(at).normalize());
-    const hits = hitsOf(rc, e.scene), mine = h => isUnder(h.object, root) && drawnHit(h, cam);
+    const hits = hitsOf(rc, e.scene, batches), mine = h => isUnder(h.object, root) && drawnHit(h, cam, batches);
     const k = hits.findIndex(mine);
     if (k < 0) continue;
     out.onTarget++;
@@ -134,7 +143,7 @@ function lightRays(e, light, root, box, cam, shadows) {
     else out.blocked.set(blocker.object, (out.blocked.get(blocker.object) ?? 0) + 1);
     if (blocker || !caster(front.object)) continue;
     out.cast++;
-    const rec = hits.slice(k + 1).find(h => !isUnder(h.object, root) && h.object.isMesh && drawnHit(h, cam));
+    const rec = hits.slice(k + 1).find(h => !isUnder(h.object, root) && h.object.isMesh && drawnHit(h, cam, batches));
     const on = rec && `"${nameOf(rec.object)}"`;
     if (!rec) miss('none', why('seen-shadow-no-receiver', 'it falls on nothing (no surface behind it, away from the light)', 'put a surface under it, or expect no shadow there'));
     else if (!rec.object.receiveShadow) miss('off:' + rec.object.id, why('seen-receiver-off', `it falls on ${on}, which has receiveShadow = false`, `${nameOf(rec.object)}.receiveShadow = true`));
@@ -149,7 +158,7 @@ function lightRays(e, light, root, box, cam, shadows) {
 const most = m => [...m].sort((a, b) => (b[1].n ?? b[1]) - (a[1].n ?? a[1]))[0];
 
 /** lit, lights, shadow and their reasons */
-function lightFacts(e, root, box, cam, parts, whyOf) {
+function lightFacts(e, root, box, cam, parts, whyOf, batches) {
   const r = e.renderer, shadowsOn = !!r?.shadowMap?.enabled, litMat = parts.some(o => mats(o).some(takesLight));
   const casts = parts.some(caster), lights = /** @type {Record<string, number>} */ ({}), center = box.getCenter(new THREE.Vector3()), radius = box.getSize(new THREE.Vector3()).length() / 2;
   let lit = 0, best = null, outOfReach = null, blocker = null;
@@ -170,7 +179,7 @@ function lightFacts(e, root, box, cam, parts, whyOf) {
         if (off > o.angle) note = why('seen-light-outside-cone', `the target is outside the cone of "${nameOf(o)}" (${r1(THREE.MathUtils.radToDeg(off))}° off its edge)`, `aim ${nameOf(o)}.target at it or widen ${nameOf(o)}.angle`);
       }
       if (!note) {
-        const shadows = shadowsOn && o.castShadow && !o.isRectAreaLight && o.shadow?.intensity !== 0, rays = lightRays(e, o, root, box, cam, shadows);
+        const shadows = shadowsOn && o.castShadow && !o.isRectAreaLight && o.shadow?.intensity !== 0, rays = lightRays(e, o, root, box, cam, shadows, batches);
         reach = share(rays.reach, rays.onTarget);
         if (reach < 1 && rays.blocked.size) { const [b] = most(rays.blocked); note = why('seen-light-blocked', `"${nameOf(o)}" is blocked on ${pct(1 - reach)} of its rays by "${nameOf(b)}", which casts a shadow over the target`, `move "${nameOf(b)}" or the target, or set ${nameOf(b)}.castShadow = false`); blocker ??= note; }
         if (shadows) shadowLights.push({ o, rays });
@@ -210,7 +219,8 @@ export function inspectSeen(e, target) {
     return facts;
   }
   facts.found = true;
-  const items = drawChecks(e, root), drawnItems = items.filter(i => i.drawn);
+  const batches = batchDraws(e);
+  const items = drawChecks(e, root, batches), drawnItems = items.filter(i => i.drawn);
   facts.drawn = drawnItems.length > 0;
   if (!facts.drawn) {
     // the surprising reasons (flags, layers, material, geometry) before plain view culling, as inspect scene sorts them
@@ -220,7 +230,7 @@ export function inspectSeen(e, target) {
   }
   const frustum = cameraFrustum(cam), box = new THREE.Box3().setFromObject(root);
   facts.inView = !box.isEmpty() && frustum.intersectsBox(box);
-  const cs = cameraSamples(e, root, box, cam, frustum), dist = r1(box.isEmpty() ? 0 : box.distanceToPoint(cam.getWorldPosition(new THREE.Vector3())));
+  const cs = cameraSamples(e, root, box, cam, frustum, batches), dist = r1(box.isEmpty() ? 0 : box.distanceToPoint(cam.getWorldPosition(new THREE.Vector3())));
   facts.screen = Math.round(cs.rectShare * (cs.onTarget / GRID ** 2) * 1000) / 1000;
   facts.visible = share(cs.first, cs.onTarget);
   const offView = items.flatMap(i => i.reasons ?? []).find(x => CULLED.has(x.code));
@@ -231,8 +241,8 @@ export function inspectSeen(e, target) {
     whyOf.screen = why('seen-screen', `covers ${pct(facts.screen)} of the screen, ${dist} m from the camera`, 'move the camera closer, narrow camera.fov, or scale it');
     if (facts.visible < 1) { const [o, n] = most(cs.coveredBy); whyOf.visible = why('seen-covered', `covered on ${pct(1 - facts.visible)} of its on-screen samples, most by "${nameOf(o)}" (${n} of ${cs.onTarget})`, `move the camera or the target, or hide "${nameOf(o)}"; threedog explain thing ${o.name || o.id}`); }
   }
-  const parts = []; root.traverse(o => { if (o.isMesh && drawnPart(o, cam)) parts.push(o); });
-  Object.assign(facts, parts.length && !box.isEmpty() ? lightFacts(e, root, box, cam, parts, whyOf) : {});
+  const parts = []; root.traverse(o => { if (o.isMesh && drawnPart(o, cam, batches)) parts.push(o); });
+  Object.assign(facts, parts.length && !box.isEmpty() ? lightFacts(e, root, box, cam, parts, whyOf, batches) : {});
   if (!parts.length) whyOf.lit = whyOf.shadow = whyOf.drawn ?? why('seen-nothing-drawable', 'it has no drawn mesh to light or to cast a shadow', 'add a mesh under it');
   const mark = (ok, s) => `${ok ? '✓' : '✗'} ${s}`;
   facts.text = [`${label}: ${mark(facts.drawn, 'drawn')} · ${mark(facts.inView, 'in view')} · screen ${pct(facts.screen)} · visible ${pct(facts.visible)} · lit by ${facts.lit} · shadow ${pct(facts.shadow)}`,

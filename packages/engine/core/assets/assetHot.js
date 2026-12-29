@@ -173,162 +173,167 @@ async function swapModels(e, changed, why = 'edit', prepared = null) {
 
   // 4. the scene: batches dissolve first (their InstancedMeshes hold copies of the old geometry) and form again after
   const b = e.gfx.batching, batched = !!b?.enabled;
-  if (batched) b.enabled = false;
-  const count = n => { copies[n] = (copies[n] || 0) + 1; };
-  // A detached copy may have skipped one or more reloads. Pair its own
-  // build with the destination instead of assuming it held the previous one.
-  const transitions = new Map();
-  const matchRoots = (from, to, name) => {
-    const pair = byRoot.get(from);
-    if (pair?.to === to && pair.name === name) return pair;
-    // Fallback loads may have multiple destinations. A detached placement
-    // can also predate the last successful build of the same parameter key.
-    if (!transitions.has(to)) transitions.set(to, new Map());
-    const previous = transitions.get(to);
-    if (!previous.has(from)) previous.set(from, { m0: meshesOf(from), m1: meshesOf(to), name, edit: placementEdit(from, to, drawable) });
-    return previous.get(from);
-  };
-  const transition = (load, name) => {
-    if (!names.has(name)) return null;
-    const next = a.entries.get(name)?.load;
-    if (!next?.value || next === load) return null;
-    return matchRoots(load.value.scene, next.value.scene, name);
-  };
-  const rebuilt = new WeakSet(), moved = new Map(), lods = new Map(), paints = new Map(), repaint = new Set();
-  const frozen = new Set(), statics = new Set(), borrowed = new WeakSet();
   try {
-    e.scene.traverse(o => {
-      const ud = o.userData;
-      // a model() copy whose parts do not pair 1:1 (2 parts became 1) is rebuilt whole from the new load, like the prototype copies below: never a mix of old and new parts
-      const rec = a._instances.get(o);
-      const placement = placementOf(ud.lease);
-      const candidate = placement && protoNew.get(placement.proto.key);
-      const target = candidate && compatible(placement.proto, candidate.neu) ? candidate : null;
-      const root = placement?.copy ?? o;
-      const source = target ? matchRoots(placement.proto.obj, target.neu.obj, target.name)
-        : rec ? transition(rec.load, rec.e.name) : null;
-      // A provider edit must not rewrite a fallback copy whose alias still
-      // leases the previous build. The alias follows its own registration.
-      const origin = placement?.proto.from ?? rec;
-      if (!source && origin && origin.load.owner !== origin.e && names.has(origin.load.owner.name)) {
-        visitAuthored(root, node => { if (drawable(node)) borrowed.add(node); });
-      }
-      if (target) {
-        const prepare = placement.prepare && (() => placement.prepare(root, target.neu));
-        moved.set(ud, { placement, next: target.neu, prepare, inPlace: !!source.edit });
-        if (o.isLOD) lods.set(o, null);
-      }
-      if (source) {
-        for (let node = root; node; node = node.parent) if (FROZEN.has(node)) {
-          frozen.add(node);
-          thawContent(node);
+    if (batched) b.enabled = false;
+    const count = n => { copies[n] = (copies[n] || 0) + 1; };
+    // A detached copy may have skipped one or more reloads. Pair its own
+    // build with the destination instead of assuming it held the previous one.
+    const transitions = new Map();
+    const matchRoots = (from, to, name) => {
+      const pair = byRoot.get(from);
+      if (pair?.to === to && pair.name === name) return pair;
+      // Fallback loads may have multiple destinations. A detached placement
+      // can also predate the last successful build of the same parameter key.
+      if (!transitions.has(to)) transitions.set(to, new Map());
+      const previous = transitions.get(to);
+      if (!previous.has(from)) previous.set(from, { m0: meshesOf(from), m1: meshesOf(to), name, edit: placementEdit(from, to, drawable) });
+      return previous.get(from);
+    };
+    const transition = (load, name) => {
+      if (!names.has(name)) return null;
+      const next = a.entries.get(name)?.load;
+      if (!next?.value || next === load) return null;
+      return matchRoots(load.value.scene, next.value.scene, name);
+    };
+    const rebuilt = new WeakSet(), moved = new Map(), lods = new Map(), paints = new Map(), repaint = new Set();
+    const frozen = new Set(), statics = new Set(), borrowed = new WeakSet();
+    try {
+      e.scene.traverse(o => {
+        const ud = o.userData;
+        // a model() copy whose parts do not pair 1:1 (2 parts became 1) is rebuilt whole from the new load, like the prototype copies below: never a mix of old and new parts
+        const rec = a._instances.get(o);
+        const placement = placementOf(ud.lease);
+        const candidate = placement && protoNew.get(placement.proto.key);
+        const target = candidate && compatible(placement.proto, candidate.neu) ? candidate : null;
+        const root = placement?.copy ?? o;
+        const source = target ? matchRoots(placement.proto.obj, target.neu.obj, target.name)
+          : rec ? transition(rec.load, rec.e.name) : null;
+        // A provider edit must not rewrite a fallback copy whose alias still
+        // leases the previous build. The alias follows its own registration.
+        const origin = placement?.proto.from ?? rec;
+        if (!source && origin && origin.load.owner !== origin.e && names.has(origin.load.owner.name)) {
+          visitAuthored(root, node => { if (drawable(node)) borrowed.add(node); });
         }
-        statics.add(root);
-        if (root.parent?.isLOD) statics.add(root.parent);
-      }
-      const whole = rec && source && !source.edit ? a.entries.get(rec.e.name) : null;
-      if (rec && names.has(rec.e.name) && o.parent?.isLOD) {
-        const lod = o.parent;
-        if (!lods.has(lod)) lods.set(lod, null);
-      }
-      if (rec?.materialLoad) {
-        // An adopted level gets geometry from its own build and paint from the
-        // corresponding full mesh. Shared material identity alone cannot resolve splits.
-        const paint = transition(rec.materialLoad, rec.materialLease.name);
-        const low = meshesOf(o).filter(mesh => rec.materialSlots.has(mesh));
-        if (paint && !whole && paint.m0.length === paint.m1.length && paint.m0.length === low.length) {
-          for (const mesh of low) {
-            const i = rec.materialSlots.get(mesh);
-            paints.set(mesh, { m: paint.m0[i], n: paint.m1[i], name: paint.name });
+        if (target) {
+          const prepare = placement.prepare && (() => placement.prepare(root, target.neu));
+          moved.set(ud, { placement, next: target.neu, prepare, inPlace: !!source.edit });
+          if (o.isLOD) lods.set(o, null);
+        }
+        if (source) {
+          for (let node = root; node; node = node.parent) if (FROZEN.has(node)) {
+            frozen.add(node);
+            thawContent(node);
           }
-          repaint.add(rec);
+          statics.add(root);
+          if (root.parent?.isLOD) statics.add(root.parent);
         }
-      }
-      if (source?.edit) {
-        const bind = (mesh, m, n) => {
-          if (m && mesh.geometry === m.geometry) byMesh.set(mesh, { m, n, name: source.name });
-        };
-        if (!source.edit(root, bind)) meshesOf(root).forEach((mesh, i) => bind(mesh, source.m0[i], source.m1[i]));
-      }
-      if (source && !source.edit) {
-        const fresh = target?.neu.obj ?? whole?.load?.value?.scene;
-        if (fresh) {
-          structure.add(source.name);
-          rebuildCopy(a, root, source.name, fresh, whole?.load?.value?.animations ?? fresh.animations, count, fail, lods, rebuilt, moved.get(ud)?.prepare);
+        const whole = rec && source && !source.edit ? a.entries.get(rec.e.name) : null;
+        if (rec && names.has(rec.e.name) && o.parent?.isLOD) {
+          const lod = o.parent;
+          if (!lods.has(lod)) lods.set(lod, null);
         }
+        if (rec?.materialLoad) {
+          // An adopted level gets geometry from its own build and paint from the
+          // corresponding full mesh. Shared material identity alone cannot resolve splits.
+          const paint = transition(rec.materialLoad, rec.materialLease.name);
+          const low = meshesOf(o).filter(mesh => rec.materialSlots.has(mesh));
+          if (paint && !whole && paint.m0.length === paint.m1.length && paint.m0.length === low.length) {
+            for (const mesh of low) {
+              const i = rec.materialSlots.get(mesh);
+              paints.set(mesh, { m: paint.m0[i], n: paint.m1[i], name: paint.name });
+            }
+            repaint.add(rec);
+          }
+        }
+        if (source?.edit) {
+          const bind = (mesh, m, n) => {
+            if (m && mesh.geometry === m.geometry) byMesh.set(mesh, { m, n, name: source.name });
+          };
+          if (!source.edit(root, bind)) meshesOf(root).forEach((mesh, i) => bind(mesh, source.m0[i], source.m1[i]));
+        }
+        if (source && !source.edit) {
+          const fresh = target?.neu.obj ?? whole?.load?.value?.scene;
+          if (fresh) {
+            structure.add(source.name);
+            rebuildCopy(a, root, source.name, fresh, whole?.load?.value?.animations ?? fresh.animations, count, fail, lods, rebuilt, moved.get(ud)?.prepare);
+          }
+        }
+      });
+      const seenMat = new Set();
+      e.scene.traverse(o => {
+        // Only old drawables need migration. A sibling asset may map a resource
+        // the new subtree intentionally reuses, even when this model changed shape.
+        if (!drawable(o) || rebuilt.has(o)) return;
+        const held = borrowed.has(o) && !byMesh.has(o);
+        const match = byMesh.get(o) ?? (held ? null : byGeometry.get(o.geometry));
+        const g = match ? (match.n.geometry === o.geometry ? null : { to: match.n.geometry, name: match.name }) : held ? null : geo.get(o.geometry);
+        if (g) { o.geometry = g.to; count(g.name); }
+        const paint = paints.get(o) ?? match;
+        if (!held || paint) {
+          const changed = swapPaint(o, paint, mat);
+          if (changed && !g) count(changed);
+        }
+        if (tex.size) for (const m of list(o.material)) {
+          if (!m || seenMat.has(m)) continue;
+          seenMat.add(m);
+          for (const k of Object.keys(m)) { const t = tex.get(m[k]); if (t) { m[k] = t.to; m.needsUpdate = true; count(t.name); } }
+        }
+      });
+      for (const { prepare, inPlace } of moved.values()) if (inPlace && prepare) {
+        try { prepare(); } catch (err) { fail(err, 'model material setup'); }
       }
-    });
-    const seenMat = new Set();
+      for (const [lod, finish] of lods) {
+        refreshLevels(a, lod);
+        finish?.();
+      }
+      for (const root of statics) a.restatic(root);
+    } finally {
+      for (const root of frozen) freezeContent(root);
+    }
+    // Leases follow the data: every copy now draws only the new load (a copy whose parts do not pair 1:1 was rebuilt whole above), so its lease moves with it, at this moment
+    const stale = [];
+    const migrate = (holder, key) => {
+      const lease = holder[key];
+      if (!lease || typeof lease.remove !== 'function' || !names.has(lease.name)) return;
+      const own = a.entries.get(lease.name);
+      if (!own?.load?.value) return;
+      stale.push(lease);
+      holder[key] = a._lease(own, lease.name, undefined, lease.by);
+      return own.load;
+    };
     e.scene.traverse(o => {
-      // Only old drawables need migration. A sibling asset may map a resource
-      // the new subtree intentionally reuses, even when this model changed shape.
-      if (!drawable(o) || rebuilt.has(o)) return;
-      const held = borrowed.has(o) && !byMesh.has(o);
-      const match = byMesh.get(o) ?? (held ? null : byGeometry.get(o.geometry));
-      const g = match ? (match.n.geometry === o.geometry ? null : { to: match.n.geometry, name: match.name }) : held ? null : geo.get(o.geometry);
-      if (g) { o.geometry = g.to; count(g.name); }
-      const paint = paints.get(o) ?? match;
-      if (!held || paint) {
-        const changed = swapPaint(o, paint, mat);
-        if (changed && !g) count(changed);
+      const rec = a._instances.get(o);
+      // Borrowed paint belongs to specific low meshes. A structural edit
+      // can replace all of them even when the draw count stays the same.
+      if (rec?.materialSlots && !meshesOf(o).some(mesh => rec.materialSlots.has(mesh))) {
+        stale.push(detachPaint(rec));
+      } else if (repaint.has(rec)) {
+        rec.materialLoad = migrate(rec, 'materialLease') ?? rec.materialLoad;
       }
-      if (tex.size) for (const m of list(o.material)) {
-        if (!m || seenMat.has(m)) continue;
-        seenMat.add(m);
-        for (const k of Object.keys(m)) { const t = tex.get(m[k]); if (t) { m[k] = t.to; m.needsUpdate = true; count(t.name); } }
-      }
+      const next = rec && names.has(rec.e.name) ? a.entries.get(rec.e.name) : null;
+      if (next?.load?.value && next.load !== rec.load) { a._instances.set(o, { ...rec, e: next, load: next.load, lease: a._lease(next, undefined, undefined, rec.lease.by) }); stale.push(rec.lease); }
+      const ud = o.userData, change = moved.get(ud);
+      if (change) {
+        const { placement, next } = change;
+        stale.push(ud.lease);
+        ud.lease = protoLease(e, next, placement.by, placement.copy, placement.prepare);
+        if (ud.proto) ud.proto = next;
+      } else if (ud.lease && !placementOf(ud.lease)) migrate(ud, 'lease');
     });
-    for (const { prepare, inPlace } of moved.values()) if (inPlace && prepare) {
-      try { prepare(); } catch (err) { fail(err, 'model material setup'); }
+    // the copy as it stands now (what its setup added stays on it), by the rule content measures every build with: never the bare prototype
+    for (const ud of moved.keys()) ud.remeasure?.();
+    swapped();
+    for (const l of stale) l.remove();
+    // 5. module hooks: vegetation rebuilds its species from the new models (its materials are patched copies, not found above)
+    for (const fn of a._swapHooks ?? []) {
+      try { const r = await fn({ names, geometry: geo, material: mat }); for (const [n, k] of Object.entries(r ?? {})) copies[n] = (copies[n] || 0) + k; }
+      catch (err) { fail(err, "a module's own copies"); }
     }
-    for (const [lod, finish] of lods) {
-      refreshLevels(a, lod);
-      finish?.();
-    }
-    for (const root of statics) a.restatic(root);
   } finally {
-    for (const root of frozen) freezeContent(root);
+    // Failed migration must release waiting prototypes and restore batching.
+    swapped();
+    if (batched) b.enabled = true;
   }
-  // Leases follow the data: every copy now draws only the new load (a copy whose parts do not pair 1:1 was rebuilt whole above), so its lease moves with it, at this moment
-  const stale = [];
-  const migrate = (holder, key) => {
-    const lease = holder[key];
-    if (!lease || typeof lease.remove !== 'function' || !names.has(lease.name)) return;
-    const own = a.entries.get(lease.name);
-    if (!own?.load?.value) return;
-    stale.push(lease);
-    holder[key] = a._lease(own, lease.name, undefined, lease.by);
-    return own.load;
-  };
-  e.scene.traverse(o => {
-    const rec = a._instances.get(o);
-    // Borrowed paint belongs to specific low meshes. A structural edit
-    // can replace all of them even when the draw count stays the same.
-    if (rec?.materialSlots && !meshesOf(o).some(mesh => rec.materialSlots.has(mesh))) {
-      stale.push(detachPaint(rec));
-    } else if (repaint.has(rec)) {
-      rec.materialLoad = migrate(rec, 'materialLease') ?? rec.materialLoad;
-    }
-    const next = rec && names.has(rec.e.name) ? a.entries.get(rec.e.name) : null;
-    if (next?.load?.value && next.load !== rec.load) { a._instances.set(o, { ...rec, e: next, load: next.load, lease: a._lease(next, undefined, undefined, rec.lease.by) }); stale.push(rec.lease); }
-    const ud = o.userData, change = moved.get(ud);
-    if (change) {
-      const { placement, next } = change;
-      stale.push(ud.lease);
-      ud.lease = protoLease(e, next, placement.by, placement.copy, placement.prepare);
-      if (ud.proto) ud.proto = next;
-    } else if (ud.lease && !placementOf(ud.lease)) migrate(ud, 'lease');
-  });
-  // the copy as it stands now (what its setup added stays on it), by the rule content measures every build with: never the bare prototype
-  for (const ud of moved.keys()) ud.remeasure?.();
-  swapped();
-  for (const l of stale) l.remove();
-  // 5. module hooks: vegetation rebuilds its species from the new models (its materials are patched copies, not found above)
-  for (const fn of a._swapHooks ?? []) {
-    try { const r = await fn({ names, geometry: geo, material: mat }); for (const [n, k] of Object.entries(r ?? {})) copies[n] = (copies[n] || 0) + k; }
-    catch (err) { fail(err, "a module's own copies"); }
-  }
-  if (batched) b.enabled = true;
   if (builds.length) retireBuilds(e, builds);
 
   const report = {
@@ -361,11 +366,12 @@ function swapPaint(o, paint, mat) {
     return paint.name;
   }
   let changed;
-  o.material = o.material.map(m => {
+  const slots = o.material.map(m => {
     const swap = mat.get(m);
     if (swap) changed = swap.name;
     return swap?.to ?? m;
   });
+  if (changed) o.material = slots;
   return changed;
 }
 

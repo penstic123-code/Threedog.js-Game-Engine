@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
-import { deriveTslColor, deriveTslScalar } from '../src/raySceneRules.js';
+import { collectRayDraws, deriveTslColor, deriveTslScalar } from '../src/raySceneRules.js';
+import { readFileSync } from 'node:fs';
 import { MeshBasicMaterial, MeshStandardMaterial, BoxGeometry, Mesh } from 'three';
 import { syncRayMaterial, emissiveOf } from '../src/raySceneRules.js';
 import { emitterVerdict, EmitterTable } from '../src/emitters.js';
 import { refreshMaterial } from '../src/ray/materials.js';
+
+{
+  const slots = [new MeshBasicMaterial(), new MeshStandardMaterial()];
+  const mesh = new Mesh(new BoxGeometry(), slots);
+  const draws = [];
+  collectRayDraws(mesh, draws);
+  assert.deepEqual(draws.map(d => d.material), slots);
+  slots[0].visible = false;
+  draws.length = 0;
+  collectRayDraws(mesh, draws);
+  assert.deepEqual(draws.map(d => d.material), [slots[1]]);
+  const guide = JSON.parse(readFileSync(new URL('../bin/control.generated.json', import.meta.url))).topics['quality.ddgi'];
+  assert.match(guide, /geometry groups/i);
+}
 
 const aNode = { value: 3 }, bNode = { value: 2 };
 const smooth = { method: 'smoothstep', aNode: { value: 0 }, bNode: { value: 1 }, cNode: { value: 0.25 } };

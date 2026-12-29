@@ -34,7 +34,7 @@ const hasFn = v => typeof v === 'function' || (v !== null && typeof v === 'objec
 
 /** Does a measure comparison hold? cmp = { gt: 0.15 } / { lt: 0.2, gte: 0 } (every key must hold) */
 function compare(audio, key, cmp) {
-  const ok = isObject(cmp) && Object.keys(cmp).length && Object.keys(cmp).every(k => k in COMPARE);
+  const ok = isObject(cmp) && Object.keys(cmp).length && Object.keys(cmp).every(k => Object.hasOwn(COMPARE, k));
   if (!ok) { warnOnce(fmt(STRINGS.compare, { key, got: JSON.stringify(cmp) })); return false; }
   const x = audio.measures.get(key)(audio.engine);
   return Object.entries(cmp).every(([k, v]) => COMPARE[k](x, v));

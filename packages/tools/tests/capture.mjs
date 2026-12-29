@@ -22,9 +22,9 @@ const frame = {
 
 /** A stand-in for the page: the hook runs against a renderer that draws through `hook` only */
 function hooked(renderer) {
-  const held = { engine: globalThis.engine, window: globalThis.window };
-  globalThis.engine = { renderer }; globalThis.window = {};
-  try { return { hook: hookScript(), draws: globalThis.window.__draws }; } finally { for (const [k, v] of Object.entries(held)) if (v === undefined) delete globalThis[k]; else globalThis[k] = v; }
+  const page = { engine: { renderer } };
+  const hook = Function('window', 'engine', 'return (' + hookScript + ')()')(page, { renderer: {} });
+  return { hook, draws: page.__draws };
 }
 
 export async function run({ check }) {
@@ -43,6 +43,20 @@ export async function run({ check }) {
   const gl = { getRenderTarget: () => null, setRenderTarget() {}, renderBufferDirect() {} }, g = hooked(gl);
   gl.renderBufferDirect({}, {}, mesh.geometry, { type: 'MeshStandardMaterial', userData: {} }, mesh, null);
   check('on WebGLRenderer it still wraps renderBufferDirect', g.hook === 'renderBufferDirect' && g.draws.draws.length === 1);
+  const partial = { ...mesh, geometry: { ...mesh.geometry, drawRange: { start: 6, count: 12 } }, isInstancedMesh: true, count: 3 };
+  gpu._renderObjectDirect(partial, {}, {}, {}, null, { start: 12, count: 12 });
+  check('only the overlap of group and drawRange contributes triangles, once per instance', h.draws.draws.at(-1).tris === 6);
+  gl.renderBufferDirect({}, {}, { ...mesh.geometry, drawRange: { start: 294, count: Infinity } }, {}, mesh, null);
+  check('the last draw stops at the end of the index buffer', g.draws.draws.at(-1).tris === 2);
+  gpu._renderObjectDirect({ ...partial, count: 0 }, {}, {}, {}, null, null);
+  gpu._renderObjectDirect(partial, {}, {}, {}, null, { start: 24, count: 12 });
+  check('empty ranges and empty instance sets do not inflate the frame', h.draws.draws.length === 2 && h.draws.passes[0].draws === 2);
+  const instances = { ...mesh.geometry, isInstancedBufferGeometry: true, instanceCount: Infinity, _maxInstanceCount: 4 };
+  gl.renderBufferDirect({}, {}, instances, {}, mesh, null);
+  check('WebGL instancing respects the attribute limit when the requested count is unbounded', g.draws.draws.at(-1).tris === 400);
+  gpu._renderObjectDirect({ ...mesh, geometry: { ...instances, instanceCount: 6 } }, {}, {}, {}, null, null);
+  check('WebGPU uses the explicit geometry instance count', h.draws.draws.at(-1).tris === 600);
+  check('serialized capture uses the page-owned renderer even when a script shadows engine', h.hook === '_renderObjectDirect' && !!h.draws);
   check('a renderer with neither is refused, not reported as empty', hooked({ getRenderTarget: () => null }).hook === null);
   check('the renderer line says when a WebGPU game fell back', /WebGL2 \(fallback: WebGPU was asked for, no adapter; this is not a WebGPU picture\) on SwiftShader · software browser/.test(rendererLine({ requested: 'webgpu', backend: 'webgl2', reason: 'no adapter', gpu: 'SwiftShader' }, 'software')));
 

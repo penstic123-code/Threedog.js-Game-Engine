@@ -102,11 +102,14 @@ export const STATIC_TOOLS = {
       full: { type: 'boolean', description: 'task: also the other routes; card: also the example code; read: the whole section' } }, required: [] },
     // the answers of `threedog how` (how-answer.mjs): one field each, the same as its flags
     run: async (dir, a) => {
+      const modes = ['task', 'browse', 'card', 'read'].filter(k => String(a[k] ?? '').trim());
+      if (modes.length > 1) return { ok: false, text: 'Pick one how mode: ' + modes.join(' or ') + '.', data: null };
       const how = await import('../how-answer.mjs'), full = !!a.full;
-      if (a.read) return how.readDoc(String(a.read).trim(), { dir, full });
-      if (a.card) return how.card(dir, String(a.card).trim(), { full });
-      if (a.browse) return how.browse(a.browse === 'categories' ? '' : String(a.browse).trim(), dir);
-      return how.answer(dir, String(a.task ?? '').trim(), { full, reuseWorker: true });
+      const input = String(a[modes[0]] ?? '').trim();
+      if (modes[0] === 'read') return how.readDoc(input, { dir, full });
+      if (modes[0] === 'card') return how.card(dir, input, { full });
+      if (modes[0] === 'browse') return how.browse(input === 'categories' ? '' : input, dir);
+      return how.answer(dir, input, { full, reuseWorker: true });
     },
   },
   // read-only on purpose: adding and pulling write files and stay commands (threedog lib add / pull)

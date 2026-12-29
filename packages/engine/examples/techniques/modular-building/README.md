@@ -1,10 +1,10 @@
-Modular buildings on a grid: parameterized wall / window / door / roof / trim modules, an assembler for buildings and seeded streets, any style.
+Modular buildings on a grid: assemble your own house from wall pieces, windows, doors, roof and trim, or generate seeded streets.
 
 # Modular buildings (technique example)
 
 A kit of building pieces made in code, snapped to a grid and assembled into buildings and whole streets, with the colours and materials left to
 the game. The pieces are plain on purpose: the same kit draws a cozy town, a gray block-out or a cold sci-fi row by swapping one set of
-materials and one set of trim profiles. `threedog lib pull modular-building` copies this README and `kit.js`, the whole technique: import `kit.js` from your game
+materials and one set of trim profiles. `threedog lib pull modular-building --examples` copies this README and `kit.js`, the whole technique: import `kit.js` from your game
 and give it your materials (the code below shows how). The engine never imports this folder; change anything. The engine repository also has a demo page next to them,
 which a pull does not copy: `main.js` and `picture/`, opened at `/modular-building.html` with `npm run dev` (`?set=gray|warm|cool`, `seed=1`, `count=10`,
 `view=street|close`, `batch=0|merge`). Nothing in a game depends on it.

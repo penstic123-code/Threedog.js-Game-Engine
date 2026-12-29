@@ -4,16 +4,16 @@
 // A throwing getter on spec.expectErrors, read by the runner after the body and outside its try, stands in for the crash. Runs the real runner on a throwaway game.
 // Also the ways a check passed while testing nothing: check(label, promise) without await (a Promise is truthy), a run() that never calls check, and
 // check(condition, 'name') with the arguments reversed (the name is always truthy).
-import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, TOOLS } from '../paths.mjs';
-import { leaveGames } from './fixtures/games-dir.mjs';
+import { temporaryGames } from './fixtures/games-dir.mjs';
 
 export const name = 'test runner: a spec rejected outside its body (browser crash) fails alone, later items run, the summary prints; a check given a Promise, an item with no checks and a check with reversed arguments fail';
 
 export async function run({ check }) {
-  const games = join(ROOT, 'games'), hadGames = existsSync(games), dir = join(games, 'zz-crash');
+  const { dirs: [dir], dispose } = temporaryGames('zz-crash');
   try {
     mkdirSync(join(dir, 'tests', 'specs'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'zz-crash', private: true, type: 'module' }));
@@ -28,7 +28,7 @@ export async function run({ check }) {
   { name: 'zz crash E', url: '/', timeout: 3000, async run({ check }) { check(false, 'reversed'); } },
 ];\n`);
     // --verbose: the passing item B is printed by name too (the default prints failures only)
-    const r = spawnSync(process.execPath, [join(TOOLS, 'run.mjs'), '-w', 'zz-crash', '--jobs', '1', '--verbose', 'zz crash'], { cwd: ROOT, encoding: 'utf8', timeout: 240000 });
+    const r = spawnSync(process.execPath, [join(TOOLS, 'run.mjs'), '-w', dir, '--jobs', '1', '--verbose', 'zz crash'], { cwd: ROOT, encoding: 'utf8', timeout: 240000 });
     const out = r.stdout + r.stderr;
     check('the crashed item is reported as failed with the reason', /✗ zz crash A/.test(out) && /simulated browser crash/.test(out), out.slice(-600));
     check('the next item still runs', /✓ zz crash B/.test(out), out.slice(-600));
@@ -37,7 +37,6 @@ export async function run({ check }) {
     check('a check with the condition first fails and says the name comes first', /✗ zz crash E/.test(out) && /first argument must be the name/.test(out), out.slice(-600));
     check('the summary line prints and the exit code is non-zero', /\nTotal: \d+ checks in 5 items/.test(out) && r.status === 1, `exit ${r.status} ${out.slice(-300)}`);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-    leaveGames(hadGames);
+    dispose();
   }
 }

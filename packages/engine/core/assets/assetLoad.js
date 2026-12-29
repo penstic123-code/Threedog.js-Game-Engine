@@ -385,7 +385,8 @@ export async function generated(assets, name, build, params, task, received = nu
   const same = JSON.stringify(params ?? null);
   const ctx = { palette: assets.palette, engine: assets.engine };   // a function() generator reads this.palette
   const colored = Object.keys(assets.palette).length > 0;
-  const baked = (await bakedIndex(assets))[name];
+  const index = await bakedIndex(assets);
+  const baked = Object.hasOwn(index, name) ? index[name] : null;
   task.signal.throwIfAborted();   // the generator has not run yet: an ended load need not start it
   // npm run bake has no engine, so a baked file carries no palette: with one set, only a hand-made file (source: 'file') stands in for the generator
   const bakedOk = baked && JSON.stringify(baked.params ?? null) === same && (!colored || baked.source === 'file');

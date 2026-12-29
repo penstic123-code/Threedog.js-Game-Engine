@@ -76,6 +76,14 @@ try {
   if (names().includes('pre') || names().includes('B')) fail(`culled passes still ran: ${names()}`);
   if (meanDiff(off, ref) !== 0) fail(`B off: picture differs from the reference by ${meanDiff(off, ref)}`);
 
+  const other = await new NativeRenderer({ width: W, height: H, warp: process.argv.includes('--warp') }).init();
+  try {
+    other.beginFrame();
+    const empty = other.frame.describe();
+    if (empty.standIns !== 0 || empty.culled.length) fail('empty renderer inherited another frame table');
+    if (meanDiff(draw(3), ref) !== 0 || !frame.describe().standIns) fail('returning to the gated renderer lost its stand-in');
+  } finally { await other.dispose(); }
+
   frame.gate(B, true, { standIn: 'white' });
   const back = draw(3);
   console.log(`gate-test: back on: culled ${JSON.stringify(frame.describe().culled)}; passes ${names().join(',')}; mean diff vs before ${meanDiff(back, on)}; shader compiles after warm-up ${compiles - c0}`);

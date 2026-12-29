@@ -82,12 +82,12 @@ export function makeBrowserWindow(engine, opts) {
   injectUICSS();
   const w = document.createElement('div'); w.className = `threedog-ui threedog-win threedog-win-${id}`; w.hidden = true; engine.ui.root.appendChild(w);
   const tools = templateTools(engine);
-  if (typeof onAction === 'function') {
-    w.addEventListener('click', ev => {
-      const b = /** @type {HTMLElement} */ (ev.target).closest?.('[data-act]');
-      if (b && w.contains(b)) onAction(b.dataset.act, { ...b.dataset });
-    });
-  }
+  const click = typeof onAction === 'function' ? (/** @type {MouseEvent} */ ev) => {
+    const b = /** @type {HTMLElement} */ (ev.target).closest?.('[data-act]');
+    if (b && w.contains(b)) onAction(b.dataset.act, { ...b.dataset });
+  } : null;
+  if (click) w.addEventListener('click', click);
+  let removed = false, closeButton = null;
   const hide = () => {
     w.hidden = true;
     ctx?.remove(); ctx = null;
@@ -99,20 +99,30 @@ export function makeBrowserWindow(engine, opts) {
     focusId: 'win-' + id,
     get open() { return !w.hidden; },
     refresh() {
-      if (w.hidden) return;
+      if (w.hidden || removed) return;
+      const owner = ctx;
       const tpl = engine.ui.templates[id];
       const body = tpl && !isModulePart(tpl) ? tpl(data(), tools) : render(data(), tools);
       const hint = hintAction ? `<span class="threedog-win-hint">${esc(engine.input.label(hintAction))}</span>` : '';
-      w.innerHTML = `<div class="threedog-win-head"><span>${esc(title())}</span><span>${hint}${closable ? ` <button class="threedog-btn threedog-close" type="button">${esc(engine.i18n.t('common.close'))}</button>` : ''}</span></div>${body}`;
-      if (closable) w.querySelector('.threedog-close').onclick = () => api.toggle(false);
+      const html = `<div class="threedog-win-head"><span>${esc(title())}</span><span>${hint}${closable ? ` <button class="threedog-btn threedog-close" type="button">${esc(engine.i18n.t('common.close'))}</button>` : ''}</span></div>${body}`;
+      if (removed || owner !== ctx) return;   // a render callback may have closed or replaced this view
+      w.innerHTML = html;
+      if (closable) {
+        if (closeButton) closeButton.onclick = null;
+        closeButton = w.querySelector('.threedog-close');
+        closeButton.onclick = () => api.toggle(false);
+      }
     },
     toggle(on = w.hidden) {
-      if (on === !w.hidden) return;
+      if ((removed && on) || on === !w.hidden) return;
       if (on) {
         const own = engine.input.pushOwn('win-' + id);
         ctx = own; w.hidden = false;
         try {
-          focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null), nav: () => w });
+          // Installing navigation releases pointer lock. Own the handle first so a synchronous close or error can remove it.
+          focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null) });
+          focus.setNav(() => w);
+          if (ctx !== own) return;
           api.refresh();
         } catch (err) { if (ctx === own) hide(); throw err; }
         if (ctx !== own) return;
@@ -122,7 +132,16 @@ export function makeBrowserWindow(engine, opts) {
   };
   const subs = [engine.events.on('i18n:change', () => api.refresh()), engine.events.on('input:rebind', () => api.refresh())];
   // a window made at runtime (or by a module: ctx.track(createWindow(...))) goes away whole: closed, its listeners and its element removed
-  api.remove = () => { api.toggle(false); for (const s of subs) s.remove(); w.remove(); };
+  api.remove = () => {
+    if (removed) return;
+    // Closing emits ui:close synchronously. A handler must not reclaim input for a detached window.
+    removed = true;
+    if (click) w.removeEventListener('click', click);
+    if (closeButton) closeButton.onclick = null;
+    api.toggle(false);
+    for (const s of subs) s.remove();
+    w.remove();
+  };
   return api;
 }
 

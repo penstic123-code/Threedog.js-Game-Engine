@@ -5,7 +5,7 @@ import { Vector2 } from 'three/src/math/Vector2.js';
 import { native } from '../addon.js';
 import { QUALITY_RATIOS } from '../upscale/UpscaleNode.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
-import { LEVELS, PRESETS, POINT_LEVELS, levelIn } from '../../../engine/render/graphics.js';
+import { LEVELS, PRESETS, POINT_LEVELS, hasPreset, levelIn } from '../../../engine/render/graphics.js';
 
 
 // What each level of a graphics point turns into here: precision levers only, the same on both paths.
@@ -27,8 +27,8 @@ export const CACHE_TABLE_DOWN = Math.min(...Object.values(CACHE).map(c => c.down
 // the levels each point declares are the engine's (POINT_LEVELS, render/graphics.js): a level a preset names that the point lacks lands on its nearest
 /** The settings of a preset of the engine's table (render/graphics.js PRESETS): { shadows, lightShadows, gi, renderScale }, what Quality reads. Tools and tests that have no engine pass this. @param {string} name */
 export function presetSettings(name) {
+  if (!hasPreset(PRESETS, name)) throw codedError('native-quality-option', `quality: unknown preset '${String(name)}' (expected ${Object.keys(PRESETS).join(' | ')})`);
   const p = PRESETS[name];
-  if (!p) throw codedError('native-quality-option', `quality: unknown preset '${name}' (expected ${Object.keys(PRESETS).join(' | ')})`);
   return { ...Object.fromEntries(Object.entries(POINT_LEVELS).map(([k, lv]) => [k, levelIn(p, k, lv)])), renderScale: p.renderScale ?? 1 };
 }
 // the 'ao' effect's defaults (render/fx/ao.tsl.js), for a Quality that has no engine to ask

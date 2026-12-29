@@ -66,6 +66,7 @@ class Owned {
     this._snapArr = null;
     this._cur = [];
     this._onChange = spec.onChange;
+    this._revision = 0;
     /** @type {'play' | 'always' | 'game'} who ends a takeover with the playthrough (see defineOwned) */ this.scope = spec.scope ?? 'play';
     /** @type {{ remove(): void } | null} the takeover's entry in the session scope, while the game holds the property */ this._held = null;
     // once: the engine never writes it, it only keeps the value read here (renderer.toneMapping). So a direct write is the documented way to change it (yielding warns
@@ -137,6 +138,7 @@ class Owned {
     // writer and scope so the same owner can retry the hand-back.
     try { if (was !== mode) this._onChange?.(this); }
     catch (error) { this.mode = was; this.by = writer; this.at = at; throw error; }
+    this._revision++;
     this._scope(was);
   }
   /**
@@ -181,7 +183,7 @@ export function defineOwned(engine, spec) {
   if (typeof spec.levels?.manual !== 'string' || !spec.levels.manual) throw codedError('owned-misuse', `defineOwned(engine, { id: '${spec.id}', levels: { manual } }): levels.manual is required, the copyable takeover call the warning quotes, e.g. levels: { manual: "engine.view.manual('far')" }`);
   const reg = engine._owned ??= new Map();
   const o = new Owned(engine, spec);
-  const old = reg.get(spec.id); if (old) live.delete(old);
+  const old = reg.get(spec.id); if (old) dropOwned(engine, [old]);
   reg.set(spec.id, o); live.add(o);
   engine._picture?.owned(o);   // dev server only: who writes it (core/inspect/pictureWriters.js)
   return o;
@@ -200,7 +202,13 @@ export function movedOwned(engine, moved) {
   }
 }
 /** Remove registrations (a module disposed) @param {any} engine @param {Iterable<{ id: string }>} list */
-export function dropOwned(engine, list) { for (const o of list) { live.delete(o); if (engine._owned?.get(o.id) === o) engine._owned.delete(o.id); } }
+export function dropOwned(engine, list) {
+  for (const o of list) {
+    live.delete(o);
+    if (o._held) { engine._runtime.release(o._held); o._held = null; }
+    if (engine._owned?.get(o.id) === o) engine._owned.delete(o.id);
+  }
+}
 
 /** Registered properties of one part whose key is `key` or starts with `key.` (no keys: all of the part) */
 function ownedOf(engine, part, keys) {
@@ -221,8 +229,13 @@ export function manualVerb(engine, part, keys, on = true, by = 'game') {
     const known = [...new Set(ownedOf(engine, part).map(o => o.key))];
     throw codedError('owned-misuse', `engine.${part}.manual(${keys === undefined ? '' : JSON.stringify(keys)}): ${known.length ? `no engine-written key matches; keys: ${known.join(', ')}` : 'the engine writes nothing of this part on its own right now (nothing to take over)'}`);
   }
-  for (const o of hit) o.manual(on, by);
-  return { remove: () => { for (const o of hit) o.manual(false); } };
+  const revisions = hit.map(o => { o.manual(on, by); return o._revision; });
+  return { remove: () => {
+    if (!on) return;
+    for (const [i, o] of hit.entries()) {
+      if (engine._owned?.get(o.id) === o && o._revision === revisions[i]) o.manual(false);
+    }
+  } };
 }
 
 /** describe().owned: { id: { part, key, writer, manual? } } (undefined when nothing is registered) */

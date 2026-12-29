@@ -154,13 +154,14 @@ export async function run({ check }) {
     rootPkg.workspaces.includes('packages/arch') && ADDONS_REL.includes('packages/arch'),
     JSON.stringify({ workspaces: rootPkg.workspaces, ADDONS_REL }));
 
-  // 1. All 5 entry points import cleanly in headless Node and match root barrel
-  const [rootMod, wfcMod, bldMod, dngMod, roadMod] = await Promise.all([
+  // 1. All 6 entry points import cleanly in headless Node and match root barrel
+  const [rootMod, wfcMod, bldMod, dngMod, roadMod, layoutMod] = await Promise.all([
     import('@threedog/arch'),
     import('@threedog/arch/wfc'),
     import('@threedog/arch/building'),
     import('@threedog/arch/dungeon'),
     import('@threedog/arch/roads'),
+    import('@threedog/arch/layout'),
   ]);
 
   const missingExports = [
@@ -168,14 +169,15 @@ export async function run({ check }) {
     ...['createModularBuilding'].filter(k => typeof bldMod[k] !== 'function' || rootMod[k] !== bldMod[k]),
     ...['generateDungeon'].filter(k => typeof dngMod[k] !== 'function' || rootMod[k] !== dngMod[k]),
     ...['generateRoadNetwork'].filter(k => typeof roadMod[k] !== 'function' || rootMod[k] !== roadMod[k]),
+    ...(typeof layoutMod.inspectLayout === 'function' && rootMod.inspectLayout === layoutMod.inspectLayout ? [] : ['inspectLayout']),
     ...(typeof rootMod.disposeArch === 'function' ? [] : ['disposeArch']),
   ];
-  check('@threedog/arch root and all 4 subpath entry points export exact matching bindings',
+  check('@threedog/arch root and all 5 subpath entry points export exact matching bindings',
     missingExports.length === 0,
     JSON.stringify({ missingExports }));
 
-  // TypeScript .d.ts syntax validation on all 5 declaration files
-  const dtsFiles = ['index.d.ts', 'wfc.d.ts', 'building.d.ts', 'dungeon.d.ts', 'roads.d.ts'].map(f => join(archDir, f));
+  // TypeScript .d.ts syntax validation on all 6 declaration files
+  const dtsFiles = ['index.d.ts', 'wfc.d.ts', 'building.d.ts', 'dungeon.d.ts', 'roads.d.ts', 'layout.d.ts'].map(f => join(archDir, f));
   const dtsProg = ts.createProgram(dtsFiles, {
     noEmit: true,
     skipLibCheck: true,
@@ -188,7 +190,7 @@ export async function run({ check }) {
     const sf = dtsProg.getSourceFile(f);
     return sf ? dtsProg.getSyntacticDiagnostics(sf).map(d => `${f}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`) : [`missing ${f}`];
   });
-  check('all 5 @threedog/arch .d.ts files parse with zero syntax errors',
+  check('all 6 @threedog/arch .d.ts files parse with zero syntax errors',
     dtsErrs.length === 0,
     dtsErrs.join(' | '));
 

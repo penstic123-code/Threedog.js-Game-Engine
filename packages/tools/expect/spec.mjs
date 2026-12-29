@@ -33,7 +33,7 @@ export function checkResults(results, { point, check }) {
 const readingRun = (mine, point, size = null) => async ({ ev, page, check }) => {
   if (size) await page.setViewportSize({ width: size[0], height: size[1] });   // the point's own size, as shot and the hub use it
   // a new size reaches canvas, camera and UI root on the next engine.dev.step (no frame loop to do it on a stepped page)
-  if (size) await page.evaluate(() => engine.dev.step(1 / 60, { render: false, describe: false }));
+  if (size) await page.evaluate(() => window.engine.dev.step(1 / 60, { render: false, describe: false }));
   await waitLoaded(page);   // the same two steps as shot's openShotPage: a number read while the world is still arriving is not the game's
   await settleUi(page);
   const { describe, halted, seen } = await ev(PAGE_FACTS, seenTargets(mine));
@@ -44,7 +44,7 @@ const readingRun = (mine, point, size = null) => async ({ ev, page, check }) => 
     else picture = lk.numbers;
   }
   // the kind written next to the renderer (as shot writes it) is the one the page really drew with: GPU by default, software under --software
-  const r = await ev(() => engine.describe().renderer);
+  const r = await ev(() => window.engine.describe().renderer);
   const backend = `${drawnBy(r)} · ${rendererKind(r?.gpu)}`;
   checkResults(evaluate(mine, assemble({ describe, halted, picture, backend, seen }), { point }), { point, check });
 };

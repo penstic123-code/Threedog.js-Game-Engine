@@ -421,11 +421,18 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     if (old) drop(rec, old);
   }
 
+  /** @typedef {(scene: import('three').Object3D, copy: object, index: number) => import('three').Object3D} StageCopy */
+  /** @typedef {{ baking?: boolean, stagedTextures?: object[], replaceTextures?: boolean, stageCopy?: StageCopy }} StageOptions */
+  /** @typedef {(commit: () => void) => void | Promise<void>} Defer */
+
   /**
    * Two-phase whole-record atomic replacement:
    * Phase 1 stages the new source lease and every eligible copy's clone + flags + lease without mutating live state.
    * If any copy fails to stage (e.g. second copy failure), every candidate lease is rolled back and all live copies/source remain untouched.
    * Phase 2 commits metadata, swaps live copies synchronously, and retires old leases last.
+   * @param rec
+   * @param scene
+   * @param {StageOptions & { commitMeta?: () => void }} [options]
    */
   function publishAtomic(rec, scene, { baking = false, stagedTextures = null, replaceTextures = false, commitMeta = null, stageCopy = cloneModel } = {}) {
     const previous = rec.scene;
@@ -514,6 +521,14 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
 
   // A tick-boundary callback may run after another reload, release or shutdown.
   const current = (rec, gen) => records.get(rec.source) === rec && rec.gen === gen;
+  /**
+   * @param rec
+   * @param {number} gen
+   * @param scene
+   * @param {Defer} defer
+   * @param {() => void} commitMeta
+   * @param {StageOptions} [options]
+   */
   async function publish(rec, gen, scene, defer, commitMeta, { baking = false, stagedTextures = null, replaceTextures = false, stageCopy = cloneModel } = {}) {
     let taken = false, open = true, failedInAtomic = false;
     try {
@@ -562,7 +577,10 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     return true;
   }
 
-  /** Bakes `rec` in the worker and swaps the result in when done. A newer reload (rec.gen) makes an older bake's result stale: it is dropped. */
+  /** Bakes `rec` in the worker and swaps the result in when done. A newer reload (rec.gen) makes an older bake's result stale: it is dropped.
+   * @param rec
+   * @param {{ force?: boolean, defer?: Defer, onBaked?: () => void }} [options]
+   */
   function startBake(rec, { force = false, defer, onBaked } = {}) {
     const gen = rec.gen, source = rec.source;
     rec.t0 = performance.now(); rec.error = null;
@@ -706,7 +724,8 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
    * The source file changed (hot reload): two stages. 1) the raw file is parsed and swapped into every live copy now; 2) it is baked in the worker and the baked
    * version swaps in. Copies, wrapper objects and the game's references stay the same. A file that cannot be read keeps the old content on screen and reports
    * asset-load-failed. `force` rebakes even when the source file looks unchanged (an image beside the glb changed).
-   * @param {{ force?: boolean, defer?: (fn: Function) => Promise<void>, onStage?: (stage: 'raw' | 'baked') => void }} o
+   * @param {string} file
+   * @param {{ force?: boolean, defer?: Defer, onStage?: (stage: 'raw' | 'baked') => void, _stageCopy?: StageCopy }} [options]
    */
   async function reload(file, { force = false, defer = fn => fn(), onStage = () => {}, _stageCopy = cloneModel } = {}) {
     const rec = recordOf(file);

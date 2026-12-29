@@ -118,6 +118,10 @@ export const isThenable = v => typeof /** @type {any} */ (v)?.then === 'function
  */
 export function syncOnly(r, what, strict = false) {
   if (!isThenable(r)) return;
+  // Calling a custom thenable could start work the synchronous caller refused.
+  if (r instanceof Promise) r.catch(() => {
+    // Already running. Suppress a second, unhandled rejection after the error below.
+  });
   const text = `${what} returned a Promise, but it must be synchronous: the engine does not wait for it, so what it does after its first await escapes the rollback, error handling or save transaction around it. Do the async work outside (await it first, then call this with the result) and keep this callback plain`;
   if (DEV || strict) throw codedError('engine-misuse', text);
   warnOnce(coded('engine-misuse', text), what);

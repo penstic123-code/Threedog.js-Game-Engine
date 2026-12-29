@@ -14,6 +14,14 @@ function setup(capacity = 1) {
   return { a, b, table, events };
 }
 
+test('the transfer dry run agrees with a no-op on the same container', () => {
+  const { a, table } = setup(2);
+  a.change('coin', 1);
+  assert.equal(a._accepts(a, 'coin', 1), 0);
+  assert.equal(table.transfer(a, a, 'coin', 1), 0);
+  assert.equal(a.count('coin'), 1);
+});
+
 for (const action of ['trade', 'transfer']) test(action + ' commits before the removal listener can claim the last slot', () => {
   const { a, b, table, events } = setup();
   a.change('old', 1);

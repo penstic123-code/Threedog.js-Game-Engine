@@ -461,6 +461,7 @@ createEngine({ cameras: true }).cameras.add;
 runGame({ gameplay: true }, e => { e.cameras.add; e.rays.pick; });
 import { connect, type NativeClient } from '${indexDtsImport.replace(/index$/, 'client')}';
 import { sky, vegetation } from '@threedog/kits/open-world';
+import { bloom, vignette, grain, lut, dof, outline } from '@threedog/post-effects';
 import { ease, sampleGrid } from 'threedog';
 import { wind } from 'threedog/tsl';
 import { synthSfxSamples, listSfxPresets } from '@threedog/synth';
@@ -493,8 +494,20 @@ async function verifyPositive() {
   createEngine().saves.list();
   createEngine({state:true}).saves.list();
   const engine = createEngine({ tools: true, title: 'dx-test', headless: true, picture: false });
+  engine.gfx.post.add(bloom());
+  engine.gfx.post.add(vignette());
+  engine.gfx.post.add(grain({ amount: 0.05 }));
+  engine.gfx.post.add(lut());
+  engine.gfx.post.add(dof());
+  engine.gfx.post.add(outline({ strength: 0.6, mode: 'both' }));
+  engine.gfx.post.add({ node: (input, ctx) => { void ctx.borrowRenderer; return input; } });
   const descRes: DescribeCapabilitiesResult = engine.describe('capabilities');
   const caps: NativeCapabilities = descRes.capabilities;
+  const probedSupport: boolean = engine.frameGen.describe({ probe: true }).supported;
+  // @ts-expect-error read-only snapshots can report 'unknown' before probing
+  const uncheckedSupport: boolean = engine.frameGen.describe().supported;
+  // @ts-expect-error capabilities preserves the same unprobed state
+  const uncheckedCaps: boolean = caps.active.frameGen!.supported;
   const entryName: string = caps.entry;
   caps.attribution?.exposure.conflicts.forEach(c => c.fix.toUpperCase());
   caps.attribution?.quality.controller.toUpperCase();
@@ -623,6 +636,10 @@ async function verifyPositive() {
   const step = await client.call('engine.step', { frames: 2, render: false });
   const count: number = step.rendered;
   const tick: number = step.after.simTick;
+  const status = await client.call('engine.status', { sources: true });
+  const action: 'inspect' | 'none' | 'reload' | 'restart' | undefined = status.sources?.plan.action;
+  status.sources?.plan.reload.map(({ kind, path }) => kind + ':' + path);
+  status.sources?.sourceRoot?.toUpperCase();
   const reply = await client.call('engine.capabilities', { prefix: 'game.' }, { meta: true });
   const method: string = reply.value.methods[0].name;
   await client.call('input.sequence', { steps: [
@@ -920,6 +937,16 @@ await check('01d.5', 'Snapshot 5: RT enabled with genuinely unsynced custom mate
   };
   const c = describeCapabilities(rtUnsyncedEngine);
   assert.equal(c.active.path, 'rays');
+  for (const [supported, requiresRestart, enabled, recommend] of [
+    [true, false, false, true], ['unknown', false, false, false],
+    [false, false, false, false], [true, true, false, false], [true, false, true, false],
+  ]) {
+    const frameGen = { describe: () => ({ supported, probed: supported !== 'unknown', requiresRestart, enabled }) };
+    const snapshot = describeCapabilities({ ...rtUnsyncedEngine, frameGen }, { help: true });
+    assert.equal(snapshot.active.frameGen.supported, supported);
+    assert.equal(snapshot.help.some(h => h.includes('frameGen.enable')), recommend,
+      'frame generation recommendation for ' + JSON.stringify(snapshot.active.frameGen));
+  }
   const unsynced = c.diagnostics.find(d => d.code === 'ray-unsynced-material');
   assert.ok(unsynced, 'must report ray-unsynced-material diagnostic when RT has unsynced TSL material');
   assert.ok(unsynced.materials.includes('custom-water'), 'diagnostic must identify unsynced material name');
@@ -1285,7 +1312,7 @@ if (!LIVE) {
             });
             e.gfx.post.add((await import('@threedog/post-effects')).bloom({ strength: 0.2 }));
             e.gfx.post.add((await import('@threedog/post-effects')).vignette({ strength: 0.2 }));
-            e.gfx.post.add((await import('@threedog/post-effects')).grain({ strength: 0.05 }));
+            e.gfx.post.add((await import('@threedog/post-effects')).grain({ amount: 0.05 }));
             e.gfx.post.add({ name: 'extraTint', slot: 'ldr', node: input => input });
             await e.start();
             await mod.runFrames(e, 3);

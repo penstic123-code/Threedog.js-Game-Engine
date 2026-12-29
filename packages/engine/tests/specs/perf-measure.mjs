@@ -2,6 +2,50 @@
 // results (terrain chunks, vegetation, colliders, GPU upload, stream builds) is split in stages and readable from describe().perf.apply and the budget.
 export const specs = [
   {
+    name: '[guard] PERF browser draw counters include shadow passes and exclude previous runs',
+    url: '/tests/perf/index.html?mode=engine&n=80&ao=0&autoExposure=0',
+    async run({ check, ev }) {
+      const rows = await ev(() => {
+        const info = engine.renderer.info.render;
+        return [2, 4].map(frames => {
+          const r = window.bench.run(frames);
+          return { frames, draws: r.drawCalls, frame: info.drawCalls, updates: r.shadowRenders, shadows: r.shadowCalls };
+        });
+      });
+      check('draws match the final frame in each sample', rows.every(r => r.draws === r.frame && r.frame > 0), JSON.stringify(rows));
+      check('the shadowed fixture measures updates per frame and real caster draws',
+        rows.every(r => r.updates > 0 && r.updates <= r.frames && r.shadows > 0), JSON.stringify(rows));
+    },
+  },
+  {
+    name: '[guard] PERF job timing: frame numbers advance without drawing and restart with the profile',
+    url: '/tests/threads/',
+    async run({ check, ev }) {
+      const rows = await ev(async () => {
+        const { mk, createEngine } = threedogThreads;
+        const e = mk(createEngine, 'pm-job-cycles', { threads: 0 });
+        try {
+          await e.start();
+          e.dev.halt();
+          await e.dev.loadTools();
+          const step = () => e.dev.step(1 / 60, { render: false, describe: false });
+          await step();
+          const sample = async n => {
+            e.dev.profile(true);
+            for (let i = 0; i < n; i++) {
+              const pending = e.jobs.add(() => i, { label: 'cycle-' + i });
+              await step();
+              await pending;
+            }
+            return e.dev.inspect.perf({ top: 8 }).jobs.filter(j => j.label.startsWith('cycle-')).sort((a, b) => a.seq - b.seq).map(j => j.frame);
+          };
+          return [await sample(2), await sample(1)];
+        } finally { e.dispose(); }
+      });
+      check('each step is labeled with its profiling cycle', JSON.stringify(rows) === '[[1,2],[1]]', JSON.stringify(rows));
+    },
+  },
+  {
     // a module first timed after start got a ring of zeros and was judged by the global sample count, so it read 0 ms for up to 300 cycles;
     // and a level loaded during play counted its start-up cost as play (the settle clear ran only once, after start)
     name: '[guard] PERF module timing: a late module is judged on its own cycles, and a load during play clears timing again once it settles',

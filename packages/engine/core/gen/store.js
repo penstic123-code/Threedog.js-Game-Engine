@@ -129,10 +129,12 @@ export class GenStore {
     if (!this.dev) return this.keys?.code ?? null;
     if (this._codes.has(src)) return this._codes.get(src);
     if (sync) return null;
-    return this.assetKey({ name, src, params: null }).then(({ info }) => { const k = info?.key ?? null; this._codes.set(src, k); return k; });
+    // A hot edit replaces the map. Late replies belong only to the old one.
+    const codes = this._codes;
+    return this.assetKey({ name, src, params: null }).then(({ info }) => { const k = info?.key ?? null; codes.set(src, k); return k; });
   }
   /** Forget the hashes asked of the dev server (a file changed) */
-  forgetCodes() { this._codes.clear(); }
+  forgetCodes() { this._codes = new Map(); }
   /**
    * The content hash of a file a kind reads as an input (`inputs: { x: { file } }`, a path under the site root such as 'textures/a.png'). Dev: the server's hash of the file; release: the one
    * the build wrote into gen/keys.json `files`; with neither (a test, a plain server) the bytes are fetched and hashed here. A string at once when known, else a Promise of it;
@@ -143,10 +145,11 @@ export class GenStore {
     if (!this.dev && this.keys?.files?.[path]) return this.keys.files[path];
     if (this._files.has(path)) return this._files.get(path);
     if (sync) return null;
+    const files = this._files;
     const ask = this.dev
       ? this._fetch('file', { method: 'POST', body: JSON.stringify({ path }) }).then(r => (r.ok ? r.json() : null)).then(j => j?.hash ?? null).catch(() => null)
       : Promise.resolve(null);
-    return ask.then(async hash => { hash ??= hashValue(new Uint8Array(await this.fileBytes(path))); this._files.set(path, hash); return hash; });
+    return ask.then(async hash => { hash ??= hashValue(new Uint8Array(await this.fileBytes(path))); files.set(path, hash); return hash; });
   }
   /** The bytes of a file input (what a kind's run reads) @param {string} path @returns {Promise<ArrayBuffer>} */
   async fileBytes(path) {
@@ -155,7 +158,7 @@ export class GenStore {
     return r.arrayBuffer();
   }
   /** Forget the file hashes (a file input changed on disk or a new build): the next key asks again */
-  forgetFiles() { this._files.clear(); }
+  forgetFiles() { this._files = new Map(); }
   /** A file of the content table, or null @param {string} id @param {string} ext @returns {Promise<ArrayBuffer | null>} */
   async read(id, ext) {
     try {

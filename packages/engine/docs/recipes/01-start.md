@@ -2,14 +2,14 @@
 
 > **Covers:** project setup, third person (§6), first person (§13), 2D and tested examples (§14).
 > **Use when:** starting a game or adding walking, camera, collision, saves or menus.
-> **Shortest:** `threedog init games/my-game` (`npx threedog init` outside the repo). Or: about twenty lines (§7); first person changes three of them (§13); a 2D blank start: `threedog init games/my-game --2d`, or a 2D tile map example: `--example side2d` or `--example oblique2d` (§14). Or: the section for your task, printed by `threedog how`.
-> **Sections:** 1 One-command setup (preferred) · 2 Creating the files by hand (to · 3 Verify · 4 Feel presets (opt-in) · 5 Canvas size: full window, a page · 6 Third-person start: walking, camera, save, pause, · 7 About twenty lines · 8 What each line gives · 9 Where it stops · 10 Talk, press E, a counter · 11 Not worth it for a small · 12 A model made in code, placed · 13 First-person start: walk and collide with · 14 Common tasks, complete · Pickup: something to take that goes · Custom picture piece: your own three.js · Saved game value: a number that · Input action: your own key · Rain effect: weather with its particles · Custom NPC behaviour: your own rule · Custom path source: paths that do · Two areas built in code: the · Climb a ladder: your own movement, · In an existing game: pickup · In an existing game: saved value · In an existing game: press a · In an existing game: after a · In an existing game: steer the
+> **Shortest:** `npx threedog init --web` in a new Web game folder. Use §7 for a walking player or §14 for a playable 2D example.
+> **Sections:** 1 Setup · 2 Files · 3 Verify · 4 Presets · 5 Canvas and hosts · 6 Third person · 7 Starter code · 8 Services · 9 Customization · 10 Talk and interact · 11 Small games · 12 Models · 13 First person · 14 2D starts and tile map examples · 15 Common tasks, complete
 
 Goal: a game with its own page, modules, content data and tests.
 
 For routine changes, predict the changed behavior and one thing that must stay unchanged. Check rules directly, then only the relevant transition from known state. Reuse an existing dev session for short inputs and visual checks. Leave unassisted discovery, control feel, art and audio, pacing, difficulty, fun and normal completion to the user. Give the starting point and what to assess. Keep measured results and pending human checks separate. Do not automate an entire playthrough without an explicit request.
 
-In a folder of your own, installed from npm: run `npx threedog init`, then `npm install`. In the engine repository: `threedog init games/my-game` creates `games/my-game/`. The rest of this page uses the repository form; read `games/my-game/` as your folder and `init` as `init`.
+In a new folder with `threedog` and `@threedog/tools` installed, run `npx threedog init --web`, then `npm install`. In the engine repository use `npx threedog init games/my-game --web`. Below, `games/my-game/` means your Web project folder.
 
 ## 1. One-command setup (preferred)
 ```
@@ -104,7 +104,7 @@ export default { items, startItems, places };
 ## 3. Verify
 1. `npm run map` -> generates `games/my-game/GAMEMAP.md`; check the "engine modules" and "page /" sections.
 2. `npm run check` -> content validation points out wrong file names, ids and clock-time formats; `threedog check --only types` finds misused engine APIs.
-3. `npm run shot -- -w my-game / --describe-only` -> the text has a `player` line with its position, the module list, and no "still loading".
+3. From the game folder run `npx threedog shot / --describe-only`. Check the module list. A player appears after you add one (§7).
 4. `npm test -w games/my-game` -> without `tests/specs/` a smoke test runs; gameplay specs: `COMMANDS.md` §"Running one game only" (a minimal example).
 5. To see the picture: `npm run shot -- -w my-game /`; while developing `npm run dev -- my-game` and read errors in `games/my-game/.threedog/errors.log`.
 
@@ -158,16 +158,15 @@ it asks `engine.host`. A host is an object with these members, typed as `EngineH
 A host lacking something answers "nothing" itself (`audioContext: () => null`, `storage: () => null`), so services carry no branch for it. the `store` option of saves and the `devices` option of input are the same idea one level down. A fake machine for a test without a browser: `tests/fixtures/fakeHost.mjs` builds an `Engine` in plain Node.
 A page's own code reads its query the same way, never `location` (check rule R80 covers examples and the game templates): `engine.host.params()` once the engine exists, `pageParams()` (from `threedog`) for a `createEngine` option that depends on it; the browser answers the address, a native run answers `--query`.
 ### Running on native D3D12 desktop
-Launch or screenshot the same `main.js` on Windows D3D12 native unchanged (workspace games or external folders; one GPU process at a time):
+These optional compatibility commands need the separate Native runtime and a built D3D12 addon on Windows. Check the entry for browser globals and DOM dependencies first. For a Web game use `npm run dev` or `npx threedog shot` in its folder.
 ```
 threedog dev [game|folder] --native
 threedog shot [game|folder] --native [--size 960x540] [--frames 12] [--preset high] [--no-rt] [--warp] [--play] [--out file.png]
 ```
-Low-level engine repository scripts: `node packages/native/bin/run.mjs <entry>` / `node packages/native/bin/shot.mjs <dir> <out>`. A DOM-only file starts with `// Browser side:`.
-Outside `host`: only DOM view files marked `// Browser side:` and `Threads.lane({ create })` Worker literals remain (a native host installs a global `Worker` shim).
+For a Native starter use its own launcher, `main.mjs` and `AGENTS.md`.
 
 ## 6. Third-person start: walking, camera, save, pause, menu
-The blank template's `main.js` plus a few lines, on any ground (terrain and a sky go on the same parts: recipes 17 and 18). The picture stays plain three.js in `picture/`.
+In the default Web starter, replace `main.js` with §7. It uses the generated `picture/index.js`. The `--blank` and 2D starters omit that file.
 
 ## 7. About twenty lines
 ```js
@@ -176,7 +175,6 @@ import { content, characters, hud } from '@threedog/kits/rpg';
 import { settings } from '@threedog/kits/open-world';
 import { presets } from '@threedog/kits/presets';
 import { createPicture } from './picture/index.js';
-import data from './content/index.js';
 
 const engine = createEngine({ canvas: document.getElementById('view'), renderer: 'webgpu', lights: false,
   bindings: { ...presets.bindings.walk, ...presets.bindings.interact },  // Shift runs, Space jumps, E uses; WASD, arrows and the pad stick are built in
@@ -188,7 +186,6 @@ engine.use(createPicture());
 const { picture } = engine;
 engine.colliders.add({ shape: 'field', fn: (x, z) => Math.abs(x) > 3 || Math.abs(z) > 20 });  // the walkable shape: here a pier 6 m by 40 m
 engine.players.add({ body: { ...presets.player.thirdPerson, spawn: [0, 0, 0] } });
-engine.content.load(data);
 
 const game = { score: 0 };
 engine.saves.define('game', { version: 1, save: () => ({ ...game }), load: d => { Object.assign(game, d); } });

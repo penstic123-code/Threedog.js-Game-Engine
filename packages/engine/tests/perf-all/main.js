@@ -86,7 +86,7 @@ async function settle(e, k = 240) { await steps(e, k); for (let i = 0; i < 40 &&
 async function go(e, at) {
   let on = true;
   const pump = (async () => { for (let i = 0; on && i < 4000; i++) { e.dev.step(1 / 60); await tick(); } })();
-  try { await e.stream.teleport(at, { timeout: 60 }); } finally { on = false; await pump; }
+  try { await e.stream.teleport(at, { timeout: 60, move: p => e.ops.allow(() => e.players.local.character.placeAt(p)) }); } finally { on = false; await pump; }
   // this page has no camera rig: the view focus (what the camera source streams around) stays where it was unless the page moves it with the player
   e.view.focus.set(at[0], e.players.local.character.position.y, at[2]);
 }

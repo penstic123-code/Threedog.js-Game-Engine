@@ -13,30 +13,30 @@
  *   / camera their overrideMaterial, background, fog, layers) are put back afterwards, also when draw throws. For an effect that draws an extra pass of
  *   its own; its targets and materials stay the effect's. clean (WebGPU): start from three's reset state (no MRT), for a quad drawn inside a node frame.
  * @typedef {{ engine: Engine, scene: import('three/webgpu').Scene, camera: import('three/webgpu').Camera, width: number, height: number, params: Record<string, any>, upscaled: 'easu' | 'taau' | null,
- *   uv: any, pixelSize: any, sample: (uv: any) => any, sampleOffset: (x: any, y: any) => any,
+ *   time: import('three/src/nodes/core/Node.js').default<'float'>, uv: any, pixelSize: any, sample: (uv: any) => any, sampleOffset: (x: any, y: any) => any,
  *   projectWorld: (point: any) => { uv: any, depth: any, onScreen: any },
  *   scenePass: any, buffer: (name: string) => any, tsl: any, fx: Record<string, Function>, display: Record<string, Function>, p: Record<string, any>, borrowRenderer: BorrowRenderer }} PostNodeContext
- *   width / height: the display resolution (the drawing buffer), in whichever part of the chain the effect runs: for uv offsets. A shader inside the scene
- *   render reads three's screenSize instead (the render resolution while the scene is drawn below the buffer). upscaled: 'easu' | 'taau' | null, who
+ *   width / height record the drawing buffer size at node build time. For UV offsets that follow resize and scene scaling use pixelSize or sampleOffset.
+ *   A shader inside the scene render reads three's screenSize. upscaled: 'easu' | 'taau' | null, who
  *   upscales the scene now (null at the whole ratio); an effect that reads it is rebuilt when it changes.
+ *   time: the engine time node in seconds, wrapped every 64 seconds.
  *   WebGPU only. scenePass: the scene's pass() node (.getTextureNode('depth'), getViewZNode() ...); buffer(name): a needsBuffers output as a texture node
  *   ('normal' | 'diffuse' | 'velocity' | 'metalRough', the last as .x metalness, .y roughness: it may share velocity's target, so read it here, not from scenePass); tsl: three/tsl; display: three's display nodes (bloom, denoise from three/addons/tsl/display) plus
  *   indirectAO(strength) (GTAO that the scene render applies to indirect light only, render/aoCore.js; returns its handles), pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
  *   handed in so the main entry of an effect package never imports three/webgpu (its /tsl subpath may, a WebGL game never loads that) and so the nodes they make are disposed with the chain;
  *   fx: the threedog/tsl functions (wind, season ...), handed in for the same reason;
- *   p: live uniform nodes of the number, boolean (0 / 1), color (THREE.Color instances; plain hex numbers like 0xffb86c are scalar float uniforms) and vector params, so set() of those never rebuilds the pipeline; a param read from
- *   ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain.
+ *   p: live uniforms for numbers, booleans (0 / 1), colors (THREE.Color instances) and vectors. Plain hex numbers like 0xffb86c are scalar floats.
+ *   Reading ctx.params during node() bakes a value into the graph. Changing a baked value or the required buffers rebuilds the chain.
  * @typedef {{ name: string, node?: (input: any, ctx: PostNodeContext) => any, slot?: PostSlot | (string & {}), order?: number, enabled?: boolean,
- *   needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[]), backend?: 'webgpu', levels?: Partial<Record<'low' | 'medium' | 'high' | 'ultra', Record<string, any> | null>>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
+ *   needsBuffers?: ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | ((params: Record<string, any>) => ('normal' | 'diffuse' | 'velocity' | 'metalRough')[] | undefined), backend?: 'webgpu', levels?: Partial<Record<'low' | 'medium' | 'high', Record<string, any> | null>>, facts?: () => Record<string, any> | null, about?: Record<string, any>,
  *   params?: Record<string, any>, update?: (impl: any, params: Record<string, any>) => void }} PostEffect
- *   An effect as data, the form post.add() takes. node (WebGPURenderer): returns the effect's output color node built on input (the color node so far); called again only when a param
- *   that is not a number, boolean, color or vector changes (those are live in ctx.p).
+ *   An effect as data, the form post.add() takes. node() builds the output color from input and can run again on graph changes.
+ *   Use ctx.p for live uniform parameters.
  *   slot: a PostSlot; typed as any string too because a slot in a plain JS object (an effect returned from a function) is a string to
  *   TypeScript, and the chain throws on an unknown slot naming the valid ones.
  *   order: position inside the slot, low first; ties keep the order the names were first added in (a name keeps that place when it is
  *   switched off and on: handle.enabled = false pauses it in place).
- *   update: apply new params in place;
- *   without it set() rebuilds the implementation.
+ *   update is accepted for compatibility. Node effects use ctx.p and ctx.params and do not call update().
  *   needsBuffers (WebGPU): extra outputs of the one scene render, merged across every effect that is on, so two effects never overwrite each other's setMRT:
  *   'normal' (view space, raw), 'diffuse' (surface color), 'velocity' (a temporal resolve follows, so the scene pass runs without MSAA), 'metalRough' (metalness, roughness).
  *   A function (params) => list instead: the outputs follow the effect's params (an outline in depth mode needs no normals).
@@ -61,8 +61,7 @@ export class PostFX {
      * The antialias method of the picture: 'off', 'fxaa' (one pass over the finished picture, cheap), 'msaa' (samples on the chain's targets) or 'taa' (a temporal
      * effect such as @threedog/post-effects temporalAA resolves it over frames). Reading gives what runs: 'taa' while a temporal effect is on, whatever was chosen;
      * 'taa' chosen with no temporal effect added runs 'fxaa'. Writing is the game's choice (shared point post.antialias, game layer): the player's choice in the
-     * settings menu sits above it. A change rebuilds the chain's targets once. With no effect on (createEngine({ autoExposure: false })) the frame draws straight to the canvas,
-     * which has no antialiasing of its own: the method does not reach it.
+     * settings menu sits above it. With no effect on, the direct canvas path uses the renderer's own samples.
      * @example engine.gfx.post.antialias = 'fxaa';
      * @type {AntialiasMethod}
      * @experimental
@@ -154,16 +153,17 @@ export type BorrowRenderer = (renderer: any, draw: () => any, opts?: {
     clean?: boolean;
 }) => any;
 /**
- * width / height: the display resolution (the drawing buffer), in whichever part of the chain the effect runs: for uv offsets. A shader inside the scene
- * render reads three's screenSize instead (the render resolution while the scene is drawn below the buffer). upscaled: 'easu' | 'taau' | null, who
+ * width / height record the drawing buffer size at node build time. For UV offsets that follow resize and scene scaling use pixelSize or sampleOffset.
+ * A shader inside the scene render reads three's screenSize. upscaled: 'easu' | 'taau' | null, who
  * upscales the scene now (null at the whole ratio); an effect that reads it is rebuilt when it changes.
+ * time: the engine time node in seconds, wrapped every 64 seconds.
  * WebGPU only. scenePass: the scene's pass() node (.getTextureNode('depth'), getViewZNode() ...); buffer(name): a needsBuffers output as a texture node
  * ('normal' | 'diffuse' | 'velocity' | 'metalRough', the last as .x metalness, .y roughness: it may share velocity's target, so read it here, not from scenePass); tsl: three/tsl; display: three's display nodes (bloom, denoise from three/addons/tsl/display) plus
  * indirectAO(strength) (GTAO that the scene render applies to indirect light only, render/aoCore.js; returns its handles), pass (an extra scene render), texture (the color so far as a texture to sample at other uvs) and own (a node the effect made itself, disposed with the chain),
  * handed in so the main entry of an effect package never imports three/webgpu (its /tsl subpath may, a WebGL game never loads that) and so the nodes they make are disposed with the chain;
  * fx: the threedog/tsl functions (wind, season ...), handed in for the same reason;
- * p: live uniform nodes of the number, boolean (0 / 1), color (THREE.Color instances; plain hex numbers like 0xffb86c are scalar float uniforms) and vector params, so set() of those never rebuilds the pipeline; a param read from
- * ctx.params while node() runs is a constant in the graph, so set() of it rebuilds the chain.
+ * p: live uniforms for numbers, booleans (0 / 1), colors (THREE.Color instances) and vectors. Plain hex numbers like 0xffb86c are scalar floats.
+ * Reading ctx.params during node() bakes a value into the graph. Changing a baked value or the required buffers rebuilds the chain.
  */
 export type PostNodeContext = {
     engine: Engine;
@@ -173,6 +173,7 @@ export type PostNodeContext = {
     height: number;
     params: Record<string, any>;
     upscaled: "easu" | "taau" | null;
+    time: import("three/src/nodes/core/Node.js").default<"float">;
     uv: any;
     pixelSize: any;
     sample: (uv: any) => any;
@@ -191,14 +192,13 @@ export type PostNodeContext = {
     borrowRenderer: BorrowRenderer;
 };
 /**
- * An effect as data, the form post.add() takes. node (WebGPURenderer): returns the effect's output color node built on input (the color node so far); called again only when a param
- * that is not a number, boolean, color or vector changes (those are live in ctx.p).
+ * An effect as data, the form post.add() takes. node() builds the output color from input and can run again on graph changes.
+ * Use ctx.p for live uniform parameters.
  * slot: a PostSlot; typed as any string too because a slot in a plain JS object (an effect returned from a function) is a string to
  * TypeScript, and the chain throws on an unknown slot naming the valid ones.
  * order: position inside the slot, low first; ties keep the order the names were first added in (a name keeps that place when it is
  * switched off and on: handle.enabled = false pauses it in place).
- * update: apply new params in place;
- * without it set() rebuilds the implementation.
+ * update is accepted for compatibility. Node effects use ctx.p and ctx.params and do not call update().
  * needsBuffers (WebGPU): extra outputs of the one scene render, merged across every effect that is on, so two effects never overwrite each other's setMRT:
  * 'normal' (view space, raw), 'diffuse' (surface color), 'velocity' (a temporal resolve follows, so the scene pass runs without MSAA), 'metalRough' (metalness, roughness).
  * A function (params) => list instead: the outputs follow the effect's params (an outline in depth mode needs no normals).
@@ -218,9 +218,9 @@ export type PostEffect = {
     slot?: PostSlot | (string & {});
     order?: number;
     enabled?: boolean;
-    needsBuffers?: ("normal" | "diffuse" | "velocity" | "metalRough")[] | ((params: Record<string, any>) => ("normal" | "diffuse" | "velocity" | "metalRough")[]);
+    needsBuffers?: ("normal" | "diffuse" | "velocity" | "metalRough")[] | ((params: Record<string, any>) => ("normal" | "diffuse" | "velocity" | "metalRough")[] | undefined);
     backend?: "webgpu";
-    levels?: Partial<Record<"low" | "medium" | "high" | "ultra", Record<string, any> | null>>;
+    levels?: Partial<Record<"low" | "medium" | "high", Record<string, any> | null>>;
     facts?: () => Record<string, any> | null;
     about?: Record<string, any>;
     params?: Record<string, any>;

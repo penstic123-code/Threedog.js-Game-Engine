@@ -368,15 +368,24 @@ export function playSound(audio, name, opts, game = false) {
   if (def.voices && list.length >= def.voices) list.shift()._stop(0.03);
   // one variant, then where it comes from: a manifest synth plays its function, anything else is a file (a path or a manifest file sound)
   const [url, variant] = pickVariant(def.src, last?.variant ?? -1), synth = synthOf(audio, url);
-  audio._last.set(name, { at: now, variant });
   const bus = audio._bus(opts.bus ?? def.bus ?? synth?.bus ?? 'sfx');
   const v = new SoundHandle(audio, name, bus, opts.at, def.distance);
   const vol = jit((def.volume ?? 1) * (opts.volume ?? 1), def.jitter?.volume), pitch = jit((def.pitch ?? 1) * (opts.pitch ?? 1), def.jitter?.pitch);
   const loop = opts.loop ?? def.loop ?? false;
   v._fileLoop = loop && !synth;
+  const attempt = { at: now, variant };
+  audio._last.set(name, attempt);
   if (!audio._admit(v)) return null;   // the voice cap: a sound this far down the list is not worth a node
-  v.gain.gain.value = opts.fadeIn ? 0 : vol; if (opts.fadeIn) v._fade(vol, opts.fadeIn);
-  startSource(audio, v, def, { pitch, loop, url, synth, params: opts.params });
+  try {
+    v.gain.gain.value = opts.fadeIn ? 0 : vol; if (opts.fadeIn) v._fade(vol, opts.fadeIn);
+    startSource(audio, v, def, { pitch, loop, url, synth, params: opts.params });
+  } catch (error) {
+    if (audio._last.get(name) === attempt) {
+      if (last) audio._last.set(name, last); else audio._last.delete(name);
+    }
+    v._stop(0);
+    throw error;
+  }
   list.push(v); audio._voices.set(name, list);
   if (game && loop) audio.engine._runtime.adopt(v);   // a loop the game started in play stops with the playthrough (session.js scope); a one-shot ends by itself
   return v;

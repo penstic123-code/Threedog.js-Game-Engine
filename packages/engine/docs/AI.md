@@ -1,7 +1,7 @@
 # threedog.js · Web task index
 WebGPU+TSL · `threedog`/`core` L1+L2, `@threedog/kits/*` L3. `threedog how "<English task>"` or `how --browse`.
 ## Rules
-- Check a few steps. Leave full runs, feel and fun to the user.
+- Check a few steps. User judges full runs, feel and fun.
 - `describe()`, `explain()`; `add*`/`on*`→`{ remove() }`; `mod`/`provides`/`replaces`.
 - TSL only: `three/tsl`, `threedog/tsl`, `@threedog/shaders`.
 - `random.next()`, `time.after`, `dt`, `input.bind`, `onFixed`/ops, `await saves.*`; no walking? skip `characters`/`openWorld`.
@@ -32,8 +32,9 @@ WebGPU+TSL · `threedog`/`core` L1+L2, `@threedog/kits/*` L3. `threedog how "<En
 | Sound, music, ambience, reverb, filter | `engine.audio`, `engine.audio.music`, `engine.audio.ambience` | 12-audio.md, §4, §3 |
 | Models, asset packs, loading | `engine.assets`, `.loading` | 20-models-assets.md §9 |
 | Rays, mouse picking, shooting | `engine.rays` | 15-combat.md §1 |
-| Stream the world; teleport the player far away; saved things | `engine.stream`, `.world`, `.gen` | 16-world.md §7 |
+| Stream, teleport player far away | `engine.stream`, `.gen` | 16-world.md §7 |
 | Time of day, day / night, seasons, weather | `engine.calendar`, `.weather` | 18-sky-weather-water.md §4 |
+| Persistent world, NPCs | `engine.world` | 16-world.md §1 |
 | Multiplayer | `engine.net` | 30-net.md §1 |
 | Placement grids, build on cells | `engine.grids` | 16-world.md §13 |
 | Physics, collision, vehicles | `engine.colliders`, `.rigid` | 13-physics.md §3 |
@@ -88,7 +89,7 @@ WebGPU+TSL · `threedog`/`core` L1+L2, `@threedog/kits/*` L3. `threedog how "<En
 | GPU-cull InstancedMesh | `gpuCull` | 15-combat.md §"Pure picture: GPU compute" |
 | TSL textures/FX/LUT, clouds | `@threedog/shaders` | 22-shaders.md §2, 18-sky-weather-water.md §8 |
 | Flora: trees, shrubs | `@threedog/flora` | 17-terrain-plants.md §14 |
-| WFC, buildings, dungeons, roads | `@threedog/arch` | 16-world.md §21 |
+| WFC, buildings, dungeons, roads | `@threedog/arch`, `inspectLayout` | 16-world.md §21 |
 | CSG, fracture, VFX, cloth | `@threedog/vfx` | 25-particles-decals.md §"VFX" |
 | VRM, 3D text, panels | `@threedog/characters-ext` | 08-animation.md §13, 11-ui.md §8 |
 | Synth SFX, foley, music | `@threedog/synth` | 12-audio.md §11 |

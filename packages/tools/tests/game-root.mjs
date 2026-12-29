@@ -30,7 +30,9 @@ export async function run({ check }) {
   const rootPkg = JSON.stringify({ name: 'some-repo', private: true, workspaces: ['games/*'] }, null, 2) + '\n';
   writeFileSync(join(repo, 'package.json'), rootPkg);
   // a game nested in this repository but outside games/ (where the demo was)
-  const nested = join(ROOT, '.threedog', 'zz-nested-game');
+  mkdirSync(join(ROOT, '.threedog'), { recursive: true });
+  const sandbox = mkdtempSync(join(ROOT, '.threedog', 'zz-game-root-'));
+  const nested = join(sandbox, 'zz-nested-game');
   try {
     const made = cli(repo, 'init', 'games/farm');
     const game = join(repo, 'games', 'farm');
@@ -91,7 +93,7 @@ export async function run({ check }) {
 
     // ── a game inside this monorepo but not in games/ ──
     // [guard] a game under the repository that holds the tools: the path in .mcp.json must reach them from the game, it pointed at a node_modules the game does not have
-    const inRepo = join(ROOT, '.threedog', 'zz-init-game');
+    const inRepo = join(sandbox, 'zz-init-game');
     cli(ROOT, 'init', rel(inRepo));
     const mcpBin = JSON.parse(readFileSync(join(inRepo, '.mcp.json'), 'utf8')).mcpServers.threedog.args[0];
     check('[guard] init <folder> inside the repository writes an .mcp.json path that exists', existsSync(join(inRepo, mcpBin)), mcpBin);
@@ -103,12 +105,12 @@ export async function run({ check }) {
     check('a game nested in this monorepo outside games/ is its own project', n.mode === 'game' && same(n.root, nested) && same(n.w, nested), JSON.stringify(n));
     const hints = cli(nested, 'check', '--rule', 'R40', '--all');
     check('R40 reads the code of a game in its own repo, not the engine examples', /main\.js:1 .*Math\.random/.test(hints.stdout) && !/examples\//.test(hints.stdout), hints.stdout.slice(-400));
-    const m = resolveIn(ROOT, ['-w', '.threedog/zz-nested-game']);
+    const m = resolveIn(ROOT, ['-w', rel(nested)]);
     check('the monorepo root stays monorepo mode', m.mode === 'monorepo' && same(m.root, ROOT), JSON.stringify(m));
     check('-w <that game> from the root says to run the command inside it', /game folder of its own: cd .* and run the command there, without -w/.test(m.w), m.w);
   } finally {
     rmSync(repo, { recursive: true, force: true });
-    rmSync(nested, { recursive: true, force: true });
+    rmSync(sandbox, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
   }
 }

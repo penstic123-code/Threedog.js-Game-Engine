@@ -5,6 +5,7 @@
 // - transparent neighbors: two transparent meshes with one renderOrder whose boxes overlap, drawn in both orders. Pixels that move depend on an order
 //   three picks from object centers, so it can flip as the camera moves. Why not judge by boxes alone: additive pairs and pairs not on top of each other
 //   overlap harmlessly; only the pixels say. Every answer below a clear share is 'not sure'.
+import { fogLever } from './probe-scene.mjs';
 
 /** What both probes below use: only(keep, fn) draws the given objects alone, verdict() reads one object's answer */
 export function ownDrawTools({ scene }) {

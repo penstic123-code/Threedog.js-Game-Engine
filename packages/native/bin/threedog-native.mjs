@@ -35,6 +35,11 @@ if (args[0] === '--compare') {
   process.exit(report.ok ? 0 : 1);
 }
 if (args[0] === '--schema') {
+  if (args.length > 2) {
+    const example = args.slice(1).every(k => /^[\w.]+$/.test(k)) ? args.slice(1).join('.') : 'services.state';
+    console.error('Use one dotted path, for example --schema ' + example);
+    process.exit(1);
+  }
   const writeSchema = value => new Promise(done => process.stdout.write(JSON.stringify(value, null, 2) + '\n', done));
   const { iteration } = await import('./iteration.mjs');
   // Older projects may have the dispatcher or only the original path-based starter.
@@ -60,6 +65,13 @@ if (args[0] === '--schema') {
   const { describeCapabilities } = await import('../src/capabilities.js');
   const { entry, chain, ecosystem, help, workflow } = describeCapabilities(null, { help: true });
   const { gfxFx, ...staticChain } = chain; // gfxFx is enumerated only on a live engine.
+  // Some displayed keys are actions containing dots. Resolve them as a whole
+  // before interpreting a prefix as a module or searching example text.
+  const action = args[1]?.replace(/^chain\./, '');
+  if (action?.includes('.') && Object.hasOwn(staticChain, action)) {
+    await writeSchema(staticChain[action]);
+    process.exit(0);
+  }
   const guide = { entry, launch: workflow.launch, verify,
     rpc: Object.groupBy(methods.map(m => m.name), name => name.split('.')[0]),
     live, init: 'threedog-native --init <new-or-empty-directory>',
@@ -126,7 +138,11 @@ if (args[0] === '--schema') {
           process.exit(0);
         }
       }
-      console.error('Unknown capability path. Choices: ' + Object.keys(value === guide ? { ...guide, ...staticChain } : value && typeof value === 'object' ? value : guide).join(', '));
+      const group = topic.split('.')[0];
+      const rpcNames = Object.hasOwn(guide.rpc, group) && (args[1].startsWith('rpc.') || value === guide) ? guide.rpc[group] : null;
+      const choices = rpcNames ?? Object.keys(value === guide ? { ...guide, ...staticChain } : value && typeof value === 'object' ? value : guide);
+      console.error('Unknown capability path. Choices: ' + choices.join(', '));
+      if (value === guide && !rpcNames) console.error('In an initialized Native project, browse tasks with node .threedog/run.mjs tools how --browse');
       process.exit(1);
     }
     value = value[key];
@@ -239,6 +255,7 @@ if (!args.length || args[0] === '-h' || args[0] === '--help') {
   console.log('--init <new-or-empty-directory>  Create a runnable project with editor types and GPU post effects.');
   console.log('<entry> --dev --headless   Keep running. In the project: --ctl shot view.png 3 | --ctl engine.quit. See --schema live.');
   console.log('--schema [path]         Read one topic: verify, live, rpc, engine.step, services, material.surface or modules.rigid.');
+  console.log('Find a task in an initialized Native project: node .threedog/run.mjs tools how "inspect lighting" or node .threedog/run.mjs tools how --browse');
   console.log('<entry> --shot view.png --frames 2,6    One run writes view.2.png and view.6.png. See --schema chain.input.sequence.');
   console.log('<entry> --frames 120 --bench --shot run.png    Frame times and active paths in run.png.bench.json.');
   console.log('--handoff <entry> [key] [--record file.json]   Inspect sources and matching evidence. See --schema handoff.');
@@ -271,7 +288,8 @@ if (!output && entryCandidate && existsSync(entryCandidate)) {
   process.argv = [process.execPath, entryCandidate, ...args.slice(1)];
   if (args.includes('--dev') || process.env.THREEDOG_DEV === '1') {
     const { trackSources } = await import('../src/control/devSources.js');
-    trackSources(entryCandidate);
+    const { parseArgs } = await import('../src/launch.js');
+    trackSources(entryCandidate, parseArgs(args.slice(1)).values.get('--dev-root'));
   }
   await import(pathToFileURL(entryCandidate).href);
 } else {

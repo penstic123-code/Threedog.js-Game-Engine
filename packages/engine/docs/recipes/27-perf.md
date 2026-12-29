@@ -3,12 +3,12 @@
 > **Covers:** finding what makes the game slow, limits that warn, baselines, common fixes, less detail far away.
 > **Use when:** the game is slow or you want limits that warn.
 > **Shortest:** `createEngine({ budget: { drawCalls: 250, fps: 55 } })`, then `engine.dev.budget.report()`.
-> **Sections:** 1 Where things stand · 2 Counts and `snap` do not change · 3 Paint a procedural texture (an async · 4 Set a budget (so going over · 5 Slower than before (a baseline on · 6 Whose CPU is slow · 7 Common fixes · 8 Less detail far away: which tool · 9 Render scale and effects are never · 10 Verify (once before and once after, · Parts you can use alone
+> **Sections:** 1 Measure frame time · 2 Stale frames · 3 Procedural textures · 4 Budgets · 5 Baselines · 6 CPU costs · 7 Common fixes · 8 Distant detail · 9 Auto quality · 10 Verify · Parts you can use alone
 
 Use the same camera, device and workload before and after a change. Check the headless GPU with `threedog doctor`. For a device budget, `threedog perf --stress` reports where each workload crosses 16.7 or 33 ms. Set limits in section 4.
 
-## 1. Where things stand
-- Start with `engine.dev.inspect.perf()` or `threedog inspect perf`. Look for draw calls including shadows and post, costly modules and programs, CPU phases, compile stalls and memory estimates. For plain Three.js use `renderer.info`. Check textures with `engine.dev.inspect.materials()`.
+## 1. Measure frame time and read GPU time
+- Start with `engine.dev.inspect.perf()` or `threedog inspect perf`. On WebGPU, `compute` reports GPU milliseconds per tracked compute pass when supported, not the whole frame. Check draws, CPU phases, compile stalls and memory. For plain Three.js use `renderer.info`. Check textures with `engine.dev.inspect.materials()`.
 - `engine.dev.viewMode('shaderCost')` shows compiled cost from green to red (gray if uncompiled). Try `'overdraw'` for repeated pixels, `'off'` to restore. `threedog perf --frame` lists draws and passes. Spector.js capture requires WebGL. Measure GPU times separately.
 - **F3 panel** (`engine.dev.panel`; `debug()` module, dev builds, null without it; action `debugPanel`).
 - **Other view modes**: `dev.viewMode('triggers')` shows hidden zones; modules add their own with `engine.dev.defineViewMode(name, { what, apply })`.
@@ -61,7 +61,7 @@ engine.dev.profile(true); // production: on (afresh); false: off
 Only the module's own hooks count, not what it hands to `engine.jobs` or `engine.stream` loaders. Fixed hooks count one fixed step per frame, the dearest one: a slow frame runs several catch-up steps, and that is the frame's cost (`cpuMs`), not a spike of the physics module. `threedog inspect perf` lists the three dearest.
 Browsers round time to 0.1 ms. `onFrame/onFixed` are not timed; to time one, make it a small module (`29-modules.md`).
 
-## 7. Common fixes
+## 7. Common fixes and how to prewarm scene chunks
 | Symptom | Fix |
 |---|---|
 | Many draw calls | Use `vegetation` / InstancedMesh for repeated objects; install `hlod()` for a block of buildings; share geometry and materials between copies of a model (`assets.model` shares by default) |
@@ -82,6 +82,10 @@ engine.add(props);                     // its first draw has no compile in it
 ```
 `engine.stream` already does this for what it builds; it is for meshes your own code adds. It is not hooked into `scene.add` (that is three's). Not
 needed for objects that share materials with what is already on screen. Switching quality presets rebuilds shadows and post effects, not materials: this does not help there.
+
+**First frame stalls.** `engine.dev.startup.compileParts` times setup, scene, GI, hidden warmup and GPU wait in ms. After startup, `await engine.gfx.prepare([west, east], { perFrame: 1, signal })` prewarms geometry even with shared materials. Split large uploads into small roots. Later batches wait for live frames, including during a gameplay freeze. Headless mode and a tool halt drain the remaining batches without waiting for another frame. Abort cancels subsequent roots. You own attachment and disposal.
+
+**Slow jobs.** With profiling on, `engine.dev.inspect.perf({ top: 5 })` ranks synchronous steps from the last 64 by ms. Give `engine.jobs.add` a `label`. World builds identify records, streams give XZ. Mesh triangle estimates exclude BatchedMesh and ignore culling and extra passes. Draw stamps cover any pass.
 
 **Main thread busy with simulation or pure computation: use workers.** Set `threads: 'auto'` (cores minus one, up to four) or a count. On Native, select threads explicitly or enable streaming to install the task service.
 With the service installed, `threads: false` runs lane tasks locally. Draco and KTX2 share the lane budget but each active decoder needs one worker even when the budget is full.

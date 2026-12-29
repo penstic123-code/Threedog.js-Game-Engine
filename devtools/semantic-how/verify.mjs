@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCorpus } from './corpus.mjs';
+import { readSection, DOCS } from '../../packages/tools/how.mjs';
 import { runBuild } from './build.mjs';
 import { loadIndexComponent, rankByVector } from './worker.mjs';
 import { englishTask } from '../../packages/tools/how-words.mjs';
@@ -148,6 +149,15 @@ async function verifyFaultFixtures() {
 
 const args = parseArgs(process.argv.slice(2));
 const corpusA = buildCorpus();
+const indexed = new Set(corpusA.rows.map(r => r.id));
+for (const entry of corpusA.retained) {
+  if (entry.source === 'recipe') assert.ok(readSection(DOCS, entry.ref), 'Unreachable section: ' + entry.ref);
+  if (entry.source === 'example') assert.ok(corpusA.rows.some(r => r.id === entry.id && r.text === entry.title),
+    'Example name should be searchable independently of the description: ' + entry.id);
+}
+for (const id of ['example:modular-building', 'recipe:recipes/16-world.md#21', 'native:ecosystem.optionalArtStarters.@threedog/arch']) {
+  assert.ok(indexed.has(id), 'Missing discovery route: ' + id);
+}
 const corpusB = buildCorpus();
 assert.equal(corpusA.corpusDigest, corpusB.corpusDigest, 'corpus extraction must be deterministic');
 const queryReport = verifyQuerySets(corpusA);

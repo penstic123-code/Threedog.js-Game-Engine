@@ -23,7 +23,11 @@ const reg = globalThis[KEY] ??= new Map();
  *   'objects in the scene', 'engine renderer'); lost: what stops working when it is off (or, with off null, why it stays)
  * @internal
  */
-export function notePatch(id, what, off, { scope = 'page', lost = '' } = {}) { reg.set(id, { id, what, scope, on: true, offable: !!off, lost, off }); }
+export function notePatch(id, what, off, { scope = 'page', lost = '' } = {}) {
+  // Module re-evaluation must not reset an explicit page-wide opt-out.
+  const on = reg.get(id)?.on ?? true;
+  reg.set(id, { id, what, scope, on, offable: !!off, lost, off });
+}
 /**
  * Whether a change is still on: the switch of a change that is applied object by object as they appear (its off() then only flips this,
  * and the code that applies it asks here). Page-wide like the list. @param {string} id @returns {boolean} @internal

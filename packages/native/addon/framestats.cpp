@@ -22,7 +22,6 @@ struct FsPass {
     const char* kind = "render";
     int parent = -1;
     uint32_t draws = 0, dispatches = 0;
-    std::vector<uint64_t> acc;            // (id << 2) | 1 读 | 2 写，结束时排序去重
     std::vector<uint32_t> reads, writes;
     TimerQueryHandle q;
     float ms = -1.f, selfMs = -1.f;       // -1 = 没拿到计时器
@@ -261,16 +260,28 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     out["flushAndWait"] = Napi::Number::New(env, (double)g_flushTotal);
     out["dynResTotal"] = Napi::Number::New(env, (double)g_dynResAllocTotal);
 
-    double rtB = 0, texB = 0, bufB = 0;
-    for (const auto& [id, kind] : g_handleKind) {
-        auto it = g_res.find(id);
-        if (it == g_res.end()) continue;
-        if (kind == HandleKind::TextureSrv) {
-            const auto& d = static_cast<ITexture*>(it->second.Get())->getDesc();
-            (d.isRenderTarget ? rtB : texB) += texBytes(d);
-        } else if (kind == HandleKind::StructuredBuffer || kind == HandleKind::RawBuffer || kind == HandleKind::StorageBuffer) {
-            bufB += (double)static_cast<IBuffer*>(it->second.Get())->getDesc().byteSize;
+    // Handles are monotonic (put), and release removes a resource. Checking
+    // both catches same-size replacements. Aliasing changes the backing heap
+    // with the same descriptor. The alias and context counters below stay live.
+    static uint32_t next = 0;
+    static size_t count = 0;
+    static double rtB = 0, texB = 0, bufB = 0;
+    if (next != g_next || count != g_res.size()) {
+        rtB = texB = bufB = 0;
+        for (const auto& [id, kind] : g_handleKind) {
+            if (kind != HandleKind::TextureSrv && kind != HandleKind::StructuredBuffer &&
+                kind != HandleKind::RawBuffer && kind != HandleKind::StorageBuffer) continue;
+            auto it = g_res.find(id);
+            if (it == g_res.end()) continue;
+            if (kind == HandleKind::TextureSrv) {
+                const auto& d = static_cast<ITexture*>(it->second.Get())->getDesc();
+                (d.isRenderTarget ? rtB : texB) += texBytes(d);
+            } else {
+                bufB += (double)static_cast<IBuffer*>(it->second.Get())->getDesc().byteSize;
+            }
         }
+        next = g_next;
+        count = g_res.size();
     }
     auto mem = Napi::Object::New(env);
     mem["renderTargetMB"] = round(rtB / 1048576.0);
@@ -283,12 +294,22 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     aliasStats(env, mem);
     out["memory"] = mem;
 
-    if (!g_havePub) { out["passes"] = Napi::Array::New(env); return out; }
+    const bool totalsOnly = i[0].IsBoolean() && i[0].As<Napi::Boolean>().Value();
+    if (!g_havePub) {
+        if (!totalsOnly) out["passes"] = Napi::Array::New(env);
+        return out;
+    }
     const FsRecord& r = g_pub;
     out["frame"] = Napi::Number::New(env, (double)r.serial);
     out["segments"] = Napi::Number::New(env, g_pubSegments);
     out["flushes"] = Napi::Number::New(env, r.flushes);   // 这一帧里同步等 GPU 的次数，稳态应为 0
     if (r.totalMs >= 0.f) out["gpuMs"] = round(r.totalMs); else out["gpuMs"] = env.Null();
+    out["cpuFrame"] = Napi::Number::New(env, (double)g_cpuSerial);
+    rgStats(env, out);
+    out["barriers"] = out.Get("graph").As<Napi::Object>().Get("barrierBatches");
+    // A benchmark needs the same counters, without allocating a JS object,
+    // access arrays and resource names for every pass in every sample.
+    if (totalsOnly) return out;
     auto arr = Napi::Array::New(env, r.passes.size());
     double covered = 0;
     uint32_t peakDyn = 0;
@@ -326,9 +347,6 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     // 没被任何节点包住的 GPU 时间（拷贝、清除、resolve、回读、屏障空泡）；各节点 selfMs 之和 + otherMs = gpuMs
     if (r.totalMs >= 0.f) out["otherMs"] = round(std::max(0.0, r.totalMs - covered));
 
-    out["cpuFrame"] = Napi::Number::New(env, (double)g_cpuSerial);
-    rgStats(env, out);
-    out["barriers"] = out.Get("graph").As<Napi::Object>().Get("barrierBatches");   // 图放的屏障批数
     cullStats(env, out);
     return out;
 }

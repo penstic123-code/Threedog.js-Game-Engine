@@ -13,13 +13,25 @@ const NATIVE_FLAG_ONLY = ['native'];
 const NATIVE_SHOT_FLAGS = [
   'keep', 'no-picture', 'json', 'describe-only', 'no-build', 'keep-cutscene',
   'gpu', 'software', 'allow-blank', 'play', 'save-baseline', 'hdr',
-  'native', 'no-rt', 'warp',
+  'native', 'no-rt', 'warp', 'live',
 ];
 const NATIVE_SHOT_VALUES = [
   'time', 'weather', 'pos', 'at', 'cam', 'wait', 'load-timeout',
   'size', 'compare', 'out', 'ref', 'preset', 'image', 'point', 'frames',
 ];
-const BROWSER_ONLY_SHOT_OPTS = ['describe-only', 'hdr', 'image', 'save-baseline', 'gpu', 'software', 'no-build', 'load-timeout'];
+const BROWSER_ONLY_SHOT_OPTS = ['describe-only', 'hdr', 'image', 'save-baseline', 'gpu', 'software', 'no-build', 'load-timeout', 'live'];
+export function nativeShotHelp() {
+  const allowed = names => names.filter(k => k !== 'native' && !BROWSER_ONLY_SHOT_OPTS.includes(k)).map(k => '--' + k).join(' ');
+  return [
+    'Usage: threedog shot --native [entry | folder | -w game] [options]   Windows D3D12',
+    'Example: threedog shot --native ./my-game --size 960x540 --frames 12 --out view.png',
+    'Use --frames N or --wait seconds (60 Hz). The default is 12 frames.',
+    'Use --preset ' + PRESET_NAMES.join('|') + ', --no-rt for raster, or --warp for software rendering.',
+    'Switches: ' + allowed(NATIVE_SHOT_FLAGS),
+    'Options taking a value: ' + allowed(NATIVE_SHOT_VALUES),
+    'For a Native starter, use its own launcher in the project folder: npm run shot -- view.png',
+  ].join('\n');
+}
 const NATIVE_SHOT_CONFLICTS = [
   ['ref', 'no-picture', 'the reference is compared inside the picture check'],
   ...['time', 'weather', 'pos', 'cam', 'at', 'play', 'wait'].map(k => [k, 'point', 'the point sets the view: edit shots.json to change it']),
@@ -27,6 +39,12 @@ const NATIVE_SHOT_CONFLICTS = [
 ];
 
 export { findNativeDir };
+
+// Both front ends accept a workspace or an explicit entry. "/" is the default page placeholder.
+export function nativeTargetArg(workspace, entry) {
+  if (workspace && entry && entry !== '/') throw new Error(`one target only: choose -w "${workspace}" or "${entry}"`);
+  return workspace ?? entry;
+}
 
 /**
  * Forward directly to packages/native/bin/threedog-native.mjs (zero GPU for --schema/--handoff/--compare/--init).
@@ -369,7 +387,7 @@ export async function runNativeShotCli(rawArgs) {
       workspace: true,
     });
     if (parsed.rest.length > 1) throw new Error(`one game directory or entry only: got "${parsed.rest[0]}" and "${parsed.rest[1]}"`);
-    const targetArg = parsed.workspace ?? parsed.rest[0];
+    const targetArg = nativeTargetArg(parsed.workspace, parsed.rest[0]);
     const dir = resolveNativeTarget(targetArg);
     if (!dir) throw new Error(`"${targetArg}" not found (pass a workspace name or an existing game folder / main.js / main.mjs)`);
     return captureNativeShot(dir, parsed.opt, t0);

@@ -11,11 +11,12 @@ You can supply ordinary Three lights and choose exposure ([recipe 21](21-picture
 
 ## Lights: the placeholders, and your own
 
-If a lit Native scene suddenly goes dark, run `npm.cmd run --silent schema -- lighting.inspect` for the Native inspection call. After drawing, check the light sources, exposure owner and `path.rayUse`. Native defaults to raster. DDGI probes can use rays even with per-pixel RT off. For gaps in cutout shadows compare the sun, AO and indirect contribution separately. See `npm.cmd run --silent schema -- quality.ddgi` before changing project-wide switches.
-
-Native `runGame` starts with managed daylight. For a moving sun use `import { sky } from '@threedog/kits/open-world'` and `engine.use(sky({time:'17:30'}))` in setup. Change `engine.gfx.sky.fixedTime = hour / 24` for the time. Optional `renderProfile: {fog:{near:50,far:500}}` follows the horizon. Give the fog a color to keep it independent. Compare a neutral wall in sun and shade before adding warm tints to the sun, texture and atmosphere. The manual example below takes over lights.
-The following placeholder values describe the shared engine rig. A fresh Native `runGame` uses its daylight defaults; low-level Native `createEngine` adds no lights unless requested. Check the active entry and profile before adding fill.
+WebGPU starts with placeholder lights. To replace them, turn them off at creation.
 The engine has one directional light (`engine.gfx.lights.sun`) and, without a sky, one ambient source: a neutral sky-ground map baked once on `scene.environment` (white sky over a `#606060` ground; an upward surface gets 0.95, a wall 0.53, a downward face 0.11, as a hemisphere light of those colours at 0.95 would give; `environmentIntensity` stays 1). Both are white placeholders (sun 1.85 at (45, 75, 35) with soft shadows; picked, not measured) so a scene with no picture code is gray, not black, and diffuse fill and reflections come from the one map as under a sky. Without a sky module or project updates these placeholder values stay fixed; scale the fill with `scene.environmentIntensity`. A sky module replaces the map with its own; your own `scene.environment` set before `engine.start()` means it is never baked.
+
+### Browser WebGPU: place lights and add a point light to lit materials
+
+In `picture/index.js`, use a surface that responds to light, such as `THREE.MeshStandardMaterial`. A `THREE.MeshBasicMaterial` stays unlit. To keep the default sun, copy only the two torch lines into your existing setup. To replace the lights, set `lights: false` where you create the engine in `main.js`.
 
 ```js
 const engine = createEngine({ canvas, lights: false });  // the placeholders stay out of the scene
@@ -23,12 +24,20 @@ const SUN = 2;  // the scale of your scene's light: set it against the reference
 const sun = new THREE.DirectionalLight(0xffffff, SUN); engine.scene.add(sun, sun.target);  // add your own lights before engine.start()
 engine.onRender(() => { sun.position.copy(engine.gfx.uniforms.uSunDir.value).multiplyScalar(100); sun.intensity = SUN * engine.gfx.uniforms.uDaylight.value * engine.gfx.uniforms.uWeatherLight.value; });
 const torch = new THREE.PointLight(0xffa040, 6, 12); engine.add(torch);  // candela; judged on a night shot against the sun's scale
+torch.position.set(2, 2, 1);
 ```
 
 - `lights: false`: `engine.gfx.lights.sun` stays as a detached object so nothing reads `undefined`, and no ambient map is baked. With a sky module installed, such a game also gets no environment map (the sky's ambient light): call `engine.gfx.sky.addEnvironment({ into: engine.scene })` once to have it (recipe 18), or light the world fully by hand; without it toon / Lambert surfaces are lit only by your own lights.
-- 3dog.native has the same default (`lights` on: the placeholder sun and the sky-ground ambient map), so a game with no lights reads the same in the browser and on native. With `lights: false` a sky has no sun to place and warns once (`sky-no-sun`); on native your own casting `DirectionalLight` still gets the cascades (§1).
 - Shadows: the engine sun carries the engine's cascades (§1). Your own `castShadow` lights work as in three.js (one shadow pass each); `engine.gfx.shadows` (§1 below) takes those you hand in, and `engine.gfx.shadows.enabled = false` turns every shadow off.
 - Add or remove lights before `engine.start()`; what a change costs mid-play, and many lamps with `lightPool`: §2.
+
+## Native daylight and lighting inspection
+
+Native `runGame` starts with managed daylight. For a moving sun use `import { sky } from '@threedog/kits/open-world'` and `engine.use(sky({time:'17:30'}))` in setup. Change `engine.gfx.sky.fixedTime = hour / 24` for the time. Optional `renderProfile: {fog:{near:50,far:500}}` follows the horizon. Give the fog a color to keep it independent. Compare a neutral wall in sun and shade before adding warm tints to the sun, texture and atmosphere. Bare Native `createEngine` without a lighting profile has no default lights. Check the entry point and profile before adding fill.
+
+If a lit Native scene suddenly goes dark, run `npm.cmd run --silent schema -- lighting.inspect` for the Native inspection call. After drawing, check the light sources, exposure owner and `path.rayUse`. Native defaults to raster. DDGI probes can use rays even with per-pixel RT off. For gaps in cutout shadows compare the sun, AO and indirect contribution separately. See `npm.cmd run --silent schema -- quality.ddgi` before changing project-wide switches.
+
+With `lights: false`, a sky without a sun warns once (`sky-no-sun`). A custom shadow-casting `DirectionalLight` can still use cascades (§1).
 
 ## A light the player carries (headlamp, lantern, flashlight): one spot that follows, with a shadow
 One plain three.js `SpotLight`, moved with the view each frame (also a car's beam). `lightPool` (§2) is for many cheap lights sharing a few real ones, not for this.

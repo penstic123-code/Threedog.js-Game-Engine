@@ -5,6 +5,7 @@ import { findThing } from '../../../engine/core/scene/thingOps.js';
 import { RESERVED_LAYERS } from '../../../engine/render/layers.js';
 import { isHeldFar } from '../../../engine/render/occlusion.js';
 import { native } from '../addon.js';
+import { requireUiCapture } from '../ui.js';
 import { frameMeta, requireScreen, RpcError } from './index.js';
 
 export const sceneChannels = ['linear_hdr','depth','view_normal','diffuse','metallic','roughness','motion_vectors','world_normal','albedo','ao'];
@@ -270,12 +271,12 @@ export function pixel(engine, { x, y, withUI = false }) {
   const u = (x + .5) / width, v = (y + .5) / height;
   const q = engine.quality;
   const { alias, reason } = sceneReadAccess(engine);
+  if (withUI) requireUiCapture();
   b._sync();
   const rgba = [...native.readTexture(f.color, 1, 1, { x, y, width: 1, height: 1 })];
   let composite;
   if (withUI) {
     // WebView compositing requires the full source rectangle, including its origin.
-    native.webviewSyncCapture?.(2000);
     const data = native.readTexture(f.color, width, height, { compositeUI: true });
     const offset = 4 * (y * width + x);
     composite = [...data.subarray(offset, offset + 4)];

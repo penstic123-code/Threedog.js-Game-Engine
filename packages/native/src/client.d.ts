@@ -9,6 +9,12 @@ export interface RpcFrame {
 }
 export interface SourceStatus {
   status: 'match' | 'changed' | 'unknown';
+  sourceRoot?: string;
+  plan: {
+    action: 'none' | 'inspect' | 'reload' | 'restart';
+    reload: Array<{ kind: 'module' | 'material'; path: string }>;
+    restartOnly: string[];
+  };
   entry?: string;
   checked?: number;
   scope?: string;

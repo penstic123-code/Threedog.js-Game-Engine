@@ -5,13 +5,13 @@ import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { ROOT, TOOLS, MODE, command, findWorkspace, workspaces, rel, ENGINE, ownViteConfig, VITE_DEFAULT_CONFIG } from '../paths.mjs';
+import { ROOT, TOOLS, MODE, command, browserTargetProblem, findWorkspace, workspaces, rel, ENGINE, ownViteConfig, VITE_DEFAULT_CONFIG } from '../paths.mjs';
 import { nativeCommands } from '../project.mjs';
 import { parseOptions, pagePath, isEntry } from '../lib/cli-args.mjs';
 import { nodeProblem, pathProblem, NODE_FIX } from '../lib/node-version.mjs';
 import { COMMANDS, EXTRA } from '../threedog/command-table.mjs';
 import { reapOrphanBrowsers } from '../lib/reap.mjs';
-import { runNativeDev, resolveNativeTarget, isNativeInvocation, runNativeCli, runNativePack } from '../lib/native-runner.mjs';
+import { runNativeDev, resolveNativeTarget, isNativeInvocation, runNativeCli, runNativePack, nativeShotHelp, nativeTargetArg, runNativeShotCli } from '../lib/native-runner.mjs';
 
 /** Commands that run one script of this package (with the remaining arguments) */
 export const SCRIPTS = { test: 'run.mjs', check: 'check.mjs', shot: 'shot.mjs', perf: 'perf.mjs', bake: 'bake.mjs', assets: 'assets.mjs',
@@ -25,11 +25,12 @@ const NATIVE_FORWARDS = {
 export const CLI_COMMANDS = () => new Set([...VITE, 'map', ...Object.keys(SCRIPTS), ...BRIDGE, ...Object.keys(NATIVE_FORWARDS)]);
 // R55 and R78 predate the two existing Native forwards. Future commands still count.
 export const TOOL_COMMANDS = () => new Set([...CLI_COMMANDS()].filter(c => c !== 'observe' && c !== 'pack'));
-export const isBridge = (cmd, rest) => BRIDGE.includes(cmd) && (cmd !== 'shot' || rest.includes('--live')) && !(cmd === 'inspect' && rest.some(a => a === '--schema' || a.startsWith('--schema=')));
+export const isBridge = (cmd, rest) => BRIDGE.includes(cmd) && (cmd !== 'shot' || (rest.includes('--live') && !isNativeInvocation(rest))) && !(cmd === 'inspect' && rest.some(a => a === '--schema' || a.startsWith('--schema=')));
 /** vite commands on one workspace */
 export const VITE = ['dev', 'build', 'preview'];
 /** Commands that start vite (or a page under it): they check the Node version first, since vite's own failure on an old Node names neither */
 const NEEDS_NODE = [...VITE, 'test', 'shot', 'perf', 'gallery', 'bake', 'hub'];
+const nativeMode = (cmd, args) => (cmd === 'shot' || cmd === 'dev') && isNativeInvocation(args);
 /** Doc generators: the engine generators only run in the monorepo; a game regenerates its GAMEMAP */
 // order: gentypes writes the d.ts that metadata and apidoc read; codemap and apidoc read metadata's output, so metadata runs once, before them
 const MAP = MODE === 'monorepo' ? ['gentypes.mjs', 'metadata.mjs', 'codemap.mjs', 'apidoc.mjs', 'gamemap.mjs'] : ['gamemap.mjs'];
@@ -59,7 +60,7 @@ function help(scripts) {
 export function main([cmd, ...rest]) {
   const nodeBad = NEEDS_NODE.includes(cmd) && !wantsHelp(rest) && nodeProblem();
   if (nodeBad) { console.error(`✗ ${nodeBad}\n  → ${NODE_FIX}`); return 1; }
-  const pathBad = NEEDS_NODE.includes(cmd) && !wantsHelp(rest) && pathProblem(ROOT);
+  const pathBad = NEEDS_NODE.includes(cmd) && !wantsHelp(rest) && !nativeMode(cmd, rest) && pathProblem(ROOT);
   if (pathBad) { console.error(`✗ ${pathBad}`); return 1; }
   if (VITE.includes(cmd)) {
     if (cmd === 'dev' && isNativeInvocation(rest)) {
@@ -73,8 +74,8 @@ export function main([cmd, ...rest]) {
         p = parseOptions(rest.filter(a => a !== '--'), { flags: NATIVE_DEV_FLAGS, workspace: true, positional: true, passthrough: true });
         targetArg = p.workspace;
         passthrough = p.rest;
-        if (!targetArg && passthrough[0] && !passthrough[0].startsWith('-')) {
-          targetArg = passthrough[0];
+        if (passthrough[0] && !passthrough[0].startsWith('-')) {
+          targetArg = nativeTargetArg(targetArg, passthrough[0]);
           passthrough = passthrough.slice(1);
         }
         dir = resolveNativeTarget(targetArg);
@@ -97,6 +98,9 @@ export function main([cmd, ...rest]) {
       args = args.map((a, i) => args[i - 1] === '--base' ? pagePath(a) : a.startsWith('--base=') ? '--base=' + pagePath(a.slice(7)) : a);
     } catch (e) { console.error(e.message); return 1; }
     if (!dir) { console.error(`"${name}" not found. Available: ${workspaces().map(rel).join(', ')}`); return 1; }
+    const issue = !wantsHelp(rest) && browserTargetProblem(dir, 'live');
+    if (issue) { console.error('✗ ' + issue); return 1; }
+    if (cmd === 'dev' && !wantsHelp(rest)) reapOrphanBrowsers();
     // vite's exports do not expose bin/vite.js, so find its package.json and read the bin field
     // Look from the game, then from this tools package (npm may install vite nested under packages/tools instead of the root), then the root
     const pkg = [dir, TOOLS, ROOT].map(from => { try { return createRequire(join(from, 'package.json')).resolve('vite/package.json'); } catch { return null; } }).find(Boolean);
@@ -110,7 +114,13 @@ export function main([cmd, ...rest]) {
   }
   // map -w <game>: only that game's GAMEMAP (the engine docs and declarations do not depend on one game)
   if (cmd === 'map' && wantsHelp(rest)) return help(MAP);
-  if (SCRIPTS[cmd] && wantsHelp(rest) && !isBridge(cmd, rest)) return help([SCRIPTS[cmd]]);   // shot --live --help is the bridge's own usage line
+  const script = Object.hasOwn(SCRIPTS, cmd) ? SCRIPTS[cmd] : null;
+  if (script && wantsHelp(rest) && !isBridge(cmd, rest)) {
+    if (cmd === 'shot' && isNativeInvocation(rest)) { console.log(nativeShotHelp()); return 0; }
+    return help([script]);
+  }
+  // Native validates its own shot options. Only image analysis needs the browser driver.
+  if (cmd === 'shot' && isNativeInvocation(rest)) return runNativeShotCli(rest);
   // perf --frame / --stress: two more kinds of measurement, each its own script that gets the other arguments (perf.mjs header)
   if (cmd === 'perf') {
     const mode = ['frame', 'stress'].filter(m => rest.includes('--' + m));
@@ -129,10 +139,17 @@ export function main([cmd, ...rest]) {
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { console.log(USAGE); return 0; }   // asked for: not a failure, a script reading the exit code must see that
   if (Object.hasOwn(NATIVE_FORWARDS, cmd) && wantsHelp(rest)) { console.log('Usage: threedog ' + NATIVE_FORWARDS[cmd]); return 0; }
   if (cmd === 'inspect' && rest.some(a => a === '--schema' || a.startsWith('--schema='))) {
+    if (wantsHelp(rest)) {
+      console.log('Usage: threedog inspect --schema [topic]   Native offline lookup, e.g. threedog inspect --schema services');
+      return 0;
+    }
     const schemaIdx = rest.findIndex(a => a === '--schema' || a.startsWith('--schema='));
-    const eqVal = rest[schemaIdx].startsWith('--schema=') ? rest[schemaIdx].slice('--schema='.length) : null;
-    const forwarded = eqVal ? ['--schema', eqVal] : ['--schema', ...rest.slice(schemaIdx + 1)];
-    return runNativeCli(forwarded);
+    if (schemaIdx !== 0 || rest[0] === '--schema=') {
+      console.error('Usage: threedog inspect --schema [topic] or threedog inspect --schema=topic');
+      return 1;
+    }
+    // Leave all trailing arguments for Native's single-topic validation.
+    return runNativeCli(rest[0] === '--schema' ? rest : ['--schema', rest[0].slice('--schema='.length), ...rest.slice(1)]);
   }
   if (cmd === 'observe') {
     if (!rest.length) { console.log('Usage: threedog ' + NATIVE_FORWARDS.observe); return 1; }
@@ -152,7 +169,7 @@ export function main([cmd, ...rest]) {
   }
   if (isBridge(cmd, rest)) return node('threedog/cli.mjs', [cmd, ...rest]);
   if (cmd === 'how') return import('../how-answer.mjs').then(how => how.main(rest));
-  if (SCRIPTS[cmd]) return node(SCRIPTS[cmd], rest);
+  if (script) return node(script, rest);
   if (cmd) {
     // "schema" is an npm script in a Native starter. Suggest the corresponding
     // offline lookup, never forward arbitrary arguments to the Native launcher.
@@ -165,23 +182,24 @@ export function main([cmd, ...rest]) {
   return 0;
 }
 
-const REAP_CMDS = new Set(['dev', 'test', 'shot', 'perf', 'bake', 'gallery', 'hub', 'play', 'verify']);
+// Dev validates its final Vite target first. A headless shot sweeps in launchBrowser.
+const REAP_CMDS = new Set(['bake', 'hub']);
 
 // Run directly, or forwarded by the threedog package's bin (it sets argv[1] to this file); a test that imports the tables must not run it.
 if (isEntry(import.meta.url)) {
   const cmd = process.argv[2];
+  const sweepNeeded = REAP_CMDS.has(cmd) && !wantsHelp(process.argv.slice(3)) && !nativeMode(cmd, process.argv.slice(3));
   if (cmd === 'mcp' && wantsHelp(process.argv.slice(3))) process.exit(help([SCRIPTS.mcp]));   // mcp skips main(), so --help is answered here
   if (cmd === 'mcp') {
     process.argv.splice(1, 2, join(TOOLS, 'threedog', 'mcp.mjs'));
     await import('../threedog/mcp.mjs');
   } else if (isBridge(cmd, process.argv.slice(3))) {
     // Bridge commands run IN this process (cli.mjs exits by itself): spawning a second node for them costs ~0.25 s per command on Windows
-    if (REAP_CMDS.has(cmd)) reapOrphanBrowsers();
     process.argv.splice(1, 1, join(TOOLS, 'threedog', 'cli.mjs'));
     await import('../threedog/cli.mjs');
   } else {
     // Browser commands sweep up orphaned headless browsers in parallel with running the command
-    const sweep = REAP_CMDS.has(cmd) ? reapOrphanBrowsers() : null;
+    const sweep = sweepNeeded ? reapOrphanBrowsers() : null;
     const code = await main(process.argv.slice(2));
     if (sweep) await sweep;
     process.exit(code);

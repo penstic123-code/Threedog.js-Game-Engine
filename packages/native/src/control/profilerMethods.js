@@ -155,10 +155,16 @@ export function registerProfilerMethods(reg, engine) {
   });
 
   reg.register('profiler.cpu', {
-    summary: 'CPU frame interval stats and core profiler breakdown if present.',
-    handler() {
+    summary: 'Profile frame spikes, slow jobs, modules and objects with the CPU performance profiler. See frame interval stats and module timings when available. Enable engine.dev.profile(true) before sampling jobs. Object triangle estimates are not GPU timings. See profiler.gpu for passes.',
+    async handler() {
       const core = engine.describe?.().perf ?? null;
-      return { frameMs: statsOf(ring.map(r => r.frameMs).filter(v => v > 0), true), core, note: CONCURRENCY_NOTE };
+      let hotspots = null;
+      if (engine.dev?.inspect?.perf) {
+        await engine.dev.loadTools();
+        const { modules, jobs, objects } = engine.dev.inspect.perf({ top: 8 });
+        hotspots = { modules, jobs, objects, scope: 'Module times per frame and synchronous job step ms from the last 64 steps. Source mesh triangles are estimates, not GPU timings. A draw stamp can belong to any pass.' };
+      }
+      return { frameMs: statsOf(ring.map(r => r.frameMs).filter(v => v > 0), true), core, hotspots, note: CONCURRENCY_NOTE };
     },
   });
 

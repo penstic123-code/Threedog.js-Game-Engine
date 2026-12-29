@@ -4,10 +4,11 @@
 import * as THREE from 'three/webgpu';
 import { closest, warnOnce } from '../core/base/validate.js';
 import { noteCopy, VERSION } from '../core/engine/copies.js';
-import { notePatch } from '../core/scene/threePatches.js';
+import { notePatch, patchOn } from '../core/scene/threePatches.js';
 import { sameUniform, engineUniformName } from './engineUniforms.js';
 import { codedError, coded } from '../core/base/errorHints.js';
 import { addWebGPURule } from './backend.js';
+import { hookRendererMethod } from './rendererHooks.js';
 import * as nodePatches from './fx/patchNodes.tsl.js';
 import { toAnchors } from './slots.js';
 import { copyTerms } from './terms.js';   // a cycle (terms.js patches materials); only called at run time, never while loading
@@ -189,18 +190,16 @@ function optionsKey(v) {
 }
 
 /** @internal core/engine/Engine.js, once per WebGPURenderer: dress node twins of classic materials with their patches */
-export function dressNodeTwins(r) {
+export function dressNodeTwins(r, signal) {
   const lib = r?.library;
-  if (!lib || lib._threedogTwins) return;
-  const from = lib.fromMaterial.bind(lib);
-  lib.fromMaterial = material => {
-    const twin = from(material);
+  hookRendererMethod(TWIN_HOOKS, lib, 'fromMaterial', signal, r, from => material => {
+    const twin = from.call(lib, material);
     if (!twin || twin === material) return twin;
     const list = listOf(material) ?? [];
     return nodePatches.dress(twin, material, list);
-  };
-  lib._threedogTwins = true;
+  });
 }
+const TWIN_HOOKS = new WeakMap();
 notePatch('node-twin-dress', "renderer.library.fromMaterial of a WebGPURenderer: the node twin of a classic material gets the material's patches as nodes (render/patches.js)", null,
   { scope: 'engine renderer', lost: 'without it every patched material on WebGPU draws without its picture and without a word (wind, season, cloud shadows, detail, lighting), so it stays' });
 
@@ -279,7 +278,7 @@ function deriveShadow(base, moving) {
     () => { for (const [p, d] of before) { if (d) Object.defineProperty(THREE.Mesh.prototype, p, d); else delete THREE.Mesh.prototype[p]; } },
     { lost: 'meshes with wind or another vertex-moving patch cast a still shadow' });
 }
-for (const [prop, kind] of [['customDepthMaterial', 'depth'], ['customDistanceMaterial', 'distance']]) {
+if (patchOn('shadow-accessors')) for (const [prop, kind] of [['customDepthMaterial', 'depth'], ['customDistanceMaterial', 'distance']]) {
   const own = Symbol.for('threedog.' + prop);
   Object.defineProperty(THREE.Mesh.prototype, prop, {
     configurable: true,

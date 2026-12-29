@@ -88,9 +88,11 @@ export async function importSaveFile(s, file, slot = 'imported') {
   let obj;
   try { obj = JSON.parse(await file.text()); } catch (e) { return refuse(fmt(STRINGS.bad, { why: e.message })); }
   if (obj?.threedog !== 'save') return refuse(fmt(STRINGS.bad, { why: 'no "threedog": "save" marker' }));
-  if ((obj.format ?? 1) > FILE_FORMAT) return refuse(fmt(STRINGS.bad, { why: `file format ${obj.format}, this build reads up to ${FILE_FORMAT}` }));
+  const { format = 1, files = [] } = obj;
+  if (!Number.isInteger(format) || format < 1 || format > FILE_FORMAT) return refuse(fmt(STRINGS.bad, { why: `file format ${JSON.stringify(format)}, this build reads up to ${FILE_FORMAT}` }));
+  if (!Array.isArray(files)) return refuse(fmt(STRINGS.bad, { why: 'files must be an array' }));
   const blobs = [];
-  for (const [i, p] of (Array.isArray(obj.files) ? obj.files : []).entries()) {
+  for (const [i, p] of files.entries()) {
     const blob = typeof p?.group === 'string' && typeof p.id === 'string' ? dataUrlBlob(p.url, p.type) : null;
     if (!blob) return refuse(fmt(STRINGS.attachment, { i: String(i) }));
     blobs.push([p, blob]);

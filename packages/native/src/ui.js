@@ -2,9 +2,17 @@
 import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { native } from './addon.js';
+import { codedError } from '../../engine/core/base/errorHints.js';
 
 const LOCAL_UI_HOST = 'threedog-ui.local';
 const DEFAULT_MAX_PENDING = 256;
+
+// A synchronous read must not report a previous page's pixels or hit mask as current.
+export function requireUiCapture() {
+  if (native.webviewSyncCapture?.(2000, false) === false) {
+    throw codedError('native-ui-timeout', 'WebView2 capture timed out or the overlay changed. Retry after the page is ready.');
+  }
+}
 
 export class NativeUI {
   constructor({ headless = false, width = 1280, height = 720, maxPending = DEFAULT_MAX_PENDING, transport = native } = {}) {

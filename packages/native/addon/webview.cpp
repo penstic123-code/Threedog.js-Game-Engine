@@ -32,6 +32,7 @@ static ComPtr<IDCompositionVisual> g_windowVisual;
 bool webViewDirect() { return g_windowTarget.Get() != nullptr; }
 
 static bool g_waitingForWindow = false;
+static bool g_waitingForMask = false;
 static const char* g_overlayReason = "disabled";
 
 static bool wantsWindowOverlay() {
@@ -327,6 +328,9 @@ struct NavStartHandler final : ICoreWebView2NavigationStartingEventHandler {
         else {
             g_wvPendingNav = id;
             g_wvNavDone = false;
+            g_boxMode = false;
+            g_boxes.clear();
+            clearDeferredPointer();
         }
         return S_OK;
     }
@@ -411,7 +415,7 @@ struct MsgHandler final : ICoreWebView2WebMessageReceivedEventHandler {
                 ++g_uiDirtySeq;
                 kickCaptureIfNeeded();
             } else if (s == "{\"__wvReturnFocus\":1}") {
-                if (webViewDirect()) focusGameWindow();
+                focusGameWindow();
             } else if (g_wvInQueue.size() >= kWvInMaxMessages || g_wvInBytes + s.size() > kWvInMaxBytes) {
                 g_wvInDropped++;
             } else {
@@ -423,10 +427,10 @@ struct MsgHandler final : ICoreWebView2WebMessageReceivedEventHandler {
     }
 };
 
-// Keep the offscreen target intact: switching back must not recreate the page.
+// Presentation can change while a click is in flight. Never reparent keyboard
+// input to the invisible capture host when changing the visual target.
 static void useCaptureLayer() {
     if (g_windowTarget) g_windowTarget->SetRoot(nullptr);
-    if (g_wvCtrl) g_wvCtrl->put_ParentWindow(g_wvHost);
     g_wvComp->put_RootVisualTarget(g_dcompVisual.Get());
     g_dcompDev->Commit();
     g_windowVisual.Reset();
@@ -439,14 +443,20 @@ static void attachLayer() {
     ComPtr<IDCompositionTarget> target;
     ComPtr<IDCompositionVisual> visual;
     const bool requested = wantsWindowOverlay();
-    g_waitingForWindow = requested && (!findViewport(0) || !findViewport(0)->hwnd);
+    auto* main = findViewport(0);
+    g_waitingForWindow = !main || !main->hwnd;
+    g_waitingForMask = false;
+    // Even with capture presentation the SDL window receives the input. WebView
+    // may have been created before it existed (loading screen).
+    if (!g_waitingForWindow) {
+        const auto hr = g_wvCtrl->put_ParentWindow(main->hwnd);
+        if (FAILED(hr)) { recordInitFailure("set UI input window", hr); return; }
+    }
     g_overlayReason = !requested ? "disabled" : g_waitingForWindow ? "no-window" : "attach-failed";
     if (requested && !g_waitingForWindow &&
-        SUCCEEDED(g_dcompDev->CreateTargetForHwnd(findViewport(0)->hwnd, TRUE, &target)) &&
+        SUCCEEDED(g_dcompDev->CreateTargetForHwnd(main->hwnd, TRUE, &target)) &&
         SUCCEEDED(g_dcompDev->CreateVisual(&visual)) &&
         SUCCEEDED(target->SetRoot(visual.Get())) &&
-        // WebView2 must route focus to the window owning its visual, including late attachment.
-        SUCCEEDED(g_wvCtrl->put_ParentWindow(findViewport(0)->hwnd)) &&
         SUCCEEDED(g_wvComp->put_RootVisualTarget(visual.Get())) &&
         SUCCEEDED(g_dcompDev->Commit())) {
         g_overlayReason = "attached";
@@ -538,8 +548,9 @@ struct CompCtrlHandler final : ICoreWebView2CreateCoreWebView2CompositionControl
                         requestAnimationFrame(flushDirty);
                     }
                     document.addEventListener('click', event => {
-                        const button = event.composedPath().find(node => node instanceof HTMLButtonElement);
-                        if (button && event.detail && (document.activeElement === button || document.activeElement === document.body))
+                        const active = document.activeElement;
+                        if (!event.detail || active?.isContentEditable) return;
+                        if (active === document.body || (active instanceof HTMLButtonElement && event.composedPath().includes(active)))
                             chrome.webview.postMessage({ __wvReturnFocus: 1 });
                     }, true);
                     const observeLayout = () => {
@@ -694,6 +705,7 @@ MaskStatus webViewPointerMask(bool start) {
     }
     if (now - g_clickStarted >= std::chrono::milliseconds(100)) {
         g_overlayReason = "mask-timeout";
+        g_waitingForMask = true;
         useCaptureLayer();
         return MaskStatus::Cancel;
     }
@@ -737,7 +749,7 @@ bool webViewRouteMouse(const char* type, int button, int x, int y, double wheelY
     if (strcmp(type, "mousedown") == 0) {
         if (button < 0 || button > 2) return false;
         if (!hitTestAlpha(x, y)) {
-            if (webViewDirect()) focusGameWindow();
+            focusGameWindow();
             return false;
         }
         g_lastMouseX = x;
@@ -797,6 +809,7 @@ void webViewCancelMouseHold() {
 void ShutdownWebView() {
     clearDeferredPointer();
     g_waitingForWindow = false;
+    g_waitingForMask = false;
     g_overlayReason = "disabled";
     g_changedAt = {};
     g_boxMode = false;
@@ -1075,6 +1088,9 @@ static Napi::Value JsWebViewPollMessages(const Napi::CallbackInfo& i) {
     if (g_waitingForWindow && g_wvComp && findViewport(0) && findViewport(0)->hwnd) attachLayer();
     pumpWebViewMessages();
     throwIfFailed();
+    // The timeout cancels stale input, not direct presentation for the entire
+    // session. Resume it after the page settles or supplies explicit hit boxes.
+    if (g_waitingForMask && g_wvNavDone && (g_boxMode || g_uiCapturedSeq == g_uiDirtySeq)) attachLayer();
     kickCaptureIfNeeded();
     auto env = i.Env();
     auto arr = Napi::Array::New(env, g_wvInQueue.size());

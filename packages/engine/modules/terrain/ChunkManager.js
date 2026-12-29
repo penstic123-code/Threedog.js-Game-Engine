@@ -19,14 +19,17 @@ import { createTerrain } from './terrainGen.js';
 import { chunkHandler } from './chunkJob.js';
 import { TerrainEdits } from './terrainEdit.js';
 import { DRAW_KEYS } from './terrainDefaults.js';
-import { ChunkStream, bookCollision, colliderLag, defineChunkSettings, syncChunkLevel } from '../../core/stream/chunkStream.js';
+import { ChunkStream, bookCollision, colliderLag, defineChunkSettings, syncChunkLevel, watchChunkView } from '../../core/stream/chunkStream.js';
 import { chunkQueries } from './chunkQueries.js';
 import { reportError } from '../../core/base/errors.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { viewSet, nearestView } from '../../core/assets/assetLod.js';
 
 /** Planter stand-in while no vegetation is installed (the vegetation data part replaces it) */
-const NO_VEG = { baseNames: () => [], nearNames: () => [], list: () => [], get: () => null, mount() {}, unmount() {}, release() {}, drop() {} };
+const NO_VEG = {
+  baseNames: () => [], nearNames: () => [], list: () => [], get: _name => null,
+  mount(_chunk, _name, _data, _held = false) {}, unmount(_chunk, _name) {}, release(_chunk, _name) {}, drop(_chunk) {},
+};
 // A failed ground job is sent again up to this many times in all (a worker that crashed or ran out of memory usually passes next time); then the
 // chunk is marked failed and reported. Before, it sat in 'pending' for ever and the loading screen waited without a word.
 const MAX_TRIES = 3;
@@ -107,8 +110,10 @@ export class ChunkManager {
    */
   setPlanter(planter) {
     this.plants = planter;
+    const registration = this._planterRegistration = {};
     return { remove: () => {
-      if (this.plants !== planter) return;
+      if (this._planterRegistration !== registration) return;
+      this._planterRegistration = null;
       this.plants = NO_VEG;
       // everything it put into the terrain goes with it: the rules in the workers, the jobs in flight (a newer vgen sends their results back), the colliders' tickets
       this.vgen++;
@@ -130,9 +135,11 @@ export class ChunkManager {
    * @returns {{ remove(): void }}
    */
   watch(v) {
-    this.views.add(v);
-    for (const c of this.chunks.values()) if (c.state === 'ready') v.add?.(c);
-    return { remove: () => { if (!this.views.delete(v)) return; for (const c of this.chunks.values()) if (c.state === 'ready') v.remove?.(c); } };
+    return watchChunkView(this.views, v, () => {
+      for (const c of this.chunks.values()) if (c.state === 'ready') v.add?.(c);
+    }, () => {
+      for (const c of this.chunks.values()) if (c.state === 'ready') v.remove?.(c);
+    });
   }
   /** @internal tell every view */
   _emit(k, c, a) { for (const v of this.views) v[k]?.(c, a); }

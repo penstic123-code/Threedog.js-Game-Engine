@@ -19,12 +19,16 @@ export async function run({ check }) {
     mkdirSync(join(dir, 'picture/gen'), { recursive: true });
     writeFileSync(join(dir, 'picture/gen/streets.js'), "export const streetTag = () => 'helper-streets-7';\n");
     writeFileSync(join(dir, 'picture/gen/district.js'), "import { streetTag } from './streets.js';\nexport default { name: 'district', cell: 64, run: ctx => ({ tag: streetTag(), x0: ctx.cell.x0, r: ctx.rng() }) };\n");
-    const { build } = await import('vite');
+    const { build, createLogger } = await import('vite');
+    const warnings = [], customLogger = createLogger('warn');
+    customLogger.warn = customLogger.warnOnce = msg => warnings.push(String(msg));
     const out = join(dir, 'dist');
     let err = '';
-    try { await build(await viteOptions(dir, { logLevel: 'error', build: { outDir: out, emptyOutDir: true, minify: false } })); } catch (e) { err = String(e).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' | '); }
+    try { await build(await viteOptions(dir, { logLevel: 'warn', customLogger, build: { outDir: out, emptyOutDir: true, minify: false } })); } catch (e) { err = String(e).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' | '); }
     check('the game with a gen kind builds', !err, err);
     if (err) return;
+    check('named-only helpers cause no missing default export warnings in either bundle',
+      !warnings.some(s => s.includes('IMPORT_IS_UNDEFINED') || /default.*streets\.js/.test(s)), warnings.join('\n'));
     const assets = join(out, 'assets'), worker = readdirSync(assets).find(f => /^genWorker.*\.js$/.test(f));
     check('the build has a gen worker chunk', !!worker, readdirSync(assets).join(', '));
     if (!worker) return;

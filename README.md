@@ -53,12 +53,12 @@ cd my-game
 npm init -y
 npm install threedog@4.0.0 three@~0.188.0
 npm install -D @threedog/tools@4.0.0
-npx threedog init
+npx threedog init --web
 npm install
 npm run dev
 ```
 
-Open the URL printed in the terminal. The starter includes a camera, lighting, a title screen, autosave and a settings menu. Start writing gameplay in `main.js` and put the visual code in `picture/`. To take screenshots or run browser tests from the command line, install Chromium once with `npx playwright install chromium`.
+Open the printed URL and choose Start. An empty scene is expected. To see something move, [add the cube below](#design-philosophy) or [start with a walking player](packages/engine/docs/recipes/01-start.md#7-about-twenty-lines). The starter sets up a camera, lighting, title screen, autosave and settings. Edit `main.js` for gameplay and `picture/index.js` for lighting. In the browser console, `engine.describe().renderer` reports the active backend and any WebGL2 fallback. For command-line screenshots and browser tests, install Chromium once with `npx playwright install chromium`.
 
 ### Native 1.0.0 on Windows
 
@@ -137,7 +137,9 @@ The GPU could reuse the previous tick's results directly. A game that needs ever
 
 [Benchmark source](packages/native/examples/gpu-bench.mjs) · [Draw submission and simulation measurements](docs/brand/native/GALLERY.md#two-performance-measurements)
 
-## Threedog 4.0.0 and Native 1.0.0 source
+## Threedog 4.0.1 and Native 1.0.0 source
+
+The [4.0.1 source changes](packages/engine/CHANGELOG.md) include WebGPU resource cleanup, worker recovery and frame diagnostics. The npm quick start above uses 4.0.0.
 
 As the collection of gameplay modules grew, we moved features such as inventory, quests, open worlds, photo mode and presets to `@threedog/kits`. In the 4.0 source tree, built on Three.js r188, `threedog` and `threedog/core` expose the same core and general-purpose modules. For existing projects, the [migration guide](packages/engine/MIGRATING-4.0.md) lists the imports that have moved.
 

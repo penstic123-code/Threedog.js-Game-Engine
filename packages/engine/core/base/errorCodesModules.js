@@ -75,9 +75,6 @@ export const MODULE_ERROR_CODES = {
   'time-owner-conflict': {
     docs: ['recipes/02-time-events.md §"The time table: read the current game time"', 'api/calendar.md'],
     fix: 'calendar() and sky({ time }) both set the time of day. calendar owns time while it is installed: move the starting time to calendar({ time }) and remove sky({ time }).' },
-  'save-provider-changed': {
-    docs: ['recipes/04-content-save.md §"Save failures and versions"', 'api/saves.md'],
-    fix: 'The module of a save part was unloaded or replaced while an earlier part of the same load was still loading, so the data read for it has nobody to take it. The load failed and rolled back (the data stays in the save). Do not unload or replace modules while a load is in flight; retry the load.' },
   'rollback-incomplete': {
     docs: ['recipes/04-content-save.md §"Save failures and versions"', 'api/saves.md'],
     fix: 'A rollback could not restore one save part: its save() gave nothing or threw before and it has no new-game state to go back to (a save() that threw is never replaced by the new-game state: its real state is unknown), so it keeps what the failed load or op wrote. ' +

@@ -575,8 +575,8 @@ export function renderChain(post, dt, target = null) {
 export function drawDirect(post, target = null) {
   const { renderer, scene, camera } = post.engine;
   if (!target) {
-    renderer.render(scene, camera);
-    post.engine.gfx.occlusion?._sceneDrawn();
+    try { renderer.render(scene, camera); }
+    finally { post.engine.gfx.occlusion?._sceneDrawn(); }
     if (post._pipeOut && ++post._pipeOutIdle >= 120) {
       post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; post._pipeOutIdle = 0;
     }

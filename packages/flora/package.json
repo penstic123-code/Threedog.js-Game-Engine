@@ -1,6 +1,6 @@
 {
   "name": "@threedog/flora",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Procedural trees (@dgreenheck/ez-tree), bushes, grass clumps, flowers, and rocks with vertex AO and wind weights for threedog",
   "license": "MIT",
   "repository": {

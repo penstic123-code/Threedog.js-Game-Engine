@@ -80,7 +80,7 @@ export function explain(e, q) {
   if (q?.module) return moduleAnswer(e, String(q.module));
   if (q?.capability) return capabilityAnswer(e, String(q.capability));
   const key = Object.keys(q || {})[0];
-  for (const m of e._modules.values()) if (m.explain?.[key]) return m.explain[key](e, q[key], q);
+  for (const m of e._modules.values()) if (m.explain && Object.hasOwn(m.explain, key) && typeof m.explain[key] === 'function') return m.explain[key](e, q[key], q);
   const keys = ['op', 'value', 'asset', 'thing', 'module', 'capability', ...[...e._modules.values()].flatMap(m => Object.keys(m.explain || {}))];
   const near = key === 'picture' ? 'value' : closest(key, keys);   // the key's old name: closest() cannot see that one
   throw codedError('unknown-name', `engine.explain({ ${key}: ... }): nothing explains '${key}'${near ? ` (did you mean '${near}'?)` : ''}. Keys: ${keys.join(', ')} (a module adds one with explain: { ${key}(e, value) { return { ok, text } } })`);
@@ -104,6 +104,7 @@ function moduleAnswer(e, name) {
 
 function capabilityAnswer(e, name) {
   const by = [...e._modules.values()].filter(m => m.name === name || m.provides?.includes(name)).map(m => m.name), ok = e.usable(name);
+  if (!by.length && ok) return { ok, text: `${name}: enabled by createEngine, usable now`, detail: { by, usable: ok } };
   return { ok, text: by.length ? `${name}: provided by ${by.join(', ')}, ${ok ? 'usable now' : 'not usable yet'}. engine.explain({ module: '${by[0]}' }) says why` : `${name}: no installed module provides it`, detail: { by, usable: ok } };
 }
 

@@ -29,7 +29,7 @@ export function bindPointer(input, canvas, signal) {
     input.pointer.down = !!buttons;
     BUTTON_BITS.forEach((bit, b) => {
       if (buttons & bit) input._keyDown('Mouse' + b, 'keyboard');
-      else input._keyUp('Mouse' + b);
+      else if (!input._scriptOwners?.has('Mouse' + b)) input._keyUp('Mouse' + b);
     });
   };
   // pointer x / y are pixels from the canvas content box's top-left, ndc is -1..1 across that box: a canvas in a page section or editor

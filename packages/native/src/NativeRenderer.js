@@ -11,6 +11,7 @@ import { Frame } from './frame.js';
 import { installRaytracingLibrary } from './raytracing.js';
 import { resetRTUniforms } from './rtNodes.js';
 import { installDrawingPipeline } from './scene/NativeDrawingPipeline.js';
+import { MeshRuns, canUseRuns } from './scene/meshRuns.js';
 import { RecordTable, checkRecordInternals } from './scene/records.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
 import { notePatch } from '../../engine/core/scene/threePatches.js';
@@ -115,6 +116,7 @@ export default class NativeRenderer extends Renderer {
     this._nativeDrawing = installDrawingPipeline(this);
     /** Frame id (info.frame) each object was last drawn in, any pass (engine/render/backend.js drawStamps; the Animator's off-screen test). Stamped before the fast road, which skips onBeforeRender. */
     this.drawnAt = new WeakMap();
+    this._meshRuns = new MeshRuns();
     this.records = new RecordTable(this);   // 绘制记录的捷径（src/scene/records.js），见 _renderObjectDirect
     this.frame = new Frame(this);   // 渲染图的 JS 入口：节点开关、describe().frame（src/frame.js）
     // The bare renderer and the browser reference share the same curve.
@@ -123,7 +125,7 @@ export default class NativeRenderer extends Renderer {
   }
   /** The window's pixel ratio stays 1: the render resolution is the upscaler preset's (Quality reads the renderScale share from the engine's render.pixelRatio), so a ratio written by the settings row or
    *  adaptive quality must not scale the drawing buffer a second time. */
-  setPixelRatio() {}
+  setPixelRatio(_value = 1) {}
   /** Keep non-DOM client dimensions aligned with drawing buffer size for 3.x canvasBox. */
   setSize(width, height, updateStyle = false) {
     if (this.domElement) {
@@ -133,6 +135,17 @@ export default class NativeRenderer extends Renderer {
     const result = super.setSize(width, height, updateStyle);
     this.onSurfaceResize?.(width, height);
     return result;
+  }
+  _renderObjects(list, camera, scene, lights, passId = null) {
+    if (this.renderObject !== super.renderObject || !canUseRuns(this, list, scene, camera))
+      return super._renderObjects(list, camera, scene, lights, passId);
+    const scan = { skipTo: 0, singleTo: 0 };
+    for (let i = 0; i < list.length;) {
+      // A previous object's callback may have installed an override mid-pass.
+      const item = list[i], run = scene.overrideMaterial ? null : this._meshRuns.take(this, list, i, scan);
+      this._currentRenderObjectFunction(run ?? item.object, scene, camera, item.geometry, run?.material ?? item.material, item.group, lights, item.clippingContext, passId);
+      i += run ? run.count : 1;
+    }
   }
   // three 逐 RenderObject 的绘制（three 构造时把它存成 _handleObjectFunction，阴影 pass 的过滤函数也经 renderObject 走到这里）：
   // 稳态下走绘制记录的捷径（src/scene/records.js：原生侧拷 uniform 组、写矩阵、重放 DRAW），否则照常走 three 原路径并登记
@@ -260,6 +273,7 @@ export default class NativeRenderer extends Renderer {
   beginFrame() { this.updateFrame(); }
   _startFrame(deltaTime) {
     this.backend.beginFrame();
+    this._meshRuns.reset();
     this.frame.update();
     super.updateFrame(deltaTime);
     this.onFrame?.(this.info.frame);
@@ -276,6 +290,8 @@ export default class NativeRenderer extends Renderer {
       this.autoFrames++;
     }
     if (this._renderDepth === 0) {
+      // Offscreen-only, on-demand renderers never call _startFrame.
+      if (!this.framesDriven && this.getRenderTarget() !== null) this._meshRuns.reset();
       assertCameraFinite(camera);   // a NaN camera draws only the background and no error: name it at the one top-level entry
       // Native validates during collection and projection. A custom drawing pipeline owns its iteration.
       if (this.drawingPipeline === this._nativeDrawing) {
@@ -326,6 +342,8 @@ export default class NativeRenderer extends Renderer {
   }
   dispose() {
     if (this._disposingPromise) return this._disposingPromise;
+    this.frame.dispose();
+    this._meshRuns.dispose();
     if (_rtOwner === this) this.raytracing = null;
     // The backend may already have acquired a shared device when Three's init fails.
     this._disposingPromise = super.dispose().finally(() => {

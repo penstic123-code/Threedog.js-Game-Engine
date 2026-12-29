@@ -5,7 +5,7 @@
 import { readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { metadata } from 'threedog/metadata';
-import { docEntries, clip, TASKS_TEST } from './how.mjs';
+import { entriesForHost, clip, TASKS_TEST } from './how.mjs';
 import { MODULES, GROUPS, RECIPES, CATEGORIES, NOT_FOR } from './how-tasks.mjs';
 import { esc } from './lib/text.mjs';
 import { factoryTargetOf, formatGuard, normalizeEntry } from './capability-contract.mjs';
@@ -73,6 +73,7 @@ function moduleCard(id, m, task, entries, docsDir, meta = metadata) {
   const card = {
     id, kind: 'module', title: m.label ?? id, solves: task, replaces: meta.hints[kinds[0]]?.seen, notFor: notFor(id, re, entries, section),
     ...installOf(m, meta), options: optionsSummary, optionKeys: allParamKeys, params: m.params ?? null,
+    services: m.requires.filter(k => k.startsWith('@')).map(k => k.slice(1)).join(', '),
     guards, limits: guardLines.join('; '),
     slots: slots.join(', '),
     optional: m.optional.join(', '), time: `${m.time.hooks.length ? `runs in ${m.time.hooks.join(', ')}; ` : ''}time skip: ${m.time.kind ?? 'none'}${m.time.noSkip ? ` (${m.time.noSkip})` : ''}`,
@@ -106,29 +107,37 @@ function recipeCard(id, task, entries, meta = metadata) {
 }
 
 /** Every capability as a card: [{ id, kind, category, title, solves, entry, ... }], one per task line. Rule R64 reads this very list */
-export function capabilityCards(docsDir, meta = metadata) {
-  const entries = docEntries(docsDir), out = [];
+export function capabilityCards(docsDir, meta = metadata, platform) {
+  const scoped = entriesForHost(docsDir, platform), out = [];
+  // Shared recipes can include browser bootstraps. Never offer a DOM snippet
+  // as game code on Native. Its WebView runs in a separate environment.
+  const entries = platform === 'native' ? scoped.map(e =>
+    !e.host && e.blocks?.some(code => /\b(?:document\.|window\.|Object\.assign\(window\b)/.test(code))
+      ? { ...e, blocks: [] } : e) : scoped;
   for (const [id, m] of Object.entries(meta.modules)) {
     out.push(moduleCard(id, m, MODULES[id], entries, docsDir, meta));
   }
   for (const [g, task] of Object.entries(GROUPS)) out.push(groupCard(g, task, entries, docsDir, meta));
-  for (const f of readdirSync(join(docsDir, 'recipes')).filter(x => x.endsWith('.md')).sort()) out.push(recipeCard(f.slice(0, -3), RECIPES[f.slice(0, -3)], entries, meta));
+  for (const f of readdirSync(join(docsDir, 'recipes')).filter(x => x.endsWith('.md')).sort()) {
+    if (platform && !entries.some(e => e.at === 'recipes/' + f)) continue;
+    out.push(recipeCard(f.slice(0, -3), RECIPES[f.slice(0, -3)], entries, meta));
+  }
   return out.map(c => ({ ...c, category: categoryOf(c.id) }));
 }
 
 /** The first screen: one line per category */
-export function categoryLines(docsDir, { compact = false } = {}) {
+export function categoryLines(docsDir, { compact = false, platform } = {}) {
   if (compact) return Object.entries(CATEGORIES).map(([id, c]) => `${id}: ${c.title}`);
-  const cards = capabilityCards(docsDir);
+  const cards = capabilityCards(docsDir, metadata, platform);
   return Object.entries(CATEGORIES).map(([id, c]) => {
-    const listed = idsOf(c);
-    return `${id}: ${c.title} (${listed.filter(x => cards.some(k => k.id === x)).length}), e.g. ${listed.slice(0, 3).join(', ')}`;
+    const listed = idsOf(c).filter(x => cards.some(k => k.id === x));
+    return `${id}: ${c.title} (${listed.length}), e.g. ${listed.slice(0, 3).join(', ')}`;
   });
 }
 /** One category: "id: task words", the systems first, then the recipes. null for an unknown category */
-export function categoryCards(docsDir, category) {
+export function categoryCards(docsDir, category, platform) {
   if (!Object.hasOwn(CATEGORIES, category)) return null;
-  const ids = idsOf(CATEGORIES[category]), cards = capabilityCards(docsDir).filter(c => ids.includes(c.id));
+  const ids = idsOf(CATEGORIES[category]), cards = capabilityCards(docsDir, metadata, platform).filter(c => ids.includes(c.id));
   return [...cards.filter(c => c.kind !== 'recipe'), ...cards.filter(c => c.kind === 'recipe')];
 }
 export const cardLine = c => `${c.id}: ${clip(c.solves ?? '', 70)}`;
@@ -151,6 +160,7 @@ export function cardText(c, { full = false, installed = [], nativeSchema } = {})
     ...installed,
     ...row('Slot', c.slots),
     ...row(nativeSchema ? 'Other required module calls' : 'Requires', c.requires),
+    ...row('Required services', c.services),
     ...(nativeSchema ? ['Check Native startup options and prerequisites:', nativeSchema] : []),
     ...row('Optional', c.optional),
     ...row('Time', c.time),

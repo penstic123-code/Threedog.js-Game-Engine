@@ -35,6 +35,7 @@ export class NativeHot {
     this._moduleRequests = new Map();
     this._failedInstalls = new Set();
     this._modules = new Map();        // absPath -> { handles, version, mod }
+    this._editingSystems = false;
     this._materials = new Map();      // absPath -> { material, version }
     this._materialReqIds = new Map(); // absPath -> monotonic requestId allocated before await import
     this._textures = new Map();       // absPath -> THREE.DataTexture
@@ -115,6 +116,7 @@ export class NativeHot {
     invalidateScreen(this.engine);
     this.lastSwap = ev;
     for (const fn of [...this._listeners]) {
+      if (this._closed) break;
       try { fn(ev); }
       catch (err) { console.error('[hot] onSwap listener error:', err); }
     }
@@ -158,7 +160,7 @@ export class NativeHot {
   // must never escape as an unhandled rejection or become an active system.
   _retire(handles) {
     let first;
-    for (const h of handles) {
+    for (const h of new Set(handles)) {
       try {
         if (isThenable(h)) {
           Promise.resolve(h).then(result => this._retire(handlesOf(result)))
@@ -177,6 +179,12 @@ export class NativeHot {
     if (first) throw first;
   }
 
+  _retireModules() {
+    const handles = [...this._modules.values()].flatMap(entry => entry.handles);
+    this._modules.clear();
+    this._retire(handles);
+  }
+
   // A failed import is harmless. Once game code starts running, no source
   // hash can prove it left no effects, even after a later successful retry.
   async _applySystem(abs, { mod, id, source }, started) {
@@ -191,6 +199,7 @@ export class NativeHot {
     const replace = retired => {
       check();
       invalidateScreen(this.engine);
+      this._editingSystems = !!retired;
       try {
         if (prev) {
           const old = prev.handles;
@@ -214,11 +223,20 @@ export class NativeHot {
         }
         invalidateScreen(this.engine);
         throw err;
-      }
+      } finally { this._editingSystems = false; }
     };
     let schema = false;
     if (this.engine._runtime?.editSystems) {
-      const result = await this.engine._runtime.editSystems(replace);
+      let result;
+      try { result = await this.engine._runtime.editSystems(replace); }
+      catch (err) {
+        // Closing inside install/remove aborts the transaction. Retire the restored
+        // systems after rollback, or the data world would bring them back.
+        if (this._closed && this._modules.size) {
+          try { this._retireModules(); } catch (cause) { console.error('[hot] rollback cleanup failed:', cause); }
+        }
+        throw err;
+      }
       check();
       if (!result) throw codedError('native-hot-closed', 'System replacement cancelled');
       schema = result.schema;
@@ -645,11 +663,11 @@ export class NativeHot {
     this._moduleRequests.clear();
     this._failedInstalls.clear();
     this._lastInstallFailure = null;
-    this._modules.clear();
     this._materialReqIds.clear();
     this._materials.clear();
     this._textureRequests.clear();
     this._textures.clear();
     this._gen = null;
+    if (!this._editingSystems) this._retireModules();
   }
 }

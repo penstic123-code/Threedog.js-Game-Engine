@@ -222,7 +222,7 @@ export class Rays {
     const caster = reentrant ? new THREE.Raycaster() : this.ray;
     if (reentrant) caster.layers.mask = this.ray.layers.mask;
     caster.set(o, d); caster.near = 0; caster.far = far;
-    return this._cast(o, d, far, targets, filter, occluders, caster);
+    return this._cast(caster.ray.origin, caster.ray.direction, far, targets, filter, occluders, caster);
   }
   /**
    * Cast from screen coordinates (-1..1) through the camera (same as engine.rays.pick).
@@ -303,8 +303,11 @@ export class Rays {
           const sd = reentrant ? new THREE.Vector3().copy(d) : this._sd.copy(d);
           const po = reentrant ? new THREE.Vector3() : this._po;
           const pd = reentrant ? new THREE.Vector3() : this._pd;
-          for (let i = 0; i < this.providers.length; i++) {
-            const p = this.providers[i];
+          // Registration appends and removal replaces the list. Keep this cast's original bounds.
+          const providers = this.providers;
+          for (let i = 0, n = providers.length; i < n; i++) {
+            const p = providers[i];
+            if (providers !== this.providers && !this.providers.includes(p)) continue;
             if (targets !== 'all' && !p.static) continue;
             po.copy(so); pd.copy(sd);
             takeHit(p.fn(po, pd, limit));

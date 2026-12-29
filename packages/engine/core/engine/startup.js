@@ -91,7 +91,7 @@ export const startupMethods = {
           'module-not-ready',
           fmt(DEV_STRINGS.initStalled, { name: m.name, s: String(Math.round(L.timeoutMs / 1000)) }),
         );
-        await L._limit(initPromise, () => L.lastAt, onStall);
+        await L._limit(L._whileInstalled(initPromise, inst.ac.signal), () => L.lastAt, onStall);
         this._alive();
         if (!acceptInit(this, m, inst, task)) continue;
         catalogClaim(this, m.name, snap);
@@ -151,11 +151,14 @@ export const startupMethods = {
     for (const f of this._whileCompiling.splice(0)) { try { f(); } catch (err) { reportError(this, err, 'warm-up while compiling', { soft: true }); } }
     // then GI's probe capture, chained (one compileAsync at a time): its own light set and scene state, otherwise built inside the first bake's frames
     this._alive();
+    const sceneAt = performance.now();   // measure
+    let giAt;
     try {
-      this._startupCompile = this.gfx.compileAll(this.scene).then(() => { this._alive(); return this.gfx.gi._compileCapture(); });
+      this._startupCompile = this.gfx.compileAll(this.scene).then(() => { this._alive(); giAt = performance.now(); return this.gfx.gi._compileCapture(); });   // measure
       await this._startupCompile;
     } finally { this._startupCompile = null; }
     this._alive();
+    const warmAt = performance.now();   // measure
     const programsCompiled = programCount(r);   // measure: programs built by the startup compile (describe().perf.compiles)
     this.gfx.markCompiled(this.scene);   // compiled now: content sharing these materials is shown at once (render/prepare.js)
     // One hidden frame behind the loading screen: shadow depth materials, the post passes and the background quad are programs compileAsync
@@ -163,6 +166,7 @@ export const startupMethods = {
     try { this._render(0); } catch (err) { reportError(this, err, 'render (warm-up frame)', { soft: true }); }
     // and the GPU runs it behind the loading screen too: the browser's GPU process builds the pipelines the compile and that frame asked for after the calls
     // return, and without this wait the first frames shown stalled on them (seconds with auto GI)
+    const waitAt = performance.now();   // measure
     await this.host.gpuIdle(this); this._alive();
     const compileMs = ms(tc), tReady = performance.now();   // measure
     // programs (three's program builds since the engine began) before and after the startup compile, after the hidden warm-up frame, after the first frame shown (loop.js): growth after ready means something
@@ -177,8 +181,9 @@ export const startupMethods = {
     // init), preload, world (scenario parameters, nearby builds), compile (shaders + hidden warm-up frame), draw (ready until that frame's
     // draw calls were submitted; loop.js). draw and firstFrameMs stay null until the frame, and with no real-time loop (headless)
     const b = this._born, d = (a, z) => Math.round(z - a);   // measure
+    const compileParts = { setup: d(tc, sceneAt), scene: d(sceneAt, giAt), gi: d(giAt, warmAt), warmup: d(warmAt, waitAt), gpuWait: d(waitAt, tReady) };
     const phases = { script: Math.round(b.at), construct: d(b.at, b.built), setup: d(b.built, b.start), init: d(b.start, tp), preload: d(tp, tr), world: d(tr, tc), compile: d(tc, tReady), draw: null };
-    this._runtime.startup = { totalMs: Math.round(performance.now()), startMs: ms(t0), preloadMs, streamMs, compileMs, firstFrameMs: null, phases, initParts, programs, modules: timing };   // measure
+    this._runtime.startup = { totalMs: Math.round(performance.now()), startMs: ms(t0), preloadMs, streamMs, compileMs, firstFrameMs: null, phases, initParts, compileParts, programs, modules: timing };   // measure
     this._readyAt = tReady;
     this._runtime.budget?.checkStartup(this._runtime.startup);
     if (this._placeholderPicturePending) {
@@ -229,7 +234,7 @@ export const startupMethods = {
     if (reason && !forced) warnOnce(coded('renderer-backend', `[threedog] WebGPU unavailable (${reason}), running ${backend}; createEngine({ fallback: 'webgl2' | 'error' })`));
     // the GPU is known only now (adapterInfo after init): the device's preset (or the page's ?threedog-preset) and antialias method follow it
     const d = deviceDefaults(this.renderer, this.host);
-    this.gfx.quality.rebase({ preset: d.preset });
+    this.gfx.quality.rebase({ preset: this._requestedPreset ?? d.preset });
     if (this._aaFromDevice) this.gfx.post?._aaPoint.setBase(d.antialias);
     this.gfx.post?._sync();   // effects held by preset or backend (PostFX _held) are only known now
   },
@@ -240,10 +245,18 @@ export const startupMethods = {
     // checked each frame by _checkBackendAdds; a material swapped in (mesh.material = m) counts as an add.
     // A material is read when it enters; an onBeforeCompile assigned to one already in the scene is not seen (documented in docs/THREE.md).
     const found = [];
-    this._webglOnlyView = sceneVisitor(this.scene, { enter: o => { if (o.material) { const msg = webglOnlyOn(o); if (msg) found.push(msg); } } });
+    const visitor = { enter: o => { if (o.material) { const msg = webglOnlyOn(o); if (msg) found.push(msg); } } };
+    this._webglOnlyView = sceneVisitor(this.scene, visitor);
     this._webglOnlyFound = found;
     this._webglOnlyView.sync();
     if (found.length) { const msg = found[0]; found.length = 0; throw codedError('renderer-backend', `[threedog] ${msg}`); }
+    // Only a published scene replaces the old watch. Its initial walk runs on the next draw.
+    const handle = this._viewSwap.onSceneSwap({ notify: scene => {
+      this._webglOnlyView.remove();
+      found.length = 0;
+      this._webglOnlyView = sceneVisitor(scene, visitor);
+    } });
+    this.signal?.addEventListener('abort', handle.remove, { once: true });
   },
   /** @internal Per frame on the WebGPU route: what entered the scene since the last frame and will not draw there is an error naming it (reportError) */
   _checkBackendAdds() {

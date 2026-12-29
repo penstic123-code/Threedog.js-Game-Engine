@@ -13,18 +13,32 @@ const SPECTOR_URL = 'https://cdn.jsdelivr.net/npm/spectorjs@0.9.30/dist/spector.
  * shortcut: _renderObjectDirect is three's private name, there is no public draw hook on WebGPURenderer (setRenderObjectFunction is taken by the shadow pass); a three.js update that renames it lands in that refusal. Upgrade when three exposes a public draw hook on WebGPURenderer: swap the wrap for it.
  */
 export function hookScript() {
+  const engine = window.engine;
   const r = engine.renderer, owners = new Map(), passes = [], draws = [];
   try { for (const rec of engine.world?.query?.({}) ?? []) { const o = engine.world.view(rec.id); if (o) owners.set(o, rec.id); } } catch { /* no world module */ }
   const up = (obj, f) => { for (let o = obj; o; o = o.parent) { const v = f(o); if (v) return v; } return null; };
   const rtName = t => (t ? (t.texture?.name || (t.depthTexture ? 'depth target' : 'target')) + ` ${t.width}x${t.height}` : 'screen');
   let cur = null;
   const note = (geometry, material, object, group) => {
+    // Both backends intersect the requested range with the material group and
+    // available vertices. A nonzero start can leave much less than either count.
+    const { start = 0, count } = geometry.drawRange;
+    const limit = geometry.index?.count ?? geometry.attributes.position?.count ?? Infinity;
+    const first = Math.max(0, start, group?.start ?? 0);
+    const last = Math.min(limit, start + count, group ? group.start + group.count : Infinity);
+    const n = last - first;
+    let inst = object.count ?? 1;
+    if (geometry.isInstancedBufferGeometry && !object.isInstancedMesh) {
+      // WebGL caps the default Infinity at the available instance attributes.
+      const max = hook === 'renderBufferDirect' ? geometry._maxInstanceCount : undefined;
+      const requested = Math.min(geometry.instanceCount, max ?? Infinity);
+      if (Number.isFinite(requested)) inst = requested;
+    }
+    if (!(n > 0) || !Number.isFinite(n) || !(inst > 0)) return;
     const t = r.getRenderTarget();
     if (!cur || cur.t !== t) { cur = { t, name: rtName(t), draws: 0, tris: 0, depthOnly: true }; passes.push(cur); }
-    const idx = geometry.index, total = group ? group.count : idx ? idx.count : (geometry.attributes.position?.count ?? 0);
-    const n = Math.min(total, geometry.drawRange.count), inst = object.isInstancedMesh ? object.count : 1;
     // a WebGPU shadow pass draws with a node material, so the target says it is one (ShadowNode names its depth texture), not the material
-    const tris = object.isMesh ? Math.round(n / 3) * inst : 0, depth = !!(material.isMeshDepthMaterial || material.isMeshDistanceMaterial || t?.depthTexture?.name === 'ShadowDepthTexture');
+    const tris = object.isMesh ? Math.floor(n / 3) * inst : 0, depth = !!(material.isMeshDepthMaterial || material.isMeshDistanceMaterial || t?.depthTexture?.name === 'ShadowDepthTexture');
     cur.draws++; cur.tris += tris; if (!depth) cur.depthOnly = false;
     if (draws.length < 20000) draws.push({
       pass: passes.length - 1, tris, inst, depth, type: object.type, name: object.name || object.geometry?.name || '',

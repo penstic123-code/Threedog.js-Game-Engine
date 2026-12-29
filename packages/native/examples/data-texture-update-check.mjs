@@ -7,6 +7,8 @@ await import('../src/register.js');
 const THREE = await import('three/webgpu');
 const { texture, texture3D, vec2, vec3, float } = await import('three/tsl');
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
+const { native } = await import('../src/addon.js');
+const { default: assert } = await import('node:assert/strict');
 
 const renderer = await new NativeRenderer({ width: 8, height: 8 }).init();
 const rt = new THREE.RenderTarget(8, 8, { type: THREE.FloatType });
@@ -40,6 +42,22 @@ async function grab(scene) {
   renderer.setRenderTarget(null);
   const px = await renderer.readRenderTargetPixelsAsync(rt, 4, 4, 1, 1);
   return [px[0], px[1], px[2]];
+}
+
+// Precompile can sample a version-zero placeholder. The first upload replaces
+// that private texture, even though Three never asks to destroy a shared default.
+for (const kind of ['2d', 'array']) {
+  const before = native.resourceStats().handles;
+  const { tex, fill } = makeCase(kind);
+  renderer.initTexture(tex);
+  const id = renderer.backend.get(tex).id;
+  assert.equal(native.resourceStats().handles, before + 1);
+  fill(0, 1, 0);
+  renderer.initTexture(tex);
+  assert.notEqual(renderer.backend.get(tex).id, id);
+  assert.equal(native.resourceStats().handles, before + 1, kind + ' default texture leaked after first upload');
+  tex.dispose();
+  assert.equal(native.resourceStats().handles, before);
 }
 
 for (const kind of ['3d', '3d-half', '2d', 'array']) {
@@ -115,7 +133,13 @@ for (const kind of ['3d', '3d-half', '2d', 'array']) {
   console.log(ok ? 'ok   mip 1 copies all 4x4 pixels' : 'FAIL mip 1 copy');
   dst.dispose(); src.dispose();
 }
-renderer.dispose();
+renderer.setRenderTarget(null);
+rt.dispose();
+await renderer.dispose();
+const post = native.gpuValidationReceipt(false);
+assert.equal(post.unreleasedAtShutdown.captured, true, 'wait for device shutdown before exiting');
+assert.equal(post.unreleasedAtShutdown.total, 0, 'no outstanding handles, pipelines or readbacks at shutdown');
+assert.equal(post.liveHandles, 0);
 if (failed) { console.error('FAIL data texture update'); process.exit(1); }
 console.log('ok   data textures re-upload after needsUpdate');
 process.exit(0);

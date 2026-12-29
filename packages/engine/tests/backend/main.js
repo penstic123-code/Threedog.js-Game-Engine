@@ -460,14 +460,18 @@ window.sweepCases = async () => {
   e.camera.position.set(0, 0, 8); e.camera.lookAt(0, 0, 0);
   spawn(1);   // a scene that stays in use: an emptied one reads like three's internal fallback Scene (drawnWithoutScene)
   e.gfx.renderOnce();
-  const base = set().size;
   // plain three.js: scene.remove, material still in use, no event
-  const ms = spawn(12); e.gfx.renderOnce(); out.drawn = set().size - base;
+  // The fallback renderer can allocate an unrelated mesh on its second frame.
+  // Track all records of the twelve test meshes, including any duplicates.
+  const ms = spawn(12), targets = new Set(ms);
+  const count = () => [...set()].filter(ro => targets.has(ro.object)).length;
+  e.gfx.renderOnce(); out.drawn = count();
+  out.drawnObjects = new Set([...set()].map(ro => ro.object).filter(o => targets.has(o))).size;
   ms.forEach(m => e.scene.remove(m));
-  s.sweepNow(); out.afterOneSweep = set().size - base;
-  s.sweepNow(); out.afterTwoSweeps = set().size - base;
+  s.sweepNow(); out.afterOneSweep = count();
+  s.sweepNow(); out.afterTwoSweeps = count();
   // the record is a cache
-  const pool = ms[0]; e.scene.add(pool); e.gfx.renderOnce(); out.readded = set().size - base;
+  const pool = ms[0]; e.scene.add(pool); e.gfx.renderOnce(); out.readded = count();
   // a pooled mesh in and out between sweeps keeps its record
   const rec = [...set()].find(o => o.object === pool);
   for (let i = 0; i < 4; i++) { e.scene.remove(pool); s.sweepNow(); e.scene.add(pool); e.gfx.renderOnce(); s.sweepNow(); }
@@ -475,6 +479,9 @@ window.sweepCases = async () => {
   e.scene.remove(pool); both(); out.poolFreed = !set().has(rec);
   // a game's own second Scene and everything drawn with no Scene above it
   const second = new THREE.Scene(); spawn(3, second);
+  // A scene may inherit its transform from an ordinary group, even while
+  // rendered independently. Every mesh in it must keep its records.
+  new THREE.Group().add(second);
   const tex = new THREE.DataTexture(new Uint8Array([40, 90, 200, 255]), 1, 1); tex.mapping = THREE.EquirectangularReflectionMapping; tex.needsUpdate = true;
   e.scene.background = tex;
   const quad = new TG.QuadMesh(new TG.MeshBasicNodeMaterial());
@@ -683,6 +690,41 @@ window.prepareFrameCases = async () => {
 
 // Streaming after start (render/prepare.js) on either renderer; tests/specs/stream-prepare.mjs reads these. An entry with an unseen material and texture must be
 // uploaded and compiled before it is attached; one sharing a startup material attaches in the same step; walking away and back N times gives its memory back.
+// Keep this scene's real loop running. A halted test would drain every batch immediately.
+window.livePrepareCases = async () => {
+  const e = make({ batching: false });
+  await e.start();
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  tex.needsUpdate = true;
+  const material = new THREE.MeshBasicMaterial({ map: tex });
+  const chunks = [1, 2, 3].map(w => new THREE.Mesh(new THREE.BoxGeometry(w, 1, 1), material));
+  const frames = [];
+  let frame = 0;
+  const h = e.onFrame(() => frame++);
+  // Record one submission per chunk independent of any texture initializations made by the renderer itself.
+  const prep = e.gfx._prep, compile = prep._compile;
+  prep._compile = function (root) {
+    if (chunks.includes(root)) frames.push(frame);
+    return compile.call(this, root);
+  };
+  try {
+    await e.gfx.prepare(chunks, { perFrame: 1 });
+    const seen = frames.splice(0);
+    const pause = e.time.freeze('menu');
+    try { await e.gfx.prepare(chunks); } finally { pause.remove(); }
+    const frozen = frames.splice(0);
+    const controller = new AbortController();
+    const cancel = e.onFrame(() => { controller.abort(); cancel.remove(); });
+    const error = await e.gfx.prepare(chunks, { signal: controller.signal }).then(() => '', err => err.name);
+    return { seen, frozen, error, cancelled: frames.length, detached: chunks.every(o => !o.parent) };
+  } finally {
+    h.remove();
+    prep._compile = compile;
+    for (const o of chunks) o.geometry.dispose();
+    material.dispose(); tex.dispose();
+    e.dispose();
+  }
+};
 window.streamCases = async (gpu) => {
   const e = gpu ? await gpuEngine({}) : make({ batching: false });
   if (!gpu) { await e.start(); e.dev.halt(); }

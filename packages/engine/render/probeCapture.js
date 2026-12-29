@@ -217,12 +217,13 @@ function kit() {
   if (K) return K;
   const tex = () => texture(new THREE.Texture());
   K = { faceNode: tex(), srcNode: tex(), batchNode: tex(), batchStart: uniform(0, 'int'), counts: uniform(new THREE.Vector3()), sliceZ: uniform(0, 'int'),
-    rotRows: Array.from({ length: BATCH * 3 }, () => new THREE.Vector4()), rots: Array.from({ length: BATCH }, () => new Array(9)), quad: new THREE.QuadMesh(), cams: makeCaptureCameras(0.05, 100),
+    rotRows: Array.from({ length: BATCH * 3 }, () => new THREE.Vector4()), rots: Array.from({ length: BATCH }, () => new Array(9)), cams: makeCaptureCameras(0.05, 100),
     face: null, down: null, S: 0, P: 0, downMat: null, projMat: null, repack: [] };
   K.rot = uniformArray(K.rotRows, 'vec4');
   for (let t = 0; t < ATLAS; t++) {
     const m = new THREE.NodeMaterial(); m.outputNode = repackNode(K.batchNode, t, K.counts, K.sliceZ); m.depthTest = m.depthWrite = false; K.repack.push(m);
   }
+  K.quad = new THREE.QuadMesh(K.repack[0]);
   return K;
 }
 const target2 = (w, h, o) => new THREE.RenderTarget(w, h, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, ...o });

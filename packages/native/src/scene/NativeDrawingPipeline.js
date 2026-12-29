@@ -1,5 +1,5 @@
 // native 的绘制管线：three StandardDrawingPipeline 的「遍历 + 视锥剔除 + 算 z」换成「每次最外层 render 采集一次（gather.js）+ 每个 pass 一次 C++ 调用」
-// （addon/scene_cull.cpp sceneCull），three 逐物体的绘制语义（renderObject、节点、绑定）不动。NativeRenderer 构造时装上（installDrawingPipeline）。
+// （addon/scene_cull.cpp sceneCull），此处保留完整三维物体列表，排序后的绘制合并由 meshRuns.js 处理。NativeRenderer 构造时装上（installDrawingPipeline）。
 // C++ 返回按 three 排序键排好的可见物体，这里按顺序 renderList.push；three 随后照常 renderList.sort，最终顺序仍由它的比较函数定，
 // 所以正确性靠 z 与 three 逐位相同（scene_cull.cpp），排好序只让它的排序近 O(n)。
 // 走 three 原路径（父类 project）的情形：场景根不是 Scene（QuadMesh 后处理、单独画一个物体）、ArrayCamera、录 bundle 中、sortObjects = false
@@ -13,6 +13,7 @@ import { SceneGather } from './gather.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 import { RESERVED_LAYERS } from '../../../engine/render/layers.js';
 import { native } from '../addon.js';
+import { framePassOf } from '../../../engine/render/passCompile.js';
 
 const CAM = 42;   // 与 scene_cull.cpp 一致：_projScreenMatrix 16、平面 24、camera.layers.mask、reversedDepth
 
@@ -44,7 +45,7 @@ export class NativeDrawingPipeline extends StandardDrawingPipeline {
       return this._fallback(object, camera, groupOrder, renderList, clippingContext);
     }
     this.stats.native++;
-    const g = this._gatherFor(object);
+    const g = this._gatherFor(object, camera);
     this._cull(g, camera, groupOrder, renderList, clippingContext);
     if (this.verify) this._verify(object, camera, groupOrder, renderList, clippingContext);
   }
@@ -56,12 +57,20 @@ export class NativeDrawingPipeline extends StandardDrawingPipeline {
   }
 
   /** 本次最外层 render 已采集过这个场景就复用（嵌套的 pass），否则采集。render 深度为 0（compileAsync 等不经 render 的 project）时不复用也不留给别人。 */
-  _gatherFor(scene) {
+  _gatherFor(scene, camera) {
     const r = this.renderer;
     let g = this._gathers.get(scene);
     if (g === undefined) { g = new SceneGather(); this._gathers.set(scene, g); }
     const epoch = r._renderDepth > 0 ? r._renderEpoch : -1;
-    if (g.epoch !== epoch || epoch === -1) { g.collect(scene); g.epoch = epoch; }
+    if (g.epoch !== epoch || epoch === -1) {
+      g.collect(scene);
+      g.epoch = epoch;
+      // Only the paired AO view can supply the main pass's transforms. Keep
+      // no references to retired cameras, guides or render targets here.
+      const guide = framePassOf(r)?._matrixGuide;
+      g.matrixGuideId = guide && guide.camera === camera && guide.renderTarget === r.getRenderTarget() &&
+        scene.matrixWorldAutoUpdate === true ? guide.id : null;
+    }
     return g;
   }
 

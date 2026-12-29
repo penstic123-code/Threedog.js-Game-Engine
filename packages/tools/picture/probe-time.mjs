@@ -1,4 +1,5 @@
 // Page side of the picture check (probe.mjs says how these files run): the same view at 12:00 and 00:00, then back.
+import { fogLever } from './probe-scene.mjs';
 
 /**
  * The game's own sources with their value at each time: local lights (not the sky's sun / fill / ambient) and glowing materials.

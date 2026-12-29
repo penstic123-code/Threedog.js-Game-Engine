@@ -52,7 +52,7 @@ engine.scene.add(ground);
 for (const [x, z, seed] of [[-12, -16, 11], [14, -18, 22], [-18, -26, 33], [19, -24, 44]]) {
   const tree = createTree({ preset: 'Oak Small', seed });
   tree.position.set(x, heightAt(x, z), z);
-  tree.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  tree.traverse(o => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
   engine.scene.add(tree);
 }
 for (const [x, z, s] of [[-5, -7, 1.1], [6, -9, 0.85], [3, -13, 1.35]]) {
@@ -76,7 +76,7 @@ bulb.position.set(0, heightAt(0, -6) + 2.35, -6);
 engine.scene.add(bulb);
 
 // 5. Reuse one clump geometry in a Three.js InstancedMesh.
-const clumpMesh = createGrassClump({ seed: 1337, blades: 9, height: 0.45, color: 0x73a84f });
+const clumpMesh = createGrassClump({ seed: 1337, blades: 9, height: 0.45 });
 const grassGeo = clumpMesh.geometry.clone();
 disposeFlora(clumpMesh);
 const grassMat = engine.gfx.applyEffects(
@@ -118,7 +118,11 @@ try {
     audioAmb = createWeatherAmbience(engine, { bus: 'ambience', wind: 0.25, rain: 0, volume: 0.5, seed: 2026 });
     if (!audioAmb.start()) throw Error('weather ambience failed to start');
   }
-  if (wantFrameGen && engine.frameGen.supported) engine.frameGen.enable({ frames: 2 });
+  if (wantFrameGen) {
+    const fg = engine.frameGen.describe({ probe: true });
+    if (fg.supported === true && !fg.requiresRestart) engine.frameGen.enable({ frames: 2 });
+    else console.warn('Frame generation unavailable:', fg.reason);
+  }
   if (headless || frames > 0) {
     await runFrames(engine, Math.max(frames, 12), { shot });
   } else {

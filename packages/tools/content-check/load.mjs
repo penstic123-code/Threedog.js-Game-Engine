@@ -22,10 +22,12 @@ let loadSeq = 0;
 /** Import one content file fresh: ?t= keeps a file rewritten during this process (content write checks before and after) out of the ESM cache */
 export const importFresh = path => import(pathToFileURL(path).href + '?t=' + Date.now() + '-' + (++loadSeq));
 
+export const partNames = names => names.filter(f => f.endsWith('.js') && f !== 'index.js').sort();
+
 /** The files of one content kind in load order: [path] for content/<kind>.js, the folder's *.js by file name for content/<kind>/ (index.js skipped) */
 function kindParts(cdir, name) {
   const folder = join(cdir, name);
-  if (existsSync(folder) && statSync(folder).isDirectory()) return readdirSync(folder).filter(f => f.endsWith('.js') && f !== 'index.js').sort().map(f => join(folder, f));
+  if (existsSync(folder) && statSync(folder).isDirectory()) return partNames(readdirSync(folder)).map(f => join(folder, f));
   return [join(cdir, name + '.js')];
 }
 

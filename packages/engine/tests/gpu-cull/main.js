@@ -85,13 +85,39 @@ window.gpuCullTest = async () => {
   b.mesh.position.x = -200;
   cull.update(gpu);
   out.returned = await cull.readVisibleCount(gpu);
+  b.mesh.geometry.setDrawRange(3, 6);
+  cull.update(gpu);
+  out.args = Array.from(new Uint32Array(await gpu.getArrayBufferAsync(b.mesh.geometry.indirect)));
+  out.prefix = [];
+  for (const count of [100, 0, COUNT]) {
+    b.mesh.count = count;
+    cull.update(gpu);
+    out.prefix.push(await cull.readVisibleCount(gpu));
+  }
   cull.dispose(); cull.dispose();
   out.restored = b.mesh.geometry === original && b.mesh.instanceMatrix === matrices && b.mesh.frustumCulled;
   const next = gpuCull(b.mesh, b.camera);
   cull.dispose(); next.update(gpu);
   out.rebuilt = await next.readVisibleCount(gpu);
   next.dispose();
+  const material = sibling.material;
+  sibling.material = [material, material];
+  try { gpuCull(sibling, b.camera); } catch (err) { out.groups = err.code; }
+  sibling.material = material;
+  material.wireframe = true;
+  try { gpuCull(sibling, b.camera); } catch (err) { out.lines = err.code; }
+  material.wireframe = false;
+  out.untouched = sibling.geometry === original && !sibling.cullSourceMatrix;
+  const lights = [], late = gpuCull(sibling, b.camera, { shadowLights: lights });
+  lights.push(new THREE.DirectionalLight());
+  try { late.update(gpu); } catch (err) { out.changedLights = err.code; }
+  lights.pop();
+  sibling.geometry.setAttribute('extra', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
+  try { late.update(gpu); } catch (err) { out.lateAttribute = err.code; }
+  sibling.geometry.deleteAttribute('extra');
   sibling.setColorAt(0, new THREE.Color(0xff0000));
+  try { late.update(gpu); } catch (err) { out.lateColor = err.code; }
+  late.dispose();
   try { gpuCull(sibling, b.camera); } catch (err) { out.color = err.code; }
   sibling.dispose();
 
@@ -129,6 +155,24 @@ window.gpuCullTest = async () => {
   nc.update(gpu); out.narrow = await nc.readVisibleCount(gpu);
   out.narrowWant = SH * [...Array(SH).keys()].map(c => c - SH / 2).filter(x => Math.abs(x) - Math.sqrt(3) * 0.25 <= 5).length;
   nc.dispose();
+  // Non-uniform scale after instance rotation: no single column reaches the visible rim.
+  const edge = new TG.InstancedMesh(new TG.SphereGeometry(1), new TG.MeshBasicMaterial(), 1);
+  edge.setMatrixAt(0, new TG.Matrix4().makeRotationZ(Math.PI / 4));
+  edge.scale.set(4, 1, 1);
+  edge.position.x = 8.4;
+  edge.castShadow = true;
+  const light = new TG.PointLight(0xffffff, 1, 1);
+  light.position.x = 4.9;
+  const ec = gpuCull(edge, narrow, { shadowLights: [light] });
+  const count = async () => { ec.update(gpu); return ec.readVisibleCount(gpu); };
+  out.rim = [await count()];
+  edge.position.x = 9.5;
+  out.rim.push(await count());
+  light.castShadow = true;
+  out.rim.push(await count());
+  light.position.x = 0;
+  out.rim.push(await count());
+  ec.dispose(); edge.geometry.dispose(); edge.material.dispose(); edge.dispose();
   gpu.dispose();
   return out;
 };

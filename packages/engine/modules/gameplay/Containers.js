@@ -3,11 +3,32 @@ import { keepTable } from '../../core/base/sections.js';
 import { DEV, warnOnce } from '../../core/base/validate.js';
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { Container, checkCapacity } from './Container.js';
-import { checkCount, placeIn, publishChanges } from './boxOps.js';
+import { CountStore } from './countStore.js';
+import { checkCount, placeIn, publishChanges, sameStock } from './boxOps.js';
 import { codedError } from '../../core/base/errorHints.js';
 import { isPlainObject } from '../../core/base/util.js';
 import { refuseSave } from '../../core/base/saveValues.js';
 import { addDirtyWatcher, touchDirty, touchDirtyAll } from '../../core/stream/dirtyWatch.js';
+
+// Apply authored names in their declared order, independent of the save's field order.
+// A saved row (even an emptied chest) owns its ID. Live, only an unused box may yield it.
+function applyNames(boxes, table) {
+  const live = table === boxes.map;
+  for (const [from, to] of boxes.renames) {
+    if (from === to || from === boxes.bag.id || !table.has(from)) continue;
+    if (to != null) {
+      const target = boxes.map.get(to);
+      if (to === boxes.bag.id || target?._counts) continue;
+      if (live ? target?.seeded || target?._entries.length : table.has(to)) continue;
+      const value = table.get(from);
+      if (live) value.id = to;
+      table.set(to, value);
+    }
+    table.delete(from);
+  }
+}
+
+export const validContainerId = id => typeof id === 'string' && id.length > 0 && id !== '__proto__';
 
 /** Container table: implementation of inventory.of() / transfer(); bag is the home bag 'player' (saved as its own part, never removed). @internal */
 export class Containers {
@@ -27,31 +48,44 @@ export class Containers {
    * @returns {() => void} what puts the containers and the remembered names back
    */
   rename(map) {
+    const entries = Object.entries(map || {});
+    for (const [, to] of entries) if (to !== null && !validContainerId(to))
+      throw codedError('container', `inventory.renameIds: invalid destination '${to}'. Choose a non-empty ID other than __proto__, or null to drop the container.`);
     const back = [this.map, this.renames].map(keepTable), ids = [...this.map.values()].map(c => [c, c.id]);
-    for (const [a, b] of Object.entries(map || {})) this.renames.set(a, b);
-    for (const [a, b] of this.renames) {
-      const c = this.map.get(a);
-      if (!c || c === this.bag || (b != null && this.map.get(b)?._entries.length)) continue;
-      this.map.delete(a);
-      if (b != null) { c.id = b; this.map.set(b, c); }
-    }
+    for (const [a, b] of entries) this.renames.set(a, b);
+    applyNames(this, this.map);
     this._touchAll();
     return () => { for (const fn of back) fn(); for (const [c, id] of ids) c.id = id; this._touchAll(); };
   }
 
   get(id, opts) {
-    if (typeof id !== 'string' || !id) throw codedError('container', `inventory.of(id): id must be a non-empty string (e.g. the chest's id in world), got ${JSON.stringify(id)}`);
-    readParams(`inventory.of('${id}')`, keysSchema(['capacity', 'maxWeight', 'items']), opts);
-    for (const k of ['capacity', 'maxWeight']) if (opts?.[k] != null && !(opts[k] > 0)) throw codedError('container', `inventory.of('${id}'): ${k} must be a positive number (Infinity = no limit), got ${opts[k]}`);
-    let c = this.map.get(id);
-    if (!c) {
-      this.map.set(id, c = new this.inv._Container(this.inv, id, opts));
+    if (!validContainerId(id)) throw codedError('container', `inventory.of(id): id must be a non-empty string other than __proto__ (e.g. the chest's id in world), got ${JSON.stringify(id)}`);
+    readParams(`inventory.of('${id}')`, keysSchema(['capacity', 'maxWeight', 'items', 'counts']), opts);
+    for (const k of ['capacity', 'maxWeight']) if (opts?.[k] != null && !(typeof opts[k] === 'number' && opts[k] > 0)) throw codedError('container', `inventory.of('${id}'): ${k} must be a positive number (Infinity = no limit), got ${opts[k]}`);
+    const existing = this.map.get(id);
+    const c = existing ?? new this.inv._Container(this.inv, id, opts);
+    if (opts?.capacity != null) checkCapacity(opts.capacity);
+    if (opts?.items && (c._counts || opts.counts !== undefined))
+      throw codedError('container', 'inventory.of: counts already supply the initial items. Omit items.');
+    // A bad later row must not publish a partial chest or poison the next save load.
+    const start = opts?.items && !c._start ? { ...opts.items } : null;
+    if (start) for (const [item, n] of Object.entries(start)) {
+      if (!item || item.includes('#')) throw codedError('container', `inventory.of('${id}'): starting items need item IDs without #, got '${item}'`);
+      checkCount(`inventory.of('${id}')`, `items.${item}`, n);
+    }
+    if (opts?.counts !== undefined && (!c._counts || c._counts.read !== opts.counts)) {
+      if (c._counts || c._entries.length || c._start || c.seeded)
+        throw codedError('container', `inventory.of('${id}'): bind counts once, before adding items or loading a container.`);
+      c._counts = new CountStore(c, opts.counts);
+      if (existing) this._touch(id);
+    }
+    if (!existing) {
+      this.map.set(id, c);
       this._touch(id);
       // place goods only on first creation; seeding is setup, so the ops guard lets it through
-      if (opts?.items) { c._start = { ...opts.items }; this._seed(c); }
+      if (start) { c._start = start; this._seed(c); }
     } else {   // container created first by a load, game code sets the limits afterwards; if it already exists, goods are not placed again, but a later load of an older save needs them
-      if (opts?.capacity != null) checkCapacity(opts.capacity);
-      if (opts?.items) c._start ??= { ...opts.items };
+      if (start) c._start = start;
       if (opts?.capacity != null) c.capacity = opts.capacity;
       if (opts?.maxWeight != null) c.maxWeight = opts.maxWeight;
     }
@@ -60,7 +94,10 @@ export class Containers {
 
   /** Takes a container or container id; an id never created throws (a typo must not silently create a new one). */
   find(x, role) {
-    if (x instanceof Container) return x;
+    if (x instanceof Container) {
+      if (this.map.get(x.id) !== x) throw codedError('container', `inventory.transfer: ${role} container '${x.id}' is stale or belongs to another inventory. Use the current container from inventory.of(id).`);
+      return x;
+    }
     const c = typeof x === 'string' && this.map.get(x);
     if (!c) throw codedError('container', `inventory.transfer: ${role} container '${x}' does not exist: create it first with inventory.of('${x}', { capacity }) (existing: ${[...this.map.keys()].join(', ')})`);
     return c;
@@ -73,7 +110,7 @@ export class Containers {
     DEV && this.inv.engine.ops.guard('inventory.transfer');
     const a = this.find(from, 'from'), b = this.find(to, 'to');
     checkCount('inventory.transfer', 'count', n);
-    if (a === b) return 0;
+    if (sameStock(a, b)) return 0;
     const changes = [];
     let moved = 0;
     for (const e of a._of(x)) {   // each entry keeps its data; its key only when the whole entry moves (as setData does)
@@ -115,7 +152,7 @@ export class Containers {
   /** Save: non-player containers that have contents or ever had starting contents placed (an emptied one is still recorded, or a load would treat it as new and place them again) */
   save() {
     const out = {};
-    for (const [id, c] of this.map) if (c !== this.bag && (c._entries.length || c.seeded)) out[id] = c._save();
+    for (const [id, c] of this.map) if (c !== this.bag && !c._counts && (c._entries.length || c.seeded)) out[id] = c._save();
     return out;
   }
   /**
@@ -124,13 +161,16 @@ export class Containers {
    * save loads the same on a fresh page and after an hour of play (review 0.4 modules-a B6)
    */
   load(d) {
-    if (d != null && !(isPlainObject(d) && Object.entries(d).every(([id, list]) => id && Array.isArray(list)))) refuseSave('containers', 'the part', 'must be { container id: [{ id, count }] }', d);
-    if (d && this.renames.size) d = Object.fromEntries(Object.entries(d).flatMap(([id, v]) => {   // content/renames.js first (null = dropped)
-      const b = this.renames.has(id) ? this.renames.get(id) : id;
-      return b == null || (b !== id && b in d) ? (b == null ? [] : [[id, v]]) : [[b, v]];
-    }));
-    for (const c of this.map.values()) if (c !== this.bag && !(c.id in (d || {}))) { if (c._start) this._seed(c); else { c._entries = []; c.seeded = false; } }
-    for (const [id, list] of Object.entries(d || {})) { const c = this.get(id); c._load(list); c.seeded = true; }
+    if (d != null && !isPlainObject(d)) refuseSave('containers', 'the part', 'must be { container id: [{ id, count }] }', d);
+    const saved = new Map(Object.entries(d ?? {}));
+    for (const [id, list] of saved) {
+      if (!validContainerId(id) || !Array.isArray(list)) refuseSave('containers', 'the part', 'must be { container id: [{ id, count }] }', d);
+      if (id === this.bag.id) refuseSave('containers', id, 'must be stored in the inventory part', list);
+    }
+    applyNames(this, saved);
+    for (const [id, rows] of saved) this.map.get(id)?._counts?.checkSave(rows);
+    for (const c of this.map.values()) if (c !== this.bag && !c._counts && !saved.has(c.id)) { if (c._start) this._seed(c); else { c._entries = []; c.seeded = false; } }
+    for (const [id, list] of saved) { const c = this.get(id); if (!c._counts) { c._load(list); c.seeded = true; } }
     this._touchAll();
   }
 }

@@ -7,7 +7,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(() => window.releaseCases());
       console.log('  webgpu release numbers:', JSON.stringify(r));
-      check('every mesh drawn makes a record', r.drawn === 12, r.drawn);
+      check('every mesh drawn makes exactly one record', r.drawn === 12 && r.drawnObjects === 12, [r.drawn, r.drawnObjects]);
       // when this one fails, three frees the record by itself: delete render/recordSweep.js
       check("three still keeps the record of a mesh dropped with geometry.dispose() alone, so the sweep is still needed", r.plainDrop === 12, r.plainDrop);
       check('the sweep frees those records', r.released === 0, r.released);

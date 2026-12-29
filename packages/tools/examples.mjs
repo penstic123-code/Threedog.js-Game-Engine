@@ -32,12 +32,13 @@ export function pullable(engineDir = ENGINE) {
   return JSON.parse(readFileSync(f, 'utf8')).examples;
 }
 
-/** [{ name, summary, dir }]: summary = the README's first line without the heading mark */
-export function listExamples(engineDir = ENGINE) {
-  return Object.entries(pullable(engineDir)).map(([name, e]) => {
+/** [{ name, summary, dir, related? }]: summary = the README's first line without the heading mark */
+export function listExamples(engineDir = ENGINE, { topic } = {}) {
+  const entries = Object.entries(pullable(engineDir)).filter(([, e]) => !topic || e.related?.topic === topic);
+  return entries.map(([name, e]) => {
     const readme = child(child(join(engineDir, 'examples'), e.dir, true), 'README.md');
     const first = existsSync(readme) ? readFileSync(readme, 'utf8').split(/\r?\n/)[0] : '';
-    return { name, summary: first.replace(/^#+\s*/, '').trim(), dir: `examples/${e.dir}` };
+    return { name, summary: first.replace(/^#+\s*/, '').trim(), dir: `examples/${e.dir}`, ...(e.related && { related: e.related }) };
   });
 }
 

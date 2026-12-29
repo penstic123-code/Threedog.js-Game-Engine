@@ -23,16 +23,17 @@ export const freeze = o => { if (o && typeof o === 'object') { Object.freeze(o);
 
 export function canTrade(b, take, give, takeN, giveN, data) {
   if (!b.has(take, takeN)) return 'notEnough';
-  const sim = Object.create(b); sim._entries = b._entries.map(x => ({ ...x }));
+  const sim = trialBox(b);
   let rest = takeN;
   for (const en of sim._of(take)) { const k = Math.min(rest, en.count); en.count -= k; if (!(rest -= k)) break; }
   sim._entries = sim._entries.filter(x => x.count > 0);
-  return sim._room(give, data) < giveN ? 'full' : true;
+  return b._room(give, data, sim) < giveN ? 'full' : true;
 }
 
 function trialBox(b) {
   const sim = Object.create(b);
-  sim._entries = b._entries.map(x => ({ ...x }));
+  sim._counts = null; // mutate detached rows only. The destination still supplies the limits.
+  sim._entries = b._counts ? b._counts.entries() : b._entries.map(x => ({ ...x }));
   sim.inv = Object.create(b.inv, { _newKey: { value: id => id + '#?' } });
   return sim;
 }
@@ -48,18 +49,24 @@ export function canUndoTrade(b, value) {
   if (!entry.count) sim._entries.splice(sim._entries.indexOf(entry), 1);
   for (const t of value.took) {
     if (t.key && b.inv._containers.entry(t.key)) return 'nothingToUndo';
-    if (sim._room(t.id, t.data) < t.count) return 'full';
+    if (b._room(t.id, t.data, sim) < t.count) return 'full';
     sim._place(t.id, t.count, t.data, t.key, sim._entries.length);
   }
   return true;
 }
 
+// A save reload can make two previously distinct bindings point at the same record.
+export function sameStock(a, b) {
+  return a === b || !!(a._counts && b._counts && a._counts.record() === b._counts.record());
+}
+
 export function acceptsFrom(b, src, item, n) {
+  if (sameStock(b, src)) return 0;
   const sim = trialBox(b);
   let moved = 0;
   for (const en of src._of(item)) {
     if (moved >= n) break;
-    const k = Math.min(n - moved, en.count, sim._room(en.id, en.data));
+    const k = Math.min(n - moved, en.count, b._room(en.id, en.data, sim));
     if (k > 0) sim._place(en.id, k, en.data, en.key, sim._entries.length);
     moved += k;
   }

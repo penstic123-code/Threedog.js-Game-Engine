@@ -27,6 +27,17 @@ export const SHARE_ROWS = ['renderScale', 'viewDistance', 'density'];
 /** Share rows the engine reads itself and no settings row shows: assetMemory is the share of the device's memory budget for cached models (core/assets/assetEntry.js), audioVoices the share of the voice cap (core/audio/Audio.js) */
 const QUIET_SHARES = ['assetMemory', 'audioVoices'];
 
+/** @internal A URL, saved choice or game key must name a row of this table. */
+export const hasPreset = (table, name) => typeof name === 'string' && Object.hasOwn(table, name);
+
+/** @internal The browser's explicit base, or null to follow device detection. Native resolves its own quality options before constructing the shared Engine. */
+export function requestedPreset(quality) {
+  const name = typeof quality === 'string' ? quality : quality?.preset;
+  if (name == null || name === 'auto') return null;
+  if (!hasPreset(PRESETS, name)) throw codedError('engine-misuse', `createEngine({ quality }): unknown preset '${String(name)}' (expected auto | ${Object.keys(PRESETS).join(' | ')})`, TypeError);
+  return name;
+}
+
 /**
  * The render path and the upscaler as shared points, on every backend: 'render.rayTracing' (true | false) and 'render.upscaler' ('auto' | 'off' | 'dlss' | 'fsr3'). They are methods, not
  * precisions (no preset picks them), so the settings menu draws them as rows of choices and the player's pick is the settings layer of the point. Only the native renderer runs them
@@ -50,7 +61,7 @@ export function defineMethodPoints(e) {
 export function forcedPreset(host) {
   const p = typeof host === 'string' ? new URLSearchParams(host) : host.params();
   const name = p.get('threedog-preset');
-  return name && name in PRESETS ? name : null;
+  return hasPreset(PRESETS, name) ? name : null;
 }
 
 /**
@@ -73,7 +84,7 @@ export function deviceDefaults(r, host) {
  * @param {Record<string, any> | undefined} preset @param {string} name the point's short name ('shadows') @param {string[]} levels @param {string} [unnamed]
  */
 export function levelIn(preset, name, levels, unnamed) {
-  const want = preset?.[name];
+  const want = preset && Object.hasOwn(preset, name) ? preset[name] : undefined;
   if (want == null) return unnamed ?? levels[levels.length - 1];
   if (levels.includes(want)) return want;
   const at = LEVELS.indexOf(want);
@@ -88,18 +99,18 @@ export function levelIn(preset, name, levels, unnamed) {
  * @param {Record<string, Record<string, any> | null>} changes @param {Record<string, Record<string, any>>} [base] @returns {Record<string, Record<string, any>>}
  */
 export function mergePresets(changes, base = PRESETS) {
-  const out = Object.fromEntries(Object.entries(base).map(([k, p]) => [k, { ...p }]));
+  const out = new Map(Object.entries(base).map(([k, p]) => [k, { ...p }]));
   for (const [name, p] of Object.entries(changes ?? {})) {
-    if (p === null) { delete out[name]; continue; }
+    if (p === null) { out.delete(name); continue; }
     if (!p || typeof p !== 'object') throw codedError('module-params', `settings({ presets: { ${name}: ${JSON.stringify(p)} } }): a preset is { <point>: level, ... } or null to take it out`);
     for (const [row, v] of Object.entries(p)) {
       if ([...SHARE_ROWS, ...QUIET_SHARES].includes(row) ? !(typeof v === 'number' && v > 0 && v <= 1) : !LEVELS.includes(v))
         throw codedError('module-params', `settings({ presets: { ${name}: { ${row}: ${JSON.stringify(v)} } } }): ${[...SHARE_ROWS, ...QUIET_SHARES].includes(row) ? `${row} is a share above 0 and up to 1 of what the device and the game start with` : `a preset names a level (${LEVELS.join(' | ')}) per point, or a share for ${[...SHARE_ROWS, ...QUIET_SHARES].join(' / ')}`}`);
     }
-    out[name] = { ...(out[name] ?? {}), ...p };
+    out.set(name, { ...out.get(name), ...p });
   }
-  if (!Object.keys(out).length) throw codedError('module-params', 'settings({ presets }): every preset was taken out; keep at least one');
-  return out;
+  if (!out.size) throw codedError('module-params', 'settings({ presets }): every preset was taken out; keep at least one');
+  return Object.fromEntries(out);
 }
 
 /**
@@ -108,8 +119,8 @@ export function mergePresets(changes, base = PRESETS) {
  * @param {Record<string, any>} table @param {string} name @returns {string}
  */
 function nearestPreset(table, name) {
-  if (name in table) return name;
-  const at = LEVELS.indexOf(name), named = Object.keys(table).filter(k => LEVELS.includes(k));
+  if (hasPreset(table, name)) return name;
+  const at = LEVELS.indexOf(name), named = LEVELS.filter(k => hasPreset(table, k));
   if (at < 0 || !named.length) return Object.keys(table)[0];
   return named.reduce((best, k) => Math.abs(LEVELS.indexOf(k) - at) < Math.abs(LEVELS.indexOf(best) - at) ? k : best);
 }

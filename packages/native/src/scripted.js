@@ -60,6 +60,7 @@ export async function runFrames(engine, frames, { meter = null, sample = null, a
   const closed = () => engine.phase === 'disposed' || !!engine._closing || !!engine._runtime?.closed;
   try {
     if (!engine._runtime.halted) halt = engine.mod.get('halt').take({ owner: 'scripted-run', value: true });
+    if (shot && frames && engine._runtime.headless && !closed()) engine.ui?._prepareShot?.();
     for (let frame = 0; frame < frames && !closed(); frame++) {
       for (const [code, ranges] of schedule) {
         const active = ranges.some(r => frame >= r.start && frame <= r.end);

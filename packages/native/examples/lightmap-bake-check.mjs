@@ -380,7 +380,7 @@ const scaled = () => { const g = new THREE.BoxGeometry(1, 1, 1), mat = lambert(0
     await settle();
     if (settled === 0) throw failure;
   } });
-  check(await failed.done.catch(e => e === failure) && restored(), 'failure: original scene settled and key error preserved');
+  check(await failed.done.then(() => false, e => e === failure) && restored(), 'failure: original scene settled and key error preserved');
   check(!relit, 'keys: group selection preserves the light visibility of the current key');
   const cleanup = new Error('restore failed');
   const both = createLightmapBaker(keyed, { ...keyedOpts, settle: async () => {

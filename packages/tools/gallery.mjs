@@ -13,14 +13,18 @@
 // Why the dev server (not a build): the gallery is injected by the vite preset in dev only, and an asset edit needs no rebuild to be seen.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cli, rel } from './paths.mjs';
+import { browserTargetProblem, cli, rel } from './paths.mjs';
 import { intOption } from './lib/cli-args.mjs';
 import { headlessUrl } from './lib/page-url.mjs';
-import { parseGalleryOptions, fileStems, escapeHtml as esc } from './gallery/index.js';
+import { parseGalleryOptions, fileStems, escapeHtml as esc, factText, galleryFactLines } from './gallery/index.js';
 
 
 const { dir, opt } = cli(process.argv.slice(2), { flags: ['shots', 'gpu', 'software', 'all', 'json', 'live'], values: ['port', 'size', 'only', 'mode', 'light', 'exposure', 'tone', 'material', 'out', 'lib'] });
-// --all: not the turntables but every art resource of the game on one page (art-board.mjs: --out, --json, --live, --lib)
+// Offline --all scans files only. Turntables and live queries need a browser project.
+if (!opt.all || opt.live) {
+  const issue = browserTargetProblem(dir, 'verify');
+  if (issue) { console.error('✗ ' + issue); process.exit(1); }
+}
 if (opt.all) process.exit(await (await import('./art-board.mjs')).boardCli(process.argv.slice(2).filter(a => a !== '--all')));
 let look;
 try { look = parseGalleryOptions(opt); } catch (e) { console.error('✗ ' + e.message); process.exit(1); }
@@ -63,7 +67,6 @@ if (!opt.shots) {
     }
     writeFileSync(join(out, 'index.json'), JSON.stringify(rows, null, 1));
     const lights = [...new Set(rows.map(r => r.light))];
-    const factText = f => f ? Object.entries(f).map(([k, v]) => `${k} ${v}`).join(' · ') : '';
     const cell = r => r?.file ? `<td><img src="${esc(r.file)}" width="${size}" height="${size}">${r.facts ? `<br>${esc(factText(r.facts))}` : ''}</td>` : `<td>${esc(r?.error ?? '')}</td>`;
     writeFileSync(join(out, 'index.html'), `<!doctype html><meta charset="utf-8"><title>Asset gallery</title><style>body{font:12px sans-serif;background:#222;color:#ddd}td{padding:2px;vertical-align:middle;text-align:center}</style>
 <table><tr><th></th>${lights.map(l => `<th>${esc(l)}</th>`).join('')}</tr>
@@ -73,10 +76,7 @@ ${ids.map(id => `<tr><td>${esc(assets.get(id).name)} (${esc(assets.get(id).type)
     // facts only: fill = share of the frame the outline covers, boxFill = share of its own bounding box, aspect = width/height;
     // p5 / p50 / p95 = luminance percentiles (0..1) inside the outline. What reads well depends on the game, so no threshold is applied.
     for (const r of list.filter(x => x.note)) console.log(`  ${r.light}: ${r.note}`);
-    if (look.modes.length) for (const n of names) {
-      const f = rows.filter(r => r.name === n && r.facts).map(r => `${r.light}: ${factText(r.facts)}`);
-      if (f.length) console.log(`  ${n}  ${f.join('   ')}`);
-    }
+    if (look.modes.length) for (const line of galleryFactLines(assets)) console.log(line);
     if (bad.length) { console.log('Failed:\n  ' + bad.map(r => `${r.name}: ${r.error}`).slice(0, 10).join('\n  ')); code = 1; }
   } catch (e) { console.error(String(e?.message ?? e)); code = 1; }
   }, { exitOnFail: true, prefer: 'gpu', server: async () => ({ base, close }) });

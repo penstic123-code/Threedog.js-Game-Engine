@@ -29,6 +29,7 @@ import { dropDefaultEnvironment } from '../../render/lights.js';
 
 /** The per-step / per-frame callback lists (onFixed, onFrame, animators, onRender, module hooks), empty: the constructor's starting state and what dispose leaves */
 export function clearHooks(e) {
+  e._beforeDraw = []; e._lateDraw = [];
   e._fixed = []; e._fixedLate = []; e._frame = []; e._animate = []; e._onRender = { before: [], after: [] }; e._hooks = { fixed: [], frame: [], afterRender: [], skip: [] };
 }
 
@@ -99,19 +100,23 @@ export const lifecycleMethods = {
     this._disposeCore(opts);
   },
   /** @internal */
-  _disposeCore(opts) {
+  _disposeCore(opts, partial = null) {
     if (this.phase === 'disposed') return;
     this.phase = 'disposed'; this._runtime.halted = true; this._starting = null;   // a finished start() must not answer a later call as if the engine were alive
-    this.host.frames.cancel(this._raf);
+    if (partial) this._runtime.closed = true;
+    else this.host.frames.cancel(this._raf);
     // one step that throws must not leave the renderer, the UI and the listeners alive: a game's 'dispose' listener on a material reaches here, and three calls it inside m.dispose()
     this._disposeErrors ??= [];
-    const failed = err => { this._disposeErrors.push(err); reportError(this, err, coded('module-dispose', fmt(STRINGS.part, { why: String(err?.message ?? err) })), { soft: true }); };
+    const failed = err => {
+      this._disposeErrors.push(err);
+      if (!partial) reportError(this, err, coded('module-dispose', fmt(STRINGS.part, { why: String(err?.message ?? err) })), { soft: true });
+    };
     const tidy = fn => { try { const result = fn(); if (result?.then) Promise.resolve(result).catch(failed); } catch (err) { failed(err); } };
     tidy(() => dropOwned(this, [...(this._owned?.values() ?? [])]));   // owned.js keeps a page-wide list for allowOwned
     for (const h of this._terms?.scoped?.values() ?? []) tidy(() => h.remove());
     tidy(() => this.stream?._endBuilt());   // built entries with a dispose of their own; the ones still building or waiting to mount reach it through dropBuildJobs
     tidy(() => this._runtime.reclaim(tidy));   // what the game hung on session.track (intervals, listeners on outside objects) ends with the engine too, not only with the next playthrough
-    for (const m of [...this._modules.values()].reverse()) {
+    for (const m of [...(this._modules?.values() ?? [])].reverse()) {
       this._modState.set(m.name, 'disposed');
       this._dropTracked(m.name);   // its listeners / timers go first, so nothing calls into the module while its dispose tears it down
       if (!m.dispose) continue;
@@ -120,7 +125,7 @@ export const lifecycleMethods = {
     this._abort.abort();
     tidy(() => this._untrackValidate());
     tidy(() => this._wraps?.dispose());   // engine.wrap: every wrapped method back on its object (a game object or api may outlive the engine)
-    tidy(() => thawScene(this.scene));
+    if (!partial) tidy(() => thawScene(this.scene));
     tidy(() => this._adoptAdds?.remove());   // plain scene.add on a scene that outlives the engine must not call into a dead registry
     tidy(() => this._gameLights?.dispose());
     tidy(() => this._picture?.dispose());   // dev tool: its scene watchers go with the engine
@@ -128,18 +133,24 @@ export const lifecycleMethods = {
     tidy(() => { for (const p of [...(this._reflectionProbes ?? [])]) p.remove(); });
     tidy(() => { for (const p of [...(this._probeSets ?? [])]) p.remove(); });
     tidy(() => this._lightmap?.remove());
-    for (const part of [this.saves, this.audio, this.time, this._commits, this.jobs, this.threads, this.stream, this.gfx.batching, this.rays, this.events]) if (part) tidy(() => part.dispose());
+    for (const part of [this.saves, this.audio, this.time, this._commits, this.jobs, this.threads, this.stream, this.gfx?.batching, this.rays, this.events]) if (part) tidy(() => part.dispose());
     clearHooks(this); this._afterTick = null;
-    tidy(() => this.assets.forget(this.scene));   // references and leases first: each model copy gives its lease back, its animator stops
+    if (!partial) tidy(() => this.assets.forget(this.scene));   // references and leases first: each model copy gives its lease back, its animator stops
     tidy(() => dropDefaultEnvironment(this));
-    tidy(() => { const { mine, own } = engineParts(this); freeParts(this.scene, mine, { textures: true, own, tidy }); });
+    if (partial) {
+      // Never walk or release the caller's existing scene on a failed construction.
+      const sun = this.gfx?.lights?.sun;
+      tidy(() => sun?.removeFromParent());
+      tidy(() => sun?.target.removeFromParent());
+      tidy(() => partial.restoreFog?.());
+    } else tidy(() => { const { mine, own } = engineParts(this); freeParts(this.scene, mine, { textures: true, own, tidy }); });
     // scene.environment and a background texture are let go, never disposed here: the engine's own maps (sky PMREM targets, the baseline room map) were
     // freed above by their owners, a skybox file is the asset cache's, and anything else is the game's texture (a direct write), which stays the game's to free
     if (this._ownsScene) {
       this.scene.environment = null;
       if (this.scene.background?.isTexture) this.scene.background = null;
     }
-    for (const part of [this.assets, this.gfx.occlusion, this.gfx.areas, this.gfx.gi, this.gfx.post]) tidy(() => part.dispose());
+    for (const part of [this.assets, this.gfx?.occlusion, this.gfx?.areas, this.gfx?.gi, this.gfx?.post]) if (part) tidy(() => part.dispose());
     tidy(() => this._webglOnlyView?.remove()); this._webglOnlyView = null;
     tidy(() => this._gpu?.dispose());
     if (this._ownsRenderer) {
@@ -152,9 +163,9 @@ export const lifecycleMethods = {
         finally { if (release) releaseContext(r); }
       });
     }
-    tidy(() => this.ui._dispose());
-    tidy(() => this._materials.remove());
+    tidy(() => this.ui?._dispose());
+    tidy(() => this._materials?.remove());
     tidy(() => this._uiStyle?.remove());
-    tidy(() => this.ui.root.remove());
+    tidy(() => this.ui?.root.remove());
   },
 };

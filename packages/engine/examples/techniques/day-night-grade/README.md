@@ -52,8 +52,7 @@ black; the shot reports the "dark" area); dusk = saturation up (neon oranges).
 - **Pixel / palette-limited**: swap whole palettes or a small set of LUTs at fixed times instead of continuous curves. One lookup.
 
 ## The engine helper (optional convenience)
-`dayNightGrade.js` holds one clock and four tables, all keyed by `engine.calendar.timeOfDay` (0 midnight, 0.5 noon). `threedog lib pull
-day-night-grade` copies it; replace its colors with the ones your DESIGN.md picture names.
+`dayNightGrade.js` holds one clock and four tables, all keyed by `engine.calendar.timeOfDay` (0 midnight, 0.5 noon). `threedog lib pull day-night-grade --examples` copies it; replace its colors with the ones your DESIGN.md picture names.
 
 The whole picture is the `picture/` folder, plain three.js from the signals: `palette.js` holds the tables, the other files read them.
 

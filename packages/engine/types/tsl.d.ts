@@ -163,6 +163,7 @@ export function quantizeColor(col: Node, levels: Node | number, dither: Node | n
 export function paperGrain(col: Node, p: Node, strength: Node | number, scale: Node | number): Node;
 /**
  * GPU frustum culling and indirect draw for an InstancedMesh (WebGPU backend only; update() throws [gpu-cull-webgpu] on WebGL2).
+ * Use one non-wireframe material and static instance matrices. Change mesh.count or mesh.geometry.drawRange before update().
  * Call update(renderer) once per frame before rendering. A castShadow mesh needs `shadowLights` (the lights whose shadow passes draw it;
  * [] when none, else [gpu-cull-shadow-lights]): instances whose shadow can fall into the view are kept too, so off-screen casters still cast.
  * It replaces instanceMatrix with a GPU buffer, so a CPU Raycaster cannot pick them.

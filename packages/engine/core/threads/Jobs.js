@@ -27,7 +27,7 @@ import { Heap } from '../base/heap.js';
 const STRINGS = { slow: 'engine.jobs: a step of {who} took {ms} ms (over {max}) and may delay a frame. Split long loops with yield or move pure CPU work to a worker', async: 'engine.jobs.add(..., { apply }): a job that changes gameplay state cannot return a Promise (it must be finishable on the spot when due); make it a plain function or generator', endless: 'engine.jobs: {who} with apply was due and did not finish within {n} steps (engine.jobs.maxSteps), so it was stopped and its apply will not run. Make the generator end, or give it a later lag', tooMany: 'engine.jobs: deterministic advance (step / headless) did not finish within {n} steps, next up {who}; the rest continues next frame. If that job adds new jobs each time, end the chain' };
 
 /** A job as a message names it: the function it was given */
-const jobName = j => j.work?.name ? `job ${j.work.name}` : 'an unnamed job';
+const jobName = j => j.label ? 'job ' + j.label : j.work?.name ? `job ${j.work.name}` : 'an unnamed job';
 
 // Fail the job synchronously. A later rejection belongs to the same invalid return.
 function rejectAsync(value, message) {
@@ -88,17 +88,18 @@ export class Jobs {
    * @template [T=any]
    * @param {(() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>} work
    * valid (with apply): still wanted when due? Default: dropped when a save load or level change happened since add.
+   * label: identify a job step in engine.dev.inspect.perf() and slow-step warnings (defaults to the function name).
    * stats: an object the job fills as it runs ({ maxStepMs }: its dearest step so far), for a caller that reports how long its steps are (saves: the budget metric autosaveMs).
    * cost: ms of work a step sets off that runs later in the same frame, outside the queue (the sky's environment prefilter, encoded in a draw hook): a number, or a function
    * read at each step; the frame's budget counts it, so the steps behind it wait for the next frame instead of stacking on top of it. Infinity: the rest of the frame.
-   * @param {{ priority?: number, release?: boolean, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean, signal?: AbortSignal, stats?: { maxStepMs?: number }, cost?: number | (() => number) }} [opts]
+   * @param {{ label?: string, priority?: number, release?: boolean, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean, signal?: AbortSignal, stats?: { maxStepMs?: number }, cost?: number | (() => number) }} [opts]
    * @returns {Promise<T>}
    * @example await engine.jobs.add(function* () { for (const p of props) { place(p); yield; } }, { priority: 10 });
    */
   add(work, opts = {}) {
     const { priority = 0, release = false, apply = null, lag, valid, signal, stats, cost } = opts, c = this.engine._commits, epoch = c.epoch;
     return new Promise((res, rej) => {
-      const j = { work, priority, seq: this._seq++, res, rej, it: null, ticket: null, still: null, signal, stats, cost, heap: release ? this.releases : this.heap };
+      const j = { work, label: typeof opts.label === 'string' ? opts.label : '', priority, seq: this._seq++, res, rej, it: null, ticket: null, still: null, signal, stats, cost, heap: release ? this.releases : this.heap };
       const still = () => !j.failed && !signal?.aborted && (valid ? valid() : c.epoch === epoch);
       // dropped when due only if it asked to be (apply, valid or signal): a plain job is work the caller awaits (a stream build), and dropping it left its promise hanging
       if (apply || valid || signal) j.still = still;
@@ -195,6 +196,17 @@ export class Jobs {
       }
     } catch (err) { this._fail(j, err); }
     const ms = performance.now() - t0;   // measure: step time
+    const profile = this.engine._prof;
+    if (profile) {
+      // Reuse the existing step timer. No work closures, game objects or errors in the ring.
+      const ring = profile.jobs ??= { rows: [], next: 0 };
+      const row = ring.rows[ring.next] ??= {};
+      ring.next = (ring.next + 1) % 64;
+      row.label = j.label || j.work?.name || 'anonymous';
+      row.frame = profile.frame;
+      row.seq = j.seq;
+      row.ms = ms;
+    }
     if (j.stats) j.stats.maxStepMs = Math.max(j.stats.maxStepMs ?? 0, ms);
     const slow = this.slowStepMs;
     if (ms > slow && this.engine.ready) warnOnce(coded('jobs-slow', fmt(STRINGS.slow, { who: jobName(j), ms: Math.round(ms), max: Math.round(slow * 10) / 10 })));

@@ -3,7 +3,7 @@
 import { ownDrawTools } from '../picture/probe-draws.mjs';
 import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
-import { parseModes, parseGalleryOptions, fileStems, escapeHtml, swapMaterials, silhouetteFacts, valueFacts, MODES } from '../gallery/index.js';
+import { parseModes, parseGalleryOptions, fileStems, escapeHtml, swapMaterials, silhouetteFacts, valueFacts, galleryFactLines, MODES } from '../gallery/index.js';
 
 export const name = 'gallery review modes: --mode parsing, silhouette / value facts, materials restored after the swap';
 
@@ -47,6 +47,11 @@ export async function run({ check }) {
   check('asset names are escaped in the page', escapeHtml('<b>&"x"</b>') === '&lt;b&gt;&amp;&quot;x&quot;&lt;/b&gt;');
 
   const cli = readFileSync(new URL('../gallery.mjs', import.meta.url), 'utf8');
+  const lines = galleryFactLines(['model', 'material'].map((type, i) => ({
+    name: 'box', type, cells: [{ light: 'midday' }, { light: 'silhouette', facts: { fill: i } }],
+  })));
+  check('mode facts stay with the right asset even for equal names',
+    lines.join('|') === '  box (model)  silhouette: fill 0|  box (material)  silhouette: fill 1', lines.join('|'));
   check('[guard] --shots sets THREEDOG_TEST before the server starts: the vite preset reads it there, set later it does nothing', cli.indexOf('THREEDOG_TEST') > 0 && cli.indexOf('THREEDOG_TEST') < cli.indexOf('devServer('));
 
   // ── silhouette facts: a 20×10 block in a 100×100 frame ──

@@ -5,24 +5,35 @@
 // anyway); write-back updates the one file's entry after each write and rebuilds the whole index when a file changed behind it or an id is not where it says.
 // Also the one place that sees all files of a kind at once, so duplicate ids across files (content/props/forest.js and town.js) are reported here.
 import * as fs from 'node:fs';
-import { join, relative, dirname } from 'node:path';
+import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseAst } from 'vite';
 import { abs, CONTENT_IDS_REL } from '../paths.mjs';
 import { keyName } from '../lib/ast-value.mjs';
 import { writeAtomic } from '../lib/atomic.mjs';
 import { exportedLiteral, lineIndex } from '../vite/vite-threedog-content-src.js';
-import { contentFiles } from './load.mjs';
+import { contentFiles, partNames } from './load.mjs';
 
 const { pickupId, templateId } = await import(pathToFileURL(abs(CONTENT_IDS_REL)).href);
 /** Above this many entries in one file content check suggests splitting the kind into a folder (a hint, not an error) */
 const SPLIT_HINT = 2000;
-const VERSION = 2;   // older indexes guessed the owner of a key from its spelling anywhere in the file
+const VERSION = 3;   // v2 missed custom kinds and edits to the rules registering them
 const sections = contentFiles();
-const rootNames = (dir, io) => {
+// Rules aren't editable entries, but changes to them can invalidate the id lookup for any other file.
+function contentLayout(dir, io, custom) {
   const path = join(dir, 'content');
-  return io.existsSync(path) ? io.readdirSync(path).filter(f => Object.hasOwn(sections, f.replace(/\.js$/, ''))).sort() : [];
-};
+  if (!io.existsSync(path)) return [];
+  const layout = [];
+  for (const name of io.readdirSync(path).sort()) {
+    const kind = name.replace(/\.js$/, '');
+    if (!Object.hasOwn(sections, kind) && !custom.includes(kind)) continue;
+    if (!name.endsWith('.js') && !io.statSync(join(path, name)).isDirectory()) continue;
+    const files = name.endsWith('.js') ? [name] : partNames(io.readdirSync(join(path, name))).map(f => name + '/' + f);
+    layout.push([name, files]);
+    if (kind === 'rules') for (const f of files) layout.push(fileStamp(io.statSync(join(path, f))));
+  }
+  return layout;
+}
 export const indexPath = dir => join(dir, '.threedog', 'content-index.json');
 const relOf = (dir, path) => relative(dir, path).replace(/\\/g, '/');
 /** A file as the index remembers it. Size too: two edits inside one tick of a coarse file clock leave the same time */
@@ -85,7 +96,8 @@ export function fileEntries(kind, file, value, from, text) {
  * @param {string} dir game folder  @param {Record<string, any>} data  @param {Record<string, { path: string, from: number, count: number, keys?: string[] }[]>} parts
  */
 export function buildIndex(dir, data, parts) {
-  const index = { version: VERSION, root: rootNames(dir, fs), files: {}, ids: Object.create(null) }, errors = [], warnings = [];
+  const custom = Object.keys(data.rules?.kinds ?? {});
+  const index = { version: VERSION, custom, root: contentLayout(dir, fs, custom), files: {}, ids: Object.create(null) }, errors = [], warnings = [];
   for (const [kind, list] of Object.entries(parts)) {
     if (kind === 'startItems' || kind === 'rules') continue;
     const joined = data[kind];
@@ -130,10 +142,9 @@ export function writeIndex(dir, data, parts, complete = true) {
  * shortcut: looks at content/ only. A content file that imports its entries from outside content/ can change with no sign here; upgrade by stamping its imports if such a game writes wrongly.
  */
 function upToDate(dir, index, io) {
-  if (index.version !== VERSION || JSON.stringify(index.root) !== JSON.stringify(rootNames(dir, io))) return false;
+  if (index.version !== VERSION || JSON.stringify(index.root) !== JSON.stringify(contentLayout(dir, io, index.custom))) return false;
   const files = Object.keys(index.files);
   for (const f of files) { const { mtime, size } = fileStamp(io.statSync(join(dir, f))); if (mtime !== index.files[f].mtime || size !== index.files[f].size) return false; }
-  for (const folder of new Set(files.map(dirname))) if (folder !== 'content' && io.readdirSync(join(dir, folder)).some(n => n.endsWith('.js') && n !== 'index.js' && !index.files[`${folder}/${n}`])) return false;
   return true;
 }
 

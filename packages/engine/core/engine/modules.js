@@ -246,7 +246,7 @@ export const moduleMethods = {
       if (holders.has(m.name)) throw codedError('module-name', fmt(STRINGS.twoGivers, { named: m.name, giver: holders.get(m.name), cap: m.name }));
       if (typeof m.ready === 'function') warnOnce(coded('engine-misuse', fmt(STRINGS.readyHook, { name: m.name })));
       if (m.order != null) throw codedError('module-stage', fmt(STRINGS.order, { name: m.name, list: Object.keys(STAGES).join(', ') }));
-      if (m.stage != null && !(m.stage in STAGES))
+      if (m.stage != null && (typeof m.stage !== 'string' || !Object.hasOwn(STAGES, m.stage)))
         throw codedError('module-stage', fmt(STRINGS.stage, { name: m.name, stage: m.stage, list: Object.keys(STAGES).join(', ') }));
       checkType(m);
       for (const dep of m.requires || []) if (!caps.has(dep) && !this._installedService(dep)) {
@@ -268,6 +268,7 @@ export const moduleMethods = {
       }
       if (DEV && m.params && m.options) readParams(m.name, m.params, m.options);   // a definition built by hand still gets its options checked
       const [host, key] = mountPoint(this, m);
+      if (!host) throw codedError('module-type', `module ${m.name} cannot mount at '${m.mount}': enable the ${m.mount.split('.')[0]} service at startup or omit mount`);
       reserve(host, key, m.name);
       for (const slot of m.provides ?? []) if (slot !== m.name && !CORE_SLOTS.has(slot)) reserve(this, slot, m.name);
       names.add(m.name); caps.add(m.name); for (const s of m.provides ?? []) caps.add(s);
@@ -319,7 +320,7 @@ export const moduleMethods = {
           reportError(this, e, fmt(STRINGS.lateInit, { name: m.name }), { module: m });
         },
       );
-    L._track(initRun);
+    L._track(L._whileInstalled(initRun, ctx.signal));
   },
   /** @internal the one gate for module hooks, the loop's and afterLoad (saveApply.js): registered (init not run yet), initializing, failed, disabled, blocked run none */
   _runsHooks(name) { return this._modState.get(name) === 'running' && !this._modBlocked.has(name); },

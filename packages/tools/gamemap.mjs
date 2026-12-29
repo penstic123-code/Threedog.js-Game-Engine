@@ -42,7 +42,7 @@ async function buildMap(dir, data, parts) {
   const sources = gameFiles.map(f => [f, noComments(read(f))]);
   const code = sources.map(([, text]) => text).join('\n');
   const main = read(join(dir, 'main.js'));
-  const installed = installedCalls(main);
+  const installed = installedCalls(main, join(dir, 'main.js'));
   const declaredPackages = Object.keys({ ...pkgJson.dependencies, ...pkgJson.devDependencies });
   // Pages: html files under the workspace root that reference this entry (when the game is itself the workspace the entry is /main.js)
   const ws = workspaceOf(dir) ?? dir, entry = '/' + [relative(ws, dir).split(/[\\/]/).join('/'), 'main.js'].filter(Boolean).join('/');

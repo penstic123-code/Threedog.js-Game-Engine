@@ -2,6 +2,7 @@
 // See docs/workflow.md for the remaining version-sensitive hooks and Native code.
 // Imports nothing from three so both WebGL and threedog/tsl bundles can share it without pulling WebGLRenderer into TSL.
 import { codedError } from '../core/base/errorHints.js';
+import { hookRendererMethod } from './rendererHooks.js';
 
 /**
  * @internal Enable or disable automatic shadow-map redraw for a single three.js light.
@@ -89,17 +90,17 @@ export function fogNodeColorInput(fogNode) {
 
 /**
  * @internal Wrap a WebGPU backend's resolveOccludedAsync to ignore errors accepted by `shouldIgnore`.
- * @param {any} backend @param {(err: any) => boolean} shouldIgnore @returns {boolean}
+ * @param {any} backend @param {(err: any) => boolean} shouldIgnore @param {AbortSignal} [signal] @returns {boolean}
  */
-export function wrapOcclusionReadback(backend, shouldIgnore) {
-  const read = backend?.resolveOccludedAsync;
-  if (typeof read !== 'function') return false;
-  backend.resolveOccludedAsync = function (context) {
+export function wrapOcclusionReadback(backend, shouldIgnore, signal) {
+  if (typeof backend?.resolveOccludedAsync !== 'function') return false;
+  hookRendererMethod(READBACK, backend, 'resolveOccludedAsync', signal, backend, read => function (context) {
     return read.call(this, context).catch(err => {
       if (shouldIgnore(err)) return;
       throw err;
     });
-  };
+  });
   return true;
 }
+const READBACK = new WeakMap();
 

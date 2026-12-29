@@ -8,7 +8,7 @@
 import { existsSync, statSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, dirname, sep, resolve, basename } from 'node:path';
-import { TOOLS, readJson, subdirs, project, nativeProject, within, norm } from './project.mjs';
+import { TOOLS, readJson, subdirs, project, nativeCommands, nativeProject, within, norm } from './project.mjs';
 import { parseOptions } from './lib/cli-args.mjs';
 import { devServerInfo } from './devinfo.mjs';
 export { TOOLS, project, within };
@@ -259,11 +259,12 @@ export function workspaceFor(name, { cwd = process.cwd(), fallback = ENGINE, liv
  *                   'scope': a check scope: the named workspace, else the game workspace holding cwd (not the root or the engine), else null
  *                   'targets': every workspace, narrowed to the named one or the one holding cwd (test, the per-game generators)
  *                   false: the command takes no -w
+ *   spec.nativeTopic  a browser command's alternative schema topic when the selected project is Native
  * Returns { dir, dirs, named, page, opt, rest }: dir the workspace (null for a repo-wide 'scope'), dirs the 'targets' list, named whether -w or
  * the current directory chose it. Throws with a one-line reason; cli() is the script-level form.
  * @param {string[]} argv @param {object} [spec]
  */
-export function command(argv, { workspace = 'pick', fallback, live = false, ...spec } = {}) {
+export function command(argv, { workspace = 'pick', fallback, live = false, nativeTopic, ...spec } = {}) {
   const p = parseOptions(argv, { ...spec, workspace: workspace !== false });
   const name = p.workspace, all = workspaces();
   let dir = null, dirs = [], named = name !== undefined;
@@ -274,7 +275,17 @@ export function command(argv, { workspace = 'pick', fallback, live = false, ...s
     named ||= !!dir;
     dirs = dir ? [dir] : all;
   }
+  const issue = nativeTopic && browserTargetProblem(dir, nativeTopic);
+  if (issue) throw new Error(issue);
   return { dir, dirs, named, page: p.page, pageArg: p.pageArg, opt: p.opt, rest: p.rest };
+}
+
+/** Check the final target, including positional Vite workspaces and MCP calls. */
+export function browserTargetProblem(dir, topic) {
+  const target = dir ?? (MODE === 'game' ? ROOT : null);
+  return target && nativeProject(target)
+    ? `This browser command cannot run a Native project. In ${rel(target) || target} run ${nativeCommands(target).schema}${topic}`
+    : null;
 }
 
 /** command() for a script's top level: prints `✗ <reason>` and exits 1 instead of a stack trace */

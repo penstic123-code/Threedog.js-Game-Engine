@@ -105,7 +105,7 @@ export function errorCount(dir) {
 /** The position before a run */
 export function errorMark(dir) {
   const text = readLog(dir);
-  return markOf(parseErrors(text), text);
+  return { epoch: epochOf(text), ...markOf(parseErrors(text), text) };
 }
 /** Errors that appeared (or repeated) since errorMark(dir) or errorCount(dir) */
 export function errorsSince(dir, mark) {
@@ -119,7 +119,8 @@ export function errorsSince(dir, mark) {
     });
     return list.filter(r => changed.has(r.id));
   }
-  return after(allErrors(dir), mark).filter(isError);
+  const text = readLog(dir), list = parseErrors(text);
+  return (mark.epoch !== undefined && mark.epoch !== epochOf(text) ? list : after(list, mark)).filter(isError);
 }
 
 /** Records after the saved read position; saves the new position */

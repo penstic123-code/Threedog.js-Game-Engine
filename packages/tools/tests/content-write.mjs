@@ -230,6 +230,24 @@ export async function run({ check }) {
     const colliding = await contentWrite(dup, { op: 'set', id: 'new', fields: { id: 'later' } });
     check('set cannot take an id from another part', !colliding.ok && colliding.conflict && readFileSync(aPath, 'utf8').includes("id: 'new'"));
 
+    const custom = join(root, 'custom'), rules = join(custom, 'content/rules.js'), waves = join(custom, 'content/waves.js');
+    mkdirSync(join(custom, 'content'), { recursive: true });
+    writeFileSync(rules, "export default { kinds: { waves: { desc: 'waves' } } };");
+    writeFileSync(join(custom, 'content/items.js'), "export default { wave: { name: 'Apple' } };");
+    await checkGame(custom);
+    check('the index is valid before a registered kind gets its first file', !!readIndex(custom));
+    const original = "export default [{ id: 'wave', name: 'Wave' }];";
+    writeFileSync(waves, original);
+    const placed = await contentWrite(custom, { op: 'set', id: 'wave', fields: { name: 'New' } });
+    check('a newly added custom placement wins over a cached named item with the same id',
+      placed.ok && placed.file === 'content/waves.js' && readFileSync(waves, 'utf8') === original.replace('Wave', 'New'), JSON.stringify(placed));
+    await checkGame(custom);
+    check('the rebuilt index covers the registered kind', readIndex(custom)?.ids.wave.length === 2);
+    writeFileSync(rules, 'export default {};');
+    const removed = await contentWrite(custom, { op: 'set', kind: 'waves', id: 'wave', fields: { name: 'Stale' } });
+    check('removing a kind from the rules invalidates the index before write-back',
+      !removed.ok && !readIndex(custom) && !readFileSync(waves, 'utf8').includes('Stale'), JSON.stringify(removed));
+
     // ── the runtime join (engine contentParts) uses the same order as the tools ──
     const { contentParts } = await import(pathToFileURL(join(ENGINE, 'modules/content/parts.js')).href);
     const joined = contentParts({ './props/b.js': { default: [{ id: 'b' }] }, './props/a.js': { default: [{ id: 'a' }] }, './props/index.js': { default: [{ id: 'skip' }] } });

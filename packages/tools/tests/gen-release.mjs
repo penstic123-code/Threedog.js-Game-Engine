@@ -3,7 +3,7 @@
 // Flow: build, `bake --gen` against that build (gen-pack.mjs), build again with public/gen/pack in it. Entry 1 (a fresh browser profile): pack kinds come from the pack, houses are made and go
 // to the player-machine cache (Cache Storage). Entry 2 (same profile): nothing is made. Then trees.js changes and the game is built again (the pack is the old one): only trees are made.
 // A bake after that rewrites only the trees files, and entry 4 makes nothing again.
-import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from '../paths.mjs';
 import { withBrowser, buildAndPreview } from '../browser.mjs';
@@ -34,8 +34,8 @@ window.ready = true;
 `;
 
 export async function run({ check }) {
-  const dir = join(ROOT, '.threedog', 'gen-release');
-  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(join(ROOT, '.threedog'), { recursive: true });
+  const dir = mkdtempSync(join(ROOT, '.threedog', 'gen-release-'));
   mkdirSync(join(dir, 'picture/gen'), { recursive: true });
   const put = (f, s) => writeFileSync(join(dir, f), s);
   put('index.html', '<!doctype html><html><body><canvas id="view"></canvas><script type="module" src="/main.js"></script></body></html>\n');

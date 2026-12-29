@@ -55,7 +55,7 @@ export class Control {
     /** @type {string[]} reused snapshot buffer for stepAll() */ this._ids = [];
     /** @internal bumped on any _by mutation so stepAll skips the second _top(id) check when step() did not change holders */ this._ver = 0;
     /** @internal the entry whose move is running now (handle.move / a behaviour run): the one caller character.move() lets through */ this._cur = null;
-    /** @internal id -> Character; set by the characters module through resolveWith (core names no module) */ this.characterOf = () => null;
+    /** @internal id -> Character; set by the characters module through resolveWith (core names no module) */ this.characterOf = _id => null;
     engine.events.on('world:remove', ({ id }) => this.forget(id));
     // Two moments, and state:replaced is neither. A playthrough ending: session.js calls endTasks first in its end step, before anything is replaced, so no walk runs on into the swap.
     // save:loaded: a save landed on a running playthrough, the only word a direct apply gives. state:replaced comes last, after the save:loaded and session:start listeners that start the new state's walks: it would end them
@@ -74,7 +74,7 @@ export class Control {
     const id = idOf(who), { owner, layer = 'script', step = null, task = null } = o;
     if (!id || typeof id !== 'string') throw codedError('control-layer', `engine.control.take(character, { owner }): pass a character, an NPC handle or an id like 'player', got ${String(who)}`);
     if (!owner || typeof owner !== 'string') throw codedError('control-layer', `engine.control.take('${id}', { owner }): owner is a non-empty string naming who drives it, e.g. 'escort-quest', got ${JSON.stringify(owner)}`);
-    if (!Object.hasOwn(CONTROL_LAYERS, layer)) throw codedError('control-layer', `engine.control.take('${id}', { layer }): layer is one of ${LAYER_NAMES.join(' < ')}, got ${JSON.stringify(layer)}`);
+    if (typeof layer !== 'string' || !Object.hasOwn(CONTROL_LAYERS, layer)) throw codedError('control-layer', `engine.control.take('${id}', { layer }): layer is one of ${LAYER_NAMES.join(' < ')}, got ${JSON.stringify(layer)}`);
     if (step != null && typeof step !== 'function') throw codedError('control-layer', `engine.control.take('${id}', { step }): step is (dt, character) => ({ x, z, run }) or left out (then move with handle.move()), got ${typeof step}`);
     let m = this._by.get(id);
     if (!m) this._by.set(id, m = new Map());

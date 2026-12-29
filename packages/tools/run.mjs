@@ -1,6 +1,7 @@
 // One-shot test: npm test
-// For each workspace (engine package + games/*; in a game's own repo, the game): build, open the pages and test pages in a headless browser, and
+// For each Web workspace (engine package + Web games): build, open the pages and test pages in a headless browser, and
 //   check item by item. Run it after changing code to see whether anything else broke.
+//   Native projects are excluded. In a Native starter use node .threedog/run.mjs native --schema verify for its own checks.
 //   Test items: every <workspace>/tests/specs/*.mjs (engine: packages/engine/tests/specs/), each exporting `specs`, an array of
 //     { name, url, run({ page, check, ev, frames, wait }) }: open url, wait for the engine, then run() records check(label, ok, detail on failure).
 //     ev(fn, arg) runs fn in the page (window.engine is there); frames(n) waits n engine frames; wait(ms) waits (software rendering is slow, game
@@ -50,6 +51,7 @@ import { workspaceSpecs, toolTests as findToolTests, noDuplicateNames, timingVer
 import { intOption } from './lib/cli-args.mjs';
 import { audioEnvLine } from './lib/audio-env.mjs';
 import { ENGINE, TOOLS, ROOT, MODE, rel, posix, cli, engineMismatch } from './paths.mjs';
+import { nativeCommands, nativeProject } from './project.mjs';
 
 const SPEC_TIMEOUT = 120000;
 /** On top of a spec's own timeout: page open (60 s), engine start (60 s) and the end-of-item reads and close, which a hung GPU page can stall */
@@ -106,7 +108,7 @@ function pageHelpers(waits) {
 // Which workspaces to test: -w > the workspace of the current directory > all
 // named: -w was given or the current folder chose the workspace; only a run over everything adds the tools' own tests (counting the targets
 // against workspaces() could not tell `test -w engine` from a full run in a repo without games)
-const { dirs: targets, named, opt, rest: only } = cli(process.argv.slice(2), { workspace: 'targets', positional: true,
+const { dirs: selected, named, opt, rest: only } = cli(process.argv.slice(2), { workspace: 'targets', positional: true,
   flags: ['update-snapshots', 'gpu', 'software', 'verbose', 'json'], values: ['jobs'], short: { j: 'jobs', v: 'verbose' }, conflicts: [['gpu', 'software', 'they pick opposite renderers']] });
 // --json: a failed check is one item (code 'test', message "<item name>: <check> → <detail>"); the result is written at exit, so the early exits report too
 const jsonItems = [];
@@ -114,6 +116,18 @@ let totals = '';
 /** --json: a failure before any check ran is one item with its message (it used to reach stderr only, leaving items: []) */
 const noteFail = message => { if (opt.json) jsonItems.push(item({ code: 'test', message })); };
 if (opt.json) startJson(code => result(jsonItems, totals || (code ? 'test run failed before any check ran' : 'no checks ran'), code === 0));
+// Filter before Web dependency checks, spec imports and the production build plan.
+const targets = [], native = [];
+for (const dir of selected) (nativeProject(dir) ? native : targets).push(dir);
+if (native.length && !targets.length) {
+  const message = `threedog test runs Web projects. For Native checks in ${rel(native[0]) || native[0]}, run ${nativeCommands(native[0]).schema}verify`;
+  noteFail(message); console.error('✗ ' + message); process.exit(1);
+}
+if (native.length) {
+  const message = `Web tests skipped Native projects: ${native.map(rel).join(', ')}`;
+  console.warn(message);
+  if (opt.json) jsonItems.push(item({ level: 'warn', code: 'test-skipped', message }));
+}
 if (!targets.length) { noteFail(`no workspace to test under ${ROOT}`); console.error(`✗ no workspace to test under ${ROOT} (a game needs package.json and main.js)`); process.exit(1); }
 // The engine the games import must be the one this checkout reads: in a worktree without its own node_modules the build would test another copy
 const mismatch = engineMismatch();
@@ -140,10 +154,10 @@ const smokeSpecs = dir => readdirSync(dir).filter(f => f.endsWith('.html')).sort
   name: `smoke: ${basename(dir)} ${f === 'index.html' ? '/' : '/' + f}`,
   url: f === 'index.html' ? '/' : '/' + f,
   async run({ check, ev, frames }) {
-    check('engine started, URL parameters applied, modules installed', await ev(() => !!engine.dev.state.applied && engine._tools.modules.size > 0));
+    check('engine started, URL parameters applied, modules installed', await ev(() => !!window.engine.dev.state.applied && window.engine._tools.modules.size > 0));
     await frames(2);   // the running frames, where a module's own key check fires (it then counts under "no console errors" too)
     // a console warning is not a failure here, and a page that loads proves nothing about keys: without this a game whose E does nothing passed
-    const unbound = await ev(() => engine.describe().input.unbound);
+    const unbound = await ev(() => window.engine.describe().input.unbound);
     check('every action a module needs has a key', !unbound.length, `no key for ${unbound.join(', ')}. Add to createEngine({ bindings }) the matching presets.bindings.* map, or bindings: { ${unbound[0]}: ['KeyX'] }`);
   },
 }));
@@ -347,7 +361,7 @@ async function runSpecPage(spec, dir, server, gen) {
     // a spec that was fast. The start has its own 60 s inside waitEngine.
     await page.goto(server.base + spec.url, { waitUntil: 'domcontentloaded', timeout: 60000 });   // not Playwright's 30 s "load": a busy machine passed it before the engine was even asked
     await waitEngine(page, { timeout: 60000, errors });
-    startup = await page.evaluate(() => engine.dev.startup);
+    startup = await page.evaluate(() => window.engine.dev.startup);
     await withTimeout(spec.run(specContext(page, check)), spec.timeout ?? SPEC_TIMEOUT, 'spec');
   } catch (e) {
     check('run error', false, String(e).split('\n')[0]);

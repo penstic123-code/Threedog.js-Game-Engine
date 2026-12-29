@@ -9,7 +9,7 @@ import { isThenable, syncOnly } from '../../core/base/validate.js';
 import { reportError } from '../../core/base/errors.js';
 import { isRunFailure } from '../../core/ops/opsFail.js';
 import { copyData } from './Container.js';
-import { canUndoTrade, placeIn, publishChanges } from './boxOps.js';
+import { canUndoTrade, placeIn, publishChanges, sameStock } from './boxOps.js';
 import { placeY } from '../../core/scene/ground.js';
 
 /** Texts of the inventory window, the got / full toasts and the ops (zh-CN and en) @internal */
@@ -92,7 +92,8 @@ export function defineInventoryOps(e, ctx, inv) {
       const a = box(from), b = box(to);
       if (!a || !b) return 'noContainer';
       if (!a.has(item, n)) return 'notEnough';
-      return from !== to && b._accepts(a, item, n) < n ? 'full' : true;
+      if (b._accepts(a, item, n) >= n) return true;
+      return sameStock(a, b) ? 'sameContainer' : 'full';
     },
     run: (e, { from, to, item, n = 1 }) => inv.transfer(from, to, item, n),
   });

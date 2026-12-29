@@ -377,7 +377,6 @@ function passesFor(renderer, facesTex, offsetTex) {
     first: uniform(0), count: uniform(0),
     nx: uniform(1), nz: uniform(1), spacing: uniform(new THREE.Vector3(1, 1, 1)), maxDist: uniform(1), minFront: uniform(0.1),
     origin: uniform(new THREE.Vector3()), allowLo: uniform(new THREE.Vector3()), allowHi: uniform(new THREE.Vector3()),
-    quad: new THREE.QuadMesh(),
     // Line-of-sight distance and orientation (g = 1 front face), both sides drawn (a table's underside blocks like its top), unlit. The override material and camera array also exist once: each time a new one is created, every mesh in the scene must rebuild
     // its render object (once per brick)
     mat: new THREE.NodeMaterial(), cams: makeCaptureCameras(CAPTURE_NEAR, 1),
@@ -386,6 +385,7 @@ function passesFor(renderer, facesTex, offsetTex) {
   u.mat.outputNode = vec4(length(positionView), select(frontFacing, float(1), float(0)), 0, 1);
   const material = node => { const m = new THREE.NodeMaterial(); m.outputNode = node; m.depthTest = m.depthWrite = false; return m; };
   u.relocate = material(relocateNode(u));
+  u.quad = new THREE.QuadMesh(u.relocate);
   u.depth = material(depthNode(u));
   u.free = material(freeNode(u));
   shared.set(renderer, u);

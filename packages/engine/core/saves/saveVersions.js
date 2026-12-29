@@ -78,6 +78,8 @@ export function checkProvider(key, provider) {
 
 /** JSON reviver for save data from outside (stored text, imported files): drops "__proto__" keys, which Object.assign would turn into a prototype swap, and turns typed-array markers back into typed arrays (saveTyped.js) */
 const clean = (k, v) => (k === '__proto__' ? undefined : typedReviver(v));
+// Typed arrays are valid part values, never a table of parts or versions.
+const isTable = v => v != null && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v);
 
 /** Save objects built from parseSave results that readSave may take as they are (no copy): a merge of freshly parsed parts. One use each */
 const FRESH = new WeakSet();
@@ -104,7 +106,7 @@ export function partVersion(versions, k) { return versions && Object.hasOwn(vers
 /**
  * Upgrade one part's data from its saved version to the current one, step by step (on a copy: the caller's save stays as it was).
  * @param {string} key
- * @param {{ version: number, migrate: Record<string, (d: any) => any> }} p
+ * @param {{ version: number, migrate: Record<string, (d: any, save: { parts: Record<string, any>, versions: Record<string, number> }) => any> }} p
  * Each step gets (data, save): save is { parts, versions } of the whole save as read (before any part was upgraded), read only. It is there because
  * some upgrades depend on another part: the world part renaming runtime ids (`kind-3` -> `kind#3`) means every other part that keys data by a record id
  * (containers) has to rename the same ids, and only the world part's records tell which ids those are.
@@ -139,7 +141,7 @@ export function readSave(json, providers, slot) {
   if (json == null) return { reason: 'missing', dev: `[saves] slot '${slot}' does not exist` };
   let data;
   try { data = FRESH.delete(json) ? json : parseSave(json); } catch (e) { return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: e.message }) }; }
-  if (!data?.parts || typeof data.parts !== 'object' || Array.isArray(data.parts)) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: 'no parts' }) };
+  if (!isTable(data?.parts)) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: 'no parts' }) };
   const format = data.format ?? 1;
   if (!Number.isInteger(format) || format < 1) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: `format ${JSON.stringify(data.format)}` }) };
   if (format > FORMAT) return { reason: 'tooNew', dev: fmt(DEV.tooNew, { list: fmt(DEV.format, { f: format, max: FORMAT }) }) };
@@ -150,7 +152,7 @@ export function readSave(json, providers, slot) {
   // versions decide which migrate steps run: a value that is no whole number passes every comparison, so no step ran and load() got the old shape. Parts nobody owns here
   // count too: a part registered later reads its version from this table. Only a missing table means version 1
   const versions = data.versions === undefined ? (data.versions = {}) : data.versions;
-  if (!versions || typeof versions !== 'object' || Array.isArray(versions)) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: `versions ${JSON.stringify(versions)}` }) };
+  if (!isTable(versions)) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: 'invalid versions table' }) };
   const odd = Object.keys(versions).filter(k => !Number.isInteger(versions[k]) || versions[k] < 1);
   if (odd.length) return { reason: 'corrupt', dev: fmt(DEV.corrupt, { slot, why: `version of ${odd.map(k => `'${k}'`).join(', ')}` }) };
   const list = [...providers].filter(([k]) => Object.hasOwn(data.parts, k)).sort(byLoadOrder);
@@ -188,12 +190,13 @@ export function summarize(json, providers) {
   return summarizeParts(marked, r.reason ? {} : Object.fromEntries(r.list.map(([k, , data]) => [k, data])));
 }
 
+const hasSummaryTables = sum => isTable(sum?.v) && isTable(sum.parts);
 /** Was this summary built for the parts marked now, at their current versions? A stored one that is not gets rebuilt from the save text (Saves._rebuildSummaries) @param {any} sum @param {Map<string, any>} providers @internal */
-export const summaryCurrent = (sum, providers) => !!sum?.v && [...providers].every(([k, p]) => !p.summary || sum.v[k] === p.version);
+export const summaryCurrent = (sum, providers) => hasSummaryTables(sum) && [...providers].every(([k, p]) => !p.summary || sum.v[k] === p.version);
 
 /** The part data list() shows: the marked parts of a current summary, else only those that are current (a stale one shows what it can until it is rebuilt) @internal */
 export function summaryParts(sum, providers) {
   const out = {};
-  if (sum?.v) for (const [k, p] of providers) if (p.summary && sum.v[k] === p.version && Object.hasOwn(sum.parts, k)) out[k] = structuredClone(sum.parts[k]);
+  if (hasSummaryTables(sum)) for (const [k, p] of providers) if (p.summary && sum.v[k] === p.version && Object.hasOwn(sum.parts, k)) out[k] = structuredClone(sum.parts[k]);
   return out;
 }

@@ -5,7 +5,7 @@ export { sectionHomes };
 export const sectionDocs = {
  "actions": "own key actions of the game (action name -> default key, label)",
  "audio": "sounds by asset name, ambience and music rules as data, footsteps (sounds, ambience, music: { tracks, rules }, footsteps)",
- "containers": "chests / shelves (container id -> { capacity, items: starting goods }; starting goods are placed only the first time, then saved)",
+ "containers": "chests / shelves (container id -> { capacity, maxWeight, items: starting goods }; starting goods are placed only the first time, then saved)",
  "dialogues": "dialogues (id -> speaker, nodes)",
  "gen": "designer overrides of generated things (list of { id: 'kind:cx,cz:anchor', set: { fields } } or { id, remove: true }); the generator applies them with ctx.apply",
  "grids": "placement grids (name -> { cell, origin, size, zone?, flat? }); layout rules, not saved",
@@ -4726,7 +4726,7 @@ export const metadata = {
    "kind": "ready",
    "docRef": "recipes/29-modules.md §1",
    "seen": "a ready / flush flag of your own (read from the URL or hung on window)",
-   "use": "a module isReady(e) and engine.loading.track(name, promise): start() and shot wait for them, no flag to set",
+   "use": "start() and shot wait for a module with isReady(e) or a task registered with engine.loading.track(name, () => load())",
    "quiet": "/\\bisReady\\b|\\bloading\\.track\\b/",
    "raw": "/URLSearchParams\\([^)]*\\)\\s*\\.get\\(\\s*['\"][^'\"]*(?:flush|ready|settle|finish)[^'\"]*['\"]|\\(?window\\)?\\.\\w+\\s*=\\s*\\{[^}]*\\b(?:finish|flush|ready|settle)\\w*\\b/i",
    "file": "packages/engine/core/engine/Loading.js",

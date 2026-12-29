@@ -119,8 +119,10 @@ function setRandomRotation(frame, r0, r1, r2) {
 
 const _camPos = new Vector3();
 
-/** Create a lightweight RayQuery 3-cascade clipmap DDGI wheel (experimental N4, ADR-002). */
-export function createDDGI() {
+/** Create a lightweight RayQuery 3-cascade clipmap DDGI wheel (experimental N4, ADR-002).
+ * @param {object} [_options] Registry context. Probe updates receive their inputs at dispatch.
+ */
+export function createDDGI(_options = null) {
   const g = renderGroup;
   const u = {
     // Scene-pass read uniforms live in renderGroup.
@@ -233,9 +235,10 @@ export function createDDGI() {
 
       // Refill one whole cascade at a time, coarse to fine. Do not expose finer
       // cells from the previous lighting until their replacement has been written.
+      // A relight needs four different steady phases even if warmup ends midway.
       const batch = clearing ? u.firstValid.value - 1
-        : frame < 9 ? WARM_CYCLE[cycleIdx++ % WARM_CYCLE.length]
-        : DDGI_CASCADES + cycleIdx++ % ROTATION_OFFSETS.length;
+        : frame < 9 && !relightLeft ? WARM_CYCLE[cycleIdx % WARM_CYCLE.length]
+        : DDGI_CASCADES + cycleIdx % ROTATION_OFFSETS.length;
       const rotation = batch < DDGI_CASCADES ? batch : ROTATION_OFFSETS[batch - DDGI_CASCADES];
       u.batch.value = batch;
       u.frameSeed.value = frame;
@@ -245,7 +248,10 @@ export function createDDGI() {
       renderer.compute(st.trace);
       renderer.compute(st.update);
       if (clearing) u.firstValid.value = batch;
-      else if (relightLeft) relightLeft--;
+      else {
+        cycleIdx++;
+        if (relightLeft) relightLeft--;
+      }
       frame++;
 
       if (!st.freed) {

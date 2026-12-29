@@ -31,7 +31,7 @@ None yet, write them in `DESIGN.md` (why it is designed this way, what not to ch
 
 ## Read for this game (per installed module: recipe · api page; core API: `node_modules/threedog/docs/api/engine.md`)
 
-- world: `node_modules/threedog/docs/recipes/01-start.md` · `node_modules/threedog/docs/api/world.md`
+- world: `node_modules/threedog/docs/recipes/16-world.md` · `node_modules/threedog/docs/api/world.md`
 - grids: `node_modules/threedog/docs/recipes/16-world.md` · `node_modules/threedog/docs/api/grids.md`
 - characters: `node_modules/threedog/docs/recipes/01-start.md` · `node_modules/threedog/docs/api/characters.md`
 - settings: `node_modules/threedog/docs/recipes/11-ui.md` · `node_modules/threedog/docs/api/settings.md`

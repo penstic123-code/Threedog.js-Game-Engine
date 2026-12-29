@@ -1,12 +1,15 @@
 // Deterministic corpus extractor for optional offline semantic retrieval (§2.8 A).
-// Sources: capabilityCards(docsDir), §2.7 NATIVE_HINT_PLATFORM, and Native capabilities static schema chain.
+// Sources: the same Native schema, cards, recipe sections and examples used by how.
 // Never ingests game source, private assets, transcripts, or evaluation queries.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { capabilityCards } from '../../packages/tools/how-browse.mjs';
-import { NATIVE_HINT_PLATFORM } from '../../packages/tools/lib/native-hints.mjs';
+import { docEntries } from '../../packages/tools/how.mjs';
+import { listExamples } from '../../packages/tools/examples.mjs';
+import { docReadCommand } from 'threedog/error-hints';
+import { NATIVE_HINT_PLATFORM } from '../../packages/tools/lib/native-hint-platform.mjs';
 import { describeCapabilities } from '../../packages/native/src/capabilities.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -185,13 +188,42 @@ export function buildCorpus({ docsDir = ENGINE_DOCS } = {}) {
     });
   }
 
+  // Use the generated schema's actual names, including scoped packages and kits.
+  for (const [ref, summary] of Object.entries(topics)) {
+    if (!ref.startsWith('ecosystem.') || typeof summary !== 'string' || seenByTarget.has(ref)) continue;
+    const title = ref.split('.').at(-1);
+    retained.push({ id: 'native:' + ref, target: 'native', platform: 'conditional', ref, title,
+      summary, aliases: [], requires: [title], source: 'optional-package' });
+  }
+  for (const { name, summary } of listExamples()) {
+    retained.push({ id: 'example:' + name, target: 'shared', platform: 'conditional', ref: name,
+      title: name.replaceAll('-', ' '), summary, aliases: [], requires: [], source: 'example' });
+  }
+  // Whole recipes already have cards. Index only navigable sections, without code.
+  const sections = new Set();
+  for (const e of docEntries(docsDir)) {
+    if (e.src !== 'recipe' || !e.head) continue;
+    const ref = docReadCommand(e.ref).match(/--read (\S+)/)?.[1];
+    if (!ref?.includes('#') || sections.has(ref)) continue;
+    sections.add(ref);
+    if (/\b(?:browser|WebGL2?|DOM)\b/i.test(e.name) && !/\b(?:Native|WebView2)\b/i.test(e.name)) {
+      excluded.push({ source: 'recipe', path: ref, reason: 'browser-specific-heading' });
+      continue;
+    }
+    retained.push({ id: 'recipe:' + ref, target: 'shared', platform: 'conditional', ref, title: e.name,
+      summary: e.text.slice(e.title.length).trim(), aliases: [], requires: [], source: 'recipe' });
+  }
+
   retained.sort((a, b) => compare(a.id, b.id));
   excluded.sort((a, b) => compare(`${a.source}:${a.path}`, `${b.source}:${b.path}`));
   merged.sort((a, b) => compare(a.from, b.from));
 
   const rows = [];
   for (const entry of retained) {
-    const chunks = segments(`${entry.title}: ${entry.summary}`);
+    // Example summaries already name the technique. Keep a separate short
+    // vector for its name. The worker groups both under one stable ID.
+    const chunks = entry.source === 'example' ? [entry.title, ...segments(entry.summary)]
+      : segments(`${entry.title}: ${entry.summary}`);
     if (entry.aliases.length) chunks.push(...segments(`${entry.title} — ${entry.aliases.join(', ')}`));
     for (let i = 0; i < chunks.length; i++) {
       const text = chunks[i];

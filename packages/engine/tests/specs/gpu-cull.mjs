@@ -30,7 +30,12 @@ export const specs = [
       check('indirect binding is private and disposal restores the mesh', r.isolated && r.restored);
       check('parent and local translations affect world bounds once', r.translated === 0 && r.returned === r.half);
       check('recreation reads the full matrix set', r.rebuilt === r.half);
+      check('a changed drawRange reaches indexed indirect arguments', r.args.join() === [6, r.half, 3, 0, 0].join(), r.args.join());
+      check('mesh.count selects one row, zero rows, then all rows', r.prefix.join() === [r.half / 100, 0, r.half].join(), r.prefix.join());
+      check('multiple materials and wireframe are refused before mutating the mesh', r.groups === 'gpu-cull-input' && r.lines === r.groups && r.untouched);
       check('unsupported instance colors are refused before compaction', r.color === 'gpu-cull-input');
+      check('new parallel attributes and colors are refused before the next compaction', r.lateColor === r.color && r.lateAttribute === r.color);
+      check('resizing shadowLights explains that the culler must be rebuilt', r.changedLights === 'gpu-cull-shadow-lights');
       check('instanceMatrix is now the GPU storage attribute', r.keepsMatrixOwner, String(r.keepsMatrixOwner));
       check('a castShadow mesh without shadowLights throws [gpu-cull-shadow-lights]', r.noLights === 'gpu-cull-shadow-lights', String(r.noLights));
       check(`renderer.shadowMap.enabled false: no shadow pass, camera only (${r.mapOff})`, r.mapOff === 0, String(r.mapOff));
@@ -38,6 +43,7 @@ export const specs = [
       check(`sun in front of the camera: their shadows fall away from the view, none kept (${r.sunAhead})`, r.sunAhead === 0, String(r.sunAhead));
       check(`sun along -z, shadow far 10: the sweep stops at far, kept ${r.sunShort} (${r.sunShortWant})`, r.sunShort === r.sunShortWant && r.sunShortWant < 400, `${r.sunShort} vs ${r.sunShortWant}`);
       check(`camera 10 wide, sun behind: only the columns whose shadow overlaps the view, kept ${r.narrow} (${r.narrowWant})`, r.narrow === r.narrowWant && r.narrowWant < 400, `${r.narrow} vs ${r.narrowWant}`);
+      check('rotated instance under non-uniform scale: visible rim, outside, point shadow, beyond range', r.rim.join() === '1,0,1,0', r.rim.join());
       check(`point light of range 3.2: kept exactly the ${r.lampWant} boxes it reaches (${r.lamp})`, r.lamp === r.lampWant && r.lampWant > 0, `${r.lamp} vs ${r.lampWant}`);
       check(`spot, distance 0, shadow far 3: keeps the boxes within far / cos(angle), not just within 3 (${r.spot}, want ${r.spotWant}, flat ${r.spotFlat})`, r.spot === r.spotWant && r.spotWant > r.spotFlat, `${r.spot} vs ${r.spotWant} (flat ${r.spotFlat})`);
       check(`no light casting: back to the camera alone (${r.allOff})`, r.allOff === 0, String(r.allOff));

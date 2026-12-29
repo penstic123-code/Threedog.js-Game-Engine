@@ -18,8 +18,9 @@ import { borrowGuidePass } from './backend.js';
 import { warnOnce } from '../core/base/validate.js';
 import { coded } from '../core/base/errorHints.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
+import { hookRendererMethod } from './rendererHooks.js';
 
-let broken = false;                 // page-wide: three's code shape is one per page, so one failed shape check turns every patched renderer back into three's own
+const incompatible = new WeakSet();
 const GUIDES = new WeakMap();
 const CUTOUT_GUIDES = new WeakMap();
 const CUTOUT_DRAW = 'guide-cutout-draw';
@@ -96,7 +97,7 @@ export function registerGuide(pass, guide, enabled = null) {
   return { dispose: () => guides.delete(guide) };
 }
 const FRAME_PASS = new WeakMap();   // renderer -> the PassNode the frame draws the scene through
-const PATCHED = new WeakSet();      // renderers whose compile items keep their context node
+const queueHooks = new WeakMap(), beginHooks = new WeakMap(), finishHooks = new WeakMap();
 const SWITCH = 'compile-item-state';
 notePatch(SWITCH, "Snapshot shared attachment and scene state while compileAsync queues a capture. Three owns target, MRT, context and restoration across yields (render/passCompile.js)",
   () => {}, { scope: 'engine renderer', lost: "content compiled after start compiles for the canvas, not for the post chain scene pass: its first draw with a post chain builds its shaders; a GI probe capture is not compiled ahead, its first bake builds its shaders" });
@@ -122,15 +123,15 @@ export const framePassOf = renderer => FRAME_PASS.get(renderer) ?? null;
  */
 export function compileForFrame(r, obj, camera, scene, collect = null) {
   const pass = FRAME_PASS.get(r);
-  const start = () => !pass || !patchOn(SWITCH) || !patchItems(r)
+  const start = () => !pass || !patchOn(SWITCH) || !canPatch(r)
     ? r.compileAsync(obj, camera, scene) : compilePass(r, obj, scene, pass);
   if (!collect) return start();
   const ready = collect(start);
   const guides = GUIDES.get(pass);
-  if (!guides?.size || broken || !patchOn(SWITCH)) return ready;
+  if (!guides?.size || incompatible.has(r) || !patchOn(SWITCH)) return ready;
   return ready.then(async () => {
     for (const [guide, enabled] of [...guides]) {
-      if (!guides.has(guide) || FRAME_PASS.get(r) !== pass || r._isDeviceLost || (enabled && !enabled())) continue;
+      if (!guides.has(guide) || FRAME_PASS.get(r) !== pass || r._isDeviceLost || incompatible.has(r) || (enabled && !enabled())) continue;
       await collect(() => compilePass(r, obj, scene, guide));
     }
   });
@@ -170,18 +171,28 @@ function compilePass(r, obj, scene, pass) {
  * @param {any} r @param {any} scene @param {any} camera @param {any} target @param {{ enter(): void, exit(): void }} state @returns {Promise<void>}
  */
 export function compileForTarget(r, scene, camera, target, state) {
-  if (!patchOn(SWITCH) || !patchItems(r)) return Promise.resolve();
+  if (!patchOn(SWITCH) || !canPatch(r)) return Promise.resolve();
   return compileUnder(r, scene, camera, scene, () => { state.enter(); r.setRenderTarget(target); }, () => state.exit(), 'a capture target', 'nothing was compiled for it');
 }
 
 // r188 restores render target, MRT and context before every yield. A capture still needs
 // its own scene snapshot because its stand-in lights disappear as soon as collection ends.
 function compileUnder(r, obj, camera, scene, set, leave, what, lost) {
-  r[CALLER] = { state: stateOf(r), leave };
-  try { set(); return r.compileAsync(obj, camera, scene); } finally {
-    // compileAsync put the caller's state back when its collection ended (patchItems). Still set: it returned before collecting (lost device, an
-    // init or a drawing pipeline's prepare to await), or set() threw, so nothing was compiled under the state
-    if (r[CALLER]) { endCollection(r); if (!r._isDeviceLost) warnOnce(coded('compile-items-unread', `compiling for ${what}: renderer.compileAsync awaited before collecting its work items, so ${lost}`)); }
+  // Keep the item callbacks across asynchronous yields, but never during unrelated draws after compilation.
+  const scope = new AbortController();
+  try {
+    patchItems(r, scope.signal);
+    r[CALLER] = { state: stateOf(r), leave };
+    try {
+      set();
+      return Promise.resolve(r.compileAsync(obj, camera, scene)).finally(() => scope.abort());
+    } finally {
+      // Still set when compileAsync returned before collection (lost device or pending init), or set() threw.
+      if (r[CALLER]) { endCollection(r); if (!r._isDeviceLost) warnOnce(coded('compile-items-unread', `compiling for ${what}: renderer.compileAsync awaited before collecting its work items, so ${lost}`)); }
+    }
+  } catch (error) {
+    scope.abort();
+    throw error;
   }
 }
 
@@ -211,7 +222,7 @@ const SCENE_OUTER = Symbol('threedog.sceneOuter'); // on an item's precompilatio
 const targetOf = c => ({ textures: c.textures, depthTexture: c.depthTexture, depth: c.depth, stencil: c.stencil });
 
 /** @param {any} r */
-const endCollection = r => { const c = r[CALLER]; r[CALLER] = null; putBack(r, c.state); c.leave?.(); };
+const endCollection = r => { const c = r[CALLER]; delete r[CALLER]; try { putBack(r, c.state); } finally { c.leave?.(); } };
 
 /**
  * Every scene field three reads while it builds a work item's nodes and keys (NodeManager getEnvironmentNode / getFogNode / getCacheKey), plus the
@@ -250,52 +261,53 @@ function applyScene(r, s) {
 const stateOf = r => ({ target: r.getRenderTarget(), face: r.getActiveCubeFace(), mip: r.getActiveMipmapLevel(), mrt: r.getMRT(), ctx: r.contextNode });
 /** @param {any} r @param {any} s */
 const putBack = (r, s) => { r.setRenderTarget(s.target, s.face, s.mip); r.setMRT(s.mrt); r.contextNode = s.ctx; };
-function patchItems(r) {
-  if (broken) return false;
-  if (PATCHED.has(r)) return true;
+function canPatch(r) {
+  if (incompatible.has(r)) return false;
   const queue = r._createObjectPipeline, begin = r._beginPreCompile, finish = r._finishPreCompile;
   if (typeof queue !== 'function' || typeof begin !== 'function' || typeof finish !== 'function' || !('_compilationPromises' in r) || !('_precompilationState' in r) || r.contextNode?.isContextNode !== true) {
-    return off('renderer compileAsync no longer queues items through _createObjectPipeline / _beginPreCompile / _finishPreCompile');
+    return off(r, 'renderer compileAsync no longer queues items through _createObjectPipeline / _beginPreCompile / _finishPreCompile');
   }
   // the scene side of an item (sceneOf / applyScene): the node manager's per-call key cache over (scene, LightsNode); the LightsNode is checked per item
-  if (typeof r._nodes.callHashCache?.delete !== 'function') return off("the node manager's per-call key cache (callHashCache) changed shape");
-  PATCHED.add(r);
-  r._createObjectPipeline = function (...a) {
+  if (typeof r._nodes?.callHashCache?.delete !== 'function') return off(r, "the node manager's per-call key cache (callHashCache) changed shape");
+  return true;
+}
+
+function patchItems(r, signal) {
+  hookRendererMethod(queueHooks, r, '_createObjectPipeline', signal, r, queue => function (...a) {
     const list = this._compilationPromises, n = list?.length ?? 0;
     queue.apply(this, a);
     if (!list || list.length === n) return;   // the draw path, or nothing queued
     const s = list[n].precompilationState;
-    if (!s || typeof s !== 'object') { off('a compileAsync work item no longer has a precompilationState'); return; }
+    if (!s || typeof s !== 'object') { off(r, 'a compileAsync work item no longer has a precompilationState'); return; }
     if (a[1] === a[2]?.overrideMaterial && a[1]?.isNodeMaterial) s[ITEM_OVERRIDE] = overrideOf(a[1], this._currentSourceMaterial);
     if (s.renderContext) s[ITEM_TARGET] = targetOf(s.renderContext);
     // a[2] is the scene the render list was taken for, a[4] its LightsNode; the list is copied: three's render list refills its array in place
     const scene = a[2], lightsNode = a[4];
     if (!scene?.isScene) return;
-    if (typeof lightsNode?.getLights !== 'function' || typeof lightsNode.setLights !== 'function' || !Array.isArray(lightsNode.getLights())) { off("a work item's LightsNode no longer has a settable light list"); return; }
+    if (typeof lightsNode?.getLights !== 'function' || typeof lightsNode.setLights !== 'function' || !Array.isArray(lightsNode.getLights())) { off(r, "a work item's LightsNode no longer has a settable light list"); return; }
     const st = sceneOf(scene, lightsNode); st.lights = st.lights.slice(); s[ITEM_SCENE] = st;
-  };
-  r._beginPreCompile = function (state) {
+  });
+  hookRendererMethod(beginHooks, r, '_beginPreCompile', signal, r, begin => function (state) {
     begin.call(this, state);
-    const outer = !broken && state.item;
+    const outer = !incompatible.has(this) && state.item;
     const own = outer && state[ITEM_TARGET], c = state.renderContext;
     if (own && c) { state[TARGET_OUTER] = targetOf(c); Object.assign(c, own); }
     if (outer && state[ITEM_OVERRIDE]) { state[OUTER_OVERRIDE] = overrideOf(outer.material); Object.assign(outer.material, state[ITEM_OVERRIDE]); }
     if (outer && state[ITEM_SCENE]) state[SCENE_OUTER] = applyScene(this, state[ITEM_SCENE]);
-  };
-  r._finishPreCompile = function () {
+  });
+  hookRendererMethod(finishHooks, r, '_finishPreCompile', signal, r, finish => function () {
     const s = this._precompilationState, collected = s?.item === null && this[CALLER];
     if (s?.[OUTER_OVERRIDE]) Object.assign(s.item.material, s[OUTER_OVERRIDE]);
     if (s?.[TARGET_OUTER]) { Object.assign(s.renderContext, s[TARGET_OUTER]); s[TARGET_OUTER] = null; }   // the shared context as the item found it
     if (s?.[SCENE_OUTER]) { applyScene(this, s[SCENE_OUTER]); s[SCENE_OUTER] = null; }   // the scene as the item found it
     finish.call(this);
     if (collected) endCollection(this);
-  };
-  return true;
+  });
 }
 
-/** @param {string} why @returns {false} */
-function off(why) {
-  broken = true;
+/** @param {any} renderer @param {string} why @returns {false} */
+function off(renderer, why) {
+  incompatible.add(renderer);
   warnOnce(coded('compile-items-unread', `compiling for the post chain scene pass turned off: ${why}. Content prepared after start compiles for the canvas, and its first draw with a post chain builds its shaders`));
   return false;
 }

@@ -83,6 +83,7 @@ struct Entry {
     TextureSubresourceSet sub;
     int next;                          // 同一贴图在本批里的上一条（不同子资源各一条）
     bool uavRead;                      // 本批对它的 UAV 用途全是只读（合并时取「与」）
+    bool initialGeometry = false;
 };
 
 // 录制状态
@@ -96,14 +97,14 @@ std::vector<IBuffer*> g_vbs;
 std::vector<std::function<void()>> g_fns;
 std::exception_ptr g_replayError;      // 本次回放里第一个抛异常的操作（其余照常回放），rgFlush 收尾后再抛
 std::vector<Entry> g_entries;
-std::unordered_map<void*, int> g_batchKey;   // 编译时：本批里每个资源最近一条 Entry
+std::unordered_map<void*, int> g_batchKey;   // Last entry per resource. Indices before batch start are stale.
 std::unordered_set<void*> g_uavQuiet;  // 回放时：当前命令列表里 UAV 屏障已关的贴图（上一次 UAV 用途是只读）
 size_t g_pendingBytes = 0;             // 还没回放的上传数据量（写缓冲 / 贴图在录制时拷了一份）
 size_t g_earlyReplayBytes = 256u << 20;   // pending upload bytes above this replay early at a node end (debugEarlyReplayBytes lowers it in tests)
 
 // 统计（每帧）
 enum { kRecord = 0, kCompile = 1, kReplay = 2, kNone = 3 };
-struct FrameCpu { double ms[3] = {0, 0, 0}; uint32_t nodes = 0, batches = 0, states = 0; uint64_t ops = 0; };
+struct FrameCpu { double ms[3] = {0, 0, 0}; uint32_t nodes = 0, batches = 0, states = 0, initialBufferReads = 0; uint64_t ops = 0; };
 FrameCpu g_cpuCur, g_cpuLast;
 int g_cpuCat = kNone;
 std::chrono::steady_clock::time_point g_cpuT0;
@@ -233,7 +234,16 @@ void replay(const Chunk& ops) {
                     if (en.type == 0 && mark == 'U') mark = uavBarrierMode(cl, static_cast<ITexture*>(en.p), en.uavRead);
                     if (en.p == g_watchRes && g_watchRes) g_watchLog += mark;
                     if (en.type == 0) cl->setTextureState(static_cast<ITexture*>(en.p), en.sub, en.state);
-                    else if (en.type == 1) cl->setBufferState(static_cast<IBuffer*>(en.p), en.state);
+                    else if (en.type == 1) {
+                        auto* buffer = static_cast<IBuffer*>(en.p);
+                        // NVRHI lazily starts a kept buffer at initialState. Don't allocate
+                        // tracking for an untouched geometry read. Check the command list,
+                        // not the frame: a copy or UAV earlier on this list must transition.
+                        // Graphics bindings retain the VB/IB through execution.
+                        if (en.initialGeometry && cl->getBufferState(buffer) == ResourceStates::Unknown)
+                            g_cpuCur.initialBufferReads++;
+                        else cl->setBufferState(buffer, en.state);
+                    }
                     else cl->setAccelStructState(static_cast<rt::IAccelStruct*>(en.p), en.state);
                 }
                 cl->commitBarriers();
@@ -315,32 +325,31 @@ bool overlaps(const TextureSubresourceSet& x, const TextureSubresourceSet& y) {
 }
 
 // 这条 Use 能不能并进当前批：同一资源（重叠的子资源）要么状态相同，要么都是只读（按位合成）；贴图的只读合成只在子资源完全相同时做
-bool fits(const RgOp& o, const TextureSubresourceSet& sub) {
-    auto it = g_batchKey.find(o.p);
-    if (it == g_batchKey.end()) return true;
+bool addUse(const RgOp& o, size_t start) {
+    const TextureSubresourceSet sub(o.a, o.b, o.c, o.d);
+    // One lookup per use. Keep the map until dropRecorded() instead of
+    // freeing and allocating the same nodes at every pass boundary.
+    int& head = g_batchKey.try_emplace(o.p, -1).first->second;
+    int prev = head >= 0 && (size_t)head >= start ? head : -1;
     ResourceStates st = (ResourceStates)o.u;
-    for (int k = it->second; k >= 0; k = g_entries[(size_t)k].next) {
+    int match = -1;
+    for (int k = prev; k >= 0; k = g_entries[(size_t)k].next) {
         const Entry& e = g_entries[(size_t)k];
-        if (o.flag == 0 && !overlaps(e.sub, sub)) continue;
-        if (e.state == st) continue;
-        if (isWrite(e.state) || isWrite(st)) return false;
-        if (o.flag == 0 && !(e.sub == sub)) return false;
+        bool same = o.flag != 0 || e.sub == sub;
+        if (same) match = k;
+        if (e.state == st || (o.flag == 0 && !overlaps(e.sub, sub))) continue;
+        if (!same || isWrite(e.state) || isWrite(st)) return false;
+    }
+    // No changes until every overlapping subresource has passed the check.
+    if (match >= 0) {
+        Entry& e = g_entries[(size_t)match];
+        e.state = e.state | st;
+        e.uavRead = e.uavRead && o.uavRead;
+    } else {
+        g_entries.push_back(Entry{o.p, o.flag, st, sub, prev, o.uavRead != 0});
+        head = (int)g_entries.size() - 1;
     }
     return true;
-}
-
-void addUse(const RgOp& o, const TextureSubresourceSet& sub) {
-    ResourceStates st = (ResourceStates)o.u;
-    auto it = g_batchKey.find(o.p);
-    if (it != g_batchKey.end()) {
-        for (int k = it->second; k >= 0; k = g_entries[(size_t)k].next) {
-            Entry& e = g_entries[(size_t)k];
-            if (o.flag != 0 || e.sub == sub) { e.state = e.state | st; e.uavRead = e.uavRead && o.uavRead; return; }   // fits 已保证只读或相同
-        }
-    }
-    int prev = it != g_batchKey.end() ? it->second : -1;
-    g_entries.push_back(Entry{o.p, o.flag, st, sub, prev, o.uavRead != 0});
-    g_batchKey[o.p] = (int)g_entries.size() - 1;
 }
 
 void compile(Chunk& ops) {
@@ -354,24 +363,29 @@ void compile(Chunk& ops) {
         for (size_t k = start; k < g_entries.size(); k++) {
             Entry& e = g_entries[k];
             if (e.type != 1 || isWrite(e.state)) continue;
-            ResourceStates init = static_cast<IBuffer*>(e.p)->getDesc().initialState;
-            if (!isWrite(init) && (init & e.state) == e.state) e.state = init;
+            const auto& desc = static_cast<IBuffer*>(e.p)->getDesc();
+            ResourceStates init = desc.initialState;
+            if (!isWrite(init) && (init & e.state) == e.state) {
+                e.initialGeometry = desc.keepInitialState &&
+                    (e.state & (ResourceStates::VertexBuffer | ResourceStates::IndexBuffer)) != 0;
+                e.state = init;
+            }
         }
         RgOp& b = ops[(size_t)batchOp];
         b.op = Op::Batch;
         b.u = (uint32_t)start;
         b.a = (uint32_t)(g_entries.size() - start);
         batchOp = -1;
-        g_batchKey.clear();
     };
     for (size_t i = 0; i < ops.size(); i++) {
         RgOp& o = ops[i];
         switch (o.op) {
             case Op::Use: {
-                TextureSubresourceSet sub(o.a, o.b, o.c, o.d);
-                if (batchOp >= 0 && !fits(o, sub)) close();
-                if (batchOp < 0) { batchOp = (int)i; start = g_entries.size(); }
-                addUse(o, sub);
+                if (batchOp >= 0 && addUse(o, start)) break;
+                close();
+                batchOp = (int)i;
+                start = g_entries.size();
+                addUse(o, start);
                 break;
             }
             case Op::Fn: case Op::Dispatch: case Op::DispatchIndirect: case Op::Sync:
@@ -864,6 +878,7 @@ void rgStats(Napi::Env env, Napi::Object& out) {
     g["ops"] = Napi::Number::New(env, (double)g_cpuLast.ops);
     g["barrierBatches"] = Napi::Number::New(env, g_cpuLast.batches);   // 图放的屏障批数（每批一次 commitBarriers）
     g["barrierStates"] = Napi::Number::New(env, g_cpuLast.states);     // 各批合成后的状态声明条数
+    g["initialBufferReads"] = Napi::Number::New(env, g_cpuLast.initialBufferReads);
     out["graph"] = g;
 }
 

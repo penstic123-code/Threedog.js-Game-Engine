@@ -74,7 +74,7 @@ function optionalOf(e, m) {
   const opt = m.optional;
   if (!opt) return [];
   const list = Array.isArray(opt) ? opt.map(n => [n, null]) : Object.entries(opt);
-  return list.map(([name, lost]) => ({ name, installed: e._modules.has(name), ...(lost ? { lost } : {}) }));
+  return list.map(([name, lost]) => ({ name, installed: e.has(name), ...(lost ? { lost } : {}) }));
 }
 
 function paramsOf(m) {

@@ -62,7 +62,7 @@ function charactersApi(e, st, animation) {
      * The three.js material of every placeholder capsule. Set it to swap the look of all of them at once; it is used as given, with no patches added.
      * A character with colors.body draws with a copy of it in that color. A model's own materials are the model's: this never touches them.
      * @example engine.characters.material = new THREE.MeshLambertMaterial({ color: 0xd9a066 });
-     * @type {THREE.Material}
+     * @type {import('three/webgpu').Material}
      */
     get material() { return st.material ?? hold(capsuleDefault()); },
     set material(m) {

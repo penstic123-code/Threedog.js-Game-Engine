@@ -44,7 +44,7 @@ do ears and tail settle without jitter? Values are a starting point to tune by e
 - **Pixel / low-frame-rate look**: quantize the phase to a few steps per cycle so poses snap like sprite frames.
 
 ## The engine helper (optional convenience)
-`threedog lib pull procedural-animation` copies the folder. `proceduralAnim.js` is the technique and imports nothing:
+`threedog lib pull procedural-animation --examples` copies the folder. `proceduralAnim.js` is the technique and imports nothing:
 `createProceduralAnimator(parts, knobs)` returns an animator with `update(dt, { speed, state, grounded, vy })`; `spring(stiffness, damping)`
 is the sub-stepped spring (a long frame stays stable). `creature.js` (`buildCreature`, imports `three`) is a neutral box quadruped that exists
 only so there is something to move; `main.js` wires it to a player.

@@ -375,6 +375,7 @@ export class Quality {
     next.setScale(old.scale, this._aoRes);
     next.nodes.push(registerGuide(this.scenePass, next.prePass, () => this.levers.ao));
     this._aoSet = next;
+    this.scenePass._matrixGuide = next.prePass;
     useLighting(next.nodes, this.scenePass, next.context);
     // PassNode builds the context's update list into its parent graph.
     // Invalidate it even when the final post output still has the same identity.
@@ -433,6 +434,7 @@ export class Quality {
       // radius / intensity / resolution come from the engine's 'ao' effect (aoSource, applied every frame by _syncAO); GTAO's other knobs stay at three's defaults, as in the browser
       const strength = uniform(1);
       aoSet = this._makeAO(scene, camera, strength);
+      scenePass._matrixGuide = aoSet.prePass;
       scenePass.contextNode = TSL.context({});
       useLighting(aoSet.nodes, scenePass, aoSet.context);
       const source = this.restirOn ? vec4(lit, beauty.a) : beauty;

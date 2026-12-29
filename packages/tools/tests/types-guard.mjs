@@ -2,7 +2,7 @@
 // Why: three used to be typed as any (a shim), and the tsc output parser silently dropped every Windows \r\n line, so the check passed no matter what.
 // Writes a probe with three known mistakes under .threedog/ (gitignored), checks it with types.mjs --project, expects exactly those errors (the three.js types are real @types/three, not any; noImplicitAny stays on only for numeric indexing).
 // Run: npm test -- "types guard"
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT } from '../paths.mjs';
@@ -54,8 +54,8 @@ const rows = [['west', [-5, 2.5, -6]], ['east', [5, 2.5, -6]]]; eng.ground.heigh
 `;
 
 export async function run({ check }) {
-  const dir = join(ROOT, '.threedog', 'types-probe');
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(ROOT, '.threedog'), { recursive: true });
+  const dir = mkdtempSync(join(ROOT, '.threedog', 'types-probe-'));
   try {
     writeFileSync(join(dir, 'probe.js'), PROBE);
     // exclude is reset: the root config excludes **/.threedog

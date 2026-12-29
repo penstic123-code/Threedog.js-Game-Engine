@@ -32,6 +32,13 @@ export function run({ check }) {
       // @ts-expect-error role and transport are required
       net();
       const post = e.gfx.post;
+      import { bloom, grain, lut, vignette, dof, outline } from '@threedog/post-effects';
+      const hdr: 'hdr' = bloom().slot, ldr: 'ldr' = vignette().slot;
+      post.add(bloom(), grain(), lut(), vignette(), dof());
+      const lines = outline({ mode: 'both', strength: .6 });
+      const buffers: ['normal'] | undefined = lines.needsBuffers({ mode: 'both' });
+      post.add(lines);
+      post.add((color, ctx) => color.mul(ctx.time), { name: 'pulse' });
       post.add(fx).remove();
       post.add(input => input, { name: 'pass' }).remove();
       post.add(fx, fx, fx).forEach(h => h.remove());

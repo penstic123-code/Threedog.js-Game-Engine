@@ -53,12 +53,12 @@ cd my-game
 npm init -y
 npm install threedog@4.0.0 three@~0.188.0
 npm install -D @threedog/tools@4.0.0
-npx threedog init
+npx threedog init --web
 npm install
 npm run dev
 ```
 
-打开终端显示的网址，就能看到游戏。起步项目已经接好了相机、灯光、开始画面、存档和设置菜单。玩法从 `main.js` 写起，画面放在 `picture/` 里。第一次用命令行截图或运行浏览器测试时，执行 `npx playwright install chromium` 安装 Chromium。
+打开终端显示的网址，点击开始。初始场景为空，想看到物体可以试试下方的旋转方块，或[添加可行走的角色](packages/engine/docs/recipes/01-start.md#7-about-twenty-lines)。模板已接好相机、灯光、开始画面、自动存档和设置菜单。玩法从 `main.js` 写起，灯光在 `picture/index.js` 中调整。在浏览器控制台运行 `engine.describe().renderer`，查看实际后端和是否回退到 WebGL2。第一次用命令行截图或运行浏览器测试前，执行 `npx playwright install chromium`。
 
 ### Windows 原生游戏 · Native 1.0.0
 
@@ -137,7 +137,9 @@ GPU 在相邻两步之间可以直接使用上一步的结果。如果玩法代�
 
 [测试源码](packages/native/examples/gpu-bench.mjs) · [绘制提交与数据更新实测](docs/brand/native/GALLERY.zh-CN.md#两组性能实测)
 
-## Threedog 4.0.0 与 Native 1.0.0 源码
+## Threedog 4.0.1 与 Native 1.0.0 源码
+
+[4.0.1 源码更新](packages/engine/CHANGELOG.md)包括 WebGPU 资源清理、线程故障恢复和帧诊断。上面的 npm 快速开始仍使用 4.0.0。
 
 随着玩法模块越来越多，我们把背包、任务、开放世界、拍照和预设等功能拆到了 `@threedog/kits`。4.0 开发版使用 Three.js r188，`threedog` 和 `threedog/core` 提供相同的核心与通用模块。已有项目升级时，可以按模块查找新的导入路径，详见[迁移指南](packages/engine/MIGRATING-4.0.md)。
 

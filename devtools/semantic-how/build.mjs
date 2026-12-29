@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCorpus } from './corpus.mjs';
 import { loadTokenizer } from './tokenizer.mjs';
+import { catalogDigest } from '../../packages/tools/lib/semantic-how-adapter.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST_SPEC = JSON.parse(readFileSync(join(HERE, 'MODEL-MANIFEST.json'), 'utf8'));
@@ -46,6 +47,7 @@ function l2Normalize(vec) {
 export async function runBuild(opts) {
   const outDir = resolve(opts.outDir || join(HERE, 'out/component'));
   const corpus = buildCorpus();
+  const sourceDigest = catalogDigest();
 
   if (opts.corpusOnly) {
     mkdirSync(outDir, { recursive: true });
@@ -136,6 +138,7 @@ export async function runBuild(opts) {
       formatVersion: 1,
       platform: MANIFEST_SPEC.targetPlatform,
       corpusDigest: corpus.corpusDigest,
+      catalogDigest: sourceDigest,
       modelId: opts.modelId || MANIFEST_SPEC.model.id,
       quantization: MANIFEST_SPEC.model.quantization,
       indexPrecision: MANIFEST_SPEC.model.indexPrecision,

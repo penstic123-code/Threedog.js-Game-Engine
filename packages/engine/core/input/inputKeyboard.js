@@ -75,7 +75,15 @@ export function bindKeyboard(input, canvas, signal) {
   // input._kbSync is the one place that decides the page's lock state: context, rebind, blur, fullscreen, freeze (holds.js), a change of owner (take) and dispose all call it
   const kb = /** @type {any} */ (navigator).keyboard;
   if (kb?.lock) {
-    const sync = () => { try { if (input.blockBrowserKeys && document.fullscreenElement && owns(input) && playing(input)) kb.lock(boundCodes(input))?.catch?.(() => {}); else kb.unlock(); } catch { /* not allowed here: the keys simply stay the browser's */ } };
+    let requested = false;
+    const sync = () => {
+      try {
+        if (input.blockBrowserKeys && document.fullscreenElement && owns(input) && playing(input)) {
+          kb.lock(boundCodes(input))?.catch?.(() => { /* Permission denied: ordinary key events still work. */ });
+          requested = true;
+        } else if (requested) { requested = false; kb.unlock(); }
+      } catch { /* not allowed here: the keys simply stay the browser's */ }
+    };
     input._kbSync = sync;
     document.addEventListener('fullscreenchange', sync, { signal });
     for (const ev of ['input:context', 'input:rebind', 'page:blur']) input.engine.events.on(ev, sync);

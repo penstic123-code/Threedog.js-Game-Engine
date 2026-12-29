@@ -178,7 +178,7 @@ export class Timeline {
   }
 
   /** @internal The state a run belongs to is gone: it ends without its remaining steps, whose effects would land in what replaced it. keep: a run the current load started stays */
-  _drop(keep = () => false) {
+  _drop(keep = _run => false) {
     for (const r of [...this.runs]) if (!keep(r)) this._stop(r, 'dropped');
   }
 

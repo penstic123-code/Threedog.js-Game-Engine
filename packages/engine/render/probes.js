@@ -15,6 +15,7 @@ import { readParams } from '../core/base/params.js';
 import { codedError, coded } from '../core/base/errorHints.js';
 import { warnOnce, fmt } from '../core/base/validate.js';
 import { vec3 } from '../core/base/math.js';
+import { probeBounds } from './probeBounds.js';
 import { bytesToBase64 } from '../core/base/util.js';
 import { readLayer, sceneLights } from './backend.js';
 import { captureSteps, captureRotation, makeCaptureTarget } from './probeCapture.js';
@@ -108,7 +109,6 @@ const BAKE = {
 };
 const LOAD = { owner: BAKE.owner };
 const STRINGS = {
-  bounds: 'engine.gfx.probes.bake({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}',
   tooMany: 'engine.gfx.probes.bake(): {n} probes ({dims}) is more than {max}; raise spacing (each probe costs 6 renders)',
   noFloat: 'engine.gfx.probes.bake(): this device cannot render to float textures (EXT_color_buffer_float), which three\'s WebGL bake needs. Bake on a desktop and ship the file: engine.gfx.probes.load(json) works here',
   data: 'engine.gfx.probes.load(json): {why}. Pass what handle.toJSON() returned (format \'' + FORMAT + '\', version ' + VERSION + '), or bake again',
@@ -122,13 +122,11 @@ const sets = e => (e._probeSets ??= new Set());
  * cell on an axis every upward surface above the middle of the box falls outside it. A flat axis gets its 2 layers a spacing apart around the bounds. */
 /** @param {any} bounds @param {number} spacing @returns {any} grid data { origin, step, counts } (sh and bakeMs are added by the bake) */
 export function layout(bounds, spacing) {
-  const min = vec3(bounds.min), max = vec3(bounds.max);
-  if (![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite) || max.x < min.x || max.y < min.y || max.z < min.z) {
-    throw codedError('probes-option', fmt(STRINGS.bounds, { got: JSON.stringify({ min, max }) }));
-  }
+  const { min, max } = probeBounds(bounds, 'bake');
   const origin = [], step = [], counts = [];
   for (const k of ['x', 'y', 'z']) {
-    const size = max[k] - min[k], flat = size < Math.max(1e-6, spacing * 1e-6), n = flat ? 2 : Math.ceil(size / spacing - 1e-6) + 1;
+    const size = max[k] - min[k], flat = size <= Math.max(1e-6, spacing * 1e-6);
+    const n = flat ? 2 : Math.max(2, Math.ceil(size / spacing - 1e-6) + 1);
     counts.push(n); step.push(flat ? spacing : size / (n - 1)); origin.push(flat ? min[k] - spacing / 2 : min[k]);
   }
   return { origin, step, counts };

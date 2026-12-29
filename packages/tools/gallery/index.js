@@ -16,6 +16,18 @@
 import { isDrawOnly } from 'threedog/draw-only';
 let THREE;
 
+export const factText = facts => facts ? Object.entries(facts).map(([k, v]) => `${k} ${v}`).join(' · ') : '';
+
+// Use the same typed rows as the HTML table, including a material named after a model.
+export function galleryFactLines(assets) {
+  const lines = [];
+  for (const { name, type, cells } of assets.values()) {
+    const facts = [...cells.values()].filter(r => r.facts).map(r => `${r.light}: ${factText(r.facts)}`);
+    if (facts.length) lines.push(`  ${name} (${type})  ${facts.join('   ')}`);
+  }
+  return lines;
+}
+
 /** Light setups: [name, sun elevation in degrees or null, sun intensity, sun color, sky intensity]. Neutral: no style lives here */
 export const LIGHTS = [
   ['midday', 65, 2.6, 0xffffff, 0.7],

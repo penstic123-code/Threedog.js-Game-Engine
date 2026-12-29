@@ -1,4 +1,4 @@
-import { collidersChanged } from '../../core/stream/chunkStream.js';
+import { collidersChanged, watchChunkView } from '../../core/stream/chunkStream.js';
 import { ownedResult } from '../../core/base/ownedResult.js';
 // Vegetation data part: what grows where. Species definitions (placement rule, positions, densityMap, rings), placement per chunk
 // (c.plants[name]: matrices, colors, stable ids), tree collision circles (c.colliders), felled-tree records (saved) and instanceAt.
@@ -284,8 +284,7 @@ export class Vegetation {
    * @returns {{ remove(): void }}
    */
   watch(v) {
-    this.views.add(v);
-    try {   // a view that throws while the existing data is replayed is not registered: _emit would keep calling it and starve the views after it
+    return watchChunkView(this.views, v, () => {
       for (const sp of this.species.values()) v.species?.(sp);
       for (const c of this.host.chunks.values()) {
         if (c.state !== 'ready') continue;
@@ -293,8 +292,9 @@ export class Vegetation {
         if (c.ring != null) v.ring?.(c, c.ring);
         if (c.inView === false) v.show?.(c, false);
       }
-    } catch (e) { this.views.delete(v); throw e; }
-    return { remove: () => { if (!this.views.delete(v)) return; for (const c of this.host.chunks.values()) if (c.state === 'ready') v.drop?.(c); } };
+    }, () => {
+      for (const c of this.host.chunks.values()) if (c.state === 'ready') v.drop?.(c);
+    });
   }
   /** @internal tell every view */
   _emit(k, c, a) { for (const v of this.views) v[k]?.(c, a); }

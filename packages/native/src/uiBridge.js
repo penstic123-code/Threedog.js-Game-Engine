@@ -418,6 +418,12 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
           throw codedError('native-ui-init', `engine.ui.wait(): ${state.hostError || overlay.stats.initError || 'WebView2 host failed to initialize'}`);
         }
       };
+      const syncCapture = timeoutMs => {
+        const ok = overlay.sync(timeoutMs);
+        checkHost();
+        if (!ok) throw codedError('native-ui-timeout', 'Timed out waiting for WebView2 capture');
+        return true;
+      };
       // A concurrent waiter or a timed-out caller may have sent the barrier already.
       // Wait for it too. Bound follow-up flushes so a live clock cannot starve capture.
       parts.wait = async (timeoutMs = 5000) => {
@@ -445,10 +451,7 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
           }
           if (state.syncError) throw codedError('native-ui-init', `engine.ui.wait(): ${state.syncError}`);
         }
-        const ok = overlay.sync(Math.max(1, deadline - Date.now()), false);
-        checkHost();
-        if (!ok) throw codedError('native-ui-timeout', 'engine.ui.wait() timed out waiting for WebView2 capture');
-        return true;
+        return syncCapture(Math.max(1, deadline - Date.now()));
       };
 
       const baseDispose = parts._dispose.bind(parts);
@@ -471,6 +474,9 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         load: (p, mappings) => { overlay.load(p, mappings); state.customLoaded = true; state.hostError = null; },
         send: m => overlay.send(m),
         on: fn => overlay.on(fn),
+        // Navigation can finish during readback. Drain the page's initial
+        // messages before stepping, without waiting on game-driven fades.
+        _prepareShot: () => { if (state.customLoaded) syncCapture(); },
         _poll: () => overlay._poll(),
         _resize: (w, h) => overlay._resize(w, h),
         _overlay: overlay,
@@ -520,7 +526,7 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
       const { id, title, hintAction, render, data = () => ({}), onCancel = null, onAction = null, closable = true, onSettingsAction = null } = winOpts;
       const ownerKey = 'win:' + id;
       const navHandle = { remoteTarget: ownerKey };
-      let isOpen = false, focus = null, ctx = null;
+      let isOpen = false, removed = false, focus = null, ctx = null;
       const hide = () => {
         isOpen = false;
         ctx?.remove(); ctx = null;
@@ -536,34 +542,42 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
         _onAction: onAction,
         get open() { return isOpen; },
         refresh() {
-          if (!isOpen) return;
+          if (!isOpen || removed) return;
+          const own = ctx;
           ensureHost();
           const rawData = data();
-          const encodedData = fnTable.encode(ownerKey, rawData);
+          if (!isOpen || ctx !== own) return;
           const tplSpec = engine.ui.templates[id];
           const bodyHtml = (!tplSpec && typeof render === 'function' && !onSettingsAction)
             ? render(rawData, { esc, t: (k, p) => engine.i18n.t(k, p), icon: iconHTML })
             : null;
           const renderMod = isModulePart(render) ? { url: resolveModuleUrl(render.module), export: render.export ?? 'default' } : null;
+          const heading = typeof title === 'function' ? title() : String(title ?? '');
+          // Data, render and title callbacks can close or replace the window.
+          if (!isOpen || ctx !== own || winRegs.get(id) !== api) return;
           sendHost({
             type: 'win:show',
             id,
             kind: onSettingsAction ? 'settings' : 'window',
-            title: typeof title === 'function' ? title() : String(title ?? ''),
+            title: heading,
             hint: hintAction ? engine.input.label(hintAction) : '',
             closable,
-            data: encodedData,
+            data: fnTable.encode(ownerKey, rawData),
             bodyHtml,
             renderMod,
           });
         },
         toggle(on = !isOpen) {
-          if (on === isOpen) return;
+          if ((removed && on) || on === isOpen) return;
           if (on) {
-            const own = engine.input.push('win-' + id);
+            const own = engine.input.pushOwn('win-' + id);
             ctx = own; isOpen = true;
             try {
-              focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null), nav: () => navHandle });
+              // Register the handle before the host unlocks the mouse. A failed
+              // unlock must release the entry even if no overlay was drawn.
+              focus = uiFocus(engine).push('win-' + id, { cancel: onCancel || (closable ? () => api.toggle(false) : null) });
+              focus.setNav(() => navHandle);
+              if (ctx !== own) return;
               api.refresh();
             } catch (err) { if (ctx === own) hide(); throw err; }
             if (ctx !== own) return;
@@ -595,13 +609,20 @@ export function createNativeUIHost({ headless = false, devRoot = process.cwd(), 
       ];
       winRegs.set(id, api);
       api.remove = () => {
-        api.toggle(false);
-        for (const s of subs) s.remove();
-        fnTable.releaseOwner(ownerKey);
-        cursorStates.delete(ownerKey);
-        activeHandles.delete(ownerKey);
-        if (winRegs.get(id) === api) winRegs.delete(id);
-        if (overlay._booted && !state.customLoaded) sendHost({ type: 'win:dispose', id });
+        if (removed) return;
+        // ui:close is synchronous. Its listener may open a replacement with the same id.
+        removed = true;
+        try { api.toggle(false); }
+        finally {
+          for (const s of subs) s.remove();
+          if (winRegs.get(id) === api) {
+            winRegs.delete(id);
+            fnTable.releaseOwner(ownerKey);
+            cursorStates.delete(ownerKey);
+            activeHandles.delete(ownerKey);
+            if (overlay._booted && !state.customLoaded) sendHost({ type: 'win:dispose', id });
+          }
+        }
       };
       return api;
     },

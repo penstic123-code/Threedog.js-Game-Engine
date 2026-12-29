@@ -161,6 +161,11 @@ function possibleGraphics(options) {
   return { rt, frameGen, dlss, fsr3, upscalerUnknown };
 }
 
+/**
+ * @param {string} source
+ * @param {boolean | undefined} module
+ * @param {(specifier: string) => 'factory' | 'host' | null} [entryKind]
+ */
 export function scanModule(source, module, entryKind = () => null) {
   const read = esm => parse(source, { ecmaVersion: 'latest', sourceType: esm ? 'module' : 'script', allowHashBang: true, allowReturnOutsideFunction: !esm });
   let ast;
@@ -201,16 +206,18 @@ export function scanModule(source, module, entryKind = () => null) {
   };
   for (const node of ast.body) {
     if (node.type !== 'ImportDeclaration') continue;
-    const spec = node.source.value;
-    if (spec === 'node:module' || spec === 'module') {
-      for (const s of node.specifiers) if (s.imported?.name === 'createRequire') createRequireNames.add(s.local.name);
-    }
+    const spec = literalString(node.source);
     const kind = entryKind(spec);
-    if (!kind) continue;
+    const nodeModule = spec === 'node:module' || spec === 'module';
+    if (!kind && !nodeModule) continue;
     for (const s of node.specifiers) {
-      if (s.type === 'ImportNamespaceSpecifier') namespaces.set(s.local.name, kind);
-      else if (kind === 'factory' && factoryNames.has(s.imported?.name)) named.set(s.local.name, kind);
-      else if (kind === 'host' && s.imported?.name === 'createNativeHost') selected.add('nodeAudio');
+      if (kind && s.type === 'ImportNamespaceSpecifier') namespaces.set(s.local.name, kind);
+      if (s.type !== 'ImportSpecifier') continue;
+      // Both { runGame as boot } and { "runGame" as boot } bind the same export.
+      const name = s.imported.type === 'Identifier' ? s.imported.name : literalString(s.imported);
+      if (nodeModule && name === 'createRequire') createRequireNames.add(s.local.name);
+      if (kind === 'factory' && factoryNames.has(name)) named.set(s.local.name, kind);
+      if (kind === 'host' && name === 'createNativeHost') selected.add('nodeAudio');
     }
   }
 

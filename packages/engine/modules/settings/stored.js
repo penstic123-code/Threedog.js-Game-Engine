@@ -2,6 +2,7 @@
 import { readParams, keysSchema } from '../../core/base/params.js';
 import { codedError, coded } from '../../core/base/errorHints.js';
 import { warnOnce } from '../../core/base/validate.js';
+import { hasPreset } from '../../render/graphics.js';
 
 // Graphics rows a game may leave out besides any 'gfx.<name>' level and any 'post.<name>.enabled' switch
 const GRAPHICS_ROWS = ['quality', 'fullscreen', 'autoFullscreen', 'renderScale', 'viewDistance', 'density', 'shadows', 'lightShadows', 'antialias', 'rayTracing', 'upscaler'];
@@ -17,9 +18,9 @@ export function omittedRows(sections) {
     if (!entry || typeof entry !== 'object') continue;
     if (!('omit' in entry) && entry.id !== 'graphics') continue;
     readParams('settings sections', keysSchema(['id', 'omit']), entry);
-    const bad = (entry.omit ?? []).filter(k => typeof k !== 'string' || !isOmitKey(k));
-    if (entry.id !== 'graphics' || bad.length) throw codedError('settings-tab', `settings({ sections }): an entry with omit is { id: 'graphics', omit: [...] } with rows from ${GRAPHICS_ROWS.join(', ')}, a level 'gfx.<name>', or a switch 'post.<name>.enabled'; got ${JSON.stringify(entry)}`);
-    for (const k of entry.omit ?? []) {
+    const omit = entry.omit ?? [];
+    if (entry.id !== 'graphics' || !Array.isArray(omit) || omit.some(k => typeof k !== 'string' || !isOmitKey(k))) throw codedError('settings-tab', `settings({ sections }): an entry with omit is { id: 'graphics', omit: [...] } with rows from ${GRAPHICS_ROWS.join(', ')}, a level 'gfx.<name>', or a switch 'post.<name>.enabled'; got ${JSON.stringify(entry)}`);
+    for (const k of omit) {
       out.add(k);
       if (k.startsWith('post.')) out.add(k.slice(5, -8));   // switch rows persist under the effect name
     }
@@ -43,7 +44,7 @@ export function playerValues(stored, defaults, presets, ratio) {
   if ('pixelRatio' in out) { const r = out.pixelRatio; delete out.pixelRatio; if (Number.isFinite(r) && ratio > 0 && r < ratio) out.renderScale = Math.max(0.5, +(r / ratio).toFixed(2)); dropped.push('pixelRatio -> renderScale'); }
   // the 'upscale' switch row is the upscaler method now: a stored off becomes the method 'off', on is the default and is dropped
   if ('upscale' in out) { if (out.upscale === false) out.upscaler = 'off'; delete out.upscale; dropped.push('upscale -> upscaler'); }
-  if (out.quality != null && out.quality !== 'auto' && !(out.quality in presets)) { dropped.push(`quality '${out.quality}' (no such preset now: auto)`); delete out.quality; }
+  if (out.quality != null && out.quality !== 'auto' && !hasPreset(presets, out.quality)) { dropped.push(`quality ${JSON.stringify(out.quality)} (no such preset now: auto)`); delete out.quality; }
   if (dropped.length) warnOnce(coded('settings-row', `[settings] the stored settings are from an older build: ${dropped.join(', ')} read once and dropped; the next change stores the current keys`), 'settings-old-keys');
   return out;
 }

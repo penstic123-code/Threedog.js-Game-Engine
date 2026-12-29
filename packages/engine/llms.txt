@@ -5,12 +5,12 @@
 ## Start a Web game in an empty folder
 
 ```sh
+npm init -y
 npm install threedog three@~0.188.0
 npm install -D @threedog/tools       # the threedog commands: init, shot, check, how, dev, play, test
-npx playwright install chromium      # once per machine: the headless browser behind shot, play and test
-npx threedog init                    # writes the game (main.js, picture/) and AGENTS.md; never overwrites a file
+npx threedog init --web              # creates main.js, picture/ and AGENTS.md, merges package.json
 npm install
-npx threedog play                    # runs the game and reports it (--stop ends it); npm run dev opens it for a person
+npm run dev                         # open the printed URL, then choose Start
 ```
 
 Optional example with terrain and a player. The default starter leaves the scene empty.
@@ -24,7 +24,7 @@ import { terrainPreset } from '@threedog/terrain-noise';   // the noise terrain 
 const engine = createEngine({ canvas: document.getElementById('view'), renderer: 'webgpu' });   // no picture code yet: gray placeholders
 engine.use(openWorld({ camera: 'follow', seed: 7, terrain: terrainPreset() }));
 engine.players.add({ body: { ...presets.player.thirdPerson } });
-engine.start();
+await engine.start();
 ```
 
 ## Web projects
@@ -58,8 +58,9 @@ The rest of this file maps tasks to recipe sections.
 - Sound, music, ambience, reverb, filter: docs/recipes/12-audio.md, §4, §3
 - Models, asset packs, loading: docs/recipes/20-models-assets.md §9
 - Rays, mouse picking, shooting: docs/recipes/15-combat.md §1
-- Stream the world; teleport the player far away; saved things: docs/recipes/16-world.md §7
+- Stream, teleport player far away: docs/recipes/16-world.md §7
 - Time of day, day / night, seasons, weather: docs/recipes/18-sky-weather-water.md §4
+- Persistent world, NPCs: docs/recipes/16-world.md §1
 - Multiplayer: docs/recipes/30-net.md §1
 - Placement grids, build on cells: docs/recipes/16-world.md §13
 - Physics, collision, vehicles: docs/recipes/13-physics.md §3

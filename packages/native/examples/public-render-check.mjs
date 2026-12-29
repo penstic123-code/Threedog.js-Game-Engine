@@ -41,9 +41,15 @@ try {
   const effect = post.add({ name: 'paint', slot: 'hdr', params: { amount: 0 },
     node: (c, { tsl, p }) => tsl.vec4(tsl.mix(c.rgb, tsl.vec3(1, 0, 0), p.amount), c.a) });
   await engine.start();
-  assert.equal(engine.renderer.backend._upscaleInfo, null, 'off path should not initialize upscalers');
+  const { backend } = engine.renderer;
+  assert.equal(backend.parameters.streamline, false, 'off path should not request Streamline');
+  assert.deepEqual(backend.upscaleInfo, { fsr3: 'unknown', dlss: 'unknown', dlaa: 'unknown', dlssRR: 'unknown', reason: '' },
+    'off path should leave vendor upscalers unprobed');
+  assert.equal(engine.quality.upscaleMode, null);
+  assert.equal(engine.describe('capabilities').capabilities.active.upscaler, null);
   assert.equal(engine.renderer.toneMapping, T.NoToneMapping);
   assert.deepEqual(await pixel(), [128, 144, 170]);
+  assert.equal(backend.upscaleOwners.size, 0, 'drawing must not allocate an upscaler');
   const pipeline = () => engine.describe('capabilities').capabilities.active.pipeline;
   const initial = pipeline();
   assert.deepEqual(initial, { builds: 1, sceneColor: 'custom', projection: 'perspective', postBuffers: [] });

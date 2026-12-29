@@ -71,11 +71,11 @@ export class SaveStore {
       const out = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (!k.startsWith(this.prefix)) continue;
+        if (!k?.startsWith(this.prefix)) continue;
         const slot = k.slice(this.prefix.length), m = this._lsMeta(slot);
         if (m) { out.push({ slot, savedAt: m.savedAt, rev: m.rev, summary: m.summary }); continue; }
-        const { savedAt, rev } = this._lsGet(slot);   // a damaged save is listed too: check says corrupt, and a save may replace it
-        out.push({ slot, savedAt, rev, summary: null });
+        const row = this._lsGet(slot);   // another tab can remove a key between enumeration and read
+        if (row) out.push({ slot, savedAt: row.savedAt, rev: row.rev, summary: null });
       }
       return out;
     }

@@ -115,37 +115,39 @@ export class Stack {
    */
   take(o) {
     const { owner, layer, op, value, clock, at, priority } = this._entry(o);
-    const m = this._map(o.id, true), old = m.get(owner);
-    this._clash(m, owner, op, layer, at);
+    const id = o.id;
+    const current = this._map(id), old = current?.get(owner);
+    if (current) this._clash(current, owner, op, layer, at);
     // what the point reads before: a take that leaves the value as it was (a preset writing the level that already runs) tells no follower, so a watcher
     // that rebuilds (a map size, a chain) never runs for nothing. Kinds whose value is the holders (any / one / top) always tell: who holds is the news
-    const before = this._plain() ? this.value(o.id) : undefined;
+    const before = this._plain() ? this.value(id) : undefined;
     // the clock is asked before the old entry goes: an unknown channel throws, and the entry that was there must still be there then
     if (o.for != null && !this.all._expire) throw codedError('engine-misuse', 'Timed entries require rules: true');
     const until = o.for != null ? this.all._nowOf(clock) + o.for : null;
+    const m = current ?? this._map(id, true);
     // Taking again: delete the old entry and put a new object at the end. Why not edit in place: the Map order would not change, so neither the
     // 'top' latest nor the latest set would be it; and the old handle would then remove the new value. A new object makes a stale handle's _drop miss.
     m.delete(owner);
     // where: the code line of the first take (dev only). Kept on rewrites, so a weather module re-taking every frame costs no stack walk
-    const ent = { owner, id: o.id ?? null, order: this._ver, since: this.all._at(), where: old ? old.where : callerAt(), op, value, layer, clock, until, priority };
+    const ent = { owner, id: id ?? null, order: this._ver, since: this.all._at(), where: old ? old.where : callerAt(), op, value, layer, clock, until, priority };
     m.set(owner, ent);
     if (ent.until != null) this.all._timedDirty = true;
-    try { this._tell(o.id, before); }
+    try { this._tell(id, before); }
     catch (err) {
       // No handle can be returned. Undo only our own entry, preserving retakes by followers and the old handle's place in a tie.
-      if (m.get(owner) === ent && this._map(o.id) === m) {
+      if (m.get(owner) === ent && this._map(id) === m) {
         m.delete(owner);
         if (old) {
           const entries = [...m.values(), old].sort((a, b) => a.order - b.order);
           m.clear();
           for (const e of entries) m.set(e.owner, e);
-        } else if (!m.size && o.id != null) this._by.delete(o.id);
-        this._changed(o.id, true);
+        } else if (!m.size && id != null) { this._by.delete(id); this._memo.delete(id); }
+        this._changed(id, true);
       }
       throw err;
     }
     this.all.engine._picture?.sharedTook(this.name, ent);   // dev server only: the point's history for explain({ value })
-    return { owner, remove: () => { this._drop(owner, o.id, ent); }, change: v => this._rewrite(ent, v, at) };
+    return { owner, remove: () => { this._drop(owner, id, ent); }, change: v => this._rewrite(ent, v, at) };
   }
   /**
    * @internal The one check of an entry (owner, layer, the op and its value, per id, for), the same for engine.mod and for a save putting entries back (_fromSave):
@@ -156,7 +158,7 @@ export class Stack {
     const { owner } = o, at = label(this.name, o.id);
     if (!owner || typeof owner !== 'string') throw fail(`engine.mod('${at}', { owner }): owner is a non-empty string naming who changes it, e.g. 'my-menu', got ${JSON.stringify(owner)}`);
     const layer = o.layer ?? 'game';
-    if (!Object.hasOwn(LAYERS, layer)) throw codedError('shared-layer', `engine.mod('${at}', { layer }): layer is one of ${Object.keys(LAYERS).join(' < ')}, got ${JSON.stringify(layer)}`);
+    if (typeof layer !== 'string' || !Object.hasOwn(LAYERS, layer)) throw codedError('shared-layer', `engine.mod('${at}', { layer }): layer is one of ${Object.keys(LAYERS).join(' < ')}, got ${JSON.stringify(layer)}`);
     let op = null, value;
     if (this.kind === 'number') {
       const ops = NUM_OPS.filter(k => o[k] !== undefined);
@@ -267,7 +269,7 @@ export class Stack {
   _drop(owner, id, ent) {
     const m = this._map(id), before = this._plain() ? this.value(id) : undefined;
     if (!m || (ent && m.get(owner) !== ent) || !m.delete(owner)) return false;
-    if (!m.size && (id ?? '') !== '') this._by.delete(id);
+    if (!m.size && (id ?? '') !== '') { this._by.delete(id); this._memo.delete(id); }
     this._tell(id, before);
     return true;
   }

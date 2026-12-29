@@ -41,7 +41,7 @@ const moves = m => !!listOf(m)?.some(p => p.shadow);
  * @param {Material | Material[]} material
  * @returns {boolean}
  */
-export function movesVertices(material) { return [].concat(material).some(moves); }
+export function movesVertices(material) { return Array.isArray(material) ? material.some(moves) : moves(material); }
 
 /** Keep only vertex-stage TSL slots for a derived depth / distance shadow material so fragment slots (lighting, roughness, color) do not fail on unlit depth twins */
 function shadowTsl(tsl) {

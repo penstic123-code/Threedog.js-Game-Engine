@@ -90,7 +90,10 @@ function writerNow() {
 // game: named by engine.dev.watch; turn*: the writer last seen, across frames
 const newRec = (why, name = null) => ({ id: page.nextId++, at: null, why, seen: 0, wrote: -1, f: -1, n: 0, usual: 0, next: 0, sample: true, placeKey: null, placeAt: null, placeBy: null, fought: false, fight: null, name, ownBy: null, ownAt: null, last: null,
   history: [], same: null, close: false, owned: false, game: false, turnKey: null, turnAt: null, turnBy: null, turns: 0, turnFrom: -Infinity });
-const real = r => r.same ?? r;
+const real = r => {
+  const owner = r.same ?? r.components?.same ?? r;
+  return owner.parentRecord ?? owner;
+};
 const who = name => name ? `part '${name}'` : 'code outside any part';
 
 class Writers {
@@ -127,8 +130,7 @@ class Writers {
     for (const k of ['environmentIntensity', 'backgroundIntensity']) this.number(s, k, this.named('scene.' + k, NOT.start));
     this.number(s, 'environment', this.named('scene.environment', NOT.none));
     const bg = this.named('scene.background', NOT.start);
-    this.slot(s, 'background', bg, c => { if (c?.isColor) this.watch(c, 'rgb', bg); });
-    if (s.background?.isColor) this.watch(s.background, 'rgb', bg);
+    this.color(s, 'background', bg);
     const fog = this.named('scene.fog', NOT.none);
     this.slot(s, 'fog', fog, f => this.fog(f, fog));
     if (s.fog) this.fog(s.fog, fog);
@@ -159,6 +161,9 @@ class Writers {
    * Why: the accessor stays with the first record that hooked it; without this a later watch on the same property, or another record sharing it, recorded nothing
    */
   release(rec) {
+    if (rec.components) { this.release(rec.components); rec.components = null; }
+    if (rec.same) rec.same.sharers = rec.same.sharers.filter(s => s !== rec);
+    if (rec.stopped) return;
     rec.stopped = true;
     const live = [...new Set(rec.sharers ?? [])].filter(s => !s.stopped);
     // a record on a Vector / Color / rotation hooks one accessor per component, so every one of them is given back (at3 is a list)
@@ -243,15 +248,22 @@ class Writers {
     const watching = this.hook(rec, o, key);
     if (!watching) rec.why = NOT.hidden;
     real(rec).close = true;
-    // the accessors stay, like threePatches.off: they pass values through, and another record may be answering through them
-    return { watching, remove: () => { if (this.top.get(label) === rec) this.top.delete(label); real(rec).close = false; this.release(rec); } };
+    return { watching, remove: () => {
+      if (this.top.get(label) !== rec) return;
+      this.top.delete(label); real(rec).close = false; this.release(rec);
+    } };
   }
   /** A color held in a property: the components, and the property itself (light.color = other replaces the object the components were on) */
   color(o, key, rec) {
-    if (!o[key]?.isColor) return false;
-    this.watch(o[key], 'rgb', rec);
-    this.slot(o, key, rec, c => { if (c?.isColor) this.watch(c, 'rgb', rec); });
-    return true;
+    // A new Color can arrive every frame. Keep one history for the slot, but
+    // release the previous RGB hooks without disturbing other watches on it.
+    const bind = c => {
+      if (rec.components) this.release(rec.components);
+      rec.components = c?.isColor ? { parentRecord: rec } : null;
+      if (rec.components) this.watch(c, 'rgb', rec.components);
+    };
+    bind(o[key]);
+    this.slot(o, key, rec, bind);
   }
 
   /** A fog assigned now: its values were set by whoever wrote scene.fog, so they start with that answer, not with "not tracked" */
@@ -276,7 +288,7 @@ class Writers {
   }
 
   material(m) {
-    if (this.parts.has(m) || page.off) return;
+    if (!m || this.parts.has(m) || page.off) return;
     const p = {};
     this.parts.set(m, p);
     for (const k of ['color', 'emissive']) if (m[k]?.isColor) this.color(m, k, p[k] = newRec(NOT.before));
@@ -431,7 +443,7 @@ class Writers {
     this.e.scene.traverse(o => {
       const x = /** @type {any} */ (o);
       if (x.isLight) add('light', x, x.name || x.type);
-      if (x.material) for (const m of [].concat(x.material)) mats.add(m);
+      if (x.material) for (const m of [].concat(x.material)) if (m) mats.add(m);
     });
     for (const m of mats) add('material', m, m.name || `${m.type}-${m.uuid.slice(0, 6)}`);
     return out;

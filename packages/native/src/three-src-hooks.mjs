@@ -33,7 +33,7 @@ if (process.env.THREEDOG_NO_THREE_BUNDLE !== '1' && existsSync(BUNDLE_PATH) && e
 }
 function bundledUrl(specifier) {
   if (!_bundleUrls) return null;
-  const canonical = THREE_ALIAS[specifier] ?? specifier;
+  const canonical = Object.hasOwn(THREE_ALIAS, specifier) ? THREE_ALIAS[specifier] : specifier;
   return _bundleUrls[canonical] ?? null;
 }
 
@@ -150,7 +150,7 @@ export function resolveWorkspace(specifier) {
  * @param {string} specifier @returns {string | null}
  */
 export function routeBare(specifier) {
-  if (MAP[specifier]) return MAP[specifier];
+  if (Object.hasOwn(MAP, specifier)) return MAP[specifier];
   // createRequire, not import.meta.resolve (missing on the hooks thread): three's subpath exports are plain strings, so the require and import answers are the same file
   if (specifier.startsWith('three/')) return find(specifier);
   return resolveWorkspace(specifier);
@@ -181,6 +181,14 @@ function withVersion(r, parentURL) {
   return [...genFiles.values()].some(set => set.has(file)) ? { ...r, url: `${r.url}?v=${v}` } : r;
 }
 
+// Standalone game folders may borrow packages from Native and the repository.
+// Private imports and URLs belong to the caller, even when their target is missing.
+const packageParents = repoRootPkgUrl ? [import.meta.url, repoRootPkgUrl] : [import.meta.url];
+function fallbackParents(specifier, error) {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND' || /^(?:[.#/]|[a-z][a-z0-9+.-]*:)/i.test(specifier)) throw error;
+  return packageParents;
+}
+
 export async function resolve(specifier, context, next) {
   if (specifier === GEN_VIRTUAL || specifier === '#gen-kinds') return { url: genUrl(genRoot(context.parentURL)), shortCircuit: true };
   if (specifier.startsWith(GEN_VIRTUAL + '?')) return { url: specifier, shortCircuit: true };   // a rebuilt one (Gen.hot), already named by genUrl
@@ -191,42 +199,30 @@ export async function resolve(specifier, context, next) {
   try {
     return withVersion(await next(specifier, context), context.parentURL);
   } catch (err) {
-    // Allow standalone game folders without local node_modules to resolve dependencies from native's tree and the monorepo root.
-    if (err?.code === 'ERR_MODULE_NOT_FOUND' && !specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.startsWith('file:')) {
-      try {
-        return await next(specifier, { ...context, parentURL: import.meta.url });
-      } catch (nativeErr) {
-        if (nativeErr?.code === 'ERR_MODULE_NOT_FOUND' && repoRootPkgUrl) {
-          try {
-            return await next(specifier, { ...context, parentURL: repoRootPkgUrl });
-          } catch (rootErr) {
-            if (rootErr?.code === 'ERR_MODULE_NOT_FOUND') throw err;
-            throw rootErr;
-          }
-        }
-        if (nativeErr?.code === 'ERR_MODULE_NOT_FOUND') throw err;
-        throw nativeErr;
-      }
+    for (const parentURL of fallbackParents(specifier, err)) {
+      try { return await next(specifier, { ...context, parentURL }); }
+      catch (cause) { if (cause?.code !== 'ERR_MODULE_NOT_FOUND') throw cause; }
     }
     throw err;
   }
 }
 
-export async function load(url, context, next) {
-  if (!url.startsWith(GEN_VIRTUAL + '?')) return next(url, context);
-  const { genIndex, genDepFiles } = await import('../../tools/vite/vite-threedog-cache.js');
+function genSource(url, { genIndex, genDepFiles }) {
   const root = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('root');
   genFiles.set(root, new Set([...genDepFiles(root)].map(lower)));
-  return { format: 'module', source: genIndex(root), shortCircuit: true };
+  return genIndex(root);
+}
+
+export async function load(url, context, next) {
+  if (!url.startsWith(GEN_VIRTUAL + '?')) return next(url, context);
+  const source = genSource(url, await import('../../tools/vite/vite-threedog-cache.js'));
+  return { format: 'module', source, shortCircuit: true };
 }
 
 function genDataUrl(genSpecifier) {
   const qs = genSpecifier.slice(genSpecifier.indexOf('?') + 1);
-  const params = new URLSearchParams(qs);
-  const root = params.get('root');
-  const { genIndex, genDepFiles } = req('../../tools/vite/vite-threedog-cache.js');
-  genFiles.set(root, new Set([...genDepFiles(root)].map(lower)));
-  const b64 = Buffer.from(genIndex(root), 'utf8').toString('base64');
+  const source = genSource(genSpecifier, req('../../tools/vite/vite-threedog-cache.js'));
+  const b64 = Buffer.from(source, 'utf8').toString('base64');
   return `data:text/javascript;base64,${b64}#${qs}`;
 }
 
@@ -242,21 +238,9 @@ export function resolveSync(specifier, context, next) {
   try {
     return withVersion(next(specifier, context), context.parentURL);
   } catch (err) {
-    if (err?.code === 'ERR_MODULE_NOT_FOUND' && !specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.startsWith('file:')) {
-      try {
-        return next(specifier, { ...context, parentURL: import.meta.url });
-      } catch (nativeErr) {
-        if (nativeErr?.code === 'ERR_MODULE_NOT_FOUND' && repoRootPkgUrl) {
-          try {
-            return next(specifier, { ...context, parentURL: repoRootPkgUrl });
-          } catch (rootErr) {
-            if (rootErr?.code === 'ERR_MODULE_NOT_FOUND') throw err;
-            throw rootErr;
-          }
-        }
-        if (nativeErr?.code === 'ERR_MODULE_NOT_FOUND') throw err;
-        throw nativeErr;
-      }
+    for (const parentURL of fallbackParents(specifier, err)) {
+      try { return next(specifier, { ...context, parentURL }); }
+      catch (cause) { if (cause?.code !== 'ERR_MODULE_NOT_FOUND') throw cause; }
     }
     throw err;
   }
@@ -265,8 +249,6 @@ export function resolveSync(specifier, context, next) {
 /** Synchronous load hook for Node 22 registerHooks(). */
 export function loadSync(url, context, next) {
   if (!url.startsWith(GEN_VIRTUAL + '?')) return next(url, context);
-  const { genIndex, genDepFiles } = req('../../tools/vite/vite-threedog-cache.js');
-  const root = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('root');
-  genFiles.set(root, new Set([...genDepFiles(root)].map(lower)));
-  return { format: 'module', source: genIndex(root), shortCircuit: true };
+  const source = genSource(url, req('../../tools/vite/vite-threedog-cache.js'));
+  return { format: 'module', source, shortCircuit: true };
 }

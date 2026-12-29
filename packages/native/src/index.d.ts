@@ -15,6 +15,7 @@ export interface NativePostContext<B extends PostBuffer = PostBuffer> {
   p: Record<string, any>;
   time: any;
   tsl: typeof TSL;
+  borrowRenderer: Parameters<NonNullable<import('threedog').PostEffect['node']>>[1]['borrowRenderer'];
   /** Normalized screen coordinates and one pixel in the current pass. */
   uv: Node<"vec2">;
   pixelSize: Node<"vec2">;
@@ -66,6 +67,7 @@ export type NativeExposure =
 type ProfileName = Extract<CoreOptions['renderProfile'], string>;
 type ProfileFields = Extract<CoreOptions['renderProfile'], object>;
 type RayUse = 'none' | 'ddgi-probes' | 'per-pixel' | 'unknown';
+type FrameGenState = { supported: boolean | 'unknown'; probed: boolean; requiresRestart: boolean; enabled: boolean };
 type ExposureConflict = { source: string; winner: string; fix: string };
 type QualityDecision = {
   requested: string; projectRequested: string; cliRequested: string | null; effective: string | null;
@@ -87,7 +89,7 @@ export interface NativeCapabilities {
     pipeline: { builds: number; sceneColor: 'custom' | 'default'; projection: 'perspective' | 'orthographic'; postBuffers: PostBuffer[] } | null;
     gi: string;
     upscaler: string | null;
-    frameGen: { supported: boolean; probed: boolean; requiresRestart: boolean; enabled: boolean } | null;
+    frameGen: FrameGenState | null;
     batching: Record<string, unknown> | 'unknown';
     modules: string[];
     modulesRegistered: string[];
@@ -116,8 +118,11 @@ export interface NativeCapabilities {
     };
   };
   chain: {
+    'world.add': string;
+    'inventory.of': string;
+    'gfx.prepare': string;
     'engine.ground.set': string;
-    grid: Record<'place' | 'move' | 'remove', string>;
+    grid: Record<'soil' | 'place' | 'move' | 'remove', string>;
     services: Record<'loop' | 'gameplay' | 'cameras' | 'state' | 'audio' | 'batching' | 'rays' | 'stream' | 'jobs' | 'threads' | 'data' | 'assets' | 'lighting', string>;
     dev: { step: string; checkSave: string; checkSkip: string };
     handoff: { source: string; observe: string; compare: string; pixel: string; bench: string; photo: string };
@@ -131,14 +136,14 @@ export interface NativeCapabilities {
       custom: { keys: (keyof ProfileFields)[]; toneMapping: NonNullable<ProfileFields['toneMapping']>[]; exposure: NonNullable<ProfileFields['exposure']>[]; lighting: NonNullable<ProfileFields['lighting']>[] };
       placement: string; world: string; usage: string; inspect: string;
     };
-    lighting: { inspect: string; exposure: string; read: string };
+    lighting: { local: string; inspect: string; exposure: string; read: string };
     material: { reflection: string; finish: string; albedo: string; bands: string; shade: string; wind: string; surface: string; vertexColors: string; standard: string; unlit: string; effects: string; lighting: string; projectLighting: string; scope: string; stages: string; coordinates: string; color: string };
     effects: string;
     post: { owner: string; sceneColor: string; add: string; slots: PostSlot[]; depth: string; projectWorld: string; sampling: string; buffers: PostBuffer[]; usage: string; example: string; ownership: string };
     gfxFx: string[];
     gfxHelpers: string[];
     ground: string[];
-    geometry: Record<'terrain' | 'generators' | 'reuse' | 'shape' | 'mergeColored' | 'bakeVertexAO' | 'loft' | 'TSL', string>;
+    geometry: Record<'terrain' | 'layout' | 'generators' | 'reuse' | 'shape' | 'mergeColored' | 'bakeVertexAO' | 'loft' | 'TSL', string>;
     ray: string[];
   };
   ecosystem: {
@@ -222,7 +227,8 @@ export interface NativeFrameGen {
   readonly enabled: boolean;
   enable(opts?: { frames?: number; scenePass?: NativePostContext['scenePass'] | null }): ReturnType<NativeFrameGen['describe']>;
   disable(): ReturnType<NativeFrameGen['describe']>;
-  describe(opts?: { probe?: boolean }): { supported: boolean; enabled: boolean; [k: string]: any };
+  describe(opts: { probe: true }): FrameGenState & { supported: boolean; probed: true; [k: string]: any };
+  describe(opts?: { probe?: boolean }): FrameGenState & { [k: string]: any };
 }
 
 export interface GroundAPI {

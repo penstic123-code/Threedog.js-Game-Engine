@@ -11,14 +11,14 @@
 //   npm run bake -- --force      re-bake everything
 //   npm run bake -- --gen [--page /p/]  write gen/pack (public/gen/pack/*.pack + index.json) of the kinds that ship 'pack' or 'auto'; see gen-pack.mjs
 //   npm run bake -- -w my-game  bake a game's (default: the workspace of the current directory, then the engine package)
-import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { keyMaker, staleBaked } from './vite/vite-threedog-cache.js';
 import { cli, rel, TOOLS } from './paths.mjs';
 import { kb } from './lib/text.mjs';
-import { checkModelOutputs, dropLevels, editedOutput, levelsFor, modelDraft } from './assets-lod.mjs';
+import { checkModelOutputs, levelsFor, modelDraft } from './assets-lod.mjs';
 import { bakeFiles } from './bake-names.js';
-import { writeAtomic } from './lib/atomic.mjs';
+import { publishBakes } from './lib/bake-output.mjs';
 
 // One parse of the line for every form: `bake lightmap …` hands the rest of its line (options of the native baker, unknown here) on, `--gen` writes the gen pack
 const lightmap = process.argv[2] === 'lightmap';
@@ -101,24 +101,15 @@ async function prepare(r) {
 try {
   for (const r of results) await prepare(r);
   for (const [name, draft] of drafts) index[name].hashes = draft.prepare(index[name].lods);
-  for (const draft of drafts.values()) draft.publish();
+  // A run on named models skipped the others: only a whole run may prune models and update the signature.
+  if (!only.length) mkdirSync(dirname(SIG), { recursive: true });
+  const full = only.length ? null : { seen, path: SIG, hash: keyOf.filesHash(keyOf.bakeLists()) };
+  for (const message of publishBakes(drafts, index, INDEX, full)) console.log(message);
 } catch (e) { console.error('✗ bake: ' + e.message); process.exitCode = 1; }
 finally { for (const draft of drafts.values()) draft.close(); }
 if (process.exitCode) process.exit(1);
 for (const r of results) if (r.status === 'baked') {
   console.log(`✓ ${r.name}  ${kb(index[r.name].bytes)} (generated in ${r.ms} ms, from ${r.from})`);
 }
-for (const [name, it] of Object.entries(index)) if (!only.length && !seen.has(name)) {
-  const path = resolve(DIR, it.file);
-  if (it.source !== 'file' && !editedOutput(DIR, it)) {
-    if (existsSync(path)) unlinkSync(path);
-    dropLevels(DIR, it.file.slice(0, -4), it.lods);
-    console.log(`  deleted  ${name} (no longer in the list)`);
-  } else console.log(`  kept     ${name} (no longer in the list, kept ${it.file} and its levels)`);
-  delete index[name];
-}
-writeAtomic(INDEX, JSON.stringify(index, null, 1));
-// a run on named models skipped the others: only a whole run may say everything is baked
-if (!only.length) { mkdirSync(dirname(SIG), { recursive: true }); writeAtomic(SIG, keyOf.filesHash(keyOf.bakeLists()) + ':' + Object.keys(index).sort().join(',')); }
 console.log(`\n${rel(ROOT)}: baked ${drafts.size} (${kb(bytes)}), ${Object.keys(index).length} total, took ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 process.exit(0);

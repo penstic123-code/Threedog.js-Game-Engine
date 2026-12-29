@@ -11,13 +11,46 @@ export const readJson = f => { try { return JSON.parse(readFileSync(f, 'utf8'));
 const MONO = (() => { const r = resolve(TOOLS, '..', '..'); return readJson(join(r, 'packages', 'engine', 'package.json'))?.name === 'threedog' ? r : null; })();
 export const subdirs = d => existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter(x => x.isDirectory() && x.name !== 'node_modules' && !x.name.startsWith('.')).map(x => join(d, x.name)).sort() : [];
 
+// Inspect command positions only. A Vite URL, config or log message may itself
+// end in "threedog-native". Keep quoted paths intact, including Windows paths.
+function startsNative(script) {
+  if (typeof script !== 'string') return false;
+  const tokens = script.match(/"[^"]*"|'[^']*'|[^\s"'&|;]+|[&|;]+/g) ?? [];
+  const word = i => (tokens[i] ?? '').replace(/^(['"])(.*)\1$/, '$2').replaceAll('\\', '/');
+  const command = i => word(i).split('/').at(-1).toLowerCase();
+  for (let i = 0; i < tokens.length; i++) {
+    if (i && !/^[&|;]+$/.test(tokens[i - 1])) continue;
+    let at = i;
+    if (/^cmd(?:\.exe)?$/.test(command(at)) && /^\/c$/i.test(word(at + 1))) at += 2;
+    while (/^\w+=/.test(word(at))) at++;
+    const tool = command(at);
+    if (/^node(?:\.exe)?$/.test(tool)) {
+      at++;
+      while (/^--(?:enable-source-maps|no-warnings|trace-warnings)$/.test(word(at))) at++;
+    } else if (/^npx(?:\.cmd)?$/.test(tool)) {
+      at++;
+      if (/^(?:--no-install|--yes|-y)$/.test(word(at))) at++;
+    }
+    if (/^threedog-native(?:\.mjs|\.cmd)?$/.test(command(at))) return true;
+    if (/(?:^|\/)\.threedog\/run\.mjs$/.test(word(at)) && word(at + 1) === 'native') return true;
+  }
+  return false;
+}
+
 // A standalone Native project invokes the CLI by path and needs no npm dependencies.
 export function nativeProject(dir, pkg = readJson(join(dir, 'package.json'))) {
-  if (!pkg || !existsSync(join(dir, 'main.mjs'))) return false;
+  if (!pkg) return false;
   // The portable launcher is the project marker even if the author changes npm scripts.
-  // Keep the original path-based starter working too.
-  return existsSync(join(dir, '.threedog', 'run.mjs')) ||
-    (typeof pkg.scripts?.start === 'string' && pkg.scripts.start.includes('threedog-native.mjs'));
+  return existsSync(join(dir, '.threedog', 'run.mjs')) || startsNative(pkg.scripts?.start);
+}
+
+/** Host selection is independent of shader syntax. A browser page can load any module name. */
+export function projectPlatform(dir) {
+  const pkg = readJson(join(dir, 'package.json'));
+  if (nativeProject(dir, pkg)) return 'native';
+  // The engine's own example index is the CLI fallback outside a game.
+  if (pkg?.name === 'threedog') return null;
+  return ['index.html', 'main.js', 'src/main.js'].some(f => existsSync(join(dir, f))) ? 'web' : null;
 }
 
 /** Prefer the starter's own dispatcher. That project may have no CLI on PATH. */
@@ -58,7 +91,7 @@ const monorepoOwns = d => d === MONO || within(d, join(MONO, 'packages')) || wit
  *              or a game anywhere else, even nested inside this repository or another repo's npm workspaces)
  *   root       the monorepo root, or the game folder (nearest package.json at or above cwd that depends on threedog)
  *   engineDir  the engine package folder: monorepo = its own packages/engine; game mode = found with createRequire from root
- *   gameDirs() folders with a main.js or standalone Native entry: monorepo = engine examples/* + games/*; game mode = root (+ games/* if present)
+ *   gameDirs() monorepo = engine examples/* + games/* with main.js; game mode = recognized Web or Native projects in root and games/*
  *   docRef(p)  how generated game docs cite an engine file: `node_modules/threedog/<p>`, valid in both layouts
  */
 export function project(cwd = process.cwd()) {
@@ -75,8 +108,7 @@ export function project(cwd = process.cwd()) {
   engineDir ??= join(root, 'node_modules', 'threedog');
   const mode = MONO && norm(root) === norm(MONO) ? 'monorepo' : 'game';
   const gameDirs = () => (mode === 'monorepo' ? [...subdirs(join(engineDir, 'examples')), ...subdirs(join(root, 'games'))]
-    : [root, ...subdirs(join(root, 'games'))]).filter(d => existsSync(join(d, 'main.js')) ||
-      (mode === 'game' && nativeProject(d, readJson(join(d, 'package.json')))));
+    : [root, ...subdirs(join(root, 'games'))]).filter(d => mode === 'game' ? projectPlatform(d) : existsSync(join(d, 'main.js')));
   // Native starters run the checkout's toolchain without installing its dependencies in each game.
   const assetToolsRoot = MONO && nativeProject(root, readJson(join(root, 'package.json'))) ? MONO : root;
   return { mode, root, assetToolsRoot, engineDir, gameDirs, docRef: p => `node_modules/threedog/${p.replace(/^\/+/, '')}` };

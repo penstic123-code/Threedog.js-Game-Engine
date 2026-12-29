@@ -85,7 +85,7 @@ try {
   write('main.mjs', `import { THREE, runGame } from 'threedog-native/core';
 import { colliders } from 'threedog';
 import { size } from './config.mjs';
-await runGame({width:160,height:90,renderProfile:'unlit-flat',quality:{preset:'low',rt:false,ddgi:false,upscaler:'off'}}, async engine => {
+await runGame({width:160,height:90,threads:0,renderProfile:'unlit-flat',quality:{preset:'low',rt:false,ddgi:false,upscaler:'off'}}, async engine => {
   engine.camera.position.set(0,0,3);
   engine.camera.lookAt(0,0,0);
   engine.use(colliders());
@@ -97,6 +97,8 @@ await runGame({width:160,height:90,renderProfile:'unlit-flat',quality:{preset:'l
     blocked: [10,12,14].filter(x => !engine.colliders.walkable([x,0,0])),
   }));
   if (engine.hot) {
+    engine.dev.profile(true);
+    engine.onFrame(() => { engine.jobs.add(() => 1, { label: 'frame-sample' }); });
     await engine.hot.loadModule('watched/pose.mjs');
     engine.hot.watch('watched');
   }
@@ -141,15 +143,25 @@ await runGame({width:160,height:90,renderProfile:'unlit-flat',quality:{preset:'l
   assert.equal(first.status, 'match');
   assert.equal(first.entry, 'main.mjs');
   assert.equal(first.checked, 6);
+  assert.equal(first.plan.action, 'none');
+  assert.ok(first.plan.restartOnly.includes('config.mjs') && !first.plan.restartOnly.includes('look.mjs'));
   assert.deepEqual(first.hot.map(row => row.file).sort(), ['look.mjs', 'stage.mjs', 'watched/pose.mjs']);
   assert.equal(direct('status').value.sources.status, 'match');
   assert.equal((await call('engine.status')).sources, undefined);
   assert.equal((await call('engine.status')).startup, undefined);
+  const { compileParts } = (await call('engine.status', { sources: true })).startup;
+  assert.ok(['setup', 'scene', 'gi', 'warmup', 'gpuWait'].every(name => Number.isFinite(compileParts[name])));
+  await call('engine.step', { frames: 3, render: false });
+  const { hotspots } = await call('profiler.cpu');
+  assert.ok(hotspots.objects.some(o => o.triangles === 12));
+  const frames = hotspots.jobs.filter(j => j.label === 'frame-sample').sort((a, b) => a.seq - b.seq).map(j => j.frame);
+  assert.ok(frames.length >= 2 && frames.at(-1) === frames.at(-2) + 1, JSON.stringify(frames));
   const main = readFileSync(join(root, 'main.mjs'), 'utf8');
   write('main.mjs', main + '\n// entry change');
   write('config.mjs', 'export const size = 3;');
   const stale = await sources();
   assert.equal(stale.status, 'changed');
+  assert.equal(stale.plan.action, 'restart');
   assert.deepEqual(stale.differences.map(row => row.file).sort(), ['config.mjs', 'main.mjs']);
   assert.ok(stale.differences.every(row => row.action === 'restart'));
   write('main.mjs', main);
@@ -210,6 +222,7 @@ await runGame({width:160,height:90,renderProfile:'unlit-flat',quality:{preset:'l
   write('stage.mjs', 'export function install(');
   await assert.rejects(reloadStage());
   assert.equal((await sources()).differences[0].reason, 'edited');
+  assert.deepEqual((await sources()).plan.reload, [{ kind: 'module', path: 'stage.mjs' }]);
   assert.equal((await pixel()).x, 80); // precheck did not touch the installed stage
   await checkStage(12);
   await stagePixel('before-broken.png');
@@ -218,6 +231,7 @@ await runGame({width:160,height:90,renderProfile:'unlit-flat',quality:{preset:'l
   await assert.rejects(pixel(), /capture\.frame/);
   const failed = file => ({ file, kind: 'module', reason: 'install-failed', action: 'restart' });
   const stageWarning = failed('stage.mjs');
+  assert.equal((await sources()).plan.action, 'restart');
   assert.deepEqual((await sources()).differences, [stageWarning]);
   await checkStage(12);
   assert.deepEqual(await stagePixel('rollback.png'), full);
@@ -281,4 +295,3 @@ await runGame({width:160,height:90,renderProfile:'unlit-flat',quality:{preset:'l
   }
   rmSync(root, { recursive: true, force: true });
 }
-

@@ -7,8 +7,8 @@ import { wrongServer } from '../lib/shot-name.mjs';
 import { createServer, build } from 'vite';
 import { chromium } from 'playwright';
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TOOLS, ROOT, ENGINE, viteOptions } from '../paths.mjs';
 import { waitEngine } from '../wait-engine.mjs';
@@ -20,6 +20,20 @@ const CLI = join(TOOLS, 'threedog/cli.mjs');
 /** Run one command line, returning { out, code }. Must be async: the dev server lives in this process, so waiting synchronously would deadlock */
 const threedog = (...args) => new Promise(res => execFile(process.execPath, [CLI, ...args, '-w', 'engine'],
   { cwd: ROOT, encoding: 'utf8' }, (err, out) => res({ out: out.trim(), code: err ? err.code : 0 })));
+// The CLI looks in tests/scenarios. Claim only this file, never an existing scenario or its siblings.
+async function verifyTemp(dir, name, steps) {
+  const folder = join(dir, 'tests', 'scenarios'), file = join(folder, name + '.json');
+  const made = mkdirSync(folder, { recursive: true });
+  writeFileSync(file, JSON.stringify({ name, steps }), { flag: 'wx' });
+  try { return await threedog('verify', name); }
+  finally {
+    rmSync(file, { force: true });
+    if (made) try { rmdirSync(folder); } catch (e) {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e;
+    }
+  }
+}
+
 export async function run({ check, browser }) {
   const dir = ENGINE;
   // 1. No dev server: tell the user to start it first (skipped when someone is running dev on the engine right now)
@@ -29,8 +43,9 @@ export async function run({ check, browser }) {
   }
 
   const server = await createServer(await viteOptions(dir, { server: { port: 0 }, logLevel: 'error' }));
-  await server.listen();
+  const temp = mkdtempSync(join(tmpdir(), 'td-bridge-')), id = basename(temp);
   try {
+    await server.listen();
     const dev = JSON.parse(readFileSync(join(dir, '.threedog/dev.json'), 'utf8'));
     check('after start .threedog/dev.json is written (port + token)', dev.port && dev.token?.length >= 16);
     // a fresh server on a loaded machine can sit past wrongServer's five seconds on its first request: wait for any answer, so the check reads what the server says.
@@ -77,10 +92,7 @@ export async function run({ check, browser }) {
     check('press cancel: the settings window opens (settings opens on the basic cancel key)', p.out.includes('settings') && !/Blocked/.test(p.out), p.out);
     // with the settings window open a game action is refused for a real key too: threedog press names the holder, and a scenario press step fails with it
     const blockedPress = await threedog('press', 'moveForward');
-    const bsDir = join(dir, 'tests', 'scenarios'), bsFile = join(bsDir, 'tmp-blocked.json'), bsHad = existsSync(bsDir);
-    let bs;
-    try { mkdirSync(bsDir, { recursive: true }); writeFileSync(bsFile, JSON.stringify({ name: 'tmp', steps: [{ press: 'moveForward' }] })); bs = await threedog('verify', 'tmp-blocked'); }
-    finally { rmSync(bsHad ? bsFile : bsDir, { recursive: true, force: true }); }
+    const bs = await verifyTemp(dir, 'tmp-blocked', [{ press: 'moveForward' }]);
     check('[guard] a blocked press fails with code 1 and says who holds input (command and scenario step), not a silent no-op',
       blockedPress.code === 1 && /✗ Blocked: moveForward did nothing, input is held by ui-settings/.test(blockedPress.out) && bs.code === 1 && /ui-settings/.test(bs.out), blockedPress.out + ' | ' + bs.out);
     (await threedog('press', 'cancel'));
@@ -112,7 +124,7 @@ export async function run({ check, browser }) {
       && (await threedog('js', '1 + 1 // x')).out === '✓ 2' && (await threedog('js', 'const b = 2; b + 1')).out.includes('no return value'));
     check('eval: await works (expression and multi-line statements)', (await threedog('js',
       'await Promise.resolve(7)')).out === '✓ 7' && (await threedog('js', 'const a = await Promise.resolve(4); return a + 1')).out === '✓ 5');
-    const script = join(tmpdir(), 'threedog-bridge-js-test.js');
+    const script = join(temp, 'script.js');
     writeFileSync(script, 'const a = 20;\nconst b = await Promise.resolve(1);\nreturn a + b;\n');
     check('js alias / --file: reads a multi-line script from a file', (await threedog('js', '1 + 2')).out === '✓ 3' && (await threedog('js',
       '--file', script)).out === '✓ 21' && (await threedog('js', '--file', 'nope.js')).out.includes('Script file not found'));
@@ -134,7 +146,6 @@ export async function run({ check, browser }) {
     const close = await threedog('js', "expect(1).toBeCloseTo(1, 'one is one'); expect(1.5).toBeCloseTo(1, 1, 'tolerance then message'); expect(2).toBeCloseTo(1, 'two is not one')");
     check('[guard] expect.toBeCloseTo: a message may stand where the tolerance goes', close.code !== 0 && /1 of 3 checks failed/.test(close.out) && /two is not one/.test(close.out) && !/one is one/.test(close.out), close.out);
     check('js: a script may declare its own log, step or engine', (await threedog('js', 'const log = 2; const step = 3; return log + step')).out === '✓ 5');
-    rmSync(script, { force: true });
     const rawClock = async () => +(await threedog('js', 'engine.time.now("real")')).out.replace('✓ ', ''),
       tp0 = await rawClock(); await threedog('press', 'KeyJ', '--for', '0.02'); const tp1 = await rawClock();
     check('press --for 0.02: advances only about 0.04 s (default 0.117 s)', tp1 - tp0 > 0.03 && tp1 - tp0 < 0.06, `${tp0} ${tp1}`);
@@ -152,14 +163,9 @@ export async function run({ check, browser }) {
     const oh = (await threedog('js', "engine.ops.recent('test.take').map(h => h.source + '/' + h.phase).join()")).out;
     check('[guard] op runs are logged with source bridge, phase between', oh === '✓ "bridge/between,bridge/between"', oh);
     const ex = await threedog('explain', 'op', 'test.take', 'item=film', 'n=999', '--full'), ins = await threedog('inspect');
-    const scDir = join(dir, 'tests', 'scenarios'), scFile = join(scDir, 'tmp-bridge.json'), hadDir = existsSync(scDir);
-    let vf;
-    try {
-      mkdirSync(scDir, { recursive: true });
-      writeFileSync(scFile, JSON.stringify({ name: 'tmp',
-        steps: [{ op: 'test.take', args: { item: 'film', n: 999 }, expect: 'notEnough' }, { expect: { 'ui.dialogue': null } }] }));
-      vf = await threedog('verify', 'tmp-bridge');
-    } finally { rmSync(hadDir ? scFile : scDir, { recursive: true, force: true }); }
+    const vf = await verifyTemp(dir, 'tmp-bridge', [
+      { op: 'test.take', args: { item: 'film', n: 999 }, expect: 'notEnough' }, { expect: { 'ui.dialogue': null } },
+    ]);
     check('explain op / inspect: why not with the note, offers with reasons',
       ex.code === 1 && /notEnough \(Not enough\)[\s\S]*last attempt/.test(ex.out) && ins.out.includes('test.take item=film'), [ex.out, ins.out].join(' | '));
     check('verify: PASS, tested and not tested', vf.code === 0 && /verify tmp-bridge: PASS/.test(vf.out) && vf.out.includes('Tested: ops test.take') && vf.out.includes('Not tested:'), vf.out);
@@ -211,13 +217,12 @@ export async function run({ check, browser }) {
       && sx.code === 1 && sx.out.includes('--width') && !existsSync(join(dir, '.threedog/shots/--help.png')) && !existsSync(join(dir, '.threedog/shots/--nope.png')),
       sh.out + ' | ' + sx.out);
     // [guard] snap --width sends the whole PNG through the bridge to scale it, so a body past the old 4 MB limit must pass
-    const bigScript = join(tmpdir(), `threedog-bridge-big-${process.pid}.js`);
+    const bigScript = join(temp, 'large.js');
     writeFileSync(bigScript, `// ${'x'.repeat(5 << 20)}\nreturn 'big'`);
     const bigBody = await threedog('js', '--file', bigScript);
-    rmSync(bigScript, { force: true });
     check('[guard] a 5 MB command body reaches the page', bigBody.code === 0 && /big/.test(bigBody.out), bigBody.out.slice(0, 200));
-    const absShot = join(tmpdir(), `threedog-bridge-snap-${process.pid}.png`), relShot = join(dir, '.threedog/rel-snap.png');
-    const sa = await threedog('shot', '--live', absShot), sr = await threedog('shot', '--live', '.threedog/rel-snap');
+    const absShot = join(temp, 'snap.png'), relName = '.threedog/' + id, relShot = join(dir, relName + '.png');
+    const sa = await threedog('shot', '--live', absShot), sr = await threedog('shot', '--live', relName);
     check('shot --live path: absolute used as given, relative gets .png only when it has no extension', sa.code === 0 && existsSync(absShot)
       && existsSync(relShot) && !existsSync(relShot + '.png') && !/undefined/.test(sa.out), sa.out + ' | ' + sr.out);
     for (const f of [absShot, relShot]) rmSync(f, { force: true });
@@ -237,15 +242,15 @@ export async function run({ check, browser }) {
         && sn1.out.includes('No errors since E' + cur), [lt1.out, sn1.out].join(' | '));
     check('errors: a known error class comes with the likely cause and the doc page',
       er2.out.includes('Possible cause:') && er2.out.includes('Read: recipes/16-world.md'), er2.out);
-    const sd = join(dir, 'tests/snapshots/bridge-test.describe.json');
+    const sd = join(dir, 'tests/snapshots', id + '.describe.json');
     try {
-      const saved = await threedog('describe', '--save', 'bridge-test', '--only', 'player,ui');
+      const saved = await threedog('describe', '--save', id, '--only', 'player,ui');
       check('describe --save: writes the baseline file', saved.code === 0 && existsSync(sd), saved.out);
-      check('describe --diff: same state matches', (await threedog('describe', '--diff', 'bridge-test', '--only', 'player,ui')).out.startsWith('✓'));
+      check('describe --diff: same state matches', (await threedog('describe', '--diff', id, '--only', 'player,ui')).out.startsWith('✓'));
       await threedog('state', 'pos=40,-20');
-      const df = await threedog('describe', '--diff', 'bridge-test', '--only', 'player,ui');
+      const df = await threedog('describe', '--diff', id, '--only', 'player,ui');
       check('describe --diff: after the player moved it prints the changed field as text and the update command',
-        df.code === 1 && /player\.x: .* -> .*changed/.test(df.out) && df.out.includes('describe --save bridge-test'), df.out);
+        df.code === 1 && /player\.x: .* -> .*changed/.test(df.out) && df.out.includes('describe --save ' + id), df.out);
       check('describe --diff: no name says the value is missing', (await threedog('describe', '--diff')).out.includes('--diff needs a value'));
     } finally { rmSync(sd, { force: true }); }
     // [guard] a fade waits on frames and the bridge halts the page first: the command hung until the bridge gave up after two minutes
@@ -286,7 +291,7 @@ export async function run({ check, browser }) {
 
     await securityCases({ check, dev, dir });
   } finally {
-    await server.close();
+    try { await server.close(); } finally { rmSync(temp, { recursive: true, force: true }); }
   }
   check('after the dev server closes dev.json is removed', !existsSync(join(dir, '.threedog/dev.json')));
 

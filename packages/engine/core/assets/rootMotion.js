@@ -1,7 +1,7 @@
 // Deterministic skeletal Root Motion: analytical sampling of VectorKeyframeTrack position keyframes (independent of mixer.update / render frames)
 // and per-frame pinning of the root / hips bone back to its initial bind position so the visual mesh never drifts out of the collision capsule.
 import * as THREE from 'three/webgpu';
-import { computeBlend2D, findBone } from './maskLayer.js';
+import { computeBlend2D, findBone, trackBoneName } from './maskLayer.js';
 
 const ROOT_BONE = /(?:^|[:._|/])(root|hips|pelvis)$/i;
 const _p0 = { x: 0, y: 0, z: 0 }, _p1 = { x: 0, y: 0, z: 0 }, _acc = { x: 0, y: 0, z: 0 };
@@ -83,8 +83,9 @@ function findTrack(anim, clip, boneName) {
     return stride === 3 || (stride === 9 && tr.createInterpolant?.isInterpolantFactoryMethodGLTFCubicSpline);
   });
   const want = boneName ?? boneEntry(anim, null)?.bone.name ?? null, wantSan = want ? THREE.PropertyBinding.sanitizeNodeName(want) : null;
-  let hit = want ? (posTracks.find(tr => { const n = THREE.PropertyBinding.parseTrackName(tr.name).nodeName; return n === want || THREE.PropertyBinding.sanitizeNodeName(n) === wantSan; }) ?? null) : null;
-  if (!hit && !boneName) hit = posTracks.find(tr => ROOT_BONE.test(THREE.PropertyBinding.parseTrackName(tr.name).nodeName)) ?? posTracks[0] ?? null;
+  const target = tr => trackBoneName(THREE.PropertyBinding.parseTrackName(tr.name));
+  let hit = want ? (posTracks.find(tr => { const n = target(tr); return n === want || THREE.PropertyBinding.sanitizeNodeName(n) === wantSan; }) ?? null) : null;
+  if (!hit && !boneName) hit = posTracks.find(tr => ROOT_BONE.test(target(tr))) ?? posTracks[0] ?? null;
   byKey.set(key, hit);
   return hit;
 }

@@ -151,8 +151,23 @@ for (const reversedDepthBuffer of [false, true]) {
 
   // three's own pipeline swapped in (as webgpu_meshlets* do): the native cull is out of the loop, the draw records still run
   renderer.drawingPipeline = new StandardDrawingPipeline();
+  // The earlier ties use distinct material instances. A shared shadow override
+  // no longer combines their source uniforms. Exercise genuine reuse instead.
+  const shared = mat(0x8899bb);
+  for (const x of [-0.7, 0.7]) {
+    const m = new THREE.Mesh(box, shared);
+    m.position.x = x;
+    scene.add(m);
+  }
   for (let f = 0; f < 3; f++) { renderer.beginFrame(); post.render(); renderer.render(scene, camera2); }
-  check(renderer.records.summary().fast > 0, `swapped drawing pipeline${depthTag}: frames render, ${renderer.records.summary().fast} draws took the record path`);
+  const records = renderer.records.summary();
+  // Debug command stepping flushes each draw and deliberately disables replay.
+  if (renderer.backend._stream.step) {
+    check(records.fast === 0 && records.reasons.some(x => x.reason === 'stream step mode' && x.count > 0),
+      `swapped drawing pipeline${depthTag}: single-step draws use the debug stream`);
+  } else {
+    check(records.fast > 0, `swapped drawing pipeline${depthTag}: frames render, ${records.fast} draws took the record path`);
+  }
   await renderer.dispose();
 }
 

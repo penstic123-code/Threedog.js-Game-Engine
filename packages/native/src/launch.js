@@ -58,9 +58,12 @@ export function parseArgs(rawArgs) {
 // A packed launcher imports the entry inside its own run. Direct Node entries
 // need the same flag parser and loop, without recursively importing themselves.
 const entryFactory = new AsyncLocalStorage();
+let activeEntries = 0;
+let restoreEntryHooks;
 
-export async function importEntry(path, create, search = null) {
-  const { Engine } = await import('../../engine/core/engine/Engine.js');
+// Imports may overlap and finish in either order. Install a single dispatcher
+// for the group and keep factory/query ownership local to each async chain.
+function installEntryHooks(Engine) {
   const prevFactory = Engine._entryFactory;
   const prevParams = Engine._entryParams;
   Engine._entryFactory = opts => {
@@ -71,11 +74,26 @@ export async function importEntry(path, create, search = null) {
     const s = entryFactory.getStore()?.search;
     return s !== undefined && s !== null ? new URLSearchParams(s) : (prevParams ? prevParams() : new URLSearchParams());
   };
-  try {
-    return await entryFactory.run({ create, search }, () => import(pathToFileURL(path).href));
-  } finally {
+  return () => {
     Engine._entryFactory = prevFactory;
     Engine._entryParams = prevParams;
+  };
+}
+
+export async function importEntry(path, create, search = null) {
+  const { Engine } = await import('../../engine/core/engine/Engine.js');
+  if (!activeEntries) restoreEntryHooks = installEntryHooks(Engine);
+  activeEntries++;
+  const scope = { create, search };
+  try {
+    return await entryFactory.run(scope, () => import(pathToFileURL(path).href));
+  } finally {
+    // Timers and promise continuations may outlive evaluation of their entry.
+    scope.create = scope.search = null;
+    if (--activeEntries === 0) {
+      restoreEntryHooks();
+      restoreEntryHooks = null;
+    }
   }
 }
 

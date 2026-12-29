@@ -1,6 +1,6 @@
 // Isolated offscreen verification and atomic slot-recheck commit for NativeHot material hot reload.
 import { Scene, Mesh, InstancedMesh, SkinnedMesh, PerspectiveCamera, RenderTarget } from 'three/webgpu';
-import { isDeviceLost } from './addon.js';
+import { isDeviceLost } from './addonErrors.js';
 import { prepareResponseSwap, responseSource, sameMaterialSlots } from '../../engine/render/terms.js';
 
 /** Return true if obj is attached under rootScene. */

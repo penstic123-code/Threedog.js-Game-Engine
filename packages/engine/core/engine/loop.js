@@ -55,6 +55,7 @@ function startPlayTiming(e) {
  *  ("spiky: rigid") on a slow software-rendered page while one step cost about 0.2 ms. The dearest, not the average: a step that itself spikes
  *  (a chunk's collider built) still shows in full */
 function closeProfFrame(p) {
+  p.frame++;   // upcoming hook cycle, including steps without a draw
   for (const k in p.fix) { p.cur[k] = (p.cur[k] || 0) + p.fix[k]; p.fix[k] = 0; }
   for (const k in p.cur) if (!p.ring[k]) p.ring[k] = { buf: new Float32Array(PROF_FRAMES), i: 0, n: 0 };
   for (const k in p.ring) {
@@ -177,6 +178,7 @@ export const loopMethods = {
         const wait = e.host.drawReady();
         if (wait) return wait.then(finish);
         e._drawFrame(STEP);
+        if (e._runtime.closed || e._runtime.replacing) return null;
         e.host.present();
       }
       return describe ? e.describe() : null;   // describe: false for internal loops that ignore the result (describe() walks every module)

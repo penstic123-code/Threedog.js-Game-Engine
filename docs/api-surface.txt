@@ -358,7 +358,7 @@ engine sub-objects | dev.fps | number
 engine sub-objects | dev.halt | (owner?: string | { owner?: string; }) => OwnerHandle
 engine sub-objects | dev.halted | boolean
 engine sub-objects | dev.headless | boolean
-engine sub-objects | dev.inspect | { (at?: string | { x: number; z: number; } | number[], opts?: { radius?: number; }): { actor: string; at: { x: number; z: number; }; near: any[]; thing?: HitThing; ops: { op: string; args: any; ok: boolean; code?: string; why?: string | null; facts?: any; nextActions?: any[]; }[]; }; scene(opts?: { hidden?: boolean; limit?: number; }): SceneInspect; materials(opts?: { limit?: number; }): { count: number; textures: number; textureBytes: number; issues: string[]; text: string; materials: { name: string | null; type: string; uuid: string; madeBy: "engine" | "game"; role: string | null; sharedBy: number; firstMesh: string | null; patches: { name: string; slots: string[]; }[]; textures: { slot: string; name: string | null; size: string; colorSpace: string; bytes: number; sharedBy: number; issue?: string; }[]; }[]; }; perf(opts?: { top?: number; }): { drawCalls: number; triangles: number; programs: number; textureMB: number; cpuMs: number | null; compileMs: number; ok: boolean; text: string; budgets: { name: string; value: number; budget: number; from: "engine.dev.budget" | "reference"; ok: boolean; next?: string; }[]; compiles: { at: number; programs: number; ms: number; }[]; [k: string]: any; }; gi(): Promise<{ ok: boolean; text: string; data: { volumes: number; roofed: number; uncoveredShare: number | null; now: { contrast: number | null; ceiling: number | null; leak: number | null; }; baseline: { contrast: number | null; ceiling: number | null; leak: number | null; }; suggest: { box: { min: number[]; max: number[]; }; fit: string | null; } | null; } | null; }>; }
+engine sub-objects | dev.inspect | { (at?: string | { x: number; z: number; } | number[], opts?: { radius?: number; }): { actor: string; at: { x: number; z: number; }; near: any[]; thing?: HitThing; ops: { op: string; args: any; ok: boolean; code?: string; why?: string | null; facts?: any; nextActions?: any[]; }[]; }; scene(opts?: { hidden?: boolean; limit?: number; }): SceneInspect; materials(opts?: { limit?: number; }): { count: number; textures: number; textureBytes: number; issues: string[]; text: string; materials: { name: string | null; type: string; uuid: string; madeBy: "engine" | "game"; role: string | null; sharedBy: number; firstMesh: string | null; patches: { name: string; slots: string[]; }[]; textures: { slot: string; name: string | null; size: string; colorSpace: string; bytes: number; sharedBy: number; issue?: string; }[]; }[]; }; perf(opts?: { top?: number; }): { drawCalls: number; triangles: number; programs: number; textureMB: number; cpuMs: number | null; compileMs: number; ok: boolean; text: string; budgets: { name: string; value: number; budget: number; from: "engine.dev.budget" | "reference"; ok: boolean; next?: string; }[]; jobs: { label: string; seq: number; frame: number; ms: number; }[] | null; objects: { name: string; uuid: string; triangles: number; instances: number; drawn: boolean | null; }[]; compiles: { at: number; programs: number; ms: number; }[]; [k: string]: any; }; gi(): Promise<{ ok: boolean; text: string; data: { volumes: number; roofed: number; uncoveredShare: number | null; now: { contrast: number | null; ceiling: number | null; leak: number | null; }; baseline: { contrast: number | null; ceiling: number | null; leak: number | null; }; suggest: { box: { min: number[]; max: number[]; }; fit: string | null; } | null; } | null; }>; }
 engine sub-objects | dev.loadTools | () => Promise<void>
 engine sub-objects | dev.moduleOrder | string[] @experimental
 engine sub-objects | dev.override | (owner: string, target: any, patch: string | { visible?: boolean; material?: "flat" | "wire"; apply?: (obj: any) => (() => void) | void; }, value?: any) => { remove(): void; }
@@ -420,7 +420,7 @@ engine sub-objects | gfx.post.get | (name: string) => PostHandle | undefined
 engine sub-objects | gfx.post.object | () => any @experimental
 engine sub-objects | gfx.post.render | (dt: number, target?: any) => void
 engine sub-objects | gfx.post.take | () => { remove(): void; } @experimental
-engine sub-objects | gfx.prepare | (obj: import("three").Object3D) => Promise<void>
+engine sub-objects | gfx.prepare | { (obj: import("three").Object3D): Promise<void>; (chunks: readonly import("three").Object3D[], opts?: { perFrame?: number; signal?: AbortSignal; }): Promise<void>; }
 engine sub-objects | gfx.probes | { bake(opts: { bounds: import("three").Box3 | { min: PositionLike; max: PositionLike; }; spacing: number; resolution?: number; include?: (o: Object3D) => boolean; owner?: string; }): Promise<ProbeSet>; load(json: ProbeData, opts?: { owner?: string; }): ProbeSet; addReflection(opts: { bounds: import("three").Box3 | { min: PositionLike; max: PositionLike; }; position?: PositionLike; resolution?: number; near?: number; far?: number; intensity?: number; autoAssign?: boolean; include?: (o: Object3D) => boolean; owner?: string; }): ReflectionProbe; }
 engine sub-objects | gfx.probes.addReflection | (opts: { bounds: import("three").Box3 | { min: PositionLike; max: PositionLike; }; position?: PositionLike; resolution?: number; near?: number; far?: number; intensity?: number; autoAssign?: boolean; include?: (o: Object3D) => boolean; owner?: string; }) => ReflectionProbe @experimental
 engine sub-objects | gfx.probes.bake | (opts: { bounds: import("three").Box3 | { min: PositionLike; max: PositionLike; }; spacing: number; resolution?: number; include?: (o: Object3D) => boolean; owner?: string; }) => Promise<ProbeSet> @experimental
@@ -568,7 +568,7 @@ engine sub-objects | input.push | (name: string, opts?: { pass?: boolean; owner?
 engine sub-objects | input.released | (action: string) => boolean
 engine sub-objects | input.simulate | (action: string, down?: boolean) => void
 engine sub-objects | input.value | (action: string) => number
-engine sub-objects | jobs.add | <T = any>(work: (() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>, opts?: { priority?: number; release?: boolean; apply?: ((result: T) => void) | null; lag?: number; valid?: () => boolean; signal?: AbortSignal; stats?: { maxStepMs?: number; }; cost?: number | (() => number); }) => Promise<T>
+engine sub-objects | jobs.add | <T = any>(work: (() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>, opts?: { label?: string; priority?: number; release?: boolean; apply?: ((result: T) => void) | null; lag?: number; valid?: () => boolean; signal?: AbortSignal; stats?: { maxStepMs?: number; }; cost?: number | (() => number); }) => Promise<T>
 engine sub-objects | jobs.budgetShare | number @experimental
 engine sub-objects | jobs.pending | number @experimental
 engine sub-objects | jobs.run | (opts?: { deterministic?: boolean; }) => void
@@ -1150,16 +1150,16 @@ exports @threedog/kits | vegetation | (opts?: VegetationModuleOptions) => [Modul
 exports @threedog/kits | water | (opts?: WaterOptions) => ModuleDef<Water>
 exports @threedog/kits | weather | (opts?: WeatherOptions) => [ModuleDef<Weather>, ModuleDef<import("./weatherDraw.js").WeatherDraw>]
 exports @threedog/post-effects | OUTLINE_OFF_LAYER | number
-exports @threedog/post-effects | bloom | (o?: { strength?: number; radius?: number; threshold?: number; enabled?: boolean; order?: number; }) => PostEffect
-exports @threedog/post-effects | dof | (o?: { focus?: number; range?: number; falloff?: number; maxBlur?: number; enabled?: boolean; order?: number; }) => PostEffect
-exports @threedog/post-effects | grain | (o?: { amount?: number; size?: number; animated?: boolean; enabled?: boolean; order?: number; }) => PostEffect
-exports @threedog/post-effects | lut | (o?: { lut?: Data3DTexture | null; amount?: number; contrast?: number; saturation?: number; temperature?: number; enabled?: boolean; order?: number; }) => PostEffect
+exports @threedog/post-effects | bloom | (o?: { strength?: number; radius?: number; threshold?: number; enabled?: boolean; order?: number; }) => ColorEffect<"hdr", "display">
+exports @threedog/post-effects | dof | (o?: { focus?: number; range?: number; falloff?: number; maxBlur?: number; enabled?: boolean; order?: number; }) => ColorEffect<"hdr", "display" | "scenePass" | "camera">
+exports @threedog/post-effects | grain | (o?: { amount?: number; size?: number; animated?: boolean; enabled?: boolean; order?: number; }) => ColorEffect<"ldr", "time">
+exports @threedog/post-effects | lut | (o?: { lut?: Data3DTexture | null; amount?: number; contrast?: number; saturation?: number; temperature?: number; enabled?: boolean; order?: number; }) => ColorEffect<"ldr", "params">
 exports @threedog/post-effects | motionBlur | (o?: { intensity?: number; samples?: number; maxBlur?: number; enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
-exports @threedog/post-effects | outline | (o?: { color?: ColorLike; thickness?: number; strength?: number; mode?: "depth" | "normal" | "both"; fadeWithDistance?: boolean; fadeNear?: number; fadeFar?: number; wobble?: number; offLayer?: number | null; enabled?: boolean; order?: number; }) => PostEffect
+exports @threedog/post-effects | outline | (o?: { color?: ColorLike; thickness?: number; strength?: number; mode?: "depth" | "normal" | "both"; fadeWithDistance?: boolean; fadeNear?: number; fadeFar?: number; wobble?: number; offLayer?: number | null; enabled?: boolean; order?: number; }) => OutlineEffect
 exports @threedog/post-effects | paletteLut | (colors: ColorLike[], size?: number) => Data3DTexture
 exports @threedog/post-effects | reflections | (o?: { intensity?: number; maxDistance?: number; thickness?: number; quality?: number; resolutionScale?: number; blurQuality?: number; binaryRefine?: boolean; setup?: (ssr: any) => void; enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
 exports @threedog/post-effects | temporalAA | (o?: { enabled?: boolean; order?: number; name?: string; }) => PostEffect @experimental
-exports @threedog/post-effects | vignette | (o?: { strength?: number; start?: number; enabled?: boolean; order?: number; }) => PostEffect
+exports @threedog/post-effects | vignette | (o?: { strength?: number; start?: number; enabled?: boolean; order?: number; }) => ColorEffect<"ldr">
 exports threedog | Animator | typeof Animator
 exports threedog | Engine | typeof Engine
 exports threedog | PICTURE_SLOTS | Readonly<Record<PictureSlot, { readonly what: string; readonly values: readonly string[]; }>>
@@ -1400,7 +1400,7 @@ module APIs | inventory.action | string
 module APIs | inventory.contents | () => Record<string, any[]> @experimental
 module APIs | inventory.define | (id: string, def: ItemDef) => { name: string; remove(): void; }
 module APIs | inventory.item | (id: string) => ItemDef
-module APIs | inventory.of | (actor?: string | { id: string; }, opts?: { capacity?: number; maxWeight?: number; items?: Record<string, number>; }) => Container
+module APIs | inventory.of | (actor?: string | { id: string; }, opts?: { capacity?: number; maxWeight?: number; items?: Record<string, number>; counts?: () => Record<string, number>; }) => Container
 module APIs | inventory.pauseGame | boolean
 module APIs | inventory.removeContainer | (id: string) => boolean
 module APIs | inventory.transfer | (from: Container | string, to: Container | string, item: string, n?: number) => number

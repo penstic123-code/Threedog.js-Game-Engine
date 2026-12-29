@@ -86,7 +86,10 @@ function sourceOf(it) {
   }
   return '';
 }
-const clock = t => new Date(t).toTimeString().slice(0, 8);
+const clock = t => {
+  const date = new Date(t);
+  return (Number.isFinite(date.getTime()) ? date : new Date()).toTimeString().slice(0, 8);
+};
 
 export { cutLog, recordsCut } from '../threedog/errorlog.mjs';
 
@@ -109,8 +112,9 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
       root = server.config.root;
       const file = resolve(server.config.root, logFile), log = server.config.logger;
       mkdirSync(resolve(file, '..'), { recursive: true });
-      writeFileSync(file, `# Browser error log (cleared when dev starts at ${new Date().toLocaleString()})\n`);
-      let size = 0;
+      // The first line identifies this run even across two restarts in the same second.
+      writeFileSync(file, `# Browser error log (cleared when dev starts at ${new Date().toLocaleString()}, run ${process.hrtime.bigint()})\n`);
+      let size = 0, recordId = 0;
       const write = text => {
         appendFileSync(file, text); size += Buffer.byteLength(text);
         if (size > maxBytes) {   // too big: keep only the second half
@@ -118,15 +122,16 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
           seen.clear();   // a repeat line needs its record above it, and that may be gone: the next one writes the record again
         }
       };
-      const seen = new Map();   // merge key → { it, src, total, pending }
+      const seen = new Map();   // merge key → { id, it, src, total, pending }
       const print = (it, text) => (it.type === 'warn' ? log.warn : log.error)(text, { timestamp: false });
 
-      setInterval(() => {   // summarize repeats
+      const summaries = setInterval(() => {   // summarize repeats
         for (const s of seen.values()) if (s.pending) {
-          const line = `[browser ${LABEL[s.it.type]} ×${s.pending}, ${s.total} total] ${clock(Date.now())} same as above: ${oneLine(s.it.msg)}${s.src ? ' (' + oneLine(s.src) + ')' : ''}`;   // src is the page's string: one line, or a newline in it forges a record
+          const line = `[browser ${LABEL[s.it.type]} ×${s.pending}, ${s.total} total] ${clock(Date.now())} E${s.id} same as above: ${oneLine(s.it.msg)}${s.src ? ' (' + oneLine(s.src) + ')' : ''}`;   // src is the page's string: one line, or a newline in it forges a record
           print(s.it, DIM(line)); write(line + '\n'); s.pending = 0;
         }
       }, 2000).unref();
+      server.httpServer?.once('close', () => clearInterval(summaries));
 
       server.middlewares.use(ENDPOINT, async (req, res) => {
         if (req.method !== 'POST' || !isTrustedPage(req)) { res.statusCode = 403; return res.end(); }
@@ -143,7 +148,6 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
           // a warning says the same thing every time (most are warned once per page, so once per reload): only its first line is kept, repeats
           // are counted silently; an error's repeats are still summarized, since how often it happens is news
           if (s) { s.total += it.count; if (it.type !== 'warn') s.pending += it.count; continue; }
-          seen.set(key, { it, src, total: it.count, pending: it.type === 'warn' ? 0 : it.count - 1 });
           const page = it.page.slice(0, 200).replace(/\s+/g, ' ');
           const head = `[browser ${LABEL[it.type]}] ${clock(Number(it.t) || Date.now())}${it.tick === undefined ? '' : ' tick ' + Math.floor(it.tick)}`;
           // "Possible cause / Read" for known error classes comes from the engine's table, so it is the only text written unquoted
@@ -151,6 +155,7 @@ export default function errorRelay({ warn = true, logFile = '.threedog/errors.lo
           const stack = it.stack.split('\n').filter(l => /^\s*at /.test(l) && !SKIP.test(l)).slice(0, 4).map(l => shortUrl(l.trim())).join('\n');
           const color = it.type === 'warn' ? YELLOW : RED;
           print(it, `${color(head)} ${page}\n${quote(it.msg)}${hint}${src ? '\n  ' + DIM('at ' + src) : ''}`);
+          seen.set(key, { id: ++recordId, it, src, total: it.count, pending: it.type === 'warn' ? 0 : it.count - 1 });
           write(`${head}\n${quote(`${page}\n${it.msg}${src ? '\nat ' + src : ''}${stack ? '\n' + stack : ''}`)}${hint}\n\n`);
         } catch { /* one bad item never takes the dev server down */ }
       });

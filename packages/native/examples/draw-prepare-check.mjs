@@ -46,5 +46,28 @@ try {
   const frame = take();
   check(prep.pipelines > 0 && prep.renderObjects > 0, `prepare built the new materials (${JSON.stringify(prep)})`);
   check(frame.programs === 0 && frame.pipelines === 0 && frame.builders === 0 && frame.renderObjects === 0, `the frames after prepare build nothing again (${JSON.stringify(frame)})`);
+  // New geometry may share an already compiled material. Check the first visible
+  // frames incur neither a new pipeline nor a deferred vertex/index allocation.
+  const chunks = [0, 1, 2].map(i => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), g.children[0].material);
+    mesh.name = 'chunk-' + i;
+    mesh.position.set(i - 1, 0.3, 0.5);
+    return mesh;
+  });
+  const uploads = new Set();
+  for (const method of ['createAttribute', 'createIndexAttribute']) {
+    const original = be[method].bind(be);
+    be[method] = (...args) => { uploads.add(args[0]); return original(...args); };
+  }
+  await engine.gfx.prepare(chunks, { perFrame: 1 });
+  const buffers = chunks.flatMap(o => [o.geometry.index, o.geometry.attributes.position]);
+  check(buffers.every(a => uploads.has(a)), 'all shared-material chunk positions and indices uploaded before insertion');
+  uploads.clear();
+  take();
+  engine.scene.add(...chunks);
+  await step(); await step();
+  const drawn = take();
+  check(!buffers.some(a => uploads.has(a)) && drawn.pipelines === 0 && drawn.programs === 0,
+    `prepared chunk geometry reused on the first frames (${JSON.stringify(drawn)})`);
 } finally { await engine.dispose(); }
 process.exit(failed ? 1 : 0);

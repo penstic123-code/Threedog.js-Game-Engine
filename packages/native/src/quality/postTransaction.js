@@ -4,7 +4,7 @@
 //   3. commit   (synchronous frame-boundary swap only when candidate is latest and all dependencies — including sourceCamera & size — match)
 import { RenderPipeline, RenderTarget, DataTexture, Vector2 } from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { isDeviceLost } from '../addon.js';
+import { isDeviceLost } from '../addonErrors.js';
 
 const _size = new Vector2();
 
@@ -20,6 +20,8 @@ export function createPostTransactionManager(quality) {
     const size = r.getDrawingBufferSize(_size);
     return {
       scene: quality.scene,
+      pipeline: quality._pipeline,
+      base: quality._baseOutputNode,
       camera: quality.camera,
       sourceCamera: quality._sourceCamera ?? quality.camera,
       deviceGen: r.backend?.deviceGen ?? 0,
@@ -35,6 +37,7 @@ export function createPostTransactionManager(quality) {
     if (quality._postHeld?.()) return 'post.take()';
     if (!quality.prepared || !quality._pipeline) return 'not-prepared';
     if (quality.scene !== candidate.deps.scene) return 'scene-changed';
+    if (quality._pipeline !== candidate.deps.pipeline || quality._baseOutputNode !== candidate.deps.base) return 'pipeline-changed';
     if ((quality._sourceCamera ?? quality.camera) !== candidate.deps.sourceCamera || quality.camera !== candidate.deps.camera) return 'camera-changed';
     if ((quality.renderer?.backend?.deviceGen ?? 0) !== candidate.deps.deviceGen) return 'device-changed';
     const size = quality.renderer.getDrawingBufferSize(_size);
@@ -96,6 +99,13 @@ export function createPostTransactionManager(quality) {
     const commitPromise = new Promise((res, rej) => { resolveCommit = res; rejectCommit = rej; });
     const candidate = { id, deps, cancelledReason: null, settled: false, resolveCommit, rejectCommit };
     pending.add(candidate);
+    // Retire the previous ready graph before calling any builders. A discard
+    // callback can itself stage a newer graph, which staleReason will preserve.
+    if (ready) {
+      const prior = ready;
+      ready = null;
+      discardItem(prior, 'superseded');
+    }
 
     const run = async () => {
       const earlyReason = staleReason(candidate);
@@ -213,12 +223,14 @@ export function createPostTransactionManager(quality) {
         return res;
       }
 
-      if (ready) {
-        const prevReady = ready;
-        ready = null;
-        discardItem(prevReady, 'superseded');
+      const item = { candidate, graph: liveGraph, testPipeline: null, scope, onCommit, onDiscard };
+      // The live builder can change the pipeline, or request another graph.
+      const reason = staleReason(candidate);
+      if (reason) {
+        discardItem(item, reason);
+        return { committed: false, reason, faults: [], candidateId: id };
       }
-      ready = { candidate, graph: liveGraph, testPipeline: null, scope, onCommit, onDiscard };
+      ready = item;
       return { ready: true, candidateId: id };
     };
 

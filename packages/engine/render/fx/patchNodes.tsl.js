@@ -90,7 +90,7 @@ function preMarker(chain, base) {
 }
 // Why the prototype and not each material: three's shadow pass draws with its own NodeMaterial, handed our positionNode / castShadowPositionNode
 // (Renderer._getShadowNodes), and the shadow must sway exactly like the surface. Only materials carrying one of our stand-ins are affected.
-if (!(/** @type {any} */ (setupPosition))._threedogPre) {   // already wrapped (module loaded twice)
+if (patchOn('node-setup-position') && !(/** @type {any} */ (setupPosition))._threedogPre) {
   NodeMaterial.prototype.setupPosition = Object.assign(function (builder) {
     const chain = PRE.get(this.positionNode);
     if (chain) positionLocal.assign(TSL.subBuild(chain, 'POSITION', 'vec3'));

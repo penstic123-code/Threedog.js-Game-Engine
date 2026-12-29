@@ -82,7 +82,10 @@ export const specs = [
         out.ctx = err(() => E.input.define('ioTalk', { context: 'walk', owner: 'modB' }));
         out.shared = err(() => E.input.define('ioTalk', { context: 'dialog', owner: 'modB' }));   // same context: the two share one action
         E.input.define('ioNeed', { owner: 'modA' }); E.input.define('ioMaybe', { owner: 'modA', optional: true });
-        E.input.pressed('ioNeed'); E.input.pressed('ioNeed'); E.input.pressed('ioMaybe');
+        E.input.pressed('ioNeed');
+        const warning = JSON.stringify(E.describe().warnings);
+        E.input.pressed('ioNeed'); E.input.pressed('ioMaybe');
+        out.stable = warning === JSON.stringify(E.describe().warnings);
         out.unbound = warns.filter(w => w.includes("'ioNeed'") && w.includes("engine.input.bind('ioNeed'")).length;
         out.maybe = warns.filter(w => w.includes("'ioMaybe'")).length;
         out.describe = E.describe().input;
@@ -109,6 +112,7 @@ export const specs = [
         return out;
       });
       const J = JSON.stringify(r);
+      check('polling a declared unbound action does not change warning counts on every frame', r.stable, J);
       check('a declaration removed leaves keys the game bound; an unbound action goes with it', JSON.stringify(r.declLeft) === '[true,"KeyI",false]', JSON.stringify(r.declLeft));
       check('[guard] a second owner binding one action throws input-bound-twice naming both and the fix', /input-bound-twice/.test(r.twice ?? '') && /'game'/.test(r.twice) && /someModule/.test(r.twice) && /Fix/.test(r.twice), J);
       check('the same owner binding again replaces its keys', r.same === 'KeyH', J);

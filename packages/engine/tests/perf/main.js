@@ -1,5 +1,5 @@
 // Performance comparison page (used by packages/tools/perf.mjs and packages/engine/tests/specs/c.mjs). URL parameter mode:
-//   native  plain three.js: N cubes (default 2000) + 1 directional-light shadow, renderer.render every frame
+//   baseline  plain three.js: N cubes (default 2000) + 1 directional-light shadow, renderer.render every frame
 //   engine  the same scene inside createEngine (no modules installed), engine.dev.step(1/60) every frame
 //   world   openWorld fully on (no game content, with a player); times each module's fixed/frame/afterRender
 //   props   3000 repeated props (lamp of 2 meshes, fence, crate, AC unit) placed through world.define(kind, { present }) + directional shadow; ?batch=0 turns engine.gfx.batching off
@@ -88,9 +88,24 @@ function propsScene(engine) {
 }
 const aim = cam => { cam.position.set(0, 60, 90); cam.lookAt(0, 0, 0); };
 
-// Shadow counting: wraps shadowMap.render to record how many real updates ran and how many shadow draw calls were made
+// Only the plain WebGLRenderer baseline calls shadowMap.render. The engine's
+// WebGPURenderer (including its WebGL2 fallback) renders each shadow pass
+// with an override. Count all cascades together as one refreshed frame.
 function shadowCounter(renderer) {
   const sm = renderer.shadowMap, c = { renders: 0, calls: 0 };
+  if (renderer.isWebGPURenderer) {
+    const render = renderer.render;
+    let refreshed = false;
+    renderer.render = function (scene, ...args) {
+      if (!scene?.overrideMaterial?.isShadowPassMaterial) return render.call(this, scene, ...args);
+      const before = renderer.info.render.drawCalls;
+      const result = render.call(this, scene, ...args);
+      refreshed = true;
+      c.calls += renderer.info.render.drawCalls - before;
+      return result;
+    };
+    return Object.assign(c, { beginFrame() { refreshed = false; }, endFrame() { if (refreshed) c.renders++; } });
+  }
   if (typeof sm?.render !== 'function') return c;
   const orig = sm.render.bind(sm);
   sm.render = (...a) => {
@@ -103,7 +118,7 @@ function shadowCounter(renderer) {
 const r2 = v => Math.round(v * 100) / 100;
 
 let bench;
-if (mode === 'native') {
+if (mode === 'baseline' || mode === 'native') {   // legacy browser benchmark URLs
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(1); renderer.setSize(innerWidth, innerHeight, false);
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
@@ -177,7 +192,9 @@ if (mode === 'native') {
   // more)
   const DT = 1 / 60;
   const frame = () => {
+    sc.beginFrame();
     engine.input.poll(DT); engine._fixedStep(); engine._frameHooks(DT); engine._render(DT);
+    sc.endFrame();
     engine.dev.budget.sample(DT); engine.input.endFrame();
     engine._runHooks('afterRender', DT);
   };
@@ -197,7 +214,7 @@ if (mode === 'native') {
       const modules = Object.fromEntries(Object.entries(engine.dev.profile()).map(([k, p]) => [k, p.mean]));   // the run's average per frame
       if (!timing) engine.dev.profile(false);
       const info = engine.renderer.info.render;
-      return { cpuMs: r2(ms), renderMs: r2(renderMs / frames), drawCalls: info.calls, triangles: info.triangles, shadowRenders: sc.renders,
+      return { cpuMs: r2(ms), renderMs: r2(renderMs / frames), drawCalls: info.drawCalls, triangles: info.triangles, shadowRenders: sc.renders,
         shadowCalls: Math.round(sc.calls / Math.max(1, sc.renders)), modules };
     },
     /**

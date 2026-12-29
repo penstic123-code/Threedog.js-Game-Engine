@@ -223,7 +223,7 @@ export class Views {
       if (e.phase === 'disposed' || this.map.get(id) !== v) return;
       const rec = W.records.get(id);
       if (!this.within(id, rec, v.p)) this.unview(id);
-    }, { release: true }).catch(err => reportError(e, err, 'world unload', { soft: true }));   // drop reports a kind's dispose error itself
+    }, { release: true, label: 'world:' + id + ' release' }).catch(err => reportError(e, err, 'world unload', { soft: true }));   // drop reports a kind's dispose error itself
   }
   /**
    * Queue one model through the shared build pipeline (core/stream/buildJob.js, as stream entries): the build and an async result are each a step of
@@ -235,6 +235,7 @@ export class Views {
     this.map.set(id, v);
     const mine = () => this.map.get(id) === v;   // unview / a new presenter replaced the entry: the build is no longer wanted
     buildJob(e, {
+      label: 'world:' + id,
       build: () => p.build(this.w.records.get(id)),   // the record as it is when the step runs (it may have moved while queued)
       priority: -Math.sqrt(this.near(rec, p)),       // distance over reach, the ruler stream entries use: one queue, nearest first
       wanted: mine,

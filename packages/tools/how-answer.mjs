@@ -4,17 +4,19 @@
 // Sources: the docs search (how.mjs), the game's renderer and code, the connected page's catalog when one is attached, and the asset library.
 import { metadata } from 'threedog/metadata';
 import { command, findNativeDir } from './paths.mjs';
-import { nativeCommands, nativeProject } from './project.mjs';
+import { nativeCommands, nativeProject, projectPlatform } from './project.mjs';
 import { isEntry } from './lib/cli-args.mjs';
-import { search, format, tryNext, libraryHits, metadataHits, gameRenderer, queryTokens, conceptHit, readSection, domainLines, docEntries, firstRoute, DOCS, docPath } from './how.mjs';
+import { search, format, tryNext, libraryHits, metadataHits, gameRenderer, queryTokens, conceptHit, readSection, domainLines, firstRoute, DOCS, docPath } from './how.mjs';
 import { englishTask } from './how-words.mjs';
+import { closest } from './lib/text.mjs';
+import { CATEGORIES } from './how-tasks.mjs';
 import { docReadCommand } from 'threedog/error-hints';
 import { routeSignatures } from './how-field.mjs';
 import { capabilityCards, categoryLines, categoryCards, cardLine, cardText } from './how-browse.mjs';
 import { shouldQuerySemantic, querySemanticCandidates, formatSemanticLines } from './lib/semantic-how-adapter.mjs';
 import { nativeLookup, nativeDirectory } from './lib/native-discovery.mjs';
 import { projectFacts, liveFacts, buildObservations, installState, installLines, pageModules, routeModules, exampleLines, customAlternativeOf, routeLayer, nextRoute } from './how-project.mjs';
-import { ANSWER_MAX, ANSWER_LINES, readDoc, incidentalRecipe, nativeReference } from './how-reference.mjs';
+import { ANSWER_MAX, ANSWER_LINES, readDoc, incidentalRecipe, nativeReference, nativeTopicLines, exampleReferences } from './how-reference.mjs';
 
 export { routeModules, installState, exampleLines, readDoc };
 
@@ -24,26 +26,33 @@ const domains = () => ['Domains (AI.md "What exists"; pick one, then threedog ho
 
 /** The layered way in, for when the words are the problem: no category gives the first screen, a category its capabilities */
 export function browse(category, dir) {
-  const project = dir && nativeProject(dir);
+  const platform = dir && projectPlatform(dir), project = platform === 'native';
   const tools = project ? nativeCommands(dir).tools : 'threedog ';
   if (!category) {
-    const lines = categoryLines(DOCS);
+    const lines = categoryLines(DOCS, { platform });
     const index = project ? nativeDirectory(dir) : [];
     const native = index.length ? ['Native index. Inspect an owner.topic or standalone name offline (omit *).',
       '* can change game or session state or advance time.', nativeCommands(dir).schema + '<name>', ...index, 'Shared references (verify Native setup):']
       : project ? ['Native index unavailable. Shared references only.'] : [];
-    return { ok: true, text: [...native, ...lines, `Next: ${tools}how --browse <category>, --card <id>, or how "<task words>".`].join('\n'),
+    return { ok: true, text: [...native, ...lines, `Next: ${tools}how --browse <category>, ${tools}how --card <id>, or ${tools}how "<task words>".`].join('\n'),
       data: { categories: lines, ...(index.length && { native: index }) } };
   }
-  const cards = categoryCards(DOCS, category);
-  if (!cards) return { ok: false, text: `No category "${category}". ${tools}how --browse lists them.`, data: null };
+  const cards = categoryCards(DOCS, category, platform);
+  if (!cards) return unknownChoice(dir, 'category', category, Object.keys(CATEGORIES));
   return { ok: true, text: [...cards.map(cardLine), `Next: ${tools}how --card <id>.`].join('\n'), data: { category, ids: cards.map(c => c.id) } };
+}
+
+function unknownChoice(dir, kind, value, ids) {
+  const tools = dir && nativeProject(dir) ? nativeCommands(dir).tools : 'threedog ';
+  const near = closest(value, ids);
+  const suggestion = near ? ` Try ${tools}how --${kind === 'category' ? 'browse' : 'card'} ${near}.` : '';
+  return { ok: false, text: `No ${kind} "${value}".${suggestion} ${tools}how --browse lists them.`, data: null };
 }
 
 /** One capability by its stable id, with what this project already has */
 export async function card(dir, id, { full = false } = {}) {
-  const c = capabilityCards(DOCS).find(x => x.id === id);
-  if (!c) return { ok: false, text: `No capability "${id}". ${nativeProject(dir) ? nativeCommands(dir).tools : 'threedog '}how --browse lists them, how "<task words>" searches.`, data: null };
+  const cards = capabilityCards(DOCS, metadata, dir && projectPlatform(dir)), c = cards.find(x => x.id === id);
+  if (!c) return unknownChoice(dir, 'capability', id, cards.map(x => x.id));
   const project = projectFacts(dir), module = c.kind === 'module' && metadata.modules[c.id] ? c.id : undefined;
   const observations = module
     ? buildObservations([module], project, null)
@@ -55,12 +64,13 @@ export async function card(dir, id, { full = false } = {}) {
 
 /**
  * General documentation for Web and explicit Native reference searches.
- * @param {string} dir game folder  @param {string} q the task  @param {{ full?: boolean, reference?: boolean }} [o]
+ * @param {string} dir game folder  @param {string} q the task  @param {{ full?: boolean, reference?: boolean, platform?: string|null }} [o]
  */
-async function baseAnswer(dir, q, { full = false, reference = false } = {}) {
+async function baseAnswer(dir, q, { full = false, reference = false, platform } = {}) {
   if (!q) return browse(null, dir);
-  const native = nativeProject(dir);
-  const hits = search(DOCS, q, 5, { renderer: native ? 'webgpu' : gameRenderer(dir), evidence: true }), modules = metadataHits(q), live = native ? null : await liveFacts(dir, q);
+  const native = platform === 'native';
+  // Both products use TSL. This hint ranks shader examples only.
+  const hits = search(DOCS, q, 5, { platform, renderer: native ? 'webgpu' : gameRenderer(dir), evidence: true }), modules = metadataHits(q), live = native ? null : await liveFacts(dir, q);
   // the user's library, read last: a missing or broken library is no reason to fail a docs search
   let lib = [];
   try { const L = await import('./lib.mjs'); lib = libraryHits(L.entries(L.libraryDir()), q); } catch { /* no library */ }
@@ -74,15 +84,20 @@ async function baseAnswer(dir, q, { full = false, reference = false } = {}) {
     return { ok: true, text: weak + [...lines, ...(hits.weak ? domains() : [])].join('\n'), data: { query: q, weak: !!hits.weak, recommended: null, observations: [], routes: [...hits.map(h => h.line), ...tail] } };
   }
   // a game that runs needs the lines to add, not a whole new file; the first three hits only, further down it is a different task
-  const project = projectFacts(dir), route = firstRoute(hits, !!project) ?? { line: modules[0], at: '', para: '', blocks: [] };
-  if (incidentalRecipe(route, queryTokens(q).concepts)) {
+  const project = projectFacts(dir), concepts = queryTokens(q).concepts;
+  const first = firstRoute(hits, !!project) ?? { line: modules[0], at: '', para: '', blocks: [] };
+  // A passage matching scattered terms can tie a section devoted to the
+  // whole task. Check that tie before telling the user to rephrase.
+  const route = incidentalRecipe(first, concepts)
+    ? hits.find(h => h.coverage === first.coverage && h.title && concepts.every(c => conceptHit(h.title, c) > .8)) : first;
+  if (!route) {
     const tools = native ? nativeCommands(dir).tools : 'threedog ';
     return { ok: true, text: `No single recipe covers this task. Try one action and its subject, or ${tools}how --browse.`,
       data: { query: q, weak: true, recommended: null, observations: [], routes: [] } };
   }
   // the hit's own section, printed whole up to the size rule: the AI reads the answer here instead of opening a 30 KB page. A task section of recipe 01 keeps its
   // complete-example print (its two blocks and the check line); a route with no section of its own (a THREE.md row) keeps the borrowed example
-  const section = !route.task && !route.plain && /^recipes\//.test(route.ref ?? '') ? readSection(DOCS, route.ref, { max: full ? Infinity : ANSWER_MAX }) : null;
+  const section = !route.task && !route.plain && /^recipes\//.test(route.ref ?? '') ? readSection(DOCS, route.ref, { platform, max: full ? Infinity : ANSWER_MAX }) : null;
   const example = section && route.ref.includes('§') ? { lines: [], code: route.blocks ?? [] } : exampleLines(route, hits, full), code = example.code.join('\n');
   const ids = route.plain ? [] : routeModules(route.task ? code : [route.line, pageModules(route), code].join('\n'));
   const state = installState(ids, code, project, live), next = nextRoute(route, hits), others = hits.filter(h => h !== route), more = others.length + tail.length;
@@ -99,7 +114,7 @@ async function baseAnswer(dir, q, { full = false, reference = false } = {}) {
   // in bytes and in lines, and the body's own lines are counted with their indent
   const title = section && `The section (${section.ref}):`, moreMax = section && `… 9999 more lines: ${docReadCommand(section.ref)}`;
   const fixed = [...head, ...foot, ...(section ? [title, moreMax] : [])];
-  const body = section && (full ? section : readSection(DOCS, route.ref, { max: ANSWER_MAX - Buffer.byteLength(fixed.join('\n')) - 1, maxLines: ANSWER_LINES - fixed.length, indent: 2 }));
+  const body = section && (full ? section : readSection(DOCS, route.ref, { platform, max: ANSWER_MAX - Buffer.byteLength(fixed.join('\n')) - 1, maxLines: ANSWER_LINES - fixed.length, indent: 2 }));
   const text = [...head, ...(body ? [title, ...(body.text ? body.text.split('\n').map(l => '  ' + l) : []), body.more] : []), ...foot].join('\n');
   const observations = buildObservations(ids, project, live);
   return { ok: true, text, data: { query: q, ref: route.ref ?? '', signatures, recommended: { line: route.line, at: route.at, ref: route.ref ?? '' }, install: state, observations, example: example.code, next, routes: [...others.map(h => h.line), ...tail] } };
@@ -108,36 +123,29 @@ async function baseAnswer(dir, q, { full = false, reference = false } = {}) {
 
 /**
  * The one answer behind the CLI and MCP `how`: { ok, text, data }.
- * Wraps `baseAnswer` with optional offline semantic candidates (§2.8 B) ONLY when THREEDOG_SEMANTIC_HOME is explicitly set
- * and the base search had no strong match on Native.
+ * A configured offline component can supplement weak Native matches.
  * @param {string} dir game folder  @param {string} q the task  @param {{ full?: boolean, platform?: string, reuseWorker?: boolean }} [o]
  */
 export async function answer(dir, q, { full = false, platform = null, reuseWorker = false } = {}) {
-  const project = nativeProject(dir);
-  if (!englishTask(q)) return { ok: false, text: project
+  const targetPlatform = platform ?? projectPlatform(dir);
+  if (!englishTask(q)) return { ok: false, text: targetPlatform === 'native'
     ? 'Search words are English. Try ' + nativeCommands(dir).tools + 'how --browse.' : startHere(), data: {
     query: q, reason: 'english-only', recommended: null, observations: [], routes: [],
   } };
   if (!q) return browse(null, dir);
-  const targetPlatform = platform ?? (project || !gameRenderer(dir) ? 'native' : 'web');
-  const lookup = targetPlatform === 'native' && nativeLookup(q, dir);
-  let native = lookup?.hint;
-  // Outside a game, a matching task heading or a shared package guide
-  // also serves web callers. A Native project and a named path stay explicit.
-  if (!project && !platform && native && native.topic.toLowerCase() !== q.trim().toLowerCase()) {
-    if (native.host === 'optional package') native = null;
-    else if (native.host === 'game code') {
-      const { concepts } = queryTokens(q);
-      if (docEntries(DOCS).some(e => (e.task || e.src === 'AI.md') && concepts.every(c => conceptHit(e.title, c) > .8))) native = null;
-    }
-  }
-  const scoped = targetPlatform === 'native' && (project || platform === 'native' || native);
-  const general = (!scoped || full) && await baseAnswer(dir, q, { full, reference: scoped });
+  // Outside a game, keep named topics and session discovery available. A match
+  // for a generic task alone gives no evidence that a Native session exists.
+  const lookup = targetPlatform !== 'web' && nativeLookup(q, dir);
+  const hint = lookup?.hint;
+  const scoped = targetPlatform === 'native' || (!targetPlatform && hint &&
+    (hint.topic.toLowerCase() === q.trim().toLowerCase() || /\b(?:native|sessions?)\b/i.test(q)));
+  const native = scoped && hint;
+  const general = (!scoped || full) && await baseAnswer(dir, q, { full, reference: scoped, platform: scoped ? 'native' : targetPlatform });
+  const examples = scoped && !lookup.constrained && !lookup.unavailable
+    ? exampleReferences(dir, q, native?.topic) : [];
   let base;
   if (native) {
-    const lines = [`Native (${native.host}) · ${native.topic} — ${native.summary}`];
-    const effects = [native.mutates && 'change game or session state', native.advances && 'advance simulation time'].filter(Boolean);
-    if (effects.length) lines.push('Calling this method can ' + effects.join(' and ') + '.');
+    const lines = nativeTopicLines(native);
     lines.push(native.schemaCommand);
     if (native.host === 'optional package') lines.push('Check the package in this project before importing. The index does not prove installation.');
     let session;
@@ -150,8 +158,13 @@ export async function answer(dir, q, { full = false, platform = null, reuseWorke
     if (native.host === 'dev session') lines.push('Check engine.capabilities in a matching --dev session for availability.');
     const recommended = { line: lines[0], at: native.topic, ref: native.topic };
     base = { ok: true, text: lines.join('\n'), data: { query: q, recommended, observations: [], routes: [], native: { ...native, ...session } } };
-  } else base = scoped ? nativeReference(dir, q, lookup) : general;
+  } else base = scoped ? nativeReference(dir, q, lookup, examples.length > 0) : general;
   if (scoped) {
+    for (const { line, command } of examples) {
+      if (base.text.includes(command)) continue;
+      base.data.routes.push(line);
+      base.text += '\n' + line + '\n' + command;
+    }
     if (full) {
       base.text += '\nGeneral documentation, ranked separately (check Native compatibility):\n' + general.text;
       base.data.general = general.data;
@@ -159,7 +172,12 @@ export async function answer(dir, q, { full = false, platform = null, reuseWorke
   }
   if (native || lookup?.constrained || lookup?.unavailable) return base;
   if (!shouldQuerySemantic(q, base, { platform: targetPlatform, mode: 'answer' })) return base;
-  const sem = await querySemanticCandidates(q, base, { platform: targetPlatform, reuseWorker });
+  const sem = await querySemanticCandidates(q, base, { platform: targetPlatform, reuseWorker, dir });
+  if (sem.reason === 'stale-index') {
+    base.text += '\nOffline semantic index is stale. Local catalog search still works. Inspect a capability with '
+      + nativeCommands(dir).tools + 'how --card <id>. Rebuild the optional index against this engine before use.';
+    base.data.semanticStatus = sem.reason;
+  }
   if (!sem.ok || !sem.candidates.length) return base;
   const semLines = formatSemanticLines(sem.candidates, dir);
   return {

@@ -12,7 +12,7 @@ import { notePatch, patchOn } from '../../core/scene/threePatches.js';
 const ID = 'compare-sample-level', proto = /** @type {any} */ (WGSLNodeBuilder.prototype), generateTextureCompare = proto.generateTextureCompare;
 /** @param {any} texture */
 const oneLevel = texture => texture.generateMipmaps !== true && !(texture.mipmaps?.length > 1);
-if (!generateTextureCompare._threedogLevel) {   // already wrapped (module loaded twice)
+if (patchOn(ID) && !generateTextureCompare._threedogLevel) {
   proto.generateTextureCompare = Object.assign(/** @this {any} @param {any} texture @param {any[]} rest */ function (texture, ...rest) {
     const snippet = generateTextureCompare.call(this, texture, ...rest);
     return patchOn(ID) && oneLevel(texture) && typeof snippet === 'string' ? snippet.replace('textureSampleCompare(', 'textureSampleCompareLevel(') : snippet;

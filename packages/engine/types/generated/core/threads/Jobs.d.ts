@@ -21,14 +21,16 @@ export class Jobs {
      * @template [T=any]
      * @param {(() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>} work
      * valid (with apply): still wanted when due? Default: dropped when a save load or level change happened since add.
+     * label: identify a job step in engine.dev.inspect.perf() and slow-step warnings (defaults to the function name).
      * stats: an object the job fills as it runs ({ maxStepMs }: its dearest step so far), for a caller that reports how long its steps are (saves: the budget metric autosaveMs).
      * cost: ms of work a step sets off that runs later in the same frame, outside the queue (the sky's environment prefilter, encoded in a draw hook): a number, or a function
      * read at each step; the frame's budget counts it, so the steps behind it wait for the next frame instead of stacking on top of it. Infinity: the rest of the frame.
-     * @param {{ priority?: number, release?: boolean, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean, signal?: AbortSignal, stats?: { maxStepMs?: number }, cost?: number | (() => number) }} [opts]
+     * @param {{ label?: string, priority?: number, release?: boolean, apply?: ((result: T) => void) | null, lag?: number, valid?: () => boolean, signal?: AbortSignal, stats?: { maxStepMs?: number }, cost?: number | (() => number) }} [opts]
      * @returns {Promise<T>}
      * @example await engine.jobs.add(function* () { for (const p of props) { place(p); yield; } }, { priority: 10 });
      */
     add<T = any>(work: (() => T) | (() => Generator<any, T, any>) | Generator<any, T, any>, opts?: {
+        label?: string;
         priority?: number;
         release?: boolean;
         apply?: ((result: T) => void) | null;

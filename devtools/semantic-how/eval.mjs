@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { parseDocRef } from '../../packages/engine/core/base/docRef.js';
 import { englishTask } from '../../packages/tools/how-words.mjs';
-import { queryPooledWorker, shutdownSemanticWorker } from '../../packages/tools/lib/semantic-how-adapter.mjs';
+import { queryPooledWorker, shutdownSemanticWorker, selectSemanticCandidates } from '../../packages/tools/lib/semantic-how-adapter.mjs';
 import { checkedComponent } from './component.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -40,16 +40,6 @@ async function vectorQuery(home, q) {
     throw new Error(`worker query failed for ${q.queryId}: ${reply.reason ?? response?.error ?? 'invalid results'}`);
   }
   return response.results;
-}
-
-function filterVectorCandidates(results, minScore, minMargin, maxCandidates = 3) {
-  if (!results?.length) return [];
-  const top = results[0];
-  if (!Number.isFinite(top.score) || top.score < minScore) return [];
-  if (results.length >= 2 && (top.score - results[1].score) < minMargin && top.score < minScore + 0.12) {
-    return [];
-  }
-  return results.filter(r => r.score >= minScore).slice(0, maxCandidates).map(r => r.id);
 }
 
 function percentile(values, p) {
@@ -190,7 +180,7 @@ const report = {
 };
 
 if (args.arms.includes('A')) {
-  delete process.env.THREEDOG_SEMANTIC_HOME;
+  process.env.THREEDOG_SEMANTIC_HOME = 'off';
   const rows = [];
   for (const q of queries) {
     const t0 = performance.now();
@@ -243,7 +233,9 @@ if (needVector) {
         const results = request ? await vectorQuery(home, q) : [];
         const topScore = results[0]?.score ?? 0;
         const margin = results.length >= 2 ? +(topScore - results[1].score).toFixed(4) : 1;
-        const vecIds = filterVectorCandidates(results, minScore, minMargin, 3);
+        const vecIds = selectSemanticCandidates(results, {
+          minScore, minGap: minMargin, maxCandidates: manifest.thresholds?.maxCandidates ?? 2,
+        }, new Set(), q.query).candidates.map(r => r.id);
         const ms = +(performance.now() - t0).toFixed(2);
         if (request) firstQueryMs ??= ms;
         if (runC) {

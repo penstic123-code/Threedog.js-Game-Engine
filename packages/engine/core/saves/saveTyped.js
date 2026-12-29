@@ -7,7 +7,11 @@ import { codedError } from '../base/errorHints.js';
 import { bytesToBase64 } from '../base/util.js';
 
 const TypedArray = Object.getPrototypeOf(Int8Array);
-const typedClass = name => { const C = /** @type {any} */ (globalThis)[name]; return typeof C === 'function' && C.prototype instanceof TypedArray ? C : null; };
+const typedClasses = new Map();
+for (const name of ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array', 'Float16Array', 'Float32Array', 'Float64Array']) {
+  const C = /** @type {any} */ (globalThis)[name];
+  if (typeof C === 'function' && Object.getPrototypeOf(C) === TypedArray) typedClasses.set(name, C);
+}
 const isTyped = v => ArrayBuffer.isView(v) && !(v instanceof DataView);
 /** The built-in class of a typed array: its toStringTag, which a subclass (and Node's Buffer, a Uint8Array) inherits, where constructor.name would be the subclass's own */
 const baseName = v => Object.prototype.toString.call(v).slice(8, -1);
@@ -33,18 +37,18 @@ function typedReplacer(k, v) {
   if (!isTyped(raw)) return v;
   v = raw;
   const name = baseName(v);
-  if (!typedClass(name)) throw codedError('save-part-threw', `a ${name} at '${k}', which this host cannot read back as a typed array`);
+  if (!typedClasses.has(name)) throw codedError('save-part-threw', `a ${name} at '${k}', which this host cannot read back as a typed array`);
   return { $typed: name, b64: bytesToBase64(v) };
 }
 
 /** JSON.parse reviver step: a marker object becomes the typed array again; anything else is returned as it is */
 export function typedReviver(v) {
   if (v === null || typeof v !== 'object' || typeof v.$typed !== 'string' || typeof v.b64 !== 'string') return v;
-  const C = typedClass(v.$typed);
+  const C = typedClasses.get(v.$typed);
   if (!C) return v;
   const s = atob(v.b64), bytes = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
-  return new C(bytes.buffer, 0, Math.floor(bytes.length / C.BYTES_PER_ELEMENT));
+  return new C(bytes.buffer);   // a partial element is corrupt, so let the constructor reject the whole marker
 }
 
 /** JSON text of a save object, typed arrays included (for a copy: parseSave) @param {any} d */

@@ -9,6 +9,7 @@ import { readParams } from '../core/base/params.js';
 import { codedError } from '../core/base/errorHints.js';
 import { fmt } from '../core/base/validate.js';
 import { vec3 } from '../core/base/math.js';
+import { probeBounds } from './probeBounds.js';
 import { warnOnce } from '../core/base/validate.js';
 import { notePatch, patchOn } from '../core/scene/threePatches.js';
 import { freshFrame } from './backend.js';
@@ -47,7 +48,6 @@ const SCHEMA = {
 
 const SHARED = 'reflectionProbe: material {mat} is shared by meshes in {zones} probe zones; one material holds one envMap, so it takes the zone with the most of them ' +
   '({most} of {total} meshes: {where}) and the other meshes reflect that too. For their own reflection give them their own material: mesh.material = mat.clone()';
-const BAD_BOUNDS = 'engine.gfx.probes.addReflection({ bounds }): bounds must be a THREE.Box3 or { min: [x, y, z], max: [x, y, z] } with max >= min on every axis; got {got}';
 
 const probeList = e => (e._reflectionProbes ??= new Set());
 const LIVE_ENGINES = new Set();
@@ -59,17 +59,6 @@ function autoState(e) {
   let st = AUTO_STATE.get(e);
   if (!st) AUTO_STATE.set(e, st = { mats: new Set() });
   return st;
-}
-
-function readBox(bounds) {
-  if (!bounds || typeof bounds !== 'object' || !bounds.min || !bounds.max) {
-    throw codedError('probes-option', fmt(BAD_BOUNDS, { got: JSON.stringify(bounds) }));
-  }
-  const min = vec3(bounds.min), max = vec3(bounds.max);
-  if (![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite) || max.x < min.x || max.y < min.y || max.z < min.z) {
-    throw codedError('probes-option', fmt(BAD_BOUNDS, { got: JSON.stringify({ min, max }) }));
-  }
-  return new THREE.Box3(min.clone(), max.clone());
 }
 
 function volumeOf(box) {
@@ -422,7 +411,7 @@ export const reflectionProbeMethods = {
    */
   addReflectionProbe(opts) {
     const o = readParams('engine.gfx.probes.addReflection()', SCHEMA, opts);
-    const box = readBox(o.bounds);
+    const box = probeBounds(o.bounds, 'addReflection');
     const pos = o.position != null ? vec3(o.position).clone() : box.getCenter(new THREE.Vector3());
     this._reflectionProbeView ??= this.dev?.defineViewMode('reflectionProbes', {
       what: 'each reflection probe as a mirror sphere at its capture point with its bounds box',

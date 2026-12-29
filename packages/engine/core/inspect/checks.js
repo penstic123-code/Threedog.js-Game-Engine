@@ -63,8 +63,11 @@ export async function checkSkip(e, seconds, { ignore = [] } = {}) {
 /** @param {any} e @param {{ ignore?: string[] }} [opts] */
 export async function checkSave(e, { ignore = [] } = {}) {
   if (!e.saves) throw codedError('engine-misuse', 'engine.dev.checkSave needs state:true to snapshot and restore the game.');
-  const before = snapshot(e);
-  if (!(await e.saves.apply(savedCopy(e), 'checkSave'))) return { ok: false, diffs: [{ path: '(load)', a: 'applied', b: 'refused' }] };
+  // A provider may collect a changing value and a load hook may mutate its input.
+  // Decode the same file twice to keep an independent reference for the diff.
+  const file = stringifySave(e.saves.collect());
+  if (!(await e.saves.apply(parseSave(file), 'checkSave'))) return { ok: false, diffs: [{ path: '(load)', a: 'applied', b: 'refused' }] };
+  const before = parseSave(file); delete before.savedAt;
   const diffs = diffState(before, snapshot(e), ignore);
   return { ok: diffs.length === 0, diffs };
 }

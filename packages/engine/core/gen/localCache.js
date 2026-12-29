@@ -50,8 +50,9 @@ export class LocalCache {
     const e = this.index.get(id);
     if (!e) return null;
     let buf = null;
-    try { buf = await this.backend.get(id); } catch { /* unreadable: handled below */ }
-    if (!buf) { this._drop(id); this._save(); return null; }   // the backend lost it (cleared by the browser): forget it
+    try { buf = await this.backend.get(id); } catch { return null; }
+    if (this.index.get(id) !== e) return null;   // a replacement or eviction overtook this read
+    if (!buf) { this._drop(id); this._save(); return null; }   // already missing, no backend delete
     e.used = ++this._clock; this.stats.hits++; this._save(HIT_FLUSH_MS);
     return buf;
   }
@@ -70,16 +71,21 @@ export class LocalCache {
     const n = bytes.byteLength, old = this.index.get(id);
     if (old && !replace) { old.used = ++this._clock; return true; }
     const allowed = await this._allowed();
-    if (old) this._drop(id, false);   // its bytes are free for the new file, whatever happens next
     if (n > allowed) { this.stats.skipped++; return false; }
+    const fits = () => this.bytes - (this.index.get(id)?.bytes ?? 0) + n <= allowed;
     // least recently used first, never the file about to be written; what the cap allows after that is what is left
     for (const [k] of [...this.index].sort((a, b) => a[1].used - b[1].used)) {
-      if (this.bytes + n <= allowed) break;
-      if (this.pinned && k.startsWith(this.pinned)) continue;
+      if (fits()) break;
+      if (k === id || (this.pinned && k.startsWith(this.pinned))) continue;
+      // A deferred delete could erase a later write to this same key. Count
+      // its space as freed only after the backend confirms the eviction.
+      try { await this.backend.delete(k); } catch { continue; }
       this._drop(k); this.stats.evicted++;
+      this._save();
     }
-    if (this.bytes + n > allowed) { this.stats.skipped++; this._save(); return false; }
+    if (!fits()) { this.stats.skipped++; return false; }
     try { await this.backend.put(id, bytes); } catch { this.stats.skipped++; return false; }   // refused (quota exceeded, disk full): the output is generated again next time
+    if (old) this._drop(id);
     this.index.set(id, { bytes: n, used: ++this._clock }); this.bytes += n; this.stats.writes++;
     this._save();
     return true;
@@ -92,11 +98,10 @@ export class LocalCache {
     const others = Math.max(0, q.usage - this.bytes);   // usage counts the cache's own files
     return Math.min(this.maxBytes, Math.max(0, q.quota - others) * this.share);
   }
-  _drop(id, remove = true) {
+  _drop(id) {
     const e = this.index.get(id);
     if (!e) return;
     this.index.delete(id); this.bytes -= e.bytes;
-    if (remove) this.backend.delete(id).catch(() => { /* already gone: nothing to free */ });
   }
   /** @internal save the index within `ms`: a save already due sooner stands, a later one is brought forward @param {number} [ms] */
   _save(ms = FLUSH_MS) {
@@ -108,8 +113,14 @@ export class LocalCache {
   /** Save the index now */
   flush() {
     clearTimeout(this._timer); this._timer = null;
-    const list = [...this.index].map(([id, e]) => [id, e.bytes, e.used]);
-    return this.backend.put(INDEX, new TextEncoder().encode(JSON.stringify(list)).buffer).catch(() => { /* not saved: the next flush tries again, an unlisted file is never read */ });
+    // Snapshot after earlier writes, including a previous slow index save.
+    const save = async () => {
+      clearTimeout(this._timer); this._timer = null;
+      const list = [...this.index].map(([id, e]) => [id, e.bytes, e.used]);
+      try { await this.backend.put(INDEX, new TextEncoder().encode(JSON.stringify(list)).buffer); }
+      catch { /* the next flush tries again, an unlisted file is never read */ }
+    };
+    return this._chain = this._chain.then(save, save);
   }
   describe() { return { ...this.stats, files: this.index.size, bytes: this.bytes, maxBytes: this.maxBytes }; }
 }

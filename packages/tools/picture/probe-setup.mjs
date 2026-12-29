@@ -1,4 +1,5 @@
 // Page side of the picture check (probe.mjs says how these files run): the tools every probe uses, and the values the hints quote.
+import { fogLever } from './probe-scene.mjs';
 
 /** c, what every probe reads: the engine's parts, grab() and its helpers. c.raw holds the last grab's bytes */
 export function probeTools(e, [W, H], hot) {
@@ -58,6 +59,7 @@ export function probeSettings(c) {
   const lightParam = k => ({ name: `${lightName(k)} intensity`, value: k.light.intensity });
   let ambient = 0; scene.traverseVisible(o => { if (o.isAmbientLight) ambient += o.intensity; });
   const shadowParam = (what, value) => (sun ? { name: `${lightName(key)} shadow.${what}`, value } : null);
+  const fog = fogLever(e, scene);
   const params = {
     exposure: { name: 'renderer.toneMappingExposure', value: pic.exposure ?? R.toneMappingExposure }, toneMapping: pic.toneMapping ? { name: 'renderer.toneMapping', value: pic.toneMapping } : null,
     sun: key ? lightParam(key) : null, hemi: fill ? lightParam(fill) : null,
@@ -69,7 +71,7 @@ export function probeSettings(c) {
     mapSize: shadowParam('mapSize', sun?.shadow.mapSize.x),
     follow: fo ? { name: 'shadow box follow', value: fo.writer === 'engine' ? 'on' : 'off' } : null,
     shadowIntensity: shadowParam('intensity', sun?.shadow.intensity),
-    fog: fogLever(e, scene) ? { name: scene.fog ? 'scene.fog' : 'engine.gfx.fog', value: fogLever(e, scene).setting } : null,
+    fog: fog ? { name: scene.fog ? 'scene.fog' : 'engine.gfx.fog', value: fog.setting } : null,
     post: desc?.render?.post?.length ? { name: 'engine.gfx.post', value: desc.render.post.filter(x => x.on).map(x => x.name).join(' ') } : null,
   };
   for (const k in params) if (!params[k]) delete params[k];

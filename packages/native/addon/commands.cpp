@@ -25,8 +25,8 @@ static constexpr uint32_t kCmdPatch        = 9;   // scene_patch.cpp
 
 static inline float u2f(uint32_t u) { float f; memcpy(&f, &u, sizeof(f)); return f; }
 
-// 遮挡查询在录制时就校验（回放时 d3d12_ext.cpp 才建查询堆、才查下标，那时出错整段都受牵连）：
-// 下标在堆容量内，开始 / 结束成对，resolve 之前录过至少一次开始（查询堆在第一次开始回放时建）
+// Replay continues after an operation fails. Allocate the query heap and readback
+// before recording begin so a failed allocation cannot leave an unmatched end or resolve.
 static bool g_occRecorded = false;
 static int64_t g_occOpen = -1;   // 正在进行的查询下标（-1 = 没有）
 
@@ -34,6 +34,7 @@ static void recordOcclusion(bool begin, uint32_t idx) {
     if (idx >= kMaxOccQueries) fail("occlusion query index " + std::to_string(idx) + " exceeds " + std::to_string(kMaxOccQueries));
     if (begin) {
         if (g_occOpen >= 0) fail("occlusion query " + std::to_string(idx) + " begins while query " + std::to_string(g_occOpen) + " is open");
+        if (!g_occRecorded) d3d12EnsureOcclusionHeap();
         g_occOpen = idx;
         g_occRecorded = true;
     } else {

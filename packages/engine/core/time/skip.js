@@ -149,12 +149,20 @@ export const skipMethods = {
       const done = v => { out = v; if (save && out && e.saves?.files) e.saves.save(save === true ? e.saves.autoSlot() : save); };
       return typeof val?.then === 'function' ? val.then(done) : done(val);
     };
-    const ctx = e.input?.pushOwn?.('skip') ?? null; const fz = this.freeze('skip');   // opaque 'skip' context: gameplay input blocked until the skip ends
-    const off = e.events.on('session:end', () => { ended = true; });   // newGame / load / quit cancel the skip cleanly (it resolves null)
-    const end = () => { this._skipping = false; ctx?.remove(); fz.remove(); off.remove(); };
-    if (!(fade > 0)) { try { go(false); } finally { end(); } return Promise.resolve(out); }
-    const run = e.usable('flow') ? e.flow.transition(() => go(true), { fade, autosave: false, music: false })
-      : (async () => { try { await e.host.ui.fadeScreen(e, 1, { seconds: fade, owner: 'skip' }); await go(true); } finally { await e.host.ui.fadeScreen(e, 0, { seconds: fade, owner: 'skip' }); } })();
-    return run.finally(end).then(() => out);
+    let ctx, fz, off, pending = false;
+    const end = () => { this._skipping = false; ctx?.remove(); fz?.remove(); off?.remove(); };
+    try {
+      ctx = e.input?.pushOwn?.('skip');
+      fz = this.freeze('skip');
+      off = e.events.on('session:end', () => { ended = true; });
+      if (!(fade > 0)) { go(false); return Promise.resolve(out); }
+      const run = e.usable('flow') ? e.flow.transition(() => go(true), { fade, autosave: false, music: false })
+        : (async () => { try { await e.host.ui.fadeScreen(e, 1, { seconds: fade, owner: 'skip' }); await go(true); } finally { await e.host.ui.fadeScreen(e, 0, { seconds: fade, owner: 'skip' }); } })();
+      const done = Promise.resolve(run).finally(end).then(() => out);
+      pending = true;
+      return done;
+    } finally {
+      if (!pending) end();
+    }
   },
 };

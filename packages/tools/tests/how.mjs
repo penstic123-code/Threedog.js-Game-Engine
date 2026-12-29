@@ -29,7 +29,7 @@ export async function run({ check }) {
       && !topics.text.includes('--schema') && readFileSync(join(game, 'AGENTS.md'), 'utf8') === 'Keep this game-specific rule.\n', save.text.slice(0, 170));
     const a = await answer(game, 'items and pickups'), lines = a.text.split('\n');
     check('[guard] an answer leads with one route, and it does not read as the only way', /^Recommended \(.*not the only allowed one\): /.test(lines[0]) && lines.filter(l => l.startsWith('Recommended')).length === 1, lines[0]);
-    check('[guard] it says what this project has and lacks (labelled as static source hint when offline)', /Installed \(static source hint\): world\(\)|Not installed: .*pickups\(\)/.test(a.text) && /Not installed: .*pickups\(\)/.test(a.text) && /Missing dependency: /.test(a.text), a.text.slice(0, 500));
+    check('[guard] static hints distinguish a missing source call from an absent runtime module', /Installed \(static source hint\): world\(\)/.test(a.text) && /Not found in source: .*pickups\(\)/.test(a.text) && !a.text.includes('Not installed:') && /Missing dependency: /.test(a.text), a.text.slice(0, 500));
     check('[guard] a module a route needs and the game lacks is named with who requires it', a.data.install.absent.includes('pickups()') && a.data.install.source === 'source-hint', JSON.stringify(a.data.install));
     check('[guard] observations attach provenance (metadata, manifest, source-hint, runtime=null when disconnected)',
       Array.isArray(a.data.observations)
@@ -119,6 +119,9 @@ export async function run({ check }) {
   // [守] 一件事一个入口：常见任务用平常话问，第一条必须是那一个推荐入口（CONVENTIONS.md "One task, which entry"），技巧示例只能排在后面。
   // 不过时改文档关键词（AI.md 行、THREE.md、菜谱标题），不改这里的期望
   const TASKS = [
+    ['simulate distant NPCs', /engine\.world|16-world\.md §1\b/],
+    ['offscreen NPC simulation', /engine\.world|16-world\.md §1\b/],
+    ['persistent world', /engine\.world|16-world\.md §1\b/],
   // 7b: AI.md rows are generated from the type tags (member paths + recipe pointer); the expectation names the row's own path/pointer instead of the old hand row's code snippet
     ['recoil', /15-combat/],
     // benchmark 2026-11-16: fresh AIs missed these three

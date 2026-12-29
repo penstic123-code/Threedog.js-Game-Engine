@@ -29,49 +29,50 @@ function trackerOf(o) {
   return shared.trackers.get(r);
 }
 
+// Three mutates parent/children before notifying listeners, which may throw.
+// Follow actual membership even when a move stopped after detaching the child.
+function attached(parent, child) {
+  if (child?.parent !== parent) return;
+  const t = trackerOf(parent);
+  if (!t) return;
+  t.pending.add(child);
+  child.matrixWorldNeedsUpdate = true;   // hand-set matrices need a world update too
+  // Immediate adoption lets engine.thing(obj) work on the next line and keeps
+  // a plain add during session:start in the setup phase.
+  if (t.roots.size && parent === t.scene) for (const f of t.roots) f(child);
+}
+
 const ORIG = Symbol.for('threedog.sceneDelta.orig');   // three's own add / remove / attach, for threePatches.off('scene-add-hook')
-if (!P[KEY]) {
+if (!P[KEY] && patchOn('scene-add-hook')) {
   const add = P.add, remove = P.remove, attach = P.attach;
   Object.defineProperty(P, KEY, { value: true, configurable: true });
   Object.defineProperty(P, ORIG, { value: { add, remove, attach }, configurable: true });
   P.add = function (...a) {
     // switched off, or multi-arg: three's add loops and calls single-arg this.add(arg) for each child, which runs this hook once per child
     if (!patchOn('scene-add-hook') || a.length > 1) return add.apply(this, a);
-    const out = add.apply(this, a);   // three detaches each child from its old parent first (through remove below), then attaches
-    const t = trackerOf(this);
-    // flagged: a subtree whose matrices were set by hand (matrixAutoUpdate off) gets its world matrices on the next update, now that no parent forces it (Engine.js scene)
-    if (t) for (const c of a) if (c?.parent === this) { t.pending.add(c); c.matrixWorldNeedsUpdate = true; }
-    // a root right under the scene: the root listeners hear it now, not at the next flush, so engine.thing(obj) works on the next line and
-    // an add inside a session:start listener still counts as setup (plain scene.add is adopted like engine.add: see onSceneRoot)
-    if (t?.roots.size && this === t.scene) for (const c of a) if (c?.parent === this) for (const f of t.roots) f(c);
-    return out;
+    try { return add.apply(this, a); }
+    finally { attached(this, a[0]); }
   };
   P.remove = function (...a) {
     // switched off, or multi-arg: three's remove loops and calls single-arg this.remove(arg) for each child, which runs this hook once per child
     if (!patchOn('scene-add-hook') || a.length > 1) return remove.apply(this, a);
     const t = trackerOf(this);
     if (!t) return remove.apply(this, a);
-    let gone = null, roots = null;
-    for (const c of a) if (c?.parent === this) (gone ??= []).push(c);   // not only seen ones: a material swap unmarks the root, its children stay counted (left checks each)
-    if (t.rootLeaves.size && this === t.scene) for (const c of a) if (c?.parent === this) (roots ??= []).push(c);
-    const out = remove.apply(this, a);
-    if (gone) for (const c of gone) t.left(c);
-    if (roots) for (const c of roots) if (c.parent !== this) for (const f of t.rootLeaves) f(c);
-    return out;
+    const child = a[0];
+    if (child?.parent !== this) return remove.apply(this, a);
+    try { return remove.apply(this, a); }
+    finally {
+      t.left(child);   // even if only descendants remain counted after a material swap
+      // A removed listener may reattach and flush the destination before this leave.
+      if (child.parent && trackerOf(child) === t) t.pending.add(child);
+      if (t.rootLeaves.size && this === t.scene && child.parent !== this) for (const f of t.rootLeaves) f(child);
+    }
   };
   P.attach = function (c) {
     // three r188 attach(child) calls child.removeFromParent() (which runs P.remove above), then pushes child directly without calling this.add()
     if (!patchOn('scene-add-hook')) return attach.call(this, c);
-    const out = attach.call(this, c);
-    if (c?.parent === this) {
-      const t = trackerOf(this);
-      if (t) {
-        t.pending.add(c);
-        c.matrixWorldNeedsUpdate = true;
-        if (t.roots.size && this === t.scene) for (const f of t.roots) f(c);
-      }
-    }
-    return out;
+    try { return attach.call(this, c); }
+    finally { attached(this, c); }
   };
   P[ORIG].ours = { add: P.add, remove: P.remove, attach: P.attach };   // to tell at off() whether they are still the outermost
 }
@@ -85,9 +86,39 @@ notePatch('scene-add-hook', 'Object3D.prototype.add / remove / attach: wrapped o
     if (P.add === o.add && P.remove === o.remove && P.attach === o.attach) { delete P[KEY]; delete P[ORIG]; }
   },
   { lost: 'plain scene.add is no longer adopted like engine.add, and cascades, night glow and light counts miss objects added later; an added subtree whose matrices were set by hand (matrixAutoUpdate off) without matrixWorldNeedsUpdate keeps stale world matrices' });
-notePatch('mesh-material-accessor', 'mesh.material on each object with a material that enters a watched scene: an own get / set on that object (the class accessor still runs) so a material swap is seen',
-  () => {},   // off: objects entering from now on keep a plain material (_walk asks patchOn)
-  { scope: 'objects in the scene', lost: 'mesh.material = other on objects entering from now on is not seen: the new material misses cascades until the object re-enters' });
+
+// Changing an existing data property into an accessor puts the entire mesh
+// into dictionary mode on V8. Even reading .children in updateMatrixWorld
+// then costs more. Share the descriptor from the first assignment in r188's
+// Mesh constructor. Only watch it once the object enters a tracked scene.
+const meshProto = THREE.Mesh.prototype;
+const MATERIAL = shared.materialKey ??= Symbol('material');
+const plain = shared.plain ??= {
+  configurable: true, enumerable: true,
+  get() { return this[MATERIAL]; },
+  set(m) {
+    if (m === this[MATERIAL]) return;
+    if (Object.hasOwn(this, KEY)) swap(this, m, null);
+    else this[MATERIAL] = m;
+  },
+};
+const initMaterial = shared.initMaterial ??= function (m) {
+  const proto = Object.getPrototypeOf(this);
+  if (proto !== meshProto && proto !== THREE.InstancedMesh.prototype) {
+    Object.defineProperty(this, 'material', { value: m, writable: true, enumerable: true, configurable: true });
+    return;
+  }
+  definePlain(this, m);
+};
+function definePlain(o, m) {
+  Object.defineProperty(o, MATERIAL, { value: m, writable: true, configurable: true });
+  Object.defineProperty(o, 'material', plain);
+}
+notePatch('mesh-material-accessor', 'New Mesh and InstancedMesh share an own material accessor. A watched scene observes swaps, preserving library accessors.',
+  () => {
+    if (Object.getOwnPropertyDescriptor(meshProto, 'material')?.set === initMaterial) delete meshProto.material;
+  },
+  { scope: 'Mesh.prototype after first scene tracker and objects in the scene', lost: 'mesh.material = other on objects entering from now on is not seen: the new material misses cascades until the object re-enters' });
 
 /** The accessor (get / set) `material` resolves to on this object or up its prototype chain, or null when it is a plain value */
 function materialAccessor(o) {
@@ -96,6 +127,14 @@ function materialAccessor(o) {
     if (d) return d.get || d.set ? d : null;
   }
   return null;
+}
+
+function swap(o, m, acc) {
+  const t = trackerOf(o), was = t?.seen.has(o);
+  if (was) t.left(o, false);   // leave sees the old material
+  // A library setter can throw before or after changing its derived material.
+  try { if (acc) acc.set.call(o, m); else o[MATERIAL] = m; }
+  finally { if (was) t.pending.add(o); }
 }
 
 /**
@@ -110,25 +149,21 @@ function watchMaterial(o) {
   if (Object.getOwnPropertyDescriptor(o, 'material')?.configurable === false) return;   // cannot be redefined: swaps on it are not seen
   const acc = materialAccessor(o);
   if (acc && !acc.set) return;   // getter only: assigning throws (strict mode) and nothing can swap it, so there is nothing to watch or to change
-  let mat = acc ? undefined : o.material;
   Object.defineProperty(o, KEY, { value: true });
+  if (acc?.get === plain.get && acc.set === plain.set) return;
+  if (!acc) return definePlain(o, o.material);
   Object.defineProperty(o, 'material', {
     configurable: true, enumerable: true,
-    get: acc ? function () { return acc.get?.call(this); } : function () { return mat; },
-    set(m) {
-      if (!acc && m === mat) return;
-      const t = trackerOf(o), was = t?.seen.has(o);
-      if (was) t.left(o, false);   // leave sees the old material, so a visitor can drop what it counted for it
-      // A library setter can throw before or after changing its derived material. Re-read the actual value at flush.
-      try { if (acc) acc.set.call(this, m); else mat = m; }
-      finally { if (was) t.pending.add(o); }
-    },
+    get() { return acc.get?.call(this); },
+    set(m) { swap(this, m, acc); },
   });
 }
 
 class Tracker {
   /** @param {THREE.Object3D} scene */
   constructor(scene) {
+    if (patchOn('mesh-material-accessor') && !('material' in meshProto) && Object.isExtensible(meshProto))
+      Object.defineProperty(meshProto, 'material', { configurable: true, set: initMaterial });
     this.scene = scene;
     /** objects in the scene that every visitor has been shown (a WeakSet: an object that left and was dropped is not held) */
     this.seen = new WeakSet();

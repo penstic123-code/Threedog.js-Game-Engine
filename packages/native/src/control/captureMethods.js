@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import sharp from 'sharp';
 import { native } from '../addon.js';
+import { requireUiCapture } from '../ui.js';
 import { pngFromPixels } from '../../../tools/lib/pngBuild.mjs';
 import { RpcError, requireScreen } from './index.js';
 
@@ -17,7 +18,7 @@ const DEBUG_CHANNELS = [
 export function readRawPixels(engine, withUI = true) {
   const meta = requireScreen(engine);
   const { color, width, height } = engine.renderer.backend._frame;
-  if (withUI) native.webviewSyncCapture?.(2000);
+  if (withUI) requireUiCapture();
   return { rgba: native.readTexture(color, width, height, { compositeUI: withUI }), width, height, meta };
 }
 

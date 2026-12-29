@@ -17,6 +17,20 @@ import { reportError } from '../base/errors.js';
 import { codedError } from '../base/errorHints.js';
 import { checkChunkSize } from './streamCells.js';
 
+/** @internal Attach a drawing view only for the lifetime of its registration.
+ * A failed initial replay must not keep throwing on subsequent chunk events. */
+export function watchChunkView(views, view, replay, release) {
+  views.add(view);
+  try { replay(); }
+  catch (error) { views.delete(view); throw error; }
+  let removed = false;
+  return { remove() {
+    if (removed) return;
+    removed = true;
+    if (views.delete(view)) release();
+  } };
+}
+
 // Collision of a chunk takes effect when its worker has had time to build it, but before a fast source can reach it. Both are metres and seconds, so the
 // fixed step length and the chunk size change nothing about them: the lag is turned into steps only at the end.
 const BUILD_S = 0.5;        // seconds of worker time per ring a chunk is out (ring r waits BUILD_S * (1 + r))
@@ -176,7 +190,7 @@ export class ChunkStream {
    */
   step(c, fn, what = null) {
     const T = this.table;
-    const job = T.engine.jobs.add(fn, { priority: this.priority(c) });
+    const job = T.engine.jobs.add(fn, { priority: this.priority(c), label: `${what || fn.name || 'chunk'}:${c.cx},${c.cz}` });
     if (what) job.catch(err => reportError(T.engine, err, what, { soft: true }));
     return job;   // a caller awaiting completion reports its own errors
   }
@@ -225,7 +239,7 @@ export class ChunkStream {
     // buffers) and a source crossing a chunk border releases a whole row, so that part is a release job: behind the builds, one at least each frame
     for (const [key, c] of T.chunks) if (!kept(c)) {
       c.ticket?.remove(); T._release?.(c); T.chunks.delete(key); collidersChanged(T.chunks);
-      T.engine.jobs.add(() => T._dispose(c), { release: true }).catch(err => reportError(T.engine, err, 'chunk release', { soft: true }));
+      T.engine.jobs.add(() => T._dispose(c), { release: true, label: `chunk:${c.cx},${c.cz} release` }).catch(err => reportError(T.engine, err, 'chunk release', { soft: true }));
     }
     // Keep queued remeshes and planting work too. Ground goes first, so repeated density changes cannot starve a new chunk.
     T._want = T._want.filter(c => (c.state === 'queued' || c.remesh || c.grow === 'queued') && T.chunks.get(c.key) === c).concat(fresh).sort(this._byDist);

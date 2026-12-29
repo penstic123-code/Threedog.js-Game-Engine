@@ -213,12 +213,13 @@ export function buildTslCompute(name, ir, colSpecs, maskNode, getColNode, tsl, p
           const chain = If(convert(emitExpr(st.test, locals), st.test.t, 'b'), () => { emitBlock(st.cons, new Map(locals)); });
           let alt = st.alt;
           while (alt) {
-            if (!Array.isArray(alt)) {
+            if (alt.op === 'if') {
               const cur = alt;
               chain.ElseIf(convert(emitExpr(cur.test, locals), cur.test.t, 'b'), () => { emitBlock(cur.cons, new Map(locals)); });
               alt = cur.alt;
             } else {
-              const cur = alt;
+              // A comma in an else-if condition lowers to a block with a prefix statement.
+              const cur = Array.isArray(alt) ? alt : [alt];
               chain.Else(() => { emitBlock(cur, new Map(locals)); });
               alt = null;
             }

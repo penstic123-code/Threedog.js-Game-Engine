@@ -152,8 +152,11 @@ export class SaveSlots {
    * the record is not the one it showed (a save another tab wrote and the note about it has not come yet)
    */
   async _record(slot) {
+    const tipBefore = this._tip.get(slot);
     const r = await this._enqueue(() => this.store.getSlot(slot));
-    if (r?.rev != null && r.rev !== this._rev.get(slot) && this.engine.phase !== 'disposed') this._show(slot, r);   // a store without revs (native: one writer) has no other tab to catch up with
+    // Like a broadcast, this read can finish after a new write has already updated the in-memory index.
+    const changed = r == null ? this._meta.has(slot) : r.rev != null && r.rev !== this._rev.get(slot);
+    if (changed && this._tip.get(slot) === tipBefore && this.engine.phase !== 'disposed') this._show(slot, r);
     return r;
   }
   /** @internal The text of a stored save, or null: the one way to read it (load, check, export and the specs go through here; memory keeps no text) @param {string} slot @returns {Promise<string | null>} */

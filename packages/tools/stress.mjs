@@ -18,7 +18,7 @@ import { waitEngine, waitLoaded } from './wait-engine.mjs';
 import { intOption } from './lib/cli-args.mjs';
 
 // --only a,b / --only=a,b (the axes are checked against the page's list below); --frames N a whole number
-const { dir, opt } = cli(process.argv.slice(2), { workspace: 'targets', flags: ['json', 'gpu', 'software'], values: ['only', 'frames'] });
+const { dir, opt } = cli(process.argv.slice(2), { nativeTopic: 'profiler.status', workspace: 'targets', flags: ['json', 'gpu', 'software'], values: ['only', 'frames'] });
 const GAME = dir && dir !== ENGINE && existsSync(join(dir, 'main.js')) ? dir : null;
 if (!GAME && !existsSync(join(ENGINE, 'tests/stress/index.html'))) { console.error('✗ stress measures a game: run it from the game folder or with -w game (the neutral page only exists in the engine repo)'); process.exit(1); }
 if (GAME && forcedRender() === 'software') { console.error('✗ stress measures a game on the real GPU: --software (or THREEDOG_RENDER=software) only applies to the neutral page'); process.exit(1); }
@@ -51,10 +51,10 @@ await withBrowser(async ({ server, launch }) => {
     const probe = await open();
     const axes = await probe.evaluate(() => window.stress.axes), maxTex = await probe.evaluate(() => window.stress.maxTexture());
     if (GAME) {
-      const back = await probe.evaluate(() => engine.describe().renderer);
+      const back = await probe.evaluate(() => window.engine.describe().renderer);
       out.renderer = rendererLine(back).replace('Renderer: ', ''); out.backend = back.backend;
       if (back.requested === 'webgpu' && back.backend !== 'webgpu') throw new Error(`stress refuses: the game asks for WebGPU but this browser gave it ${back.backend}${back.reason ? ` (${back.reason})` : ''}, so the numbers would describe another renderer`);
-      await probe.evaluate(() => { engine.dev.step(1 / 60, { render: true, describe: false }); });
+      await probe.evaluate(() => { window.engine.dev.step(1 / 60, { render: true, describe: false }); });
       out.alone = await probe.evaluate(f => window.stress.measure(f), FRAMES);
       if (!out.alone.drawCalls) throw new Error('the game drew nothing on this page, so there is no frame to load: is it on a screen with no 3D?');
     }

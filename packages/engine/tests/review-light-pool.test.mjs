@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import { Scene, MeshStandardMaterial, Object3D } from 'three';
 import { createLightPool } from '../../native/src/lightPool.js';
 import { addSource, isGlowMaterial } from '../modules/lights/sources.js';
+import { Areas } from '../render/areas.js';
+
+test('areas retain a scene only while its ambient light is scaled', () => {
+  const scene = new Scene(), engine = { scene, onBeforeDraw: () => ({ remove() {} }) };
+  const areas = new Areas(engine), camera = new Object3D();
+  const area = areas.add({ box: { min: [-1,-1,-1], max: [1,1,1] }, ambient: 0.5 });
+  areas._frame(camera);
+  assert.equal(scene.environmentIntensity, 0.5);
+  area.remove();
+  areas._frame(camera);
+  assert.equal(scene.environmentIntensity, 1);
+  engine.scene = new Scene();
+  areas._frame(camera);
+  assert.notEqual(areas._env?.scene, scene);
+  areas.dispose();
+});
 
 function fixture(t, config) {
   const pool = createLightPool(new Scene(), { point: 1, every: 0, fade: 1, ...config });

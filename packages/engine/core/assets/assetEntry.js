@@ -348,7 +348,7 @@ export function retireEntry(a, e) {
   letGoAll(a, load);
   if (!load.settled) cancelLoad(a, load);
   else if (load.users > 0 || load.pinned) a._retired.add(load);
-  else if (load.type === 'model' || load.type === 'texture') {
+  else if (load.type === 'model' || load.type === 'texture' || load.type === 'font') {
     // A replaced, unleased texture may still be in a project material.
     // Transfer ownership before returning its token, even if a model shares it.
     if (load.type === 'texture') (a._gameTextures ||= new WeakSet()).add(load.value);

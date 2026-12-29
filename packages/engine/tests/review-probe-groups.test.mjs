@@ -5,6 +5,18 @@ import { captureScene } from '../render/giBake.js';
 import { seeThrough } from '../render/giBricks.js';
 import { visIndexOf } from '../render/probeVisIndex.js';
 import { warmVisibility } from '../render/probeVisibility.js';
+import { layout } from '../render/probes.js';
+
+test('probe grids need both corners and two finite samples even at the flat-axis threshold', () => {
+  const min = [0, 0, 0], max = [2, 1e-6, 0];
+  const grid = layout({ min, max }, 1);
+  assert.deepEqual(grid.counts, [3, 2, 2]);
+  assert.ok(grid.step.every(x => Number.isFinite(x) && x > 0));
+  assert.deepEqual(layout(new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(...max)), 1), grid);
+  for (const bounds of [{ min }, { max }, { min: max, max: min }]) {
+    assert.throws(() => layout(bounds, 1), { code: 'probes-option' });
+  }
+});
 
 for (const glassFirst of [true, false]) {
   const scene = new THREE.Scene(), wall = new THREE.MeshStandardMaterial();

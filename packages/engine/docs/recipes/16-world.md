@@ -12,7 +12,13 @@ record** in `engine.world`: a stable id, a kind, a position, plus your own field
 never the data; a save stores only data; far away the data is still simulated. A decorative rock is a props entry (recipe 20); many copies of one interactive
 object are a content template with instances (recipe 04-templates.md), whose records hold only the instance state.
 
-## 1. Three steps: data, picture, change
+## 1. Persistent world and offscreen NPC simulation
+
+In a living world, villagers keep working when the player is far away. Use `engine.world` to simulate distant NPCs.
+Enable `streaming: true` in Native and install `engine.use(world())`. Keep the job, destination and cargo on the record.
+Use `simulate.near` for frequent updates and `simulate.far` for elapsed time between distant updates. The near callback alone stops at the simulation radius.
+Put the visible character in `present`. Loading scenery with `engine.stream` alone gives it no job or memory.
+
 ```js
 const W = engine.world;
 W.add({ id: 'zombie_1', kind: 'zombie', position: [10, 0, -4], hp: 10 });  // fields must be plain values; without an id one is numbered automatically (saved)
@@ -153,6 +159,8 @@ function wander(rec, dt) {
 ```
 
 ## 7. Near, far, camera, player: a huge map that loads as you walk, a town generated per cell from code
+For a persistent world, define how distant NPCs keep working in `simulate.far` (§1). Model visibility and the simulation radius have separate controls.
+
 - **Near / far follows the sources with `simulate: true`**: every player's body, so a cutscene or photo camera far away does not change what is simulated near. A player with no body (strategy view) is simulated at its camera's focus. Another center, such as a base: `engine.stream.addSource(baseObject, { simulate: true, physics: false })`, `.remove()` ends it. A record near several centers is simulated once.
 - **The player is a record too**: the id and kind of a character body made by `players.add` are both `'player'` by default; position, facing, motion state (vx, vz, vy, facing,
   grounded...) and which vehicle it is on (vehicle) live in the record and are saved, and it is never torn down by walking away. Only the character's
@@ -482,8 +490,9 @@ load refuses it too (`content-place`), because an entry with no place has no pos
 ## 20. Parts of a record
 A record that does more than sit there carries a part: a plain-data field (`pickup`, `interact`, `trigger`, `marker`), saved with the record. The module that owns the part registers it once (`world.definePart`, internal) and the world keeps who carries it. What a part does that cannot be saved is written in the kind: `world.define('medkit', { parts: { pickup: { give } } })`. Recipe 10 has the pickup part. A second owner for one part throws `world-part`.
 
-## 21. Procedural architecture: 3D WFC, modular buildings, dungeons and roads (@threedog/arch)
-Zero-dependency `@threedog/arch` (workspace pkg; standalone install: `npm i @threedog/arch`) provides a deterministic TypedArray 3D Wave Function Collapse solver (`createWfcTileset`, `solveWfc3D`, `buildWfcScene`), modular buildings with interior rooms and colliders (`createModularBuilding`), Delaunay+MST 3D dungeons (`generateDungeon`), and seeded city road/block/lot networks (`generateRoadNetwork`), plus `disposeArch` cleanup.
+## 21. Procedural architecture: add a building, check building overlap with inspectLayout, generate roads, dungeons and 3D WFC (@threedog/arch)
+Run `npm i @threedog/arch` for seeded roads, buildings with interiors and colliders, dungeons and 3D WFC. Clean up with `disposeArch`.
+Check building overlap and road clearance with `inspectLayout` from `@threedog/arch/layout`. For sites on the building layer, try `const report = inspectLayout({ sites, roads: roads.edges, rules: { building: { avoid: ['building', 'road'] } } })`. Inspect `report.issues` or draw `report.svg()`. See the package README for terrain and routes.
 ```js fragment
 import { createWfcTileset, solveWfc3D, createModularBuilding, generateDungeon, generateRoadNetwork } from '@threedog/arch';
 

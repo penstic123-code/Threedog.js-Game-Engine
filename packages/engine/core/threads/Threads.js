@@ -86,7 +86,9 @@ class Lane {
     // a reply that cannot be deserialized never reaches onmessage, so its task would hang: same handling as a crash
     slot.w.onmessageerror = () => this._fail(slot, 'a reply could not be deserialized');
     this.workers.push(slot);
-    for (const m of this.bcast.values()) slot.w.postMessage({ id: 0, data: m });
+    // A worker which failed to receive its setup is as unusable as one that failed to start.
+    try { for (const m of this.bcast.values()) slot.w.postMessage({ id: 0, data: m }); }
+    catch (err) { this._fallback(err.message); return null; }
     this._dropLocal();   // the lane has a worker again: the main-thread copy would only keep receiving every broadcast
     return slot;
   }
@@ -104,12 +106,19 @@ class Lane {
     slot.w.terminate(); this.workers.splice(this.workers.indexOf(slot), 1);
     this.restarts++;
     if (++this.fails >= MAX_FAILS) return this._fallback(msg);
-    const mine = [...this.tasks].filter(([, t]) => t.slot === slot);
-    for (const [id, t] of mine) {
-      // Spawning a replacement may itself fail and drain the entire lane.
-      if (!this.tasks.delete(id)) continue;
+    this._resend(slot);
+  }
+  /** Remove the entire affected queue before starting a replacement. If startup
+   * falls back, it cannot take the tail of this queue ahead of its first task. */
+  _resend(slot = null) {
+    const pending = [];
+    for (const [id, t] of this.tasks) if (!slot || t.slot === slot) {
+      this.tasks.delete(id);
+      pending.push(t);
+    }
+    for (const t of pending) {
       if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer));
-      else this._retry(t.msg).then(t.res, t.rej);
+      else (this._send(t.msg) ?? this._runLocal(t.msg)).then(t.res, t.rej);
     }
   }
   /** Give up on workers: stop them all and finish every open task on the main thread (results are the same, only slower); a task that transferred buffers rejects instead (its data is gone) */
@@ -118,12 +127,10 @@ class Lane {
     if (!this.fails) warnOnce(coded('threads-crash', fmt(STRINGS.crashed, { msg, lane: this.name, n: MAX_FAILS })));
     for (const s of this.workers) s.w.terminate();
     this.workers = []; this.max = 0; this.wants = false; clearTimeout(this._watch); this._watch = 0;
-    for (const [id, t] of this.tasks) { this.tasks.delete(id); if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer)); else this._runLocal(t.msg).then(t.res, t.rej); }
+    this._resend();
   }
   /** @internal Tests: kill every worker of the lane at once, as if it had failed for good (the lane runs on the main thread from now on) @param {string} msg */
   crash(msg) { this._fallback(msg); }
-  /** a failed worker's task: tried again on a worker when one can be had, else on the main thread */
-  _retry(msg) { return this._send(msg) ?? this._runLocal(msg); }
   _local() {
     if (!this.handler) {
       // Reserve the setup order now, but only construct a handler for a live lane.
@@ -242,11 +249,10 @@ class Lane {
     this.bcast.delete(key); this.bcast.set(key, msg);
     const old = this.workers; this.workers = [];
     for (const s of old) s.w.terminate();
-    for (const [id, t] of [...this.tasks].filter(([, t]) => old.includes(t.slot))) {
-      if (!this.tasks.delete(id)) continue;
-      if (t.moved) t.rej(codedError('threads-transfer', STRINGS.transfer)); else this._retry(t.msg).then(t.res, t.rej);
-    }
+    // An existing handler needs the new setup first. A handler created during
+    // retry reads the saved broadcasts itself and must not get this one twice.
     if (this.handler) this._queueLocalBcast(msg);
+    this._resend();
   }
   /** Stop the workers; open tasks never settle */
   dispose() { if (this._gone) return; this._gone = true; clearTimeout(this._watch); this._watch = 0; for (const s of this.workers) s.w.terminate(); this.workers = []; this.tasks.clear(); this.bcast.clear(); this.handler = null; this._localReady = null; this.max = 0; this.threads.lanes.delete(this); }

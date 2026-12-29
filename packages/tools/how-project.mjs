@@ -2,11 +2,11 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { metadata } from 'threedog/metadata';
-import { nativeProject } from './project.mjs';
+import { projectPlatform, readJson } from './project.mjs';
 import { pageAttached } from './devinfo.mjs';
 import { esc, gameCodeFiles } from './lib/text.mjs';
 import { installedCalls, read } from './gamemap/text.mjs';
-import { gameRenderer, queryTokens, DOCS, docPath } from './how.mjs';
+import { queryTokens, DOCS, docPath } from './how.mjs';
 import { importTarget } from './how-browse.mjs';
 
 /** Lines of a borrowed example printed by default; a task example from recipe 01 prints whole, it is written short */
@@ -33,15 +33,14 @@ export function routeModules(text) {
 const examplePackages = code => [...new Set([...code.matchAll(/^\s*import\s[^'"]*['"]([^'".][^'"]*)['"]/gm)].map(m => m[1])
   .map(s => s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : s.split('/')[0]))].filter(p => p !== 'three' && p !== 'threedog');
 
-/** What the project at dir has: { calls: module functions its code installs, packages, hasManifest, renderer }, or null when dir is no game */
+/** Static source and manifest hints, or null outside a recognized game. */
 export function projectFacts(dir) {
-  const native = nativeProject(dir);
-  const renderer = native ? 'webgpu' : gameRenderer(dir);
-  if (!renderer) return null;
-  const code = gameCodeFiles(dir).filter(f => !f.includes(`${sep}content${sep}`)).map(read).join('\n'), pkg = join(dir, 'package.json');
-  const hasManifest = existsSync(pkg);
-  const json = hasManifest ? JSON.parse(readFileSync(pkg, 'utf8')) : {};
-  return { renderer, native, hasManifest, calls: new Set(installedCalls(code)), packages: new Set(Object.keys({ ...json.dependencies, ...json.devDependencies })) };
+  const platform = projectPlatform(dir);
+  if (!platform) return null;
+  const files = gameCodeFiles(dir, { typed: platform === 'web' }).filter(f => !f.includes(`${sep}content${sep}`));
+  const calls = new Set(files.flatMap(file => installedCalls(read(file), file)));
+  const pkg = readJson(join(dir, 'package.json'));
+  return { native: platform === 'native', hasManifest: !!pkg, calls, packages: new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies, ...pkg?.peerDependencies })) };
 }
 
 /** The connected page's catalog: { ids: every installed id, hits: lines for this game's own modules a typed word names }; null with no page. Any failure means "no page" */
@@ -107,7 +106,7 @@ export function installLines(s) {
   if (!s.installed.length && !s.absent.length && !s.packages.length) return ['Installed: nothing to install, this is core engine or plain three.js.'];
   if (!s.known) return [`Installed: unknown, no game here (use -w <game>). The route takes ${[...s.absent, ...s.missing.map(m => m.call), ...s.packages].join(', ')}.`];
   const label = s.source === 'source-hint' ? 'Installed (static source hint)' : 'Installed';
-  const out = [s.absent.length ? `${label}: ${s.installed.join(', ') || 'none of it'}. Not installed: ${s.absent.join(', ')}; add to engine.use(...) in main.js.` : `${label}: yes (${s.installed.join(', ') || 'no module needed'}).`];
+  const out = [s.absent.length ? `${label}: ${s.installed.join(', ') || 'none found'}. ${s.source === 'source-hint' ? 'Not found in source' : 'Not installed'}: ${s.absent.join(', ')}. Verify before adding to engine.use(...).` : `${label}: ${s.installed.join(', ') || 'no module needed'}.`];
   const lack = [...s.missing.map(m => `${m.call} (${m.for} requires it)`), ...s.packages.map(p => `npm package ${p}`)];
   out.push(lack.length ? `Missing dependency: ${lack.join(', ')}.` : 'Missing dependency: none.');
   return out;

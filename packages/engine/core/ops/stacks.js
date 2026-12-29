@@ -16,7 +16,7 @@ const entryShape = e => !!e && typeof e === 'object' && typeof e.owner === 'stri
 export class Stacks extends Points {
   _init(engine) {
     super._init(engine);
-    this._pending = {};
+    this._pending = Object.create(null);
     this._timedDirty = false;
     return this;
   }
@@ -99,13 +99,13 @@ export class Stacks extends Points {
         if (!saved(e)) continue;
         list.push({ owner: e.owner, id: e.id, op: e.op, value: e.value, layer: e.layer, clock: e.clock, left: e.until == null ? null : e.until - this._nowOf(e.clock) });
       }
-      if (list.length) out[s.name] = list;
+      if (list.length) Object.defineProperty(out, s.name, { value: list, writable: true, enumerable: true, configurable: true });
     }
     return out;
   }
   /** @internal a load replaces every saved (engine..effect) entry; system / settings / debug entries stay (the menu that holds them is still up) */
   _load(d) {
-    this._pending = {};
+    this._pending = Object.create(null);
     for (const s of this._all.values()) if (s.save !== false && (s.kind === 'number' || s.kind === 'value')) this._loadOne(s, d != null && Object.hasOwn(d, s.name) ? d[s.name] : []);   // [] only when absent: an explicit null is damage, refused by the check
     for (const [k, v] of Object.entries(d ?? {})) if (!this._all.has(k)) {
       if (Array.isArray(v) && v.every(entryShape)) this._pending[k] = v;

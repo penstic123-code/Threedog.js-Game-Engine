@@ -257,8 +257,9 @@ export class Budget {
   _where() {
     const e = this.engine, r = e.renderer, c = e.camera, d = c.getWorldDirection(this._v ??= new THREE.Vector3()), cv = r.domElement;
     const n = (/** @type {number} */ x, k = 1) => Math.round(x * k) / k;
+    const pos = c.parent ? c.getWorldPosition(this._position ??= new THREE.Vector3()) : c.position;
     this._gpu ||= backendFacts(r).gpu ?? '';   // WebGPU knows its adapter only after init: asked again until it answers
-    return `${e.dev.headless ? 'step' : 'live'} ${backendName(r)} ${this._gpu || 'gpu?'} ${cv.width}x${cv.height}@${n(renderRatio(e), 100)} @${n(c.position.x)},${n(c.position.y)},${n(c.position.z)} >${n(d.x, 10)},${n(d.y, 10)},${n(d.z, 10)}`;
+    return `${e.dev.headless ? 'step' : 'live'} ${backendName(r)} ${this._gpu || 'gpu?'} ${cv.width}x${cv.height}@${n(renderRatio(e), 100)} @${n(pos.x)},${n(pos.y)},${n(pos.z)} >${n(d.x, 10)},${n(d.y, 10)},${n(d.z, 10)}`;
   }
   /**
    * This run's numbers in the shape baseline keeps: { where, values: { drawCalls, triangles, cpuMs (live runs), modules: { name: median ms, 0 too } } }.
@@ -316,12 +317,12 @@ export class Budget {
     const e = this.engine, cam = e.camera, out = new Map(), shadows = e.renderer.shadowMap.enabled, shadowCost = Object.values(SHADOW_TYPES).find(t => t.three === e.renderer.shadowMap.type)?.cost ?? 1;
     // shadow passes a caster is drawn in: one per shadow map the renderer draws (each cascade on both renderers), six for a point light
     const passes = Math.max(1, shadowMaps(e.renderer, e.scene).reduce((n, m) => n + m.faces, 0));
-    cam.updateMatrixWorld();
+    cam.updateWorldMatrix(true, false);
     cameraFrustum(cam, this._frustum);
     const walk = (o, tag) => {
       if (!o.visible) return;
       tag = o.userData.budgetTag ?? tag;
-      if ((o.isMesh || o.isPoints || o.isLine || o.isSprite) && (!o.frustumCulled || this._frustum.intersectsObject(o))) {
+      if ((o.isMesh || o.isPoints || o.isLine || o.isSprite) && o.layers.test(cam.layers) && (!o.frustumCulled || this._frustum.intersectsObject(o))) {
         const g = o.geometry, groups = Array.isArray(o.material) ? Math.max(1, g?.groups.length ?? 1) : 1;
         // a caster adds a shadow draw, scaled by the filter's rough cost (estimate: vsm ~1.6x, basic ~0.8x of pcf), once per pass
         // (an upper bound: each light culls to its own shadow box, so a near cascade skips most of the scene)

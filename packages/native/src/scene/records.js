@@ -2,10 +2,11 @@
 // NativeRenderer._renderObjectDirect 先问这里（tryFast）；能走捷径就只往命令流写两条：
 //   PATCH：原生侧把「代表」的逐 RenderObject uniform 组（objectGroup 等非共享组）整块拷进本物体自己的组，再按布局把本物体的世界矩阵、
 //          法线矩阵、世界位置写进去（addon/commands.cpp，法线矩阵的运算照搬 three Matrix3.getNormalMatrix，f64 算完再转 f32）；
-//   上次这条 RenderObject 走 three 原路径时 backend.draw 编出的 DRAW 字（原样重放：pso、顶点 / 索引缓冲、各 bind group 句柄、绘制参数）。
+//   上次这条 RenderObject 走 three 原路径时 backend.draw 编出的 DRAW 字（重放 pso、顶点 / 索引缓冲、各 bind group 句柄和绘制参数。静态实例的首尾范围按相机重算）。
 // 命令在流里的位置就是 three 本来发 draw 的位置，所以嵌套渲染（阴影图）、视口贴图拷贝、共享组（相机）的写入顺序与 three 完全相同，不需要快照或切段。
 //
 // Render objects with the same NodeBuilderState, material and original source share a uniform layout.
+// Only solid overrides with proven inputs (overrideInputs) can also share across sources.
 // For the node types allowed by classify, only transforms and positions vary per object. Other inputs come
 // from the material, the scene, a fixed reference or a constant. The first record for each group and
 // nodeFrame.renderId takes the Three path and supplies that render's representative uniform values.
@@ -24,10 +25,13 @@ import Object3DNode from 'three/src/nodes/accessors/Object3DNode.js';
 import ModelNode, { modelNormalMatrix } from 'three/src/nodes/accessors/ModelNode.js';
 import VelocityNode from 'three/src/nodes/accessors/VelocityNode.js';
 import EnvironmentNode from 'three/src/nodes/lighting/EnvironmentNode.js';
+import { textureMatrix } from 'three/tsl';
 import { materialEnvIntensity, materialEnvRotation, materialRefractionRatio } from 'three/src/nodes/accessors/MaterialProperties.js';
 import { Object3D } from 'three/src/core/Object3D.js';
 import { NodeUpdateType } from 'three/src/nodes/core/constants.js';
 import { Matrix3 } from 'three/src/math/Matrix3.js';
+import { instanceRange } from './instanceRange.js';
+import { setRecordInstances } from '../CommandStream.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 
 const _n3 = new Matrix3();
@@ -44,8 +48,33 @@ const BASE_ON_BEFORE_RENDER = Object3D.prototype.onBeforeRender;
 // 只认这几个具体节点，不按「onReference 返回 material」猜：onObjectUpdate 的回调里读不读 object 从外面看不出来。
 const MATERIAL_SCENE_UNIFORMS = new Set([materialEnvIntensity, materialEnvRotation, materialRefractionRatio]);
 
+// AO and shadow overrides can have the same program but borrow different
+// coverage from their sources. Only share when every live object uniform is
+// patched, or is a checked scalar of Three's solid shadow material.
+function overrideInputs(state, where, patched) {
+  const checks = [];
+  for (const [node, bindings] of where) {
+    if (patched.has(node)) continue;
+    if (!node.isUniformNode || node.updateType !== NodeUpdateType.NONE || typeof node.value !== 'number') return null;
+    const ref = state.updateNodes.find(n => n.node === node);
+    if (ref && !(ref.isMaterialReferenceNode && ref.material === null && ref.property === 'opacity')) return null;
+    for (let i = 0; i < bindings.length; i += 2) {
+      const u = bindings[i + 1];
+      if (u.getType?.() !== 'float') return null;
+      checks.push({ group: bindings[i], offset: u.offset, node: ref ? null : node });
+    }
+  }
+  return checks;
+}
+
+function solidOverride(source, material, checks) {
+  return (checks.length === 0 || material.isShadowPassMaterial === true) &&
+    !source.transparent && !source.alphaTest && !source.alphaHash && !source.alphaMap &&
+    !source.transmission && !source.displacementMap && !source.isNodeMaterial;
+}
+
 /** 一种（NodeBuilderState）的分类结果：能否走捷径、为什么不能、补丁表（非共享 uniform 组序号, 种类, 字节偏移）。按 state 缓存，state 的节点表建好后不变。 */
-function classify(ro) {
+function classify(ro, source) {
   const state = ro.getNodeBuilderState();
   const no = reason => ({ ok: false, reason });
   // EnvironmentNode 在材质自带 envMap 时是 OBJECT 级：updateBefore 只按 frame.material 取 envMap、把 PMREM 贴图换上，只看材质。
@@ -55,6 +84,17 @@ function classify(ro) {
   // 非共享 uniform 组里每个 uniform 节点 -> [组序号, uniform, 组序号, uniform, ...]：同一个节点可能在组里声明两次
   // （顶点与片元阶段各编一份，例如 velocity MRT 下的 modelWorldMatrix），每一处都要补
   const groups = [], where = new Map(), textureUniforms = new Set();
+  let clusterIndex = null;
+  // A MaterialReferenceNode's texture node is shared by every material with
+  // this program. Its value can still belong to the preceding draw. Identify
+  // direct material properties by node identity, never by texture equality.
+  const mapProperties = new Map();
+  for (const ref of state.updateNodes) {
+    if (ref.isMaterialReferenceNode && ref.material === null && ref.node?.isTextureNode &&
+        ref.properties?.length === 1) mapProperties.set(ref.node, ref.properties[0]);
+  }
+  const textureKeys = [];
+  let passTexturesOnly = true;
   for (const bg of ro.getBindings()) {
     for (const b of bg.bindings) {
       if (b.isNodeUniformsGroup) {
@@ -70,18 +110,30 @@ function classify(ro) {
         // TextureNode 的贴图矩阵 / flipY uniform（OBJECT 级）只读 baseNode.value 这张贴图本身（offset / repeat / rotation、图像类型）。
         // 贴图来自材质引用或固定贴图：代表与本物体同材质即同一张贴图；换了贴图由 tryFast 的贴图检查退回
         const base = b.textureNode.getBase();
-        if (base._matrixUniform) textureUniforms.add(base._matrixUniform);
+        textureKeys.push(mapProperties.get(base));
+        // The lighting context can also bind the AO render target in a shadow
+        // shader. Each draw retains its own descriptors and version checks.
+        if (!base.value?.isRenderTargetTexture || mapProperties.has(base)) passTexturesOnly = false;
+        // r188 caches UV uniforms in a private WeakMap keyed by the base node.
+        // Match the actual node, not all mat3 uniforms (user code can read object).
+        if (base.isTextureNode && base.value?.isTexture && base.updateMatrix) textureUniforms.add(textureMatrix(base));
         if (base._flipYUniform) textureUniforms.add(base._flipYUniform);
+      } else if (b.isStorageBuffer && ro.lightsNode?.isClusteredLightsNode === true &&
+                 b.nodeUniform != null && b.nodeUniform === ro.lightsNode._lightIndexes) {
+        // Three tags the view's compute-written index grid as objectGroup. Only
+        // this exact node is common to all draws, never arbitrary user storage.
+        clusterIndex = b.nodeUniform;
       } else if (b.isUniformBuffer || b.isStorageBuffer) {
         if (!(b.groupNode && b.groupNode.shared)) return no(`binding ${b.constructor.name}`);
       }
     }
   }
   if (groups.length === 0) return no('no object uniform group');
-  const patches = [];
+  const patches = [], patched = new Set();
   const patch = (uniformNode, kind) => {
     const w = where.get(uniformNode);
     if (w === undefined) return false;
+    patched.add(uniformNode);
     for (let i = 0; i < w.length; i += 2) patches.push(w[i], kind, w[i + 1].offset * 4);
     return true;
   };
@@ -128,7 +180,8 @@ function classify(ro) {
       } else if (!n.isUniformNode && n.isUniformGroup !== true && n.uniformNode === undefined && n.node === undefined) return no(`timed node ${n.type}`);
     }
   }
-  return { ok: true, reason: '', groupCount: groups.length, patches: Int32Array.from(patches), velocity };
+  const checks = source && passTexturesOnly && !clusterIndex ? overrideInputs(state, where, patched) : null;
+  return { ok: true, reason: '', groupCount: groups.length, patches: Int32Array.from(patches), velocity, clusterIndex, textureKeys, checks };
 }
 
 /** 绘制记录表归 renderer（不挂在 drawingPipeline 上：three 示例与游戏可以换掉 renderer.drawingPipeline，例如 MeshletDrawingPipeline，
@@ -154,9 +207,7 @@ export class RecordTable {
     this._hooked = new WeakSet();
     this._classes = new WeakMap();    // NodeBuilderState -> classify 结果
     this._keys = new WeakMap();           // state -> material -> representative
-    this._overrideKeys = new WeakMap();   // override -> state -> source material -> representative
-    this._mat = new Float64Array(32);   // matrixWorld，有 velocity 时后面跟上一帧矩阵
-    this._mat32 = new Uint32Array(this._mat.buffer);
+    this._overrideKeys = new WeakMap();   // override -> state -> source material (or proven class) -> representative
     // 本帧计数：fast 走了捷径；js 走 three 原路径，按原因分
     this.stats = { frame: -1, fast: 0, js: 0, reasons: new Map() };
   }
@@ -195,6 +246,9 @@ export class RecordTable {
     this._pending = rec;
     // Even with replay disabled, beforeSlow needs the matching record to undo native uniform patches.
     if (!this.enabled) return false;
+    // Single stepping flushes DRAW immediately. No record reaches capture(),
+    // so testing there reported every debug draw as a newly seen object.
+    if (r.backend._stream.step) { this._count('stream step mode'); return false; }
     if (rec === undefined) { this._count('new'); return false; }
     if (rec.cls.ok !== true) { this._count(rec.cls.reason); return false; }
     const ro = rec.ro;
@@ -203,6 +257,16 @@ export class RecordTable {
     if (slot === null || slot.renderId !== renderId || slot.ids === null) { this._count('representative'); return false; }   // 本次 render 这一类还没有代表：本物体当代表
     const geometry = object.geometry;
     if (ro.version !== material.version || (source !== null && ro.sourceMaterialVersion !== source.version)) { this._count('material version'); return false; }
+    if (rec.sharedOverride) {
+      const checks = rec.cls.checks;
+      if (!solidOverride(source, material, checks) || source.side !== rec.side || source.shadowSide !== rec.shadowSide) {
+        this._count('override coverage'); return false;
+      }
+      for (let i = 0; i < checks.length; i++) {
+        const c = checks[i], value = c.node ? c.node.value : material.opacity;
+        if (!Object.is(slot.groups[c.group].buffer[c.offset], Math.fround(value))) { this._count('override scalar'); return false; }
+      }
+    }
     // clippingContext 为 null（three 的背景网格 Background.js 就这样入列）= 不裁剪且永不变：three 的 RenderObject.clippingNeedsUpdate 对 null 恒为 false，
     // 节点也不建裁剪；所以 null 对 null 等价，只有非 null 的才比 version
     if (rec.clipping !== clippingContext || (clippingContext !== null && clippingContext.version !== rec.clippingVersion)) { this._count('clipping'); return false; }
@@ -223,8 +287,32 @@ export class RecordTable {
     // 只有换完再比才知道本物体的绑定还对不对。退回 three 原路径时它再调一次：OBJECT 级的只按材质赋值（重复无害），RENDER / FRAME 级的按 renderId 去重
     const nodes = r._nodes, state = rec.state;
     if (state.updateBeforeNodes.length > 0) nodes.updateBefore(ro);
+    // The grid can grow or be disposed and recreated. Match Three Bindings._update
+    // after updateBefore, even if the native handle number has been recycled.
+    if (rec.cls.clusterIndex !== null) {
+      const node = rec.cls.clusterIndex, a = rec.grid;
+      if (!a || lightsNode?._lightIndexes !== node || node.value !== a ||
+          a.version !== rec.gridVersion || r._attributes.get(a).generation !== rec.gridGeneration) {
+        this._count('cluster grid'); return false;
+      }
+    }
     const tx = rec.textures;
-    for (let i = 0; i < tx.length; i++) { const b = tx[i]; if (b.textureNode.value !== b.texture || b.version !== b.texture.version) { this._count('texture'); return false; } }
+    for (let i = 0; i < tx.length; i++) {
+      const b = tx[i], texture = b.texture;
+      const key = rec.cls.textureKeys[i];
+      if ((key === undefined ? b.textureNode.value : material[key]) !== texture) { this._count('texture'); return false; }
+      if (b.version !== texture.version) {
+        // ClusteredLightsNode rewrites the light data every view. A textureLoad
+        // can reuse its descriptor only after this version has been uploaded.
+        if (rec.cls.clusterIndex && texture === lightsNode._lightsTexture) {
+          if (b.isSampledTexture) {
+            const data = r._textures.get(texture);
+            if (data.version === texture.version && data.generation === b.generation && !data.isDefaultTexture) continue;
+          } else if (b.samplerKey === r.backend._resolveSampler(b, true)) continue;
+        }
+        this._count('texture'); return false;
+      }
+    }
     if (rec.reallocGen !== r.backend._texReallocGen) { this._count('texture realloc'); return false; }
     // 管线：代表在本次 renderId 已为同 (state, material, ctx) 跑过 updateForRender；
     // 只要代表 PSO、ctx、正反面（负缩放）与本记录一致，直接跳过昂贵的 needsRenderUpdate 检查。
@@ -237,19 +325,21 @@ export class RecordTable {
     }
     ro.drawRange = dr;
     ro.group = group;
-    if (this.probe) { this._probe = { rec, expect: this._expected(rec, slot, nodes, ro, object), draw: rec.draw.slice(0, rec.drawLen) }; this._count('probe'); return false; }
-    // PATCH + 重放 DRAW
-    const e = object.matrixWorld.elements, m = this._mat;
-    for (let k = 0; k < 16; k++) m[k] = e[k];
-    const vel = rec.cls.velocity;
-    if (vel !== null) {
-      nodes.getNodeFrameForRender(ro).updateNode(vel);
-      const p = vel.previousModelWorldMatrix.value.elements;
-      for (let k = 0; k < 16; k++) m[16 + k] = p[k];
+    let drawn = rec.instanceCount;
+    if (object.isInstancedMesh) {
+      const range = instanceRange(ro, rec.vertexCount, drawn);
+      drawn = range?.count ?? drawn;
+      setRecordInstances(rec.draw, range?.first ?? 0, drawn);
     }
-    r.backend._stream.recordDraw(rec.ids, slot.ids, rec.cls.patches, vel !== null ? 2 : 1, this._mat32, rec.draw, rec.drawLen);
+    if (this.probe) { this._probe = { rec, expect: this._expected(rec, slot, nodes, ro, object), draw: rec.draw.slice() }; this._count('probe'); return false; }
+    // PATCH + 重放 DRAW
+    const vel = rec.cls.velocity;
+    if (vel !== null) nodes.getNodeFrameForRender(ro).updateNode(vel);
+    r.backend._stream.recordDraw(rec.ids, slot.ids, rec.cls.patches, object.matrixWorld.elements,
+      vel === null ? null : vel.previousModelWorldMatrix.value.elements, rec.draw);
     rec.jsStale = true;
-    r.info.update(object, rec.vertexCount, rec.instanceCount);
+    if (drawn !== rec.instanceCount) r.frame.trimmedInstances += rec.instanceCount - drawn;
+    if (drawn > 0) r.info.update(object, rec.vertexCount, drawn);
     if (state.updateAfterNodes.length > 0) nodes.updateAfter(ro);
     this._count(null);
     return true;
@@ -336,7 +426,7 @@ export class RecordTable {
     if (ro === null || ro === undefined || ro.object !== object || ro.material !== material) return;
     if (rec === undefined || rec.ro !== ro) {
       rec = { ro, dead: false, occlusion: false, onBeforeRender: null, arrayCamera: false, material, ctx: r._currentRenderContext, lightsNode, source: r._currentSourceMaterial, passId, cls: null, state: null, ids: null,
-        draw: null, drawLen: 0, attrs: [], textures: [], jsStale: false, slot: null };
+        draw: null, attrs: [], textures: [], jsStale: false, slot: null };
       let list = this._byObject.get(object);
       if (list === undefined) { list = []; this._byObject.set(object, list); }
       const old = list.findIndex(x => x.material === material && x.ctx === rec.ctx && x.lightsNode === lightsNode && x.source === rec.source && x.passId === passId);
@@ -352,7 +442,7 @@ export class RecordTable {
     if (rec.state !== state) {
       rec.state = state;
       let cls = this._classes.get(state);
-      if (cls === undefined) { cls = classify(ro); this._classes.set(state, cls); }
+      if (cls === undefined) { cls = classify(ro, rec.source); this._classes.set(state, cls); }
       rec.cls = cls;
       rec.ids = null;
     }
@@ -363,7 +453,6 @@ export class RecordTable {
     else if (object.onBeforeRender !== BASE_ON_BEFORE_RENDER) why = 'onBeforeRender';
     else if (ro.camera.isArrayCamera) why = 'ArrayCamera';
     else if (r._currentRenderBundle !== null) why = 'render bundle';
-    else if (backend._stream.step) why = 'stream step mode';
     if (why !== null) { rec.cls = { ok: false, reason: why }; rec.state = null; return; }
     if (rec.cls.ok !== true) return;
     rec.occlusion = object.occlusionTest; rec.onBeforeRender = object.onBeforeRender; rec.arrayCamera = ro.camera.isArrayCamera === true;
@@ -372,19 +461,28 @@ export class RecordTable {
     const jsGroups = rec.groups = [];
     let gi = 0;
     rec.textures.length = 0;
+    rec.grid = null;
     for (const bg of ro.getBindings()) {
       for (const b of bg.bindings) {
         if (b.isNodeUniformsGroup && !b.groupNode.shared) {
           ids[gi++] = backend.get(b).id;
           jsGroups.push(b);
-        } else if (b.isSampler) rec.textures.push(b);
+        } else if (b.isSampler) {
+          rec.textures.push(b);
+        } else if (b.isStorageBuffer && rec.cls.clusterIndex && b.nodeUniform === rec.cls.clusterIndex) {
+          const bound = backend.get(b);
+          if (bound.attribute === b.attribute && bound.generation !== undefined) {
+            rec.grid = bound.attribute;
+            rec.gridVersion = rec.grid.version;
+            rec.gridGeneration = bound.generation;
+          }
+        }
       }
     }
     // DRAW 字
     const len = backend._lastDrawLen;
-    if (rec.draw === null || rec.draw.length < len) rec.draw = new Uint32Array(Math.max(len, 32));
+    if (rec.draw === null || rec.draw.length !== len) rec.draw = new Uint32Array(len);
     rec.draw.set(backend._lastDrawWords.subarray(0, len));
-    rec.drawLen = len;
     rec.pso = backend.get(ro.pipeline).pipeline;
     rec.cw = object.isMesh === true && object.matrixWorld.determinantAffine() < 0;
     rec.reallocGen = backend._texReallocGen;
@@ -402,10 +500,13 @@ export class RecordTable {
     if (index !== null) attrs.push(index, index.version);
     // A shared pass material borrows uniforms such as opacity from its current source.
     let keys = this._keys, owner = ro.material;
+    rec.sharedOverride = rec.source != null && rec.cls.checks !== null && solidOverride(rec.source, ro.material, rec.cls.checks);
     if (rec.source != null) {
       keys = this._overrideKeys.get(ro.material);
       if (keys === undefined) { keys = new WeakMap(); this._overrideKeys.set(ro.material, keys); }
-      owner = rec.source;
+      owner = rec.sharedOverride ? rec.cls : rec.source;
+      rec.side = rec.source.side;
+      rec.shadowSide = rec.source.shadowSide;
     }
     let mats = keys.get(state);
     if (mats === undefined) { mats = new WeakMap(); keys.set(state, mats); }

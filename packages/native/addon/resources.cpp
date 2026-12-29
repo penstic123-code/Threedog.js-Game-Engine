@@ -452,13 +452,14 @@ static void blitTexture2D(ITexture* src, uint32_t smip, uint32_t sz, uint32_t sx
     const auto& dd = dst->getDesc();
     auto pipeline = fullscreenPipeline(g_blit, "blit",
         BindingLayoutDesc().setVisibility(ShaderType::Pixel).setRegisterSpace(0)
-            .addItem(BindingLayoutItem::PushConstants(0, 32)).addItem(BindingLayoutItem::Texture_SRV(0)),
+            .addItem(BindingLayoutItem::PushConstants(0, 16)).addItem(BindingLayoutItem::Texture_SRV(0)),
         R"(
-cbuffer BlitCB : register(b0) { int4 rect; int4 extra; };
+cbuffer BlitCB : register(b0) { int4 rect; };
 Texture2D<float4> src : register(t0);
 float4 main(float4 pos : SV_Position) : SV_Target0 {
     int2 p = int2(pos.xy) - rect.xy + rect.zw;
-    return src.Load(int3(p, extra.x));
+    // The SRV exposes only the source mip, at view-relative level zero.
+    return src.Load(int3(p, 0));
 })", dd.format, false);
     auto dsub = layerSubresource(dd, dmip, dz);
     FramebufferDesc fd;
@@ -472,13 +473,13 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
     if (!bs) fail("createBindingSet(blit) failed");
     rgUseTex(0, src, ssub, ResourceStates::ShaderResource);
     rgUseFramebuffer(fb);
-    rgFn([pipeline, fb, bs, dx, dy, sx, sy, smip, w, h] {   // fb / bs 只活在这次拷贝里，由 lambda 持有到回放
+    rgFn([pipeline, fb, bs, dx, dy, sx, sy, w, h] {   // Keep this copy's framebuffer and bindings alive until replay.
         GraphicsState gs;
         gs.pipeline = pipeline.Get(); gs.framebuffer = fb; gs.bindings = { bs };
         Viewport vp((float)dx, (float)(dx + w), (float)dy, (float)(dy + h), 0.f, 1.f);
         gs.viewport.addViewportAndScissorRect(vp);
         g_cl->setGraphicsState(gs);
-        int32_t pc[8] = { (int32_t)dx, (int32_t)dy, (int32_t)sx, (int32_t)sy, (int32_t)smip, 0, 0, 0 };
+        int32_t pc[4] = { (int32_t)dx, (int32_t)dy, (int32_t)sx, (int32_t)sy };
         g_cl->setPushConstants(pc, sizeof(pc));
         DrawArguments da; da.vertexCount = 3; da.instanceCount = 1;
         g_cl->draw(da);

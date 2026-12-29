@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { answer } from '../how-answer.mjs';
+import { answer, browse } from '../how-answer.mjs';
+import { DOCS, search, queryTokens } from '../how.mjs';
+import { incidentalRecipe } from '../how-reference.mjs';
 import { ROOT, TOOLS } from '../paths.mjs';
 import { shouldQuerySemantic, querySemanticCandidates } from '../lib/semantic-how-adapter.mjs';
 import { nativeFirstScreenHint } from '../lib/native-discovery.mjs';
@@ -13,7 +15,53 @@ import { STATIC_TOOLS } from '../threedog/mcp-extra.mjs';
 export const name = 'Native discovery: offline tasks surface one grounded host route without changing general documentation ranking';
 
 export async function run({ check }) {
+  // A traveller or a crop may be out of sight without being out of the simulation.
+  for (const task of ['simulate distant NPCs', 'offscreen NPC simulation', 'persistent world',
+    'villagers keep working when the player is far away', 'living world', 'engine.world']) {
+    const r = await answer(ROOT, task, { platform: 'native' });
+    check('world records without an optional search component: ' + task,
+      r.text.split('Offline semantic')[0].includes('--schema modules.world') && !r.data.recommended?.mutates, r.text.slice(0, 260));
+  }
+  const worlds = await answer(ROOT, 'world', { platform: 'native' });
+  const stalls = await answer(ROOT, 'avoid first frame shader compilation stutter', { platform: 'native' });
+  check('a mitigation is only a reference, not a claim that every stall is prevented',
+    !stalls.data.recommended && stalls.text.includes('--schema gfx.prepare'), stalls.text);
+  for (const q of ['avoid restoring checkpoint', 'avoid writing inventory', 'avoid shader stutter and GPU readbacks']) {
+    const r = await answer(ROOT, q, { platform: 'native' });
+    check('no action or incomplete prevention guide for ' + q, !r.data.recommended && !r.text.includes('--schema gfx.prepare'), r.text);
+  }
+  const courier = await answer(ROOT, 'persistent NPC simulation and autonomous trade routes', { platform: 'native' });
+  check('a compound task can find simulation without claiming to supply a trade system',
+    !courier.data.recommended && courier.text.includes('--schema modules.world')
+    && /Not confirmed here: .*trade/.test(courier.text), courier.text.slice(0, 300));
+  check('the bare module name distinguishes saved state and background lighting',
+    !worlds.data.recommended && ['modules.world', 'renderProfile.world'].every(k => worlds.text.includes('--schema ' + k)), worlds.text);
+  check('the world browser includes the persistent simulation as well as the distance loader',
+    ['world', 'stream'].every(id => browse('world', ROOT).data.ids.includes(id)));
+  for (const task of ['renderProfile.world', 'stream large world', 'advance simulation without rendering', 'offscreen render target', 'NPC dialogue']) {
+    const r = await answer(ROOT, task, { platform: 'native' });
+    check('world simulation must not displace unrelated topics: ' + task, !r.text.includes('--schema modules.world'), r.text.slice(0, 240));
+  }
   const cases = [
+    ['world.add', 'world.add'],
+    ['engine.world.add', 'world.add'],
+    ['engine.inventory.of', 'inventory.of'],
+    ['engine.gfx.prepare', 'gfx.prepare'],
+    ['engine.jobs', 'services.jobs'],
+    ['farm soil', 'grid.soil'],
+    ['inventory containers', 'inventory.of'],
+    ['use an existing inventory', 'inventory.of'],
+    ['import item counts into backpack', 'inventory.of'],
+    ['prewarm shaders', 'gfx.prepare'],
+    ['streaming geometry upload budget', 'gfx.prepare'],
+    ['validate world layout', 'geometry.layout'],
+    ['check building footprint and slope', 'geometry.layout'],
+    ['prevent placement across a road', 'geometry.layout'],
+    ['draw overhead map', 'geometry.layout'],
+    ['which changes require restart', 'engine.status'],
+    ['profile slow objects', 'profiler.cpu'],
+    ['slow jobs', 'profiler.cpu'],
+    ['profile frame spikes', 'profiler.cpu'],
     ['grid.move', 'grid.move'],
     ['move and rotate furniture on a grid', 'grid.move'],
     ['grid placement', 'grid.place'],
@@ -130,11 +178,24 @@ export async function run({ check }) {
     const r = await answer(ROOT, query, { platform: 'native' });
     const base = await answer(ROOT, query, { platform: 'web', full: true });
     const full = await answer(ROOT, query, { platform: 'native', full: true });
+    // Native --full retains the Native documentation order. Browser-only
+    // chapters can legitimately change the Web list for the same words.
+    const general = full.data.general;
+    const docs = search(DOCS, query, 5, { platform: 'native', renderer: 'webgpu', evidence: true });
+    const incidental = !docs.weak && incidentalRecipe(docs[0], queryTokens(query).concepts);
+    const expectedRoutes = docs.map(h => h.line).filter(line => line !== general?.recommended?.line);
+    const ordered = incidental && !general?.recommended
+      ? general?.weak && general.routes.length === 0 && full.text.includes('No single recipe covers this task')
+      : (docs.weak || !docs.length || general?.recommended?.line === docs[0].line)
+        && expectedRoutes.every((line, i) => general?.routes[i] === line);
     check(query, r.data?.native?.topic === expected && r.text.split('\n')[0].includes(expected)
       && r.data.recommended?.ref === expected && r.data.recommended.line === r.text.split('\n')[0]
       && !base.data?.native && full.data?.native?.topic === expected
       && !/^Recommended \(/m.test(full.text)
-      && JSON.stringify(full.data.general) === JSON.stringify(base.data)
+      && general?.query === query && !general.native
+      && ordered
+      && !general.routes.some(line => /"Browser WebGPU\b/.test(line))
+      && !base.data.routes.some(line => /"Native\b/.test(line))
       && Buffer.byteLength(r.text) <= 4000 && r.text.split('\n').length <= 40, r.text.slice(0, 200));
   }
   const riding = await answer(ROOT, 'Let two players share a vehicle', { platform: 'native' });
@@ -336,12 +397,43 @@ export async function run({ check }) {
     check('path-only Native starter without a live script can list sessions',
       legacy.data?.native?.sessions?.endsWith('threedog-native.mjs" --ctl sessions'), legacy.text);
     const scene = JSON.parse(invoke(['inspect', '--schema', 'live.scene']).stdout);
+    for (const [topic, part] of [['world.add','streaming:true'], ['inventory.of','counts:'], ['gfx.prepare','perFrame:1'],
+      ['geometry.layout','inspectLayout'], ['engine.status','sources.plan'], ['profiler.cpu','slow jobs']]) {
+      const found = invoke(['inspect', '--schema', topic]);
+      check('recommended Native schema path resolves: ' + topic, found.status === 0 && found.stdout.includes(part), found.stderr);
+    }
+    check('bare world still resolves the installable module', JSON.parse(invoke(['inspect', '--schema', 'world']).stdout).call === 'world');
     check('paste setup into the original engine callback and reload via the same CLI',
       scene.setup.includes('engine.hot') && scene.setup.includes('install(engine)')
       && scene.check.includes(legacy.data.native.sessions.replace(/sessions$/, 'reload module stage.mjs')), scene.check);
     mkdirSync(join(game, '.threedog'));
     writeFileSync(join(game, 'package.json'), '{}');
     writeFileSync(join(game, '.threedog', 'run.mjs'), '');
+    const brief = await answer(game, 'building placement furniture');
+    check('placement exposes related example without requiring a second search',
+      brief.data.native?.topic === 'grid.place' && brief.text.includes('modular-building'), brief.text.slice(0, 100));
+    const placement = await answer(game, 'building placement furniture', { full: true });
+    check('placement stays first, with separate assembly and generation references',
+      placement.data.native?.topic === 'grid.place' && placement.text.includes('streaming:true')
+      && placement.text.includes('modular-building') && placement.text.includes('@threedog/arch'), placement.text.slice(0, 500));
+    for (const task of ['build a house walls doors windows roof', 'assemble a cottage from wall pieces', 'how can players build their own house', 'wall pieces']) {
+      const r = await STATIC_TOOLS.how.run(game, { task });
+      check('copyable example without claiming Native support for ' + task,
+        !r.data.recommended && r.data.routes.some(line => line.includes('modular-building'))
+        && r.text.includes('node .threedog/run.mjs tools lib pull modular-building --examples --dry')
+        && r.text.includes('node .threedog/run.mjs tools how --read recipes/16-world.md#21')
+        && /verify Native/i.test(r.text), r.text.slice(0, 500));
+    }
+    const road = await answer(game, 'wet road');
+    check('other copyable techniques use the same catalog', road.text.includes('lib pull wet-road --examples --dry'), road.text);
+    for (const task of ['build a character inventory', 'window resize', 'sunlight leaks through cabin walls',
+      'place a chess piece on a grid', 'building inventory window']) {
+      const r = await answer(game, task);
+      check('no building kit from incidental words in ' + task, !r.text.includes('modular-building'), r.text.slice(0, 250));
+    }
+    const empty = invoke(['lib', 'list', 'modular-building', '--lib', join(game, 'empty-library')]);
+    check('personal library misses point at engine examples without mixing scopes',
+      empty.status === 0 && empty.stdout.includes('empty-library') && empty.stdout.includes('node .threedog/run.mjs tools lib list --examples'), empty.stdout);
     const dispatched = await STATIC_TOOLS.how.run(game, { task: 'reuse a running session' });
     check('dispatcher without a live script can list sessions',
       dispatched.data?.native?.sessions === 'node .threedog/run.mjs native --ctl sessions', dispatched.text);
@@ -361,10 +453,11 @@ export async function run({ check }) {
         cliResult.status === 0 && cliResult.stdout.trim() === r.text && r.data.recommended?.ref === ref
         && note.includes('change game or session state') === mutates && note.includes('advance simulation time') === advances, r.text);
     }
-    for (const id of ['inventory', 'terrainDraw', 'characters']) {
+    for (const id of ['inventory', 'terrainDraw', 'characters', 'world']) {
       const cliCard = invoke(['how', '--card', id]), mcpCard = await STATIC_TOOLS.how.run(game, { card: id });
       check('Native cards separate module calls from startup options: ' + id,
         cliCard.status === 0 && cliCard.stdout.trim() === mcpCard.text
+        && (id !== 'world' || mcpCard.text.includes('streaming'))
         && mcpCard.text.includes('Other required module calls: ' + (id === 'characters' ? 'world()' : 'none'))
         && mcpCard.text.split('\n').includes('node .threedog/run.mjs native --schema modules.' + id), mcpCard.text);
     }

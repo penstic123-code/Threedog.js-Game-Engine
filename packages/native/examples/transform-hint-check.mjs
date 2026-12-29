@@ -1,0 +1,18 @@
+import '../src/register.js';
+import assert from 'node:assert/strict';
+const { Scene, Group, Mesh } = await import('three');
+const { transformHint } = await import('../src/scene/transformHint.js');
+const scene = new Scene(), group = new Group();
+scene.add(group);
+assert.equal(transformHint(scene), null);
+const template = new Mesh();
+for (let i = 0; i < 1100; i++) group.add(template.clone());
+group.visible = false;
+assert.match(transformHint(scene), /1101.*matrixAutoUpdate/);
+assert.equal(group.children[0].matrixAutoUpdate, true);
+scene.matrixWorldAutoUpdate = false;
+assert.equal(transformHint(scene), null);
+scene.matrixWorldAutoUpdate = true;
+group.children.forEach(o => { o.matrixAutoUpdate = false; });
+assert.equal(transformHint(scene), null);
+console.log('transform hint OK');

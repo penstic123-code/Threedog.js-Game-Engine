@@ -1,7 +1,7 @@
 // Verify resource lifetime, rollback and dynamic attachment release through public post handles.
 import assert from 'node:assert/strict';
-import { framePassOf } from '../../engine/render/passCompile.js';
 import { createEngine, runFrames, THREE as T } from 'threedog-native/core';
+const { framePassOf } = await import('../../engine/render/passCompile.js');
 
 const e = createEngine({ headless: true, width: 96, height: 64, saveDir: './out/post-life',
   warp: process.argv.includes('--warp'), renderProfile: 'unlit-flat', ao: true,

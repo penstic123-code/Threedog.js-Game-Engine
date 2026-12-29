@@ -74,6 +74,10 @@ function setupEngineAO(builder) {
 // Lambert / Phong / Toon read only ctx.irradiance for their indirect diffuse (three never feeds them scene.environment); the engine's E takes its place before their own indirect()
 // runs, so the colour, AO and BRDF stay three's. Their models have no indirect specular term (Phong's highlight is direct-only), so there is none to hook.
 // shortcut: no glossy GI reflection on Phong, upgrade by giving its model an indirect specular from the grid radiance when a game needs it
+/**
+ * @template {new (...args: any[]) => import('three/src/nodes/core/LightingModel.js').default} ModelType
+ * @param {ModelType} Model
+ */
 const withEngineIndirect = Model => class extends Model {
   indirect(builder) {
     if (!engineIndirect(builder, E => builder.context.irradiance.assign(E))) {

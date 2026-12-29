@@ -43,7 +43,7 @@ export const MODULES = {
   water: 'a lake and waves',
   weather: 'rain and snow',
   weatherDraw: 'raindrops falling on screen',
-  world: 'things that keep changing while nobody is near',
+  world: 'things that keep changing while nobody is near, such as the simulation of persistent NPCs',
 };
 
 /** engine.<group> -> task words: the groups of docs/api-surface.txt "engine sub-objects" */
@@ -116,7 +116,7 @@ export const CATEGORIES = {
   character: { title: 'Input, characters and camera', ids: `input players characters interactions cameras colliders control view rays ground nav rigid 09-npc-dialogue 13-physics 14-nav 08-animation 15-combat 07-camera 06-control-input 01-start` },
   items: { title: 'Items, quests and game rules', ids: `inventory pickups interactions quests dialogue triggers grids vars ops events random 10-items-quests 03-shared-ops 16-world 04-content-save 15-combat 01-start` },
   time: { title: 'Time, saves, scenes and data', ids: `time calendar saves session flow timeline settings world content level page host jobs 01-start 02-time-events 05-flow 29-modules 16-world 04-content-save` },
-  world: { title: 'Land, water, weather and big worlds', ids: `terrain vegetation water weather sky hlod gen swarm stream 20-models-assets 18-sky-weather-water 19-level-blender 17-terrain-plants 16-world 15-combat` },
+  world: { title: 'Land, water, weather and big worlds', ids: `terrain vegetation water weather sky hlod gen swarm stream world 20-models-assets 18-sky-weather-water 19-level-blender 17-terrain-plants 16-world 15-combat` },
   picture: { title: 'Picture and effects', ids: `gfx fog particles decals photo lightPool terrainDraw vegetationDraw weatherDraw 20-models-assets 23-lighting 26-judge-picture 22-shaders 21-picture-code 24-post 25-particles-decals` },
   screen: { title: 'Sound, screens and text', ids: 'audio music ambience hud ui i18n loading 11-ui 12-audio' },
   tools: { title: 'Files, speed, debugging and sharing', ids: 'assets debugPanel dev net threads 27-perf 28-dev-tools 30-net 31-deploy' },
@@ -224,6 +224,7 @@ export const ROUTES = [
   ['flowers on my own geometry', '20-models-assets.md §7'],
   ['what is under the mouse and is it saved', '04-content-save.md §11'],
   ['huge map that loads as you walk', '16-world.md §7'],
+  ['villagers keep working when the player is far away', '16-world.md §1'],
   ['level made in blender', '19-level-blender.md §1'],
   ['dig and raise the ground', '17-terrain-plants.md §3'],
   ['grass and rock colors on the ground', '17-terrain-plants.md §"Ground color"'],

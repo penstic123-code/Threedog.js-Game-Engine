@@ -18,7 +18,7 @@
 //   { "hints": { "random": false, "timers": false } } (named kinds); one run: THREEDOG_HINTS=off npm run check. Kinds: see KINDS.
 //   A switch that cannot work (an unknown kind, hint-off-file below line 30, a wrong hints value) is reported as its own warning, never silently ignored.
 import { metadata } from 'threedog/metadata';
-import { nativeProject, readJson } from '../project.mjs';
+import { nativeCommands, nativeProject, readJson } from '../project.mjs';
 import { filterNativeHints } from '../lib/native-hint-platform.mjs';
 import { walk, lines, codeOnly, rel, ROOT, P, REAL_TIME_TAGS as TAGS } from './_lib.mjs';
 import { isArtFile } from '../paths.mjs';
@@ -116,7 +116,8 @@ export default {
         const h = pkg?.threedog?.hints;
         const active = activeKinds(h);
         if (parent) for (const k of active) if (!parent.has(k)) active.delete(k);
-        settings.set(prefix, { active, native: nativeProject(`${ROOT}/${prefix}`, pkg) });
+        const dir = `${ROOT}/${prefix}`, native = nativeProject(dir, pkg);
+        settings.set(prefix, { active, native, tools: native && nativeCommands(dir).tools });
         for (const msg of hintsConfigProblems(h)) out.push({ level: 'warn', file: pj, line: 1, kind: 'switch', msg, fix: `"threedog": { "hints": { "${KINDS[0]}": false } }` });
       }
       return settings.get(prefix);
@@ -128,12 +129,19 @@ export default {
     for (const f of files) {
       if (/(^|\/)(tests|docs|scripts)\//.test(f)) continue;
       const game = f.startsWith(P.GAMES_REL + '/') ? f.split('/').slice(0, 2).join('/') + '/' : null;
-      const { active, native } = settingOf(game ?? '', rootSet);
+      const { active, native, tools } = settingOf(game ?? '', rootSet);
       if (!active.size) continue;
       let text; try { text = lines(f).join('\n'); } catch { continue; }
       const findings = scanText(text, active, { art: isArtFile(f) });
       // Source text cannot establish which optional services a running project enabled.
-      for (const r of native ? filterNativeHints(findings, { mode: 'check' }) : findings) out.push({ ...r, file: f });
+      for (const r of native ? filterNativeHints(findings, { mode: 'check' }) : findings) {
+        // Native starters can have no tools binary on PATH. Keep the same recipe and use their dispatcher.
+        if (tools && r.short) {
+          r.short = r.short.replace(/\bthreedog how /, tools + 'how ');
+          r.fix = r.fix.replace(/\bthreedog how /, tools + 'how ');
+        }
+        out.push({ ...r, file: f });
+      }
     }
     return out;
   },

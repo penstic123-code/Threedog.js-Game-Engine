@@ -1,6 +1,8 @@
 // Read a reference and rank shared documentation for a Native query.
-import { nativeCommands, nativeProject } from './project.mjs';
-import { openSection, search, queryTokens, conceptHit, readSection, docEntries, firstRoute, clip, DOCS } from './how.mjs';
+import { nativeCommands, projectPlatform } from './project.mjs';
+import { nativeLookup } from './lib/native-discovery.mjs';
+import { openSection, search, queryTokens, conceptHit, readSection, entriesForHost, firstRoute, clip, rankLibrary, recipeForHost, DOCS } from './how.mjs';
+import { listExamples } from './examples.mjs';
 import { docReadCommand } from 'threedog/error-hints';
 import { readField } from './how-field.mjs';
 import { categoryLines } from './how-browse.mjs';
@@ -10,16 +12,30 @@ import { MODULES, fileOf, routeModules } from './how-project.mjs';
 /** The whole answer stays within the output-length rule (docs/testing/tool-output-sizes.md): the section text gets what the other lines leave of it */
 export const ANSWER_MAX = 4000, ANSWER_LINES = 40;
 
+export function nativeTopicLines(card) {
+  const lines = [`Native (${card.host}) · ${card.topic} — ${card.summary}`];
+  const effects = [card.mutates && 'change game or session state', card.advances && 'advance simulation time'].filter(Boolean);
+  if (effects.length) lines.push('Calling this method can ' + effects.join(' and ') + '.');
+  return lines;
+}
+
 /** threedog how --read <pointer>: one section of the docs, cut to the output rule unless full; a name with no .md (InteractPart.once) is one API entry (how-field.mjs) */
-export function readDoc(ref, { full = false, dir = null } = {}) {
-  const project = dir && nativeProject(dir), tools = project ? nativeCommands(dir).tools : 'threedog ';
+export function readDoc(ref, { full = false, dir = null, platform = dir && projectPlatform(dir) } = {}) {
+  const project = dir && platform === 'native', tools = project ? nativeCommands(dir).tools : 'threedog ';
   const notice = project ? 'Shared reference. Verify Native setup with ' + nativeCommands(dir).schema + 'services.\n' : '';
   if (ref && !/\.md\b/i.test(ref) && /^[\w$.()]+$/.test(ref.trim())) {
     const f = readField(DOCS, ref);
+    if (project && 'near' in f) {
+      const card = nativeLookup(ref, dir).hint;
+      if (card && card.topic.toLowerCase() === ref.trim().toLowerCase()) {
+        return { ok: true, text: [...nativeTopicLines(card), 'Offline schema: ' + card.schemaCommand].join('\n'),
+          data: { ref: card.topic, native: card, cut: false } };
+      }
+    }
     if ('near' in f) return { ok: false, text: `No API name "${ref}".${f.near.length ? ` Close: ${f.near.join(', ')}.` : ''} Try ${tools}how "<task words>", or a page: ${tools}how --read api/<module>.md`, data: null };
     return { ok: true, text: notice + [f.text, f.more.replace(/\bthreedog how /, tools + 'how ')].join('\n'), data: { ref: f.ref, cut: false } };
   }
-  const r = ref && readSection(DOCS, ref, full ? { max: Infinity } : { max: ANSWER_MAX - 200 - Buffer.byteLength(notice), maxLines: ANSWER_LINES - (project ? 2 : 1) });   // 200: room for the line that gives the full command
+  const r = ref && readSection(DOCS, ref, full ? { platform, max: Infinity } : { platform, max: ANSWER_MAX - 200 - Buffer.byteLength(notice), maxLines: ANSWER_LINES - (project ? 2 : 1) });   // 200: room for the line that gives the full command
   if (!r) return { ok: false, text: `No section "${ref}". A pointer is a docs path, optionally with §<number> or §"<heading start>" (threedog how prints them), or an API name (InteractPart.once).`, data: null };
   return { ok: true, text: notice + [r.text, ...(full ? [] : [r.more.replace(/\bthreedog how /, tools + 'how ')])].join('\n'), data: { ref: r.ref, cut: r.more.startsWith('…') } };
 }
@@ -102,7 +118,7 @@ function docLead(route, concepts, primary) {
   if (!route?.title || route.coverage < .45 || incidentalRecipe(route, concepts)) return;
   const opening = recipeIntro(route);
   if (!primary && !opening) return;
-  const section = route.ref && readDoc(route.ref);
+  const section = route.ref && readDoc(route.ref, { platform: 'native' });
   const excerpt = route.plain ? route.line : section?.ok ? section.text : '';
   if (/^recipes\//.test(route.ref) && /\b(?:npm run dev|dev server|localhost:\d+)\b/i.test(excerpt.slice(0, 400))) return;
   const direct = concepts.filter(c => conceptHit(route.text, c) > .8 && conceptHit(excerpt, c) > .8);
@@ -126,7 +142,7 @@ function docLead(route, concepts, primary) {
 function indexLead(task) {
   const { concepts } = task;
   if (concepts.length < 2) return;
-  const rows = docEntries(DOCS).filter(e => ['recipe', 'api', 'AI.md'].includes(e.src) || e.plain);
+  const rows = entriesForHost(DOCS, 'native').filter(e => ['recipe', 'api', 'AI.md'].includes(e.src) || e.plain);
   const sections = rows.filter(e => e.src === 'recipe');
   const terms = concepts.map(c => {
     // Same IDF idea as general search, but only literal terms and inflections,
@@ -154,7 +170,7 @@ function indexLead(task) {
     const open = row.src === 'AI.md' ? openSection(sections, row.where, task) : row;
     const symbol = row.plain && /\bengine(?:\.\w+)+(?=\()/.exec(row.use)?.[0];
     const ref = symbol || (api ? title : open?.ref ?? row.where);
-    const section = readDoc(ref);
+    const section = readDoc(ref, { platform: 'native' });
     if (!section?.ok || (index && !index.hit(section.text))) continue;
     const lines = recipe ? proseLines(section.text).flatMap(clauses) : [row.use];
     for (const line of lines) {
@@ -189,10 +205,33 @@ function indexLead(task) {
   return best;
 }
 
+// Copyable source is a reading lead only. Neither a matching topic nor a
+// recipe implies the example is installed or verified on Native.
+export function exampleReferences(dir, q, topic) {
+  let list;
+  try { list = listExamples(undefined, { topic }); } catch { return []; } // Older installations may lack the example catalog.
+  if (!list.length) return [];
+  // A placement topic covers many tasks, e.g. board games as well as buildings.
+  const candidates = topic ? list.filter(e => queryTokens(q).concepts.some(c => conceptHit(e.name, c) > .8))
+    : rankLibrary(list, q, { examples: true });
+  const { tools } = nativeCommands(dir), refs = [];
+  for (const e of candidates.slice(0, 2)) {
+    refs.push({ line: `Engine example (verify Native compatibility) · ${e.name} — ${clip(e.summary, 160)}`,
+      command: tools + 'lib pull ' + e.name + ' --examples --dry' });
+    const ref = e.related?.recipe, section = ref && readSection(DOCS, ref);
+    if (section) {
+      const heading = section.text.split('\n', 1)[0].replace(/^#+\s*/, '');
+      if (!recipeForHost(heading, 'native')) continue;
+      refs.push({ line: 'Shared recipe (verify Native prerequisites) · ' + heading, command: tools + 'how --read ' + ref });
+    }
+  }
+  return refs.slice(0, 2);
+}
+
 // General docs are useful on Native too, but separate hits cannot vouch for
 // one another. Keep web starter code and installation guesses out of that
 // first screen. --full still provides the original general search.
-export function nativeReference(dir, q, { unavailable, constrained, related, unconfirmed, lead, guide, choices, mentions, targets, limit }) {
+export function nativeReference(dir, q, { unavailable, constrained, related, unconfirmed, lead, guide, choices, mentions, targets, limit }, hasExamples = false) {
   const data = { query: q, weak: true, recommended: null, observations: [], routes: [] };
   const { schema, tools } = nativeCommands(dir);
   if (targets) {
@@ -221,9 +260,17 @@ export function nativeReference(dir, q, { unavailable, constrained, related, unc
     return { ok: true, text: lines.join('\n'), data };
   }
   const task = guide?.task ?? q;
-  const hits = !unavailable && (!constrained || guide) && search(DOCS, task, 5, { renderer: 'webgpu', evidence: true });
+  const hits = !unavailable && (!constrained || guide) && search(DOCS, task, 5, { platform: 'native', renderer: 'webgpu', evidence: true });
   const tokens = queryTokens(task), { concepts } = tokens;
   const main = hits && firstRoute(hits, false);
+  // An indexed API identifier can occur well below the excerpt cutoff.
+  // Link to the owning chapter without treating it as a Native capability.
+  if (!constrained && main?.ref?.startsWith('recipes/') && /^[\w$.]+$/.test(task)
+      && main.text.includes('`' + task + '`') && readDoc(main.ref).ok) {
+    data.routes.push(main.line);
+    const command = docReadCommand(main.ref).replace(/^threedog /, tools);
+    return { ok: true, text: 'Shared reference (verify Native setup) · ' + main.line + '\n' + command, data };
+  }
   let match = docLead(main, concepts, true);
   if (!match && main && !constrained && !lead) {
     for (const hit of hits.slice(1)) {
@@ -273,11 +320,12 @@ export function nativeReference(dir, q, { unavailable, constrained, related, unc
       const read = api ? tools + 'how --read ' + ref : docReadCommand(ref).replace(/^threedog /, tools).replace(/ --full$/, '');
       return [line, text, read];
     }
-    const categories = categoryLines(DOCS, { compact: true });
+    const miss = `No reliable Native recommendation for "${q}".`;
+    if (hasExamples) return { ok: true, text: miss, data };
     return { ok: true, text: [
-      `No reliable Native recommendation for "${q}".`,
+      miss,
       ...(unavailable ? ['Native index unavailable. Check THREEDOG_NATIVE_DIR.'] : []),
-      'Browse by purpose without launching the game:', tools + 'how --browse <category>', ...categories,
+      'Browse by purpose without launching the game:', tools + 'how --browse <category>', ...categoryLines(DOCS, { compact: true }),
       'All topics and API names: ' + tools + 'how --browse',
     ].join('\n'), data };
   }

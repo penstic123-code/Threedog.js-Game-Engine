@@ -6,5 +6,6 @@ export * from './wfc.js';
 export * from './building.js';
 export * from './dungeon.js';
 export * from './roads.js';
+export * from './layout.js';
 
 export function disposeArch(object3d: THREE.Object3D | null | undefined): void;

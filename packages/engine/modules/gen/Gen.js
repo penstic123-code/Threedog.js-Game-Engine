@@ -336,7 +336,7 @@ export class Gen {
     if (o.sync) return this._local(msg);
     if (info.bundled && this.e.threads && this.lane().describe().where === 'workers') return this.lane().run(msg);
     // A plain await gen.get() must also work before start and in a stepped host without a running frame loop.
-    return this.e.jobs && (o.stream || this.e.jobs.live) ? this.e.jobs.add(this._local.steps(msg), { priority: o.priority }) : Promise.resolve().then(() => this._local(msg));
+    return this.e.jobs && (o.stream || this.e.jobs.live) ? this.e.jobs.add(this._local.steps(msg), { priority: o.priority, label: 'gen:' + msg.kind }) : Promise.resolve().then(() => this._local(msg));
   }
 
   /** @internal the gen lane, made on first use: workers come from engine.threads' one budget */

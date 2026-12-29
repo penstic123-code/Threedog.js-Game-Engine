@@ -254,7 +254,7 @@ hills.factor[0] = 0.4;  // read each frame; hills.remove() puts the mesh back as
 - A perspective camera throws `camera-option`: it has real parallax already. Nothing that collides should get it: the picture slides, the collider does not. A Tiled map's `parallaxx` / `parallaxy` layers and image layers go through this same call (`grids.loadTiled`).
 - Cut-out art uses `alphaTest`, not `transparent`: the depth buffer decides what hides what, no sorting.
 
-**What to leave out at pixel scale.** AO and bloom smear across hard pixel edges when one art pixel covers several screen pixels: leave them out of `picture/post.js` (add one back if the art wants it). (The antialias settings row: see "The menu follows" above.)
+**Pixel art.** AO and bloom can soften hard pixel edges. Disable AO in the post chain and skip bloom in the starter's `picture/index.js` if you want crisp edges.
 
 **Lighting a sprite from its silhouette.** A flat plane lights flat. A normal map made from the sprite's outline rounds its edge with no drawing work: height is the distance from each texel to the nearest transparent one, blurred; the normal is its slope. A painted one goes in the same slot.
 ```js fragment

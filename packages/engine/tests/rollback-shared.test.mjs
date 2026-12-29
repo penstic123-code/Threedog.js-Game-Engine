@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { rollbackPoint, restoreParts } from '../core/saves/saveApply.js';
+import { StateReplace } from '../core/saves/stateReplace.js';
+
+for (const atomic of [false, true]) test('in-memory rollback isolates shared views inside collections, atomic=' + atomic, () => {
+  const buffer = new SharedArrayBuffer(16), live = new Uint8Array(buffer, 3, 4);
+  live.set([1, 2, 3, 4]);
+  const rows = new Map(), set = new Set([rows, live]);
+  rows.set(live, set);
+  rows.set(buffer, { view: new DataView(buffer, 4, 2) });
+  let restored;
+  const part = { atomic, save: () => ({ rows, live }), load: data => { restored = data; } };
+  const engine = { events: { _scopes: [] } };
+  const saves = { engine, _replace: new StateReplace(engine), providers: new Map([['rows', part]]) };
+  const snap = rollbackPoint(saves, 'test', { atomic });
+  live.fill(0);
+  assert.deepEqual(restoreParts(saves, snap, 'test'), []);
+  assert.deepEqual([...restored.live], [1, 2, 3, 4]);
+  const [[key, links], [backing, { view }]] = restored.rows;
+  assert.deepEqual([...key], [1, 2, 3, 4]);
+  assert.equal(key, restored.live);
+  assert.equal(backing, key.buffer);
+  assert.equal(view.buffer, backing);
+  assert.deepEqual([view.byteOffset, view.byteLength, view.getUint8(0)], [4, 2, 2]);
+  assert(links.has(key) && links.has(restored.rows));
+  view.setUint8(0, 9);
+  assert.equal(restored.live[1], 9);
+  assert.equal(live[1], 0);
+});

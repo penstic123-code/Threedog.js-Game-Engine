@@ -20,5 +20,5 @@
 - `--schema renderProfile.world` 查日光，`--schema material.surface` 查自绘受光。画风归项目。无影先查光源、投影和接收面。有影但太淡，固定机位比较主光与补光。偏色查太阳、雾和贴图乘色。
 
 连续取景先用 `npm.cmd run live -- sessions` 查已有会话。核对项目、PID、加载内容与状态，复用匹配会话。没有匹配会话时，在独立终端启动并保持 `npm.cmd start -- --dev --headless`，用 `npm.cmd run live -- status --timeout 30000` 等待就绪。场景陈设写在已注册的 `stage.mjs`，玩家状态留在入口。修改后执行 `npm.cmd run live -- reload module stage.mjs`，再用 `npm.cmd run live -- shot view.png 3` 推进 3 帧并截图。首次重载核对 PID 不变、画面变化和游戏状态保留。只关闭自己启动的会话 `npm.cmd run live -- engine.quit`。多会话加 `--pid 数字`。
-用 `node .threedog/run.mjs live status` 核对 sources.differences。普通入口和依赖改动需重启。热模块改动用对应 reload 或已有监听，见 `npm.cmd run --silent schema -- live`。unknown、安装失败、启动参数、资源与存档要单独查证。无绘制推进或相机改变后，用 `RPC capture.frame` 的 `render:true` 在当前时刻重绘再读像素。
+用 `node .threedog/run.mjs live status` 核对 sources.plan 和 sources.differences。改动前看 restartOnly 和 sources.hot，改动后按 plan.action 处理。普通入口和依赖改动需重启。热模块可将 plan.reload 各项交给 engine.reload，或用已有监听，见 `npm.cmd run --silent schema -- live`。unknown、安装失败、启动参数、资源与存档要单独查证。无绘制推进或相机改变后，用 `RPC capture.frame` 的 `render:true` 在当前时刻重绘再读像素。
 只看一次或需要冷启动时用 `npm.cmd run shot -- view.png --frames 35 --headless`。画面异常或卡顿查 `--schema handoff.pixel` 或 `--schema handoff.bench`。

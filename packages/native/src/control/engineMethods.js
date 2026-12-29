@@ -59,7 +59,7 @@ export function registerEngineMethods(reg, engine, ctx) {
   }
 
   reg.register('engine.status', {
-    summary: 'Check live session status and loaded code for a mismatch between runtime and disk with sources:true. Use detail:true for full diagnostics. Omit both for a lightweight heartbeat.',
+    summary: 'Check live session status and loaded code for a mismatch between runtime and disk, including which changes require a restart. Pass sources:true for sources.plan or detail:true for full diagnostics. Omit both for a lightweight heartbeat.',
     params: { detail: { type: 'boolean' }, sources: { type: 'boolean' } },
     handler({ detail = false, sources = false }) {
       const faults = engine.faults?.describe();

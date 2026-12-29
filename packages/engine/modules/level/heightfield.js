@@ -28,7 +28,7 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3
  * sharpEdge corner-height difference within a cell (m) above which it is a cliff/wall edge: no interpolation, take the nearest corner,
  *           otherwise a 2 m platform edge would smear into a 0.5 m wide slope the character could climb in tiny steps
  */
-export function buildHeightfield(meshes, { cellSize = 0.5, outside = 0, maxCells = 4e6, typeOf = () => 'default', sharpEdge = 0.6, layerGap = LAYER_GAP, stepUp = STEP_UP } = {}) {
+export function buildHeightfield(meshes, { cellSize = 0.5, outside = 0, maxCells = 4e6, typeOf = (_mesh, _materialIndex) => 'default', sharpEdge = 0.6, layerGap = LAYER_GAP, stepUp = STEP_UP } = {}) {
   if (!(cellSize > 0 && Number.isFinite(cellSize) && Number.isSafeInteger(maxCells) && maxCells >= 4))
     throw codedError('level-size', 'A heightfield needs a finite positive cellSize and space for at least a 2 by 2 grid');
   const bounds = new THREE.Box3();

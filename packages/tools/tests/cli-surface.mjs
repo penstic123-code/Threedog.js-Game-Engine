@@ -2,7 +2,7 @@
 // Why a unit test: each of these failed silently in a real session (Git Bash turned "/" into "C:/Git/", `shot --out` was ignored, `threedog catalog`
 // at the repo root said "no dev server" while a game's ran, a 21 KB art generator was "too big", `threedog hold` was missing from COMMANDS.md; it is now `press --for`).
 import { appendFileSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
@@ -176,18 +176,26 @@ export async function run({ check }) {
   const before = workspaces().filter(w => devServerInfo(w).state === 'live');
   if (before.length) check('live pick (skipped: a real dev server runs here)', true);
   else {
-    const gamesDir = join(ROOT, 'games'), hadGames = existsSync(gamesDir), made = ['zz-live-a', 'zz-live-b'];
-    const fake = g => { const d = join(gamesDir, g); mkdirSync(join(d, '.threedog'), { recursive: true }); writeFileSync(join(d, 'package.json'), `{"name":"${g}","private":true}\n`); return d; };
+    const gamesDir = join(ROOT, 'games'), hadGames = existsSync(gamesDir), made = [];
+    mkdirSync(gamesDir, { recursive: true });
+    const fake = g => {
+      const d = mkdtempSync(join(gamesDir, g + '-'));
+      made.push(d);
+      mkdirSync(join(d, '.threedog'));
+      writeFileSync(join(d, 'package.json'), `{"name":"${g}","private":true}\n`);
+      return d;
+    };
     try {
       const a = fake('zz-live-a');
       writeFileSync(join(a, '.threedog/dev.json'), JSON.stringify({ port: 5999, pid: process.pid }));
-      fake('zz-live-b');
+      const b = fake('zz-live-b');
       check('one live dev server: the bridge talks to it from the repo root', workspaceFor(undefined, { cwd: ROOT, live: true }) === a);
       check('without live (shot, build tools) the fallback stays', workspaceFor(undefined, { cwd: ROOT }) === ENGINE);
-      writeFileSync(join(gamesDir, 'zz-live-b/.threedog/dev.json'), JSON.stringify({ port: 5998, pid: process.pid }));
-      check('two live dev servers: the error lists both and says -w', /2 dev servers are running \(games\/zz-live-a, games\/zz-live-b\): pick one with -w/.test(throws(() => workspaceFor(undefined, { cwd: ROOT, live: true }))));
+      writeFileSync(join(b, '.threedog/dev.json'), JSON.stringify({ port: 5998, pid: process.pid }));
+      check('two live dev servers: the error lists both and says -w', throws(() => workspaceFor(undefined, { cwd: ROOT, live: true }))
+        .includes(`2 dev servers are running (games/${basename(a)}, games/${basename(b)}): pick one with -w`));
     } finally {
-      for (const g of made) rmSync(join(gamesDir, g), { recursive: true, force: true });
+      for (const d of made) rmSync(d, { recursive: true, force: true });
       leaveGames(hadGames);
     }
   }
@@ -196,17 +204,18 @@ export async function run({ check }) {
   check('art files: picture/, style/, art/, assets.js, art.js; gameplay files are not', ['games/g/picture/lights.js', 'games/g/style/index.js', 'games/g/art/tree.js', 'games/g/assets.js', 'games/g/art.js', 'style/index.js'].every(isArtFile)
     && !['games/g/main.js', 'games/g/content/items.js', 'games/g/party.js'].some(isArtFile));
   {
-    const gamesDir = join(ROOT, 'games'), hadGames = existsSync(gamesDir), d = join(gamesDir, 'zz-size');
+    const gamesDir = join(ROOT, 'games'), hadGames = existsSync(gamesDir);
+    mkdirSync(gamesDir, { recursive: true });
+    const d = mkdtempSync(join(gamesDir, 'zz-size-')), prefix = `games/${basename(d)}/`;
     const body = n => '// filler\n' + 'export const v = [' + '0.123, '.repeat(n) + '];\n';
     try {
-      mkdirSync(d, { recursive: true });
       writeFileSync(join(d, 'package.json'), '{"name":"zz-size","private":true}\n');
       writeFileSync(join(d, 'art.js'), body(4000));    // ~28 KB: over 24 KB, under the 48 KB error limit
       writeFileSync(join(d, 'logic.js'), body(4000));
       writeFileSync(join(d, 'assets.js'), body(8000));  // ~56 KB: over it
       (await import('../rules/_lib.mjs')).freshRun();   // a check earlier in this process listed games/ before this game existed
-      const R1 = (await import('../rules/R01-file-size.mjs')).default.run().filter(r => r.file.startsWith('games/zz-size/'));
-      const at = f => R1.find(r => r.file === `games/zz-size/${f}`);
+      const R1 = (await import('../rules/R01-file-size.mjs')).default.run().filter(r => r.file.startsWith(prefix));
+      const at = f => R1.find(r => r.file === prefix + f);
       check('a 28 KB art.js gets no size warning; the same size in a gameplay file still does', !at('art.js') && at('logic.js')?.level === 'warn', JSON.stringify(R1));
       check('[guard] game code over 48 KB is a warning, never an error', at('assets.js')?.level === 'warn' && !R1.some(r => r.level === 'error'), JSON.stringify(R1));
     } finally {

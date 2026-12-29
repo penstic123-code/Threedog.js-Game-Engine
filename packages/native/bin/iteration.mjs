@@ -7,7 +7,7 @@ export function iteration(ctl = 'npm run live --') {
     summary: 'Reuse a running dev session or start a headless one. Check the project, PID, loaded code and starting state first.',
     start: `Check ${ctl} sessions first. If no matching session exists keep npm start -- --dev --headless running in a separate terminal. Omit --frames and --shot. Use a trusted local project only.`,
     inspect: `${ctl} status --timeout 30000 waits for registration and readiness without stepping. Omit --timeout for immediate status. Check PID, sources.differences and startup.phases (ms). setup is project work before start. initParts.host splits device and pipeline costs.`,
-    sources: 'A match covers resolved local JS and applied hot code. Inspect unknowns and failed installs. After a failed install, even a successful retry cannot prove cleanup. Follow restart actions. Check launch options, assets and state separately.',
+    sources: 'Before editing, check sources.sourceRoot, sources.hot and sources.plan.restartOnly. After editing follow sources.plan.action. For reload, pass each plan.reload row to engine.reload, then check status again. Restart for entry, plain imports or failed installs. Inspect unknowns. A match covers tracked local JS and applied hot code only. Check launch options, assets and state separately.',
     capture: `${ctl} shot view.png 3   (advance 3 frames from CURRENT state and capture, not a fresh replay)`,
     redraw: 'After a no-draw step or camera change use capture.frame with render:true to redraw without advancing game time. Pixel reads require a matching drawTick and view.',
     ...(fast && { fast: `For repeated calls replace ${ctl} with ${fast} in newly initialized projects.` }),

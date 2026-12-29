@@ -311,21 +311,19 @@ engine.onRender(() => { gpu.compute(fall); });  // the shader here, so it runs o
 snow.frustumCulled = false;  // the sprite's own bounds know nothing of the flakes
 ```
 
-Many instances, most of them off screen: `gpuCull(mesh, engine.camera)` from `threedog/tsl` keeps the draw to what the camera sees. The InstancedMesh holds the full count; the GPU
-tests every instance against the frustum and draws only the visible ones.
+With many off-screen instances, use `gpuCull` to test each against the camera frustum on the GPU.
 ```js fragment
 import { gpuCull } from 'threedog/tsl';
 // forest: an InstancedMesh with all its matrices already set; castShadow, so name the lights that draw its shadows
 const cull = gpuCull(forest, engine.camera, { shadowLights: [engine.gfx.lights.sun] });
 engine.onRender(() => { cull.update(/** @type {any} */ (engine.renderer)); });  // once per drawn frame, before the draw
 ```
-It needs the WebGPU backend: on WebGL2 `update` throws `[gpu-cull-webgpu]`, and there the plain InstancedMesh is the answer. Shadows: the shadow pass draws the same kept set,
-so a `castShadow` mesh also keeps every instance whose shadow can fall into the view (a directional light: the instance swept along the light; a point or spot light: within its
-range). That is why `shadowLights` is required for a `castShadow` mesh (`[gpu-cull-shadow-lights]` otherwise; `[]` when no light casts on it); lights with `castShadow` off, or a
-renderer with `shadowMap.enabled` off, add nothing. Instances kept only for their shadow are also vertex-shaded in the main pass: a low sun keeps a long band behind the view.
-The lights are fixed when `gpuCull` is made: to cast from a different light, `dispose()` and make it again (a light's place and `castShadow` may change any frame).
+On WebGL2 use ordinary instancing. `update` throws `[gpu-cull-webgpu]` there. A `castShadow` mesh requires `shadowLights` (`[gpu-cull-shadow-lights]` if omitted, `[]` if none).
+Both passes keep potential casters along a directional light or within a point or spot light's range. A low sun can add many vertices to the main pass.
+Lights with `castShadow` off and renderers with `shadowMap.enabled` off add none. Lights can move and toggle. To change the list, dispose and recreate the handle.
 A kept shadow (`engine.gfx.shadows.add({ kind: 'cache' })`) never keeps a `gpuCull` mesh: what it draws follows the camera, so it draws with the moving things every shadow frame.
-Use one handle per mesh. It copies the geometry for its indirect draw and snapshots the instance matrices. Move the mesh or its parents freely.
+Use one handle per mesh, one non-wireframe material and a fixed set of matrices. Move the mesh or its parents freely.
+For partial draws call `mesh.geometry.setDrawRange(start, count)` on the handle's private copy before `cull.update(renderer)`.
 For per-instance colors, morphs or custom instance attributes, keep the ordinary instanced draw. Disposal restores the original geometry, matrices and culling mode.
 While active it replaces `instanceMatrix` with a GPU buffer, so a CPU `Raycaster` cannot pick these instances. `readVisibleCount(renderer)` reads the kept count back (a GPU read,
 for tests and tools). Swarm does not use it; a swarm teaches picking.

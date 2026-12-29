@@ -23,6 +23,16 @@ export async function run({ check }) {
   check('the scenario reached its step (setup)', stepped >= 2, JSON.stringify(failed));
   check('a step on a frozen page fails the scenario, as threedog step does', stepped >= 2 && failed.some(f => /frozen|0 of/i.test(f)), JSON.stringify(failed));
 
+  // Exercise the serialized until loop beyond its initial read, including the injected async step.
+  Object.assign(page, { stream: { ready: true }, jobs: { pending: 0 } });
+  page._tools.commits = { pending: 0 };
+  page._tools.step = async seconds => { await Promise.resolve(); page.time.tick += Math.round(seconds * 60); };
+  page.describe = () => ({ tick: page.time.tick });
+  const advanced = [];
+  await runScenario(driver, { steps: [{ until: { tick: 12 }, within: 1 }] },
+    { check: (_, ok) => advanced.push(ok), file: 'advance' });
+  check('until awaits the injected page step and reads the new state', advanced.length === 1 && advanced[0] && page.time.tick === 12);
+
   // an asset pack naming a file the project does not have: the game shows "load failed", and check said passed
   const dir = mkdtempSync(join(tmpdir(), 'threedog-vertical-'));
   try {

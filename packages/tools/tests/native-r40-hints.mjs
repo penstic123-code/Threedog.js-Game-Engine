@@ -1,6 +1,8 @@
 // Offline positive/negative tests for §2.7 Native R40 platform classification & static schema query.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { metadata } from 'threedog/metadata';
 import {
@@ -60,6 +62,24 @@ export async function run({ check }) {
   const { filterNativeHints } = await import('../lib/native-hints.mjs');
   const filteredHud = filterNativeHints(hudFindings, { enabledServices: ['gameplay', 'state'], installedModules: ['hud'], mode: 'check' });
   check('web-only hint (hud) is always filtered out on Native', filteredHud.length === 0, JSON.stringify(filteredHud));
+
+  // The same shared recipe has different entry points in the two starters.
+  const root = mkdtempSync(resolve(tmpdir(), 'td-r40-'));
+  try {
+    for (const native of [false, true]) {
+      const cwd = resolve(root, native ? 'native' : 'web');
+      mkdirSync(resolve(cwd, '.threedog'), { recursive: true });
+      if (native) writeFileSync(resolve(cwd, '.threedog/run.mjs'), 'throw Error("offline only");');
+      writeFileSync(resolve(cwd, 'package.json'), JSON.stringify(native ? {} : { dependencies: { threedog: '*' } }));
+      writeFileSync(resolve(cwd, native ? 'main.mjs' : 'main.js'), 'const mixer = new AnimationMixer(model);');
+      const res = spawnSync(process.execPath, [resolve(import.meta.dirname, '../bin/threedog.mjs'), 'check', '--rule', 'R40', '--json'],
+        { cwd, env: { ...process.env, THREEDOG_HINTS: '' }, windowsHide: true, encoding: 'utf8', timeout: 20000 });
+      const hit = JSON.parse(res.stdout).items.find(r => r.kind === 'animation');
+      const cmd = (native ? 'node .threedog/run.mjs tools ' : 'threedog ') + 'how --read recipes/08-animation.md';
+      check((native ? 'Native' : 'Web') + ' check points to the project command in both formats',
+        res.status === 0 && hit?.short.includes(cmd) && hit.fix.includes(cmd), res.stdout);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 
   // 6. First-screen static batching hint + offline --schema services.batching query (zero GPU / no game launch)
   const hint = nativeFirstScreenHint('static mesh batching');

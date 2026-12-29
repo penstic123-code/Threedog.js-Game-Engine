@@ -3,7 +3,7 @@
 // items, world.define(kind, { present })), stream builds and level files (the thing registry owners 'world' / 'stream' / 'level', see CONTENT below).
 //   A game's own objects (scene.add(mesh), engine.add(mesh), engine.rigid.add(mesh)) are never touched by default: three.js must stay directly
 //   writable without surprises (your own Raycaster, scene walks, material swaps see exactly the meshes you made). Opt in per object with
-//   obj.userData.batch = true on the root you add to the scene. Dev: when many identical game meshes draw one by one, stats.hint (describe().perf.batching)
+//   obj.userData.batch = true on the root you add to the scene. Dev: when many identical game meshes are outside placement batches, stats.hint (describe().perf.batching)
 //   and one console line say so with that opt-in.
 //   Rule: once at least minCount meshes with the same geometry, material and shadow flags sit in one cell (cell meters, default four engine.stream cells),
 //   they become instances of one InstancedMesh; below that they stay plain meshes. A batch dissolves when it drops under half of minCount.
@@ -29,7 +29,7 @@ import { BATCH_LAYER, instancePose, build, join, leave, dissolve, color, localTi
 import { ST_ATTRIBUTE, isPlaced } from '../../render/lightmapPlace.js';
 import { isUnder, isShown } from '../base/util.js';
 import { codedError, coded } from '../base/errorHints.js';
-import { FROZEN, drawRoots } from '../../render/staticGeometry.js';
+import { FROZEN, drawRoots, perObjectDraw, sharedDraw } from '../../render/staticGeometry.js';
 import { isHeldFar } from '../../render/occlusion.js';
 import { notePatch, patchOn } from '../scene/threePatches.js';
 import { engineOwned } from '../scene/things.js';
@@ -64,7 +64,8 @@ const STRINGS = {
     'keep a model as plain meshes: batch: false on its record (userData.batch = false on the object); off: createEngine({ batching: false })',
   bundled: '[batching] userData.batch = true on "{name}" has no effect: it is a BundleGroup, which draws its own meshes. Keep one: a BundleGroup, or a plain Group with batching',
   // Game meshes are not batched by default (see the header); when that costs many draw calls the game should hear the one-line way in.
-  hint: '{n} copies of "{name}" added by the game draw one by one (engine.gfx.batching only batches what the engine places). If they stay static, set ' +
+  native: 'Native may merge compatible draws after culling. ',
+  hint: '{n} copies of "{name}" are outside placement batches. {native}If they stay static, set ' +
     'obj.userData.batch = true on each before adding it to batch them as one InstancedMesh per cell',
 };
 const proto = THREE.Object3D.prototype;
@@ -92,16 +93,6 @@ function useDrawRoots(s) {
 function restoreDrawRoots(o) {
   if (o.updateMatrixWorld === updateDrawnWorld) delete o.updateMatrixWorld;
   drawRoots.delete(o);
-}
-function perObjectDraw(m) {
-  return m.onBeforeRender !== proto.onBeforeRender || m.onAfterRender !== proto.onAfterRender
-    || m.onBeforeShadow !== proto.onBeforeShadow || m.onAfterShadow !== proto.onAfterShadow
-    || m.customDepthMaterial || m.customDistanceMaterial || m.occlusionTest === true;
-}
-function sharedDraw(mat) {
-  return mat && !mat.transparent && !mat.isShaderMaterial && !mat.isNodeMaterial
-    && !mat.clippingPlanes?.length && mat.onBeforeRender === THREE.Material.prototype.onBeforeRender
-    && mat.onBeforeCompile === THREE.Material.prototype.onBeforeCompile;
 }
 function drawKey(m, mat) {
   return `${m.geometry.id}|${mat.id}|${+m.castShadow}${+m.receiveShadow}`;
@@ -151,6 +142,8 @@ export class Batching {
   /** @internal @param {any} engine @param {BatchingOptions | false} [opts] */
   constructor(engine, opts = {}) {
     for (const k of Object.keys(opts || {})) if (!OPTS.includes(k)) throw codedError('batching-option', fmt(STRINGS.opts, { key: k }));
+    if (opts && opts.minCount != null && !(Number.isInteger(opts.minCount) && opts.minCount > 0)) throw codedError('batching-option', 'batching.minCount must be a positive integer');
+    if (opts && opts.cell != null && !(Number.isFinite(opts.cell) && opts.cell > 0)) throw codedError('batching-option', 'batching.cell must be finite and positive');
     /** @internal */ this.engine = engine;
     /** Same model at least this many times in one cell becomes a batch (default 8) @type {number} @experimental @internal */
     this.minCount = (opts && opts.minCount) || 8;
@@ -226,7 +219,7 @@ export class Batching {
   }
   /**
    * batches: InstancedMesh count, instances: meshes drawn through them, saved: draw calls saved per pass (instances - batches); note while anything
-   * is batched; hint (dev) while many identical game meshes draw unbatched
+   * is batched; hint (dev) while many identical game meshes are outside placement batches
    * @returns {BatchingStats}
    */
   get stats() {
@@ -238,7 +231,7 @@ export class Batching {
   /** @internal dev: the opt-in line while the most repeated unbatched game mesh still has at least minCount copies in the scene */
   _hint() {
     const k = this._hintKey, n = k ? this.plain.get(k)?.n ?? 0 : 0;
-    return n >= this.minCount ? fmt(STRINGS.hint, { n, name: this.plain.get(k).name }) : null;
+    return n >= this.minCount ? fmt(STRINGS.hint, { n, name: this.plain.get(k).name, native: this.engine.renderer?.backend?.isNativeBackend ? STRINGS.native : '' }) : null;
   }
   /**
    * Where an object is drawn: [{ mesh, index }] for each of its meshes that is batched ([] when drawn on its own).
@@ -321,7 +314,7 @@ export class Batching {
     if (info) this._untrack(root);
     if (reconsider) obj.traverse(o => this.banned.delete(o));
     this._uncount(root);
-    if (root.parent === this.engine.scene) this.incoming.add(root);
+    if (this._on && root.parent === this.engine.scene) this.incoming.add(root);
   }
 
   /** @internal Called by the engine each frame after frame hooks / stream / jobs, before rendering */
@@ -335,7 +328,7 @@ export class Batching {
     if (this.frozenLive.size) {
       for (const info of this.frozenLive) {
         const r = info.root;
-        if (!r.visible || isHeldFar(r)) { this._detach(info); continue; }
+        if (away(r)) { snap(r, info.snap); this._detach(info); continue; }
         if (r.matrixAutoUpdate) {
           info.frozen = false;
           this.frozenLive.delete(info);
@@ -510,7 +503,7 @@ export class Batching {
     root.traverse(o => {
       const u = o.userData;
       if (u.batched) { if (o.layers.mask === HIDDEN) o.layers.set(0); delete u.batched; }
-      if (keys && o.isMesh && u.batch !== false && this._eligible(o)) keys.push([`${o.geometry.id}|${o.material.id}`, o.geometry.name || o.name || root.name || 'a mesh']);
+      if (keys && o.isMesh && staticBranch(o, root) && this._eligible(o)) keys.push([drawKey(o, o.material), o.geometry.name || o.name || root.name || 'a mesh']);
     });
     if (!keys?.length || this.counted.has(root)) return;
     this.counted.set(root, keys.map(k => k[0]));

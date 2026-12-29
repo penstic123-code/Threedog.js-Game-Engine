@@ -15,6 +15,7 @@
 // Display names (ground type, weather name) are not hard-coded here: they come from the string table, ground.<type> and weather.<name> (registered by the terrain and weather modules), and go into groundName / label.
 // describeText, which turns this into text, lives in describeText.js.
 import { Vector3 } from 'three/webgpu';
+import { viewForward } from '../scene/cameras.js';
 import { describeText } from './describeText.js';
 import { moduleRow } from '../engine/moduleTypes.js';
 import { explain } from './Inspect.js';
@@ -63,7 +64,7 @@ export function describeApi(e) {
     if (part) return part;
     // a name that is not a section this time: build everything once to say which sections exist
     const all = describe(e, { ...o, only: undefined }, extras);
-    const out = Object.fromEntries(o.only.filter(k => k in all).map(k => [k, all[k]])), unknown = o.only.filter(k => !(k in all));
+    const out = Object.fromEntries(o.only.filter(k => Object.hasOwn(all, k)).map(k => [k, all[k]])), unknown = o.only.filter(k => !Object.hasOwn(all, k));
     return { ...out, unknownSections: unknown, sections: Object.keys(all) };
   };
   /** @internal engine.dev.catalog() reads which names were added (and by which module) */ api._extras = extras;
@@ -76,9 +77,10 @@ export function describeApi(e) {
   */
   api.add = (name, fn) => {
     if (extras.has(name) || STANDARD.has(name) || e._modules.has(name)) throw codedError('describe-name', `describe.add('${name}'): this name is already taken; pick another (existing fields, module names and previously registered names cannot be reused)`);
-    extras.set(name, fn);
-    // by identity: a handle that was removed (or whose name was registered again) must not delete the newer registration of the same name
-    return { remove: () => { if (extras.get(name) === fn) extras.delete(name); } };
+    // Registration identity is independent of a reused callback, also for catalog claims.
+    const read = (engine, ctx) => fn(engine, ctx);
+    extras.set(name, read);
+    return { remove: () => { if (extras.get(name) === read) extras.delete(name); } };
   };
   /** Text of describe(): a summary by default; { path: 'world' } one part as JSON; { full: true } everything (see describeText.js). Called as engine.describe.text(opts) */
   // game: the describe.add names, so the summary lists the game's own state before engine tables (it is what the game author asked to see)
@@ -165,7 +167,7 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
     spatial: () => ({ groundHolder: e.mod.has('ground') ? e.mod.get('ground').value() : null, voidY: e.ground.voidY(), waterLevel: e.ground.waterLevel,
       waterBodies: e.ground.waterBodies.length, ownWater: e.ground.waterBodies.filter(b => b.query).length,
       ...(p ? { under: { ground: r1(e.ground.height(p.x, p.z, p.y)), water: r1(e.ground.water(p.x, p.z, p.y)) } } : {}) }),
-    camera: () => ({ type: null, ...e.cameras?.liveState(), projection: cam.isOrthographicCamera ? 'orthographic' : 'perspective', ...(cam.isOrthographicCamera ? { orthoSize: r1(cam.top - cam.bottom) } : {}), x: r1(cam.position.x), y: r1(cam.position.y), z: r1(cam.position.z),
+    camera: (at = cam.getWorldPosition(new Vector3())) => ({ type: null, ...e.cameras?.liveState(), projection: cam.isOrthographicCamera ? 'orthographic' : 'perspective', ...(cam.isOrthographicCamera ? { orthoSize: r1(cam.top - cam.bottom) } : {}), x: r1(at.x), y: r1(at.y), z: r1(at.z),
       focus: { x: r1(e.view.focus.x), z: r1(e.view.focus.z) } }),
     cameras: () => e.cameras.describe(),                     // the virtual cameras: stack, priority, which is live (cameras.js)
     nearbyRadius: () => radius,
@@ -207,8 +209,8 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
   const picked = {};
   for (const k of only) {
     const v = out[k];
-    if (k in out) picked[k] = v;
-    else if (k in core || STANDARD.has(k)) picked[k] = null;
+    if (Object.hasOwn(out, k)) picked[k] = v;
+    else if (Object.hasOwn(core, k) || STANDARD.has(k)) picked[k] = null;
     else return null;
   }
   return picked;
@@ -216,7 +218,7 @@ function describe(e, { radius = NEAR_RADIUS, center: at, only } = {}, extras) {
 
 /** Module describe hooks and describe.add, then the nearby list and the player's actions, into out */
 function hooks(e, out, radius, center, extras, only) {
-  const dir = e.camera.getWorldDirection(new Vector3()), camYaw = Math.atan2(dir.x, -dir.z);
+  const dir = viewForward(e.camera), camYaw = Math.atan2(dir.x, -dir.z);
   // Nearby things: collect first, then sort and truncate once at the end
   const found = new Map(), v = new Vector3();
   const ctx = {

@@ -177,7 +177,7 @@ for (const ws of workspaces()) {
 // ── Browser (slowest, last): one real engine frame per render path ──
 // Why a real frame, not just getContext('webgl2'): a context can exist while the engine still cannot draw (shader compile, a blocklisted driver
 // path, an ANGLE backend that silently falls back), and the shot / test failure that follows looks like a game bug.
-const { launchKind, BROWSER_FIX, SOFTWARE_RENDERER, forcedRender } = await import('./browser.mjs');
+const { launchKind, BROWSER_FIX, rendererKind, forcedRender } = await import('./browser.mjs');
 {
   let page, server;
   try {
@@ -225,16 +225,16 @@ try {
     for (const kind of forced ? [forced] : ['gpu', 'software']) {
       const test = await frame(kind);
       if (test.missing) { no('Playwright chromium is not installed', BROWSER_FIX.install); break; }
-      const hw = !!(test.renderer && !SOFTWARE_RENDERER.test(test.renderer));
+      const actual = rendererKind(test.renderer);
       const fault = test.error ?? (!test.drawn ? `unexpected center pixel ${test.pixel}` :
-        !test.renderer ? 'renderer identity unavailable' : (kind === 'gpu') !== hw ? `got ${test.renderer}` : null);
+        actual === 'unknown' ? 'renderer identity unavailable' : kind !== actual ? `got ${test.renderer}` : null);
       if (kind === 'gpu') render.hardwareGpu = !fault;
       if (fault) {
         if (kind === 'gpu' && !forced) info(`could not verify headless hardware GPU (${fault}). The software check follows.`);
         else no(`the ${kind} engine frame could not be verified: ${fault}`, BROWSER_FIX.repair);
         continue;
       }
-      const what = hw ? 'a hardware GPU is available to headless' : 'engine frame rendered with software rendering';
+      const what = actual === 'gpu' ? 'a hardware GPU is available to headless' : 'engine frame rendered with software rendering';
       ok(`${what} (${test.backend}, ${test.renderer}, ${test.frameMs} ms). GPU timer ${test.timer ? 'available' : 'unavailable'}`);
     }
   } catch (e) {

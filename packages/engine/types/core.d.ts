@@ -1122,6 +1122,11 @@ export interface DevApi extends Pick<Dev, 'viewMode' | 'defineViewMode' | 'overr
      */
     perf(opts?: { top?: number }): { drawCalls: number; triangles: number; programs: number; textureMB: number; cpuMs: number | null; compileMs: number; ok: boolean; text: string;
       budgets: { name: string; value: number; budget: number; from: 'engine.dev.budget' | 'reference'; ok: boolean; next?: string }[];
+      /** Most expensive of the last 64 synchronous job steps, or null while profiling is off.
+       * frame counts frame-hook cycles in the current profile, including steps without drawing. Zero before the first cycle. */
+      jobs: { label: string; seq: number; frame: number; ms: number }[] | null;
+      /** Source triangle estimates, excluding BatchedMesh. drawn indicates a recent render stamp in any pass, or null when unavailable. */
+      objects: { name: string; uuid: string; triangles: number; instances: number; drawn: boolean | null }[];
       compiles: { at: number; programs: number; ms: number }[]; [k: string]: any };
     /**
      * The indirect light at the camera against the plain-sky baseline (engine.gfx.gi volumes hidden), on clay frames: ceiling blotch and wall-foot leak (ok false, ✗ lines, when
@@ -2006,6 +2011,8 @@ export interface StartupReport {
   /** @experimental */ phases: { script: number; construct: number; setup: number; init: number; preload: number; world: number; compile: number; draw: number | null };
   /** phases.init split: saves (save index read), boot (host.boot), modules (module init waves); host: the host's own boot steps in ms (native: device, upscalerProbe, ...), null when it reports none @experimental */
   initParts: { saves: number; boot: number; modules: number; host: Record<string, unknown> | null };
+  /** Elapsed ms within the compile phase. GPU wait can include earlier work. */
+  compileParts: { setup: number; scene: number; gi: number; warmup: number; gpuWait: number };
   /** @experimental */ programs: { beforeCompile: number | null; compiled: number | null; ready: number | null; firstFrame: number | null };
 }
 
@@ -2437,7 +2444,7 @@ export declare class Engine {
   /**
    * Spatial stream-in and the stream sources (where the world is loaded: terrain, colliders, models, stream entries; built-in player and camera sources,
    * add one for a teleport destination)
-   * @task Stream the world; teleport the player far away; saved things
+   * @task Stream, teleport player far away
    * @recipe 16-world.md §7
    */
   stream: Stream;
@@ -2469,8 +2476,8 @@ export declare class Engine {
   weather?: Weather;
   /**
    * World data (world() module): things that must be saved, survive level changes and keep changing while far away; the model is built only when nearby
-   * @task Stream the world; teleport the player far away; saved things
-   * @recipe 16-world.md §7
+   * @task Persistent world, NPCs
+   * @recipe 16-world.md §1
    */
   world?: World;
   /**
@@ -2481,7 +2488,7 @@ export declare class Engine {
   net?: Net;
   /**
    * Procedural generation graph (gen() module): generator kinds per cell, keys that change only when an input changed; see recipes/16-world.md §7 @experimental
-   * @task Stream the world; teleport the player far away; saved things
+   * @task Stream, teleport player far away
    * @recipe 16-world.md §7
    */
   gen?: Gen;
@@ -2640,16 +2647,16 @@ export declare class Engine {
 
   // ---------- Common ----------
   /**
-   * Add objects to the scene and register them (engine.thing), returns the first one. The last argument may be { id?, save? }: id makes thing.set /
-   * thing.remove changes saved (unique, no '#', one object per call); without it a unique obj.name is used, else a session id obj#n. save: true asks dev
-   * to warn when it cannot be saved. `engine.scene.add` adopts direct scene children into session things; `engine.add` sets explicit `id` / `tier` / `owner`.
+   * Add objects to the scene and return the first object. To save thing.set / thing.remove changes, pass a unique id without '#' for one
+   * object at setup. Without an id, the object registry assigns a session id obj#n even when obj.name is unique.
+   * Pass save: true for a dev warning when changes cannot be saved.
    * @example engine.add(windmill, { id: 'windmill' });
    * @task Put objects in the scene; what is it
    * @recipe 04-content-save.md §15
    */
   add<T = Object3D>(obj: T, ...more: (Object3D | { id?: string; save?: boolean })[]): T;
   /**
-   * What a thing is and what a save keeps: a world record id, an engine.add id or name, or any Object3D (its registered ancestor). object is the live
+   * What a thing is and what a save keeps: a world record id, an id given to engine.add, or any Object3D (its registered ancestor). object is the live
    * Object3D (not enumerable). Throws with the closest id when nothing matches. Change it with ops.run('thing.set' | 'thing.remove', { id, ... }).
    * @example engine.thing('windmill').saved   // 'code'
    * @task Put objects in the scene; what is it
@@ -3188,6 +3195,13 @@ export interface Gfx {
    * @why shader warmup
    */
   prepare(obj: import('three').Object3D): Promise<void>;
+  /**
+   * Prewarm separate chunks after startup, including geometry sharing a material. Starts up to perFrame roots per turn (default one).
+   * The first batch starts now. Live batches wait for onFrame even during a gameplay freeze. Headless mode and tool halts drain pending batches.
+   * Abort stops subsequent roots. Keep each root small, since a single upload cannot be sliced. Does not attach or dispose objects.
+   * @example await engine.gfx.prepare([west, east], { perFrame: 1, signal: controller.signal });
+   */
+  prepare(chunks: readonly import('three').Object3D[], opts?: { perFrame?: number; signal?: AbortSignal }): Promise<void>;
   /**
    * Baked indirect light for the static meshes (`threedog bake lightmap` writes the directory; the engine never bakes at run time). `load(dir)` mounts a
    * directory: each baked mesh gets its unwrapped second UV set, all baked materials share one page pool as `material.lightMap`, and a mesh reads its own

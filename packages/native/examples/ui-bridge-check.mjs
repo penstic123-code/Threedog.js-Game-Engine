@@ -275,6 +275,27 @@ export default function myToast(engine) {
   assert.ok(cg > 200 && cr < 30 && cb < 30, `expected green custom { module } toast at (40,40), got [${cr}, ${cg}, ${cb}]`);
   await e2.dispose();
 
+  // The page may only finish navigation when a short scripted capture
+  // pumps WebView2. Its synchronous ready/reply must reach the saved image.
+  const { runFrames } = await import('../src/scripted.js');
+  const { decodeImage } = await import('../../tools/lib/image.mjs');
+  const custom = track(createEngine({ headless: true, width: 320, height: 180, saveDir: tempDir }));
+  await custom.start();
+  const page = join(tempDir, 'ready.html'), png = join(tempDir, 'ready.png');
+  writeFileSync(page, `<!doctype html><body><script>
+    chrome.webview.addEventListener('message', () => {
+      document.body.style.background = '#00ff00';
+    });
+    chrome.webview.postMessage('ready');
+  </script></body>`);
+  custom.ui.on(m => { if (m === 'ready') custom.ui.send({ paint: true }); });
+  custom.ui.load(page);
+  await runFrames(custom, 1, { shot: png, allowBlank: true });
+  const image = await decodeImage(readFileSync(png));
+  const [r, g, b] = pixelAt(image.data, image.width, 30, 30);
+  assert.ok(g > 220 && r < 30 && b < 30, 'custom UI missing from the first scripted shot');
+  await custom.dispose();
+
   console.log(`[ui-bridge-check] ok (waveClicked=${waveClicked}, picked=${picked})`);
 } finally {
   for (const e of engines) {
