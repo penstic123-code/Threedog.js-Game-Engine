@@ -16,7 +16,7 @@ try {
   engine.scene.add(mesh, new THREE.DirectionalLight(0xffffff, 1));
   engine.camera.position.set(0, 1, 3);
   engine.camera.lookAt(0, 0, 0);
-  await engine.quality.prepare(engine.scene, engine.camera);
+  await (await import('../src/scripted.js')).runFrames(engine,1);
 
   Object.defineProperty(engine.renderer.backend, 'gpuMs', { get: () => 1000, configurable: true });
   const timer = engine._gpu, sample = n => { for (let i = 0; i < n; i++) timer.end(); };

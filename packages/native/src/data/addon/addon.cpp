@@ -10,6 +10,7 @@
 #include <climits>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -65,7 +66,7 @@ public:
       stop_ = true;
       gen_++;
     }
-    cv_.notify_all();
+    for (size_t i = 0; i < threads_.size(); ++i) wake_[i].notify_one();
     for (auto& t : threads_) {
       if (t.joinable()) t.join();
     }
@@ -77,9 +78,10 @@ public:
 
   int lastWorkers() const { return lastWorkers_; }
 
-  void run(Job& j, LoadedDll& kernel) {
+  void run(Job& j, LoadedDll& kernel, int workerLimit) {
     lastWorkers_ = 0;
-    if (total_ <= 1 || j.count < 4096) return j.range(0, j.count);
+    const int requested = std::min(total_ - 1, workerLimit);
+    if (requested <= 0 || j.count < 4096) return j.range(0, j.count);
 
     // Once this kernel justified a broadcast, identical or larger jobs can
     // dispatch immediately. Smaller jobs may still be cheaper on the caller.
@@ -102,30 +104,34 @@ public:
       kernel.parallelAt = j.count;
     }
 
-    // Only the owning JS thread submits jobs.
+    // Only the owning JS thread submits jobs. Grow lazily, without changing
+    // the environment's capacity or retiring workers between worlds.
     if (threads_.empty()) {
       threads_.reserve(total_ - 1);
-      for (int id = 1; id < total_; ++id) {
-        try {
-          threads_.emplace_back([this, id]() { workerLoop(id); });
-        } catch (const std::system_error&) {
-          // Never wait for a participant that could not start.
-          total_ = id;
-          break;
-        }
+      wake_ = std::make_unique<std::condition_variable[]>(total_ - 1);
+    }
+    while (static_cast<int>(threads_.size()) < requested) {
+      const int id = static_cast<int>(threads_.size()) + 1;
+      try {
+        threads_.emplace_back([this, id]() { workerLoop(id); });
+      } catch (const std::system_error&) {
+        // Never wait for a participant that could not start.
+        total_ = id;
+        break;
       }
     }
-    if (total_ <= 1) return j.range(j.first, j.count);
+    lastWorkers_ = std::min(requested, static_cast<int>(threads_.size()));
+    if (!lastWorkers_) return j.range(j.first, j.count);
 
-    j.chunk = 1 + (j.count - j.first - 1) / total_;
-    lastWorkers_ = total_ - 1;
+    j.chunk = 1 + (j.count - j.first - 1) / (lastWorkers_ + 1);
     {
       std::lock_guard<std::mutex> lk(mu_);
       job_ = j;
+      active_ = lastWorkers_;
       remaining_.store(lastWorkers_, std::memory_order_relaxed);
       gen_++;
     }
-    cv_.notify_all();
+    for (int i = 0; i < lastWorkers_; ++i) wake_[i].notify_one();
 
     j.partition(0);
 
@@ -142,7 +148,9 @@ private:
       Job j;
       {
         std::unique_lock<std::mutex> lk(mu_);
-        cv_.wait(lk, [this, seen]() { return gen_ != seen; });
+        // A spare can miss several generations. Neither a spurious wake nor
+        // starting during pool growth may consume a previous job's pointers.
+        wake_[id - 1].wait(lk, [this, seen, id]() { return stop_ || (id <= active_ && gen_ != seen); });
         if (stop_) return;
         seen = gen_;
         j = job_;
@@ -159,7 +167,8 @@ private:
   int lastWorkers_ = 0;
   std::vector<std::thread> threads_;
   std::mutex mu_;
-  std::condition_variable cv_;
+  int active_ = 0;
+  std::unique_ptr<std::condition_variable[]> wake_;
   std::mutex doneMu_;
   std::condition_variable doneCv_;
   uint64_t gen_ = 0;
@@ -361,7 +370,10 @@ static void ExecDll(const Napi::CallbackInfo& info) {
   uint32_t tick = info[8].As<Napi::Number>().Uint32Value();
 
   Job j{dll.fn, colPtrs, mask, req, count, dt, params, seed, tick};
-  state->pool.run(j, dll);
+  // Argument ten is the legacy minimum params length. An omitted worker
+  // limit retains full parallelism, zero executes only on the caller.
+  const int limit = info.Length() > 10 && info[10].IsNumber() ? info[10].As<Napi::Number>().Int32Value() : INT_MAX;
+  state->pool.run(j, dll, limit);
 }
 
 static Napi::Value GetThreadCount(const Napi::CallbackInfo& info) {

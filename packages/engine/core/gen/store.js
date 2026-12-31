@@ -183,7 +183,7 @@ export class GenStore {
       for (const h of blobs) this._have.add(h);
     }).catch(() => { this.dev = false; });
   }
-  /** @internal open the player-machine cache and read the action shards (oldest first, so a newer entry wins) */
+  /** @internal A synchronous result made during startup wins, then the newest shard. */
   async _readyLocal() {
     const host = this.engine.host, backend = host?.cacheStore;
     try {   // the build's hashes (tools/vite/vite-threedog-cache.js genKeys): a missing file is a game built without generators
@@ -197,10 +197,10 @@ export class GenStore {
     if (!backend) return;
     try {
       this.local = await new LocalCache(backend, { maxBytes: this.cacheBytes, pinned: 'a' }).open();
-      for (const id of this.local.ids('a').sort((a, b) => +a.slice(1) - +b.slice(1))) {
-        const buf = await this.local.get(id);
+      for (const id of this.local.ids('a').sort((a, b) => +b.slice(1) - +a.slice(1))) {
         this._shard = Math.max(this._shard, +id.slice(1) + 1);
-        if (buf) for (const [k, [outHash, bytes, ms, uses]] of Object.entries(JSON.parse(new TextDecoder().decode(buf)))) this.actions.set(k, { outHash, bytes, ms, uses, out: null });
+        const buf = await this.local.get(id);
+        if (buf) for (const [k, [outHash, bytes, ms, uses]] of Object.entries(JSON.parse(new TextDecoder().decode(buf)))) if (!this.actions.has(k)) this.actions.set(k, { outHash, bytes, ms, uses, out: null });
       }
     } catch { this.local = null; }
   }
@@ -278,7 +278,12 @@ export class GenStore {
     clearTimeout(this._timer); this._timer = null;
     const body = JSON.stringify(this._outbox);
     this._outbox = {};
-    if (this.local) return body !== '{}' ? this.local.put('a' + this._shard++, new TextEncoder().encode(body).buffer) : this.local.idle();
+    if (this.local) {
+      // LocalCache serializes the index behind the shard and its outputs.
+      // Another session can now reopen immediately after await store.flush().
+      const written = body !== '{}' ? this.local.put('a' + this._shard++, new TextEncoder().encode(body).buffer) : this.local.idle();
+      return this.local.flush().then(() => written);
+    }
     if (body !== '{}') return this._fetch('actions', { method: 'POST', body }).catch(() => { /* the dev cache is gone or full: the entries are made again next start */ });
   }
   /** @internal a shared output (one file per outHash, the 'o' prefix) into the player-machine cache; a refused write only means it is made again next time */
@@ -291,7 +296,9 @@ export class GenStore {
    * @returns {Promise<any>}
    */
   dispose() {
-    const local = this.local;
-    return Promise.resolve(this.flush()).then(() => local?.flush());
+    const writes = this.flush();
+    // A shard read already in progress can still update LRU order and arm
+    // its hit timer. The final clean flush only joins the existing chain.
+    return this._loaded ? Promise.all([writes, this._loaded]).then(() => this.local?.flush()) : Promise.resolve(writes);
   }
 }

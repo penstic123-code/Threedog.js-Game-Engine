@@ -4,9 +4,8 @@
 // are read from the object being drawn at build time, each object binding its own, so several InstancedMeshes can share one material.
 // Why columns, and one node per column for the whole page: every vertex input counts against the device's 16 (WebGPU maxVertexAttributes, WebGL2
 // MAX_VERTEX_ATTRIBS), and three's instancing already spends 4 on the matrix, temporalAA's velocity 4 more on last frame's. A fresh mat4 attribute per call
-// cost 4 inputs each time, so wind and the near fade on grass with temporalAA needed 21. Now the origin is column 3 alone (instanceMatrix * (0,0,0,1) is
-// exactly that column), and every call in a program shares it: one input for the origin, 4 at most with instanceOffset(). The column views the same GPU
-// buffer as three's matrix, so no vertex buffer is added.
+// cost 4 inputs each time, so wind and the near fade on grass with temporalAA needed 21. Use the exact current columns from Three's program when
+// present. A program without Three's matrix can still bind just the requested columns of the same GPU buffer.
 // three takes this path only while vertex buffers suffice (Instance.js canReferenceInstanceData, 8-buffer limit); otherwise it compiles per mesh,
 // which would mean copying three's private logic, so that case throws by name. BatchedMesh's batch matrices are also private to three: same error.
 import { Fn, vec4, mat3, modelWorldMatrix, referenceAttribute } from 'three/tsl';
@@ -18,6 +17,31 @@ const MAX_VERTEX_BUFFERS = 8;   // three/src/nodes/accessors/Instance.js (same c
 const LABEL = 'the instance origin of threedog/tsl objectOrigin() / instanceOffset() (engine wind, near fade)';
 
 const VIEWS = new WeakMap();   // instanceMatrix -> its column views, made as three makes its own (ReferenceAttributeNode.js getAttributeColumn)
+// r188 Instance.js constructs its own reference during setup. By generation
+// all input nodes are known, even if a position patch ran before instancing.
+// Reusing the BufferAttributeNode itself lets the builder assign one location
+// to each column. Never borrow a previous, fixed-object or custom reference.
+const matrices = new WeakMap();
+/** @param {any} builder */
+function currentColumns(builder) {
+  const nodes = builder.nodes;
+  if (!(nodes instanceof Set)) return;
+  let cols = matrices.get(nodes);
+  if (cols) return cols;
+  cols = [];
+  for (const node of nodes) {
+    if (!node.isReferenceBufferAttributeNode || node.bufferType !== 'vec4' || node.bufferStride !== 16 ||
+        Object.hasOwn(node, 'getObjectAttribute')) continue;
+    const ref = node.referenceNode;
+    if (!ref || Object.getPrototypeOf(ref) !== ReferenceAttributeNode.prototype || ref.object !== null ||
+        ref.property !== 'instanceMatrix' || ref.properties.length !== 1 || ref.properties[0] !== ref.property ||
+        Object.hasOwn(ref, 'getAttribute') || Object.hasOwn(ref, 'getValueFromReference')) continue;
+    cols[node.bufferOffset / 4] = node;
+  }
+  matrices.set(nodes, cols);
+  return cols;
+}
+
 /** One column (vec4) of the drawn InstancedMesh's instanceMatrix, bound per object like three's referenceAttribute */
 class InstanceColumn extends ReferenceAttributeNode {
   /** @param {number} column 0..3 */
@@ -29,6 +53,11 @@ class InstanceColumn extends ReferenceAttributeNode {
     let v = VIEWS.get(m);
     if (!v) VIEWS.set(m, v = []);
     return v[this.column] ??= new InterleavedBufferAttribute(m, 4, this.column * 4);
+  }
+  /** @param {any} builder @param {any} output */
+  generate(builder, output) {
+    const column = currentColumns(builder)?.[this.column];
+    return column ? column.build(builder, output) : super.generate(builder, output);
   }
 }
 // one node per column for every program: three keeps a node's build data per builder, so all calls in one program read one input each

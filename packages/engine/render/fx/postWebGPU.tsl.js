@@ -22,7 +22,7 @@ import { restorePostEffects } from '../postSwap.js';
 import { OUTPUT_TWICE } from '../postRuns.js';
 import './compareLevel.tsl.js';   // a side effect on three's WGSL builder: a shadow compare inside a loop (pcss) must compile under FXC (the file says why)
 import { MSAA_SAMPLES, borrowRenderer } from '../backend.js';
-import { setFramePass, registerGuide } from '../passCompile.js';
+import { setFramePass, registerGuide, retirePass } from '../passCompile.js';
 import * as FX from './library.tsl.js';
 import { nameNodeBuild, lostStatements } from './nodeErrors.tsl.js';
 
@@ -212,7 +212,7 @@ function buildEffectNode(e, color, ctxOf, declared) {
     e._impl = { nodes: made, dispose(final = false) {
       // Cleanup is irreversible. A faulty owner must not undo a committed graph or mask a build failure.
       for (const n of made.splice(0)) {
-        try { n.dispose?.(final); }
+        try { if (n.isPassNode) retirePass(n, final); else n.dispose?.(final); }
         catch (error) {
           // A cleanup warning must not count as a failed draw in the host's failure streak.
           warnOnce(coded('post-effect', label + ': dispose failed, check display.own() cleanup: ' + String(error)), 'post-dispose:' + e.name);
@@ -395,13 +395,13 @@ export function syncChain(post) {
     }
   } catch (error) {
     restorePostEffects(pending);
-    if (needNewPass && nextPass && nextPass !== prevPass) nextPass.dispose();
+    if (needNewPass && nextPass && nextPass !== prevPass) retirePass(nextPass);
     P.scenePass = prevPass; P.samples = prevSamples; P.buffers = prevBuffers; P.camera = prevCamera; P.scene = prevScene;
     P.room = prevRoom; P.packed = prevPacked; P.stages = prevStages; P.key = prevKey;
     throw error;
   }
   if (needNewPass) {
-    prevPass?.dispose();
+    retirePass(prevPass);
     post.engine.gfx.forgetCompiled();
     P.scenePass = nextPass; P.samples = samples; P.buffers = `${buffers}`; P.camera = camera; P.scene = scene;
     setFramePass(renderer, P.scenePass);
@@ -554,7 +554,7 @@ export function disposeChain(post) {
   if (post._pipeOut) { post._pipeOut.scenePass.dispose(); post._pipeOut.pipeline.dispose(); post._pipeOut = null; }
   const P = post._pipe;
   if (!P) return;
-  P.scenePass?.dispose(); P.pipeline.dispose(); post._pipe = null;
+  retirePass(P.scenePass); P.pipeline.dispose(); post._pipe = null;
   setFramePass(post.engine.renderer, null);
 }
 // target: the pipeline's last quad draws into the renderer's current target (pass() nodes put it back after their own renders)

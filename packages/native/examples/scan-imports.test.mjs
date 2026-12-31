@@ -27,3 +27,15 @@ test('unrelated aliases never become Native factories', () => {
   assert.equal(scan("import { 'other' as runGame } from 'threedog-native/core'; runGame({ state: true });").selected.size, 0);
   assert.ok(scan("import * as core from 'threedog-native/core'; core.runGame({ state: true });").selected.has('state'));
 });
+
+test('preserve only requested raw sources, including computed paths and options', () => {
+  const r=scan("a.model('a.glb'); a.model('b.glb',{raw:false}); a.model('c.glb',{raw:true}); a.model('d.glb',options);");
+  assert.deepEqual([...r.rawModels],['c.glb','d.glb']);
+  assert.deepEqual([...scan('e.assets.model(path,{raw:true})').rawModels],[null]);
+});
+
+test('pathtrace selects ray support even with the upscaler disabled', () => {
+  const r=scan("import {runGame} from 'threedog-native/core'; runGame({quality:{rt:'pathtrace',upscaler:'off'}})");
+  assert.equal(r.graphics.rt,true);
+  assert.equal(r.graphics.dlss,false);
+});

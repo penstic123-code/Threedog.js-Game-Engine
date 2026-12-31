@@ -5,10 +5,10 @@ import { isolateTestSession, tempProject } from './fixtures/tempProject.mjs';
 isolateTestSession();
 const { uniform, vec3 } = await import('three/tsl');
 const { renderGroup } = await import('three/src/nodes/core/UniformGroupNode.js');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { runFrames } = await import('../src/scripted.js');
 const { build } = await import('../scene/metal-gi.js');
-const e = createEngine({ headless: true, lights: false, width: 640, height: 360, saveDir: tempProject('3dog-rtgi-layout-'), quality: { preset: 'high', rt: true } });
+const e = standaloneQuality({ headless: true, lights: false, width: 640, height: 360, saveDir: tempProject('3dog-rtgi-layout-'), quality: { preset: 'high', rt: true } });
 try {
   await e.start();
   const { scene, camera } = build();

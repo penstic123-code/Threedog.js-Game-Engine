@@ -167,6 +167,8 @@ export const loopMethods = {
       throw codedError('step-seconds',
         `engine.dev.step(${String(seconds)}): seconds must be a finite number >= 0, e.g. engine.dev.step(0.5) (real seconds; 1 / 60 is one fixed step)`);
     if (seconds === 0) return describe ? e.describe() : null;   // 0 advances nothing (a tiny positive value still runs one fixed step)
+    // The first manual fixed step precedes the deterministic frame hooks.
+    if (e._runtime.workBudget) e._runtime.workBudget.stepped = true;
     e._followBox();   // a viewport change while frozen / stepped: canvas, camera and UI root follow before this step reads them
     const n = fixedSteps(seconds);
     e.time.stepBlend = 1;   // step() takes the state to the end of each step, so the latest state is what cameras read and what gets drawn
@@ -228,7 +230,7 @@ export const loopMethods = {
       this.jobs?.run({ deterministic });
     } finally { runtime.stepping = false; }
     runtime.settle?.();
-    safe(this, 'batching.update', this.gfx.batching.update, SOFT, this.gfx.batching);   // last before rendering: picks up everything built this frame
+    if (!this.host.nativeFrames) safe(this, 'batching.update', this.gfx.batching.update, SOFT, this.gfx.batching);   // last before rendering: picks up everything built this frame
     runtime.sound?.(dt);   // positional sounds follow their objects (returns at once when there are none)
     // every 30th cycle: loading.view() and unsettled() build arrays, and a game that never settles would pay that every frame
     if (!this._playTiming && (this._settleTick = ((this._settleTick ?? 0) + 1) % 30) === 1) startPlayTiming(this);
@@ -240,7 +242,7 @@ export const loopMethods = {
     const r = this.renderer;
     resetStats(r);
     advanceFrame(r);   // the frame's node frame starts here: a before hook that draws into its own target, and every node that updates once per frame, see this frame's id, not the last one's
-    this._gameLights?.frame();   // plain PointLight / SpotLight at intensity 0 stop redrawing their shadow map (gameLights.js)
+    if (!this.host.nativeFrames) this._gameLights?.frame();   // plain PointLight / SpotLight at intensity 0 stop redrawing their shadow map (gameLights.js)
     writeDaylight(this);   // again: a time jump in onFrame / a module's frame hook after the first write must reach uDaylight / uTimeOfDay in the frame that draws it, with uSunDir
     const t0 = performance.now();   // measure
     const gpu = this.view.adaptive.on ? this._gpu : null;   // GPU time feeds adaptive resolution only; no queries while it is off
@@ -258,11 +260,12 @@ export const loopMethods = {
       if (beforeDraw) runDrawList(this, '_beforeDraw', beforeDraw, ctx);
       for (const f of before) { if (!live(this._onRender, 'before', before, f)) continue; safe(this, STRINGS.onRender, drawHook, null, undefined, f, ctx); r.setRenderTarget(null); }
       if (lateDraw) runDrawList(this, '_lateDraw', lateDraw, ctx);
-      this.gfx.shadows._frame();   // a game light's cascades, after 'before': picture code aims its light there, and the placement must be what is drawn (render/shadows.js)
+      if (!this.host.nativeFrames) this.gfx.shadows._frame();   // a game light's cascades, after 'before': picture code aims its light there, and the placement must be what is drawn (render/shadows.js)
       this._checkBackendAdds();   // WebGPU route: a WebGL-only material added since the last frame is named, not drawn blank (startup.js)
       freshFrame(r);   // WebGPU: a renderOnce() or probe draw earlier in this frame must not share its node frame with this scene pass (a no-op when nothing drew since advanceFrame)
       if (this._picture) this._picture.drawing = true;
-      if (draws) { this.gfx.batching.skip(); try { this.host.render(this, dt, null); } finally { this.gfx.batching.unskip(); } }
+      if (this.host.nativeFrames) this.host.render(this, dt, null);
+      else if (draws) { this.gfx.batching.skip(); try { this.host.render(this, dt, null); } finally { this.gfx.batching.unskip(); } }
       if (this._picture) this._picture.drawing = false;
       for (const f of after) if (live(this._onRender, 'after', after, f)) safe(this, STRINGS.onRender, drawHook, null, undefined, f, ctx);
     } finally { gpu?.end(); this._poses.undraw(); if (own) own.inside--; this._picture?.frameEnd(); }
@@ -396,6 +399,7 @@ export const loopMethods = {
     let c2, c3, drawn = false;
     try {
       this._frameHooks(gameDt);
+      if (!this.jobs) this._runtime.workBudget?.frame(false, dt * 1000, 0, 0);
       c2 = performance.now();   // measure
       // Before ready only the loading screen (DOM) is on screen: a scene frame there is never seen, but it compiled shaders and uploaded
       // geometry in the middle of loading (cold start measured 2.9 s -> 1.6 s without it). start() draws one hidden warm-up frame itself

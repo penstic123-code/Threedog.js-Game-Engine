@@ -1,5 +1,6 @@
 // Isolated offscreen verification and atomic slot-recheck commit for NativeHot material hot reload.
 import { Scene, Mesh, InstancedMesh, SkinnedMesh, PerspectiveCamera, RenderTarget } from 'three/webgpu';
+import { validateFrameMaterial } from './scene/frameSequence.js';
 import { isDeviceLost } from './addonErrors.js';
 import { prepareResponseSwap, responseSource, sameMaterialSlots } from '../../engine/render/terms.js';
 
@@ -131,6 +132,30 @@ function buildVerifyScene(sourceScene, slots, candidate, release) {
  * Preserves renderer state/frame counters, never touches global shaderFaults, and propagates device-lost directly.
  */
 export async function verifyMaterialCandidate(engine, candidate, slots, reqId, customVerify = null) {
+  if (engine.host?.nativeFrames) {
+    // Standard surfaces use the already-compiled scene pipeline. Check candidate
+    // bindings against the same contract before retiring any live material.
+    try {
+      if(customVerify) throw new Error('An offscreen render verifier needs a standalone renderer');
+      for (const m of new Set([candidate,...slots.flatMap(s=>[s.next,s.restored].flat().filter(Boolean))])) {
+        const sequence=engine.renderer._worldViews?.sequence;
+        if (sequence) {
+          const objects=slots.filter(s=>s.next===m || s.restored===m || s.next?.includes?.(m) || s.restored?.includes?.(m));
+          if (!objects.length) sequence.verifyMaterial(new Mesh(undefined,m),m);
+          else for (const {object} of objects) sequence.verifyMaterial(object,m);
+        } else {
+          validateFrameMaterial(m,m);
+          if (m.isNodeMaterial && Object.keys(m).some(k=>k.endsWith('Node') && m[k]?.isNode)) throw Error('Cannot verify a graph before Native scene admission');
+        }
+        for(const tex of Object.values(m)) if(tex?.isTexture && (tex.isRenderTargetTexture || tex.isCubeTexture || tex.isVideoTexture))
+          throw new Error('Expected a 2D surface texture');
+      }
+      return {ok:true,reason:null,faults:[]};
+    } catch(error) {
+      if (isDeviceLost(error)) throw error;
+      return {ok:false,reason:'verify-error',faults:[error]};
+    }
+  }
   const r = engine.renderer;
   const backend = r?.backend;
   if (!r || !backend || typeof backend.createCompileScope !== 'function') {

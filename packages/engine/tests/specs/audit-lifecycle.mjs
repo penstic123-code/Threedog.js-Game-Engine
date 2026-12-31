@@ -20,7 +20,7 @@ export const specs = [
         const full = (name, boom) => ({ name, provides: ['audit-slot'],
           install(e, ctx) {
             ctx.ops.define(name + '.go', { run: () => 1 });
-            ctx.saves.define(name, { save: () => ({ a: 1 }), load() {} });
+            ctx.saves.define(name, { initial: { a: 1 }, save: () => ({ a: 1 }), load() {} });
             ctx.input.define(name + 'Act', { context: 'gameplay' }); ctx.input.bind(name + 'Act', ['KeyK']);
             ctx.mod('time.world', { mul: 0.5 }); ctx.borrow(e.renderer, { toneMappingExposure: 3 });
             ctx.control.take('audit-npc', { layer: 'script' });

@@ -1,5 +1,7 @@
 # threedog-native
 
+> 当前工作区的 Native 游戏由 C++ 自动绘制，无需配置 sceneContract。内置线性 HDR、PBR、级联阴影、GTAO、硬件 DDGI、同场景平面反射、曝光和 FXAA。支持常用 TSL 材质阶段、屏幕采样、多阶段后处理、可选逐像素光追和升频。需要 JS 自行绘制的节点及任意次级光线材质仍有限制。请先读[正式入口与限制](docs/guides/07-performance.md)。
+
 独立 TypeScript 5.9 项目严格检查 Three r188 声明时，将 `@webgpu/types` 加入开发依赖和 tsconfig 的 `compilerOptions.types` 列表，提供 `GPUCanvasContext`。普通 JS 项目无需额外操作。
 
 第一次出图跟随[中文创作指南](../../NATIVE.zh-CN.md)或 [English quick start](../../NATIVE.md)。接手已有游戏先看[从输入定位到代码](HANDOFF.md#find-the-smallest-relevant-source)。下文的命令默认在 `packages/native` 执行。
@@ -46,19 +48,33 @@ node examples/room-view/main.js --headless --cams room,feet --model raised --out
     node examples/gpu-bench.mjs [--quick] [--warp]          # 100 万实体（--quick 为 10 万）js / native / gpu 三目标基准
     npm test                                                # WARP 跑 textured 对比 + 硬件 rt + WARP cube-game + gpu-bench --quick + WARP many 出图
 
+## 性能和自动优化
+
+在已初始化的 Native 项目运行 `npm.cmd run --silent schema -- optimizations`。有开发会话时用 `npm.cmd run live -- profiler.optimizations`，已有测量时直接看 `.bench.json` 的 `optimizations`。两者列出五条路径的实际命中、回退原因、涉及对象和建议。查询不会推进游戏。当前帧也可用 `engine.describe('frame').frame.scene.optimizations`。
+
+默认自动选择。单次排查可用 `npm.cmd start -- --optimizations no-runs,no-views`，下次正常启动即恢复。固定画质、显式关闭剔除、项目回调及自定义排序继续生效。开关边界、性能读数和备选做法见[性能指南](docs/guides/07-performance.md)。
+
+在查询命令后加 `--report after.bench.json` 可以离线查看耗时排名和建议，加 `--before before.bench.json` 一起对照两份旧报告。此时无需启动游戏。旧报告未采集的新计数显示为 `null`。
+
+在同一份报告的 `services` 下，`scheduler.workBudget` 说明当前调度压力和可延后工作，`streaming` 显示资源队列和纹理预算，`simulation.systems` 列出实际执行目标及选择原因。查看 `rendering.occlusion.control` 区分自动遮挡、手动查询和主动关闭。主相机实际选择的层级在 `rendering.authoredLods`。后台编译队列里有任务时，查 `paths.replay.evidence.unreadyDraws` 了解是否有实际绘制被跳过。
+
 ## 剔除与渲染列表
 
-`NativeRenderer` 构造时把 three 的 `drawingPipeline` 换成 `src/scene/NativeDrawingPipeline.js`：每次最外层 `render` 走一遍场景树（`src/scene/gather.js`），把矩阵（`Float64Array`，z 要与 three 逐位相同）、包围球、layers、Group 记录写进常驻数组；同一次最外层 render 里嵌套的 render（场景 pass、AO 预 pass、阴影 pass）复用这一份，每个 pass 只一次 `native.sceneCull`（`addon/scene_cull.cpp`）做视锥剔除、算 z、按 three 的排序键排好，JS 按顺序 `renderList.push`，three 照常再排一次（输入已有序，近 O(n)）。此处仍保留逐物体的渲染列表。走 three 原路径的：场景根不是 `Scene`、`ArrayCamera`、`sortObjects = false`、自定义排序；子树级：LOD、ClippingGroup、BundleGroup、LineLoop、覆写 `intersectsFrustum` 的物体、覆写 `layers.test` 的物体（C++ 只比 mask；引擎的遮挡剔除这样只对主相机藏起网格）。`drawingPipeline.verify = true` 时每个 pass 再用 three 原路径投影一次并逐项比较，不同就抛 `native-scene-cull-mismatch`。检查：`examples/scene-cull-check.mjs`（进 `npm test`）；测量：`examples/cppscene-bench.mjs [--quality low|high]`。
+标准场景第一次注册后，C++ 为每个渲染器的每个 Scene 保存原始层级、光栅化层级、变换、包围体和绘制槽。JS 核对可写的 Three 对象，传递有变化的记录。调整显隐不必重传后续物体。子节点次序或拓扑变化会重新注册对应层级。探针读取原始场景，主画面可以使用合批代理。普通不透明列表可直接采用 C++ 的投影顺序，透明物体和自定义比较器仍走 Three。标准遮挡剔除只对目标相机生效。自定义遍历、变换和投影保留原处理顺序。维护时可用 `drawingPipeline.verify = true` 逐项核对投影。
 
 ## 自动减少绘制工作
 
-Native 在剔除和排序后检查相邻项。共享几何体、材质和绘制状态的普通不透明 Mesh 连续达到 16 个时，`src/scene/meshRuns.js` 可用一个临时 InstancedMesh 提交。若内置基础或标准材质仅颜色不同，其他属性符合默认值，共用相同的粗糙度和金属度，Native 也可将颜色作为实例数据传入。原物体仍留在场景里，拾取、可见性、变换和逐物体回调继续有效。自定义绘制、反射缩放、切变、速度缓冲、光追和依赖逐物体数据的材质等走原路径。可在物体或祖先上设置 `userData.batch = false` 排除这条路径。与场景放置阶段的 `engine.gfx.batching` 分开计数。
+放置合批和渲染阶段合并分别计数。排序后连续 16 个以上兼容的不透明 Mesh 可合成临时实例绘制。原物体仍用于拾取、场景查询和回调。标准速度缓冲支持静止物体，运动和实例顺序变化会触发重新检查。根节点或原物体的 `userData.batch = false` 可排除合并。
 
-已有的静态实例缓冲由 `src/scene/instanceRange.js` 按当前视图检查首尾的包围球，每端最多检查 1,024 个。仅省略能证明完全离开视锥的连续区间，保留中间空隙、原始顺序和实例编号。变形、位移、自定义顶点或 GPU 间接绘制等不走这条路径。`--bench` 的 `workload` 按帧统计各 pass 合计少发的绘制次数和省去的实例次数。用 `node examples/mesh-runs-check.mjs` 和 `node examples/instance-range-check.mjs` 对照原路径。
+大型实例缓冲和高面数刚体可剔除视锥外的局部范围。反复出现大量视野外物体时，常驻场景会自动按空间分区。兼容主视图可根据当帧更早绘制的不透明三角形跳过被完全挡住的网格，`ranges.evidence.coverageHidden` 单列这类省略。显式关闭剔除、顶点变形、自定义可见性和手动查询优先。
 
-## 绘制记录（逐物体绘制的捷径）
+固定画质可按作者设定切换已加载的兼容模型层级。没有可用低模时保留原模型。方向光阴影在原投影仍覆盖当前可见范围时可保留整级，局部投影物变化可只重画受影响的深度区域。错开更新或副视角额外换用低模需由自适应画质调度。
 
-three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷新判定、节点更新、绑定更新、`backend.draw`）。`NativeRenderer` 覆写它，先问 `src/scene/records.js` 的 `tryFast`：稳态下只往命令流写一条 `PATCH`（`addon/scene_patch.cpp`：把同一次 render 里同一（NodeBuilderState, 材质）第一个走 three 原路径的「代表」的非共享 uniform 组整块拷进本物体的组，再按布局写本物体的世界矩阵、法线矩阵、世界位置、velocity 的上一帧矩阵，算法与舍入照 three），然后重放这条 RenderObject 的 DRAW 字。若实例范围依赖视图，先按当前相机重算起点和数量。命令就在 three 本来发 draw 的位置，嵌套渲染（阴影图）、视口贴图拷贝、共享组（相机）写入的顺序与 three 相同。分类按 NodeBuilderState 做一次（只读材质与场景的 OBJECT 级 uniform——环境图强度 / 旋转、折射率——、只读贴图本身的贴图矩阵 / flipY uniform，和材质自带 envMap 时 OBJECT 级的 EnvironmentNode 照拷代表，所以用 `scene.environment` 的场景也走捷径；认不出的 OBJECT 级节点、非共享的 storage / uniform buffer、非 TSL 材质里进了物体组的 RENDER / FRAME 值、BatchedMesh、`occlusionTest`、覆写 `onBeforeRender` 等一律走 three 原路径）；每次走捷径前逐项确认 three 原路径不会多做事（材质 / override 材质 version、clippingContext 与它的 version（null 是 three 背景网格的「不裁剪」，null 对 null 即等价）、RenderObject.needsUpdate、几何与 attribute version、drawRange / 实例数 / group、贴图绑定与 version（在 updateBefore 之后比：EnvironmentNode 按本物体的材质换 PMREM 贴图）、管线），不满足就走原路径并重新登记。同一个 uniform 节点可能在组里声明两次（顶点、片元各一份），每一处都补；ModelNode 的 `object3d` 在 update 里被设成当前物体，不能拿它区分「当前物体」与「固定对象」。`describe().frame.scene` 报本帧捷径数、走原路径数与原因前几名。检查：`examples/cppscene-verify.mjs`（进 `npm test`）——固定场景在两个子进程里各画 120 帧（捷径开 / 关），每 20 帧整图逐字节比较，`rt` / `low` / `high` 三档；子进程把 `Math.random` 定种子（three `DenoiseNode` 的噪声贴图按它生成），`--same` 两边都关捷径验证这个前提，`--child --tier <t> --records --probe` 逐物体比较 three 写出的 uniform 组与捷径会写的字节，打印第一处不同；`examples/records-env-check.mjs`（进 `npm test`）——有环境图时走捷径，改环境图强度 / 旋转、材质 envMap 及其强度 / 旋转、贴图 offset / repeat、两个材质互换 envMap 后画面跟着变且与 three 原路径逐像素相同。记录表归 renderer（`renderer.records`），不挂在 drawingPipeline 上：示例与游戏可以换掉 `renderer.drawingPipeline`（如 MeshletDrawingPipeline），`_renderObjectDirect` 照样被调。默认开；`renderer.records.enabled = false` 关掉（测量开关：`cppscene-bench --no-records`）。
+## 绘制记录
+
+`src/scene/records.js` 校验材质、几何体、资源版本、管线和逐对象行为。每个可见材质组由代表绘制刷新状态。C++ 保留不可变命令模板，批量处理 `DRAW_LIST`。顺序稳定的连续段可直接重放。镜头转动导致次序改变时，同组物体还可按当前 C++ 投影顺序查询模板。两种路径共用资源校验和绘制解释器。稳定的小常量组可进入有容量上限的 GPU 本地页。JS 仍检查可写字段、生成 Three 列表并执行材质刷新和自定义回调。详见 `addon/scene_patch.cpp`、`addon/uniform_page.cpp` 与 `src/CommandStream.js`。
+
+记录表归 `renderer.records`。替换 `drawingPipeline` 会接管投影，仍可能经过记录表。维护时可用 `renderer.records.enabled = false` 走独立对照路径。`examples/scene-submit-check.mjs` 核对提交顺序和像素，`examples/records-env-check.mjs` 检查环境图与重分配，`examples/mesh-runs-check.mjs` 检查速度缓冲和逐物体回调，`examples/scene-resident-check.mjs` 检查增量同步。
 
 ## 窗口和示例
 
@@ -131,7 +147,7 @@ three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷
 
 运行 `<name>.exe [参数]`，例如 `cube-game.exe --headless --frames 60 --shot a.png`（无头要看输出，包要用 `--console` 打）。包内启动器和 `bin/run.mjs` 走同一段启动（`src/launch.js`：装解析钩子、登记 native 引擎工厂、再导入入口），所以普通 `import { createEngine } from 'threedog'` 的游戏打包后同样跑在 native 上，参数也和 `bin/run.mjs` 一样（`--headless`、`--frames`、`--save-dir`……）。追踪 import 用的是运行时同一个解析（`three-src-hooks.mjs` 的 `routeBare`：three、threedog 及其 exports 子路径），其余 npm 包按 package.json 的 exports 解析。import 从语法树读（acorn，引擎自带的解析器）：字符串和注释里长得像 import 的不算；`virtual:threedog-gen` 用运行时同一个钩子生成源码再追踪，生成器 kind 及其 import 随包。开发期入口（vite 预设 `tools/vite/gameConfig.js`、模型烘焙 `src/assets/bake.mjs`）列在 `tools/pack.mjs` 的 `DEV_ONLY`，追踪不进去，vite / typescript / playwright 等不随包。`--out` 可以在游戏目录里（如 `<game>/dist`）：素材和模型扫描都跳过输出目录，反复打包不会把上次的产物当素材。检查：`examples/pack-roundtrip-check.mjs`（普通游戏打包两次进同一个 dist、不带开发工具，拷到仓库外启动、存档、再启动读档，生成器 kind 在 gen worker 上跑）。崩溃堆栈写到 exe 旁的 `crash.log`。首次运行会往 `app/native/build/shader-cache/` 写着色器缓存，产物目录需可写（装进 Program Files 时要改成可写位置）。游戏自己写盘的路径（如 cube-game 的 `out/beep.wav`）相对 `app/native/`。
 
-预编译（pack2）：打包最后会用包内 exe 无头跑一遍（默认 `--headless --frames 30`，游戏需要特定参数到达 system/着色器用 `--prewarm "<args>"`，`--no-prewarm` 跳过），`THREEDOG_NATIVE_COLLECT=1` 让 data world 在 `world.system` 定义时同步编译 native/auto 的 system，dll 按 cpp 内容 hash 收进 exe 旁 `syscache/`，同一趟也填好 addon 的 `shader-cache`。包内启动器设 `THREEDOG_PACKED=1`：data world 只认 `syscache/<hash>.dll`，缺或过期（代码改了 hash 就变）直接抛 `native-artifact-missing`，不调 MSVC（auto 目标则把原生版当不可用）。
+打包末尾会无头预热包内 exe，默认 `--headless --frames 30`。用 `--prewarm "<args>"` 到达所需系统和着色器，或用 `--no-prewarm` 跳过。收集模式把可用的原生数值系统编译到 exe 旁的 `syscache/`，同时填充 `shader-cache`。DLL 缓存键包括生成的 C++ 内容、目标架构和编译选项（含 `/fp:precise`）。升级这些输入后须重新打包和预热。发布包不会调用 MSVC。显式原生目标缺工件时报 `native-artifact-missing`，自动选择会排除不可用目标。
 
 子系统：默认出 GUI 子系统的发布包（双击没有黑窗），控制台输出和崩溃堆栈写进 exe 旁的 `launcher.log`（每次启动重写；exe 目录不可写时写 `%APPDATA%/threedog-native/<name>/`）。CLI / 无头 / 开发用的包加 `--console` 保留控制台子系统（`--headless --shot` 要看 stdout 就用它）；预编译那一趟总是带控制台跑，打包最后才改 PE 的 Subsystem 字段。
 
@@ -151,6 +167,8 @@ three 每个可见物体走一遍 `_renderObjectDirect`（查 RenderObject、刷
 ## 默认画质与间接光
 
 新项目的托管日光在各预设下都默认走光栅化，关闭逐像素光追和参考路径追踪。支持光线查询的硬件遇到受光网格时，默认使用 DDGI 探针。纯无光照材质和自管画面不强制安装探针。设置 `quality.ddgi: false` 或传 `--no-ddgi` 可关闭探针。单独设置 `quality.rt: false` 仍可使用探针。
+
+在 Native 游戏中，`quality: { ddgi: true, rt: { localShadows: true }, planarReflections: false }` 保留探针和局部灯光追阴影，太阳沿用阴影贴图。`rt` 对象可独立选择 `sunShadows`、`localShadows` 和 `reflections`，省略的项关闭。启动后给 `engine.quality.rt`、`engine.quality.ddgi` 或 `engine.quality.planarReflections` 赋值即可切换。见[画质组合与回退](docs/guides/07-performance.md#select-lighting-work)。
 
 各档每探针 64 条射线。低档预热后隔帧更新，清空重填时连续更新。开关已有局部灯时保留探针，直射光随灯改变，间接光需要逐步适应。换天光、切场景等仍可能使探针整体重填。查看 `engine.quality.describe().path.rayUse` 和 `gi.ddgi.raysPerProbe` 区分请求与实际运行。维护者可在此目录用 `node examples/m3-visual-contracts-check.mjs --starter low` 验证新项目和运行中切档。还可分别选 auto、medium、high、ultra、off、warp，其中 off 只关闭 DDGI，warp 验证软件回退。
 

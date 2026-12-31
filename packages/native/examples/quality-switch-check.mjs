@@ -58,12 +58,36 @@ try {
     ask('render.upscaler', 'off'); await settled(); await frames(4);
     check(engine.quality.upscaleMode === null, 'upscaler off: none');
   }
-  // 3. failure: an upscaler that does not exist -> back to the previous, the point put back, the error told
+  // Keep the actual method on auto so a rejected point also tests DLAA at HD.
+  ask('render.rayTracing', false);
+  ask('render.upscaler', 'auto'); await settled(); await frames(4);
+  const live = engine.quality, base = live.res, ratio = live.upscaler?.ratio;
+  if (live.upscaleMode === 'dlss' && base === 'native') {
+    ask('render.upscaler', 'dlss'); await frames(2);
+    check(live === engine.quality && live.res === 'quality' && live.upscaler.ratio === 1.5, 'explicit DLSS uses its own scale without a rebuild');
+    ask('render.upscaler', 'auto'); await frames(2);
+    check(live === engine.quality && live.res === base && live.upscaler.ratio === ratio, 'auto restores DLAA without a rebuild');
+  }
+  if (live.upscaler) {
+    const a = engine.view.adaptive;
+    a.on = true;
+    a.steps = ['resolution'];
+    check(engine.host.resolutionStep().down(), 'host takes a resolution notch');
+    await frames(1);
+    check(live.upscaler.ratio > ratio, 'lower resolution actually reaches the upscaler');
+    a.on = false;
+    check(!engine.host.resolutionStep().lowered(), 'the fixed preset immediately releases the host hold');
+    await frames(2);
+    check(live.res === base && live.upscaler.ratio === ratio, 'fixed preset restores full render scale');
+    a.steps = null;
+  }
+  // 3. failure: keep the previous method and resolution, report the rejected point
   const prev = { path: engine.quality.caps.path, up: engine.quality.upscaleMode }, errs0 = engine.faults.describe().count;
   ask('render.upscaler', 'bogus');
   await settled(); await frames(4);
   check(engine.quality.caps.path === prev.path && engine.quality.upscaleMode === prev.up && engine.quality.prepared, `failed switch: the previous method runs again (${engine.quality.caps.path}, ${engine.quality.upscaleMode ?? 'none'})`);
   check(engine.mod.get('render.upscaler').value() === 'bogus', 'failed switch: the point keeps what the player asked');
+  check(engine.quality === live && live.res === base && live.upscaler?.ratio === ratio, 'failed switch cannot resize the running picture');
   const method = engine.describe().renderer.method;
   check(method.refused?.asked.upscaler === 'bogus' && method.running.upscaler !== 'bogus' && /bogus/.test(method.refused.why), `describe says what was asked, what runs, why (${JSON.stringify(method)})`);
   const errsAfter = engine.faults.describe().count;

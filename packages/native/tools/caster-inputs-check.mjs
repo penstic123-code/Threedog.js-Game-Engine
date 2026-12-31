@@ -1,0 +1,124 @@
+import '../src/register.js';
+import assert from 'node:assert/strict';
+const T = await import('three/webgpu');
+const { CascadeReuse, textureWritten } = await import('../src/scene/cascadeReuse.js');
+const { RenderWorld } = await import('../src/scene/renderWorld.js');
+
+// Supply the publication normally produced by SceneWorld and SceneGather.
+// No addon or renderer. Distinguish snapshot reuse from a scan with equal values.
+const scene = new T.Scene(), camera = new T.PerspectiveCamera(), geo = new T.BoxGeometry();
+geo.computeBoundingSphere();
+const a = new T.Mesh(geo, new T.MeshStandardMaterial()), b = new T.Mesh(geo, new T.MeshBasicMaterial());
+a.castShadow = b.castShadow = true;
+scene.add(a, b, camera);
+const c = new RenderWorld(scene), cache = new CascadeReuse();
+const world = { contract: c, registration: 1 };
+const g = { db: { contract: c, world }, sourceWorld: world, contract: c, serial: 0,
+  workCount: 0, objects: [a,b], n: 2, linked: 2, synced: 1, canFilterShadows: true, tree: { heldRoots: [] } };
+let visits = 0;
+g.objects = new Proxy(g.objects, { get(items, key) { visits++; return items[key]; } });
+function collect(detail = false) {
+  c.beginFrame();
+  scene.updateMatrixWorld();
+  world.contractRevision = g.contractRevision = c.revision;
+  g.serial++;
+  return cache.inputsFor(g, detail);
+}
+const first = collect();
+assert.ok(first);
+function hit() {
+  camera.position.x++;
+  visits = 0;
+  assert.equal(collect(), first);
+  assert.equal(visits, 0);
+  assert.equal(c.stats.casterChecks, 0, 'camera-only collection must not read casters');
+  assert.equal(c.stats.casterReuses, 1);
+  assert.equal(cache.inputsFor(g, false), first);
+  assert.equal(c.stats.casterReuses, 1, 'siblings share one collection');
+}
+function change(write) {
+  const old = first.generation;
+  write();
+  assert.ok(collect()?.generation > old);
+  assert.equal(c.stats.casterChecks, 2);
+  hit();
+}
+hit();
+change(() => c.edit(a).setTransform({position: new T.Vector3(2, 0, 1)}));
+change(() => { a.material.alphaTest = .5; c.edit(a).touch(); });
+const t = new T.Texture();
+change(() => c.edit(a).setTexture('map', t));
+change(() => textureWritten(t));
+change(() => { t.offset.x++; });
+change(() => { t.needsUpdate = true; });
+change(() => t.dispose());
+change(() => geo.dispose());
+change(() => geo.attributes.position.dispose());
+change(() => b.material.dispose());
+const savedGeometry = a.geometry;
+const interleaved = new T.InterleavedBuffer(new Float32Array([0,0,0, 1,0,0, 0,1,0]), 3);
+const customGeo = new T.BufferGeometry().setAttribute('position', new T.InterleavedBufferAttribute(interleaved, 3, 0));
+customGeo.computeBoundingSphere();
+c.edit(a).setGeometry(customGeo);
+collect();
+interleaved.needsUpdate = true;
+const beforeUpload = first.generation;
+assert.ok(collect().generation > beforeUpload, 'unobservable stream keeps version checks');
+c.edit(a).setGeometry(savedGeometry);
+collect();
+hit();
+const old = first.generation;
+c.edit(a).setTransform({position: new T.Vector3(5, 0, 1)});
+scene.updateMatrixWorld();
+assert.ok(cache.inputsFor(g, false)?.generation > old, 'late pending edit in the same gather');
+collect();
+hit();
+a.userData.static = false;
+c.edit(a).touch();
+const dynamic = collect().generation;
+assert.ok(collect().generation > dynamic);
+delete a.userData.static;
+a.onBeforeShadow = () => {};
+c.edit(a).touch();
+assert.equal(collect(), null);
+const failedVisits = visits;
+assert.equal(cache.inputsFor(g, false), null);
+assert.equal(visits, failedVisits, 'unsupported siblings do not pay for a second scan');
+delete a.onBeforeShadow;
+c.edit(a).touch();
+collect();
+hit();
+g.customShadowSerial = g.serial;
+const beforeHook = first.generation;
+b.material.opacity = .3;
+assert.ok(collect().generation > beforeHook, 'a self-removing shadow hook invalidates the cached stream');
+hit();
+c.block('queryOcclusion');
+collect();
+assert.equal(c.stats.casterChecks, 2);
+c.edit(a).touch();
+collect();
+hit();
+collect(true);
+collect(true);
+assert.equal(c.stats.casterChecks, 2, 'detail pairs have an independent lifetime');
+collect();
+hit();
+const material = b.material;
+Object.defineProperty(b, 'material', { configurable: true, get() {
+  assert.equal(cache.inputsFor(g, false), null);
+  return material;
+}});
+c.edit(b).touch();
+assert.equal(collect(), null, 'abandon a reentrant snapshot');
+Object.defineProperty(b, 'material', { configurable: true, get() { throw Error('read'); } });
+assert.throws(() => collect(), /read/);
+Object.defineProperty(b, 'material', { configurable: true, value: material, writable: true });
+collect();
+hit();
+g.db.contract = null;
+const previous = first.generation;
+b.material.visible = false;
+assert.ok(collect().generation > previous, 'unrestricted Three writes');
+c.dispose();
+console.log('PASS resident caster snapshots, exact alpha, resource lifetime and compatibility');

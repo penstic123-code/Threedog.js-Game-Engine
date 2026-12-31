@@ -130,18 +130,19 @@ export const startupMethods = {
     // Compile every visible material for the current lights now, behind the loading screen, instead of stalling the first frame that shows it
     // (async where the browser has KHR_parallel_shader_compile). A later change in the number of lights compiles again: see recipes/20 "Lights and stalls"
     this._checkBackendScene();                 // the scene is built now: materials the chosen backend cannot draw fail by name, not as a blank picture
-    ensureDefaultEnvironment(this);
+    const hostFrame = this.host.nativeFrames;
+    if (!hostFrame) ensureDefaultEnvironment(this);
     await this.gfx.lightmap._auto(); this._alive();   // the baked light mounts before the compile and before the first draw: uv1, lightMap and placements are in place when three builds the programs and batching groups (render/lightmap.js)
     // the light set is final before the compile: three keys every lit program on each light's id and shadow node (LightsNode), so a light or shadow
     // node that came in the first frame built every lit material again. The sun's edge-fade node goes in first; the host's prepare (native: Quality's
     // decisions, its cascades replace the fade) settles the render path; then the GI pool's light, which only a path that reads probes needs (gi.js autoLive:
     // the native ray path traces the bounce per pixel). describe().perf.compiles shows a light that came late
-    this.gfx.shadows._beforeCompile();
+    if (!hostFrame) this.gfx.shadows._beforeCompile();
     await this.host.prepare(this); this._alive();
-    this.gfx.gi._beforeCompile();
+    if (!hostFrame) this.gfx.gi._beforeCompile();
     // the light watch sees the final light set (what the host's prepare added too) before the compile: a RectAreaLight's tables, and the preset's light
     // shadow hold (castShadow, map sizes: both in three's light key), so the compile builds the lit programs the frames draw with (gameLights.js)
-    this._gameLights?.sync();
+    if (!hostFrame) this._gameLights?.sync();
     if (!PROD) await this.dev?._toolsLoad;   // the lazy inspect chunk is in before the game counts as ready (core/inspect/dev.js)
     const tc = performance.now(), programsBefore = programCount(this.renderer);   // measure
     // Everything below is handed to the parallel compile together, then awaited once: the scene, for the pass the frame draws it through (the post
@@ -154,7 +155,7 @@ export const startupMethods = {
     const sceneAt = performance.now();   // measure
     let giAt;
     try {
-      this._startupCompile = this.gfx.compileAll(this.scene).then(() => { this._alive(); giAt = performance.now(); return this.gfx.gi._compileCapture(); });   // measure
+      this._startupCompile = this.gfx.compileAll(this.scene).then(() => { this._alive(); giAt = performance.now(); if (!hostFrame) return this.gfx.gi._compileCapture(); });   // measure
       await this._startupCompile;
     } finally { this._startupCompile = null; }
     this._alive();

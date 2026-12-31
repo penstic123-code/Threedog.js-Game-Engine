@@ -70,4 +70,47 @@ try {
   check(!buffers.some(a => uploads.has(a)) && drawn.pipelines === 0 && drawn.programs === 0,
     `prepared chunk geometry reused on the first frames (${JSON.stringify(drawn)})`);
 } finally { await engine.dispose(); }
+// Quality compiles the whole starting scene, including surfaces behind the camera.
+// First seeing those surfaces must reuse the same clustered light storage.
+engine = createEngine({ title: 'turn', name: 'turn', width: 480, height: 270, headless: true, lights: false,
+  quality: { preset: 'high', rt: false, ddgi: false, upscaler: 'off', log: false } });
+try {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.71 }));
+  const sign = new THREE.Mesh(wall.geometry, new THREE.MeshStandardNodeMaterial({ colorNode: color(0.2, 0.4, 0.9) }));
+  // A cutout needs a different node graph on the shared AO override.
+  sign.material.alphaTest = 0.4;
+  sign.material.opacityNode = sin(positionWorld.y.mul(8)).mul(0.5).add(0.5);
+  wall.position.set(-0.7, 0, 4); sign.position.set(0.7, 0, 4);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial());
+  floor.position.y = -1;
+  const daylight = new THREE.DirectionalLight();
+  daylight.castShadow = wall.receiveShadow = sign.receiveShadow = floor.receiveShadow = true;
+  engine.scene.add(wall, sign, floor, new THREE.PointLight(0xffffff, 10), daylight);
+  engine.camera.position.set(0, 0, 0); engine.camera.lookAt(0, 0, -1);
+  const compiled = new Set(), late = [];
+  const sizes = new Set();
+  let turning = false, drawn = 0;
+  wall.onBeforeRender = sign.onBeforeRender = (renderer, scene, camera, geometry, material) => {
+    const target = renderer.getRenderTarget();
+    if (material === wall.material || material === sign.material) sizes.add(target.width + 'x' + target.height);
+    drawn++;
+  };
+  engine.renderer.debug.onNodeBuilderCreated = (_, ro) => {
+    if (ro.object !== wall && ro.object !== sign) return;
+    if (ro.material !== ro.object.material && ro.material !== engine.quality._aoPrePass.overrideMaterial) return;
+    if (turning) late.push(ro.material.type);
+    else if (ro.material === ro.object.material) compiled.add(ro.object);
+  };
+  await engine.start();
+  drawn = 0;
+  await step();
+  check(compiled.size === 2, 'startup compiled offscreen standard and node materials');
+  check(drawn === 0, 'the starting view excludes both surfaces');
+  turning = true;
+  engine.camera.lookAt(0, 0, 4);
+  await step();
+  check(drawn >= 2, 'the new view drew both surfaces');
+  check(sizes.size === 1 && sizes.has('480x270'), 'startup and drawing use the same light grid size: ' + [...sizes]);
+  check(late.length === 0, 'no material rebuild when turning the camera: ' + JSON.stringify(late));
+} finally { await engine.dispose(); }
 process.exit(failed ? 1 : 0);

@@ -1,62 +1,54 @@
 // profiler.* control methods: opt-in zero-overhead-when-off ring buffer, percentiles, CPU/GPU separation, memory & passes.
 import { native } from '../addon.js';
+import { inspectOptimizations } from '../scene/optimizationReport.js';
+import { acceptedBytes, measureFrames } from '../frameMeter.js';
+import { statsOf } from '../scene/renderMeter.js';
 
-const CONCURRENCY_NOTE = 'CPU and GPU execute concurrently across frames in flight; do not sum cpuMs and gpuMs to compute total frame time. CPU intervals measure consecutive before-draw callbacks. GPU durations are the latest completed asynchronous timestamps and may repeat or include warmup frames.';
-
-function statsOf(values, intervals = false) {
-  const clean = values.filter(v => typeof v === 'number' && Number.isFinite(v));
-  const n = clean.length;
-  if (n === 0) return { count: 0 };
-  clean.sort((a, b) => a - b);
-  const sum = clean.reduce((a, b) => a + b, 0);
-  const pct = p => clean[Math.min(n - 1, Math.floor(p * (n - 1)))];
-  const r = v => +v.toFixed(3);
-  return {
-    count: n,
-    mean: r(sum / n),
-    median: r(pct(0.5)),
-    min: r(clean[0]),
-    max: r(clean[n - 1]),
-    p95: r(pct(0.95)),
-    p99: r(pct(0.99)),
-    ...(intervals ? { onePercentLowFps: +(1000 / pct(0.99)).toFixed(1) } : {}),
-  };
-}
+const CONCURRENCY_NOTE = 'CPU and GPU execute concurrently. Frame intervals cover consecutive before-draw callbacks. Raw GPU observations and draw totals refer to gpuFrame and may repeat or include warmup frames. Summaries include complete GPU serials only, once per measured frame.';
 
 export function registerProfilerMethods(reg, engine) {
   let active = false;
   let hook = null;
   let maxFrames = 4096;
   let ring = [];
-  let lastT = 0;
+  let lastT, previousSerial, previousRealtime, previousStepped, previousWork, observerMs;
 
   function sample() {
     const now = performance.now(); // measure
-    const frameMs = lastT > 0 ? now - lastT : 0;
+    const frameMs = lastT === undefined ? 0 : now - lastT;
     lastT = now;
-    const fs = engine.renderer?.frame?.describe?.() ?? null;
-    const gpuMs = engine.renderer?.backend?.gpuMs ?? null;
-    const draws = fs?.passes ? fs.passes.reduce((a, p) => a + (p.draws || 0), 0) : 0;
-    const dispatches = fs?.passes ? fs.passes.reduce((a, p) => a + (p.dispatches || 0), 0) : 0;
+    const fs = engine.renderer?.frame?.sample?.();
+    const work = engine._runtime?.workBudget;
+    const snapshot = work?.sample?.();
     const entry = {
       frame: engine.renderCount ?? 0,
-      frameMs: +frameMs.toFixed(3),
-      gpuMs: typeof gpuMs === 'number' ? +gpuMs.toFixed(3) : null,
-      draws,
-      dispatches,
+      frameMs, recordingFrame: previousSerial ?? null,
+      realtime: previousRealtime ?? null, stepped: previousStepped ?? null,
+      work: previousWork ?? null, textureUploadBytes: acceptedBytes(previousWork, snapshot), observerMs,
+      gpuFrame: fs?.frame ?? null, gpuMs: fs?.gpuMs ?? null, gpuViewsMs: fs?.gpuViewsMs ?? null,
+      draws: fs?.draws ?? null, dispatches: fs?.dispatches ?? null,
       flushes: fs?.flushes ?? 0,
       flushAndWait: fs?.flushAndWait ?? 0,
-      handles: fs?.memory?.handles ?? 0,
+      handles: fs?.handles ?? fs?.memory?.handles ?? null,
       jsHeapMB: +(process.memoryUsage().heapUsed / 1048576).toFixed(1),
     };
+    previousSerial = fs?.recordingFrame;
+    previousRealtime = work?.realtime;
+    previousStepped = work?.stepped;
+    previousWork = snapshot;
     ring.push(entry);
     if (ring.length > maxFrames) ring.shift();
+    observerMs = performance.now() - now;
+  }
+
+  function clearLog() {
+    ring = [];
+    lastT = previousSerial = previousRealtime = previousStepped = previousWork = observerMs = undefined;
   }
 
   function start(cap = 4096) {
     maxFrames = cap;
-    ring = [];
-    lastT = 0;
+    clearLog();
     if (!hook) hook = engine.onBeforeDraw(sample);
     active = true;
   }
@@ -117,9 +109,10 @@ export function registerProfilerMethods(reg, engine) {
     mutates: true,
     params: { sinceFrame: { type: 'number', integer: true, min: 0 }, limit: { type: 'number', integer: true, min: 1, max: 2048 }, clear: { type: 'boolean' } },
     handler({ sinceFrame = 0, limit = 256, clear = false }) {
-      const items = ring.filter(r => r.frame > sinceFrame).slice(-limit);
-      const summary = summarizeRing(ring);
-      if (clear) ring = [];
+      const measured = measureRing(ring);
+      const items = ring.filter(r => r.frame > sinceFrame).slice(-limit).map(row => aligned(row, measured.gpu));
+      const summary = summarizeRing(ring, measured);
+      if (clear) clearLog();
       return { count: items.length, summary, items, note: CONCURRENCY_NOTE };
     },
   });
@@ -135,6 +128,11 @@ export function registerProfilerMethods(reg, engine) {
       const fs = engine.renderer?.frame?.describe?.() ?? {};
       return { passes: fs.passes ?? [], culled: fs.culled ?? [], otherMs: fs.otherMs ?? null, barriers: fs.barriers ?? null, note: CONCURRENCY_NOTE };
     },
+  });
+
+  reg.register('profiler.optimizations', {
+    summary: 'Inspect automatic rendering optimizations to diagnose FPS drops, optimize slow frames and explain native scene sync, fallback, disabled culling, draw replay and batching. Read the latest frame without advancing. CLI only: append --report after.bench.json [--before before.bench.json] to read files offline. See --schema optimizations.',
+    handler() { return inspectOptimizations(engine); },
   });
 
   reg.register('profiler.drawCalls', {
@@ -177,7 +175,8 @@ export function registerProfilerMethods(reg, engine) {
         .sort((a, b) => b.selfMs - a.selfMs)
         .slice(0, 10)
         .map(p => ({ name: p.name, kind: p.kind, selfMs: +p.selfMs.toFixed(3), gpuMs: +(p.gpuMs ?? p.selfMs).toFixed(3), draws: p.draws ?? 0 }));
-      return { latestGpuMs: engine.renderer?.backend?.gpuMs ?? null, gpuMs: statsOf(ring.map(r => r.gpuMs)), topPasses, note: CONCURRENCY_NOTE };
+      const { gpuStats, measurement } = measureRing(ring);
+      return { latestGpuMs: engine.renderer?.backend?.gpuMs ?? null, gpuMs: gpuStats, measurement, topPasses, note: CONCURRENCY_NOTE };
     },
   });
 
@@ -185,7 +184,7 @@ export function registerProfilerMethods(reg, engine) {
     summary: 'Profile memory usage including JS heap, RSS, DXGI VRAM budget and native handle counts.',
     handler() {
       const mem = process.memoryUsage();
-      const vram = typeof native.queryVideoMemory === 'function' ? native.queryVideoMemory() : null;
+      const vram = typeof native.queryVideoMemory === 'function' ? native.queryVideoMemory(true) : null;
       const fs = engine.renderer?.frame?.describe?.() ?? {};
       return {
         jsMB: {
@@ -210,14 +209,21 @@ export function registerProfilerMethods(reg, engine) {
   });
 }
 
-function summarizeRing(ring) {
+function measureRing(ring) {
+  return measureFrames(ring.filter(r => r.frameMs > 0));
+}
+
+function aligned(row, gpu) {
+  return { ...row, alignedGpuMs: gpu.get(row.recordingFrame)?.gpuMs ?? null };
+}
+
+function summarizeRing(ring, { gpu, gpuStats, measurement } = measureRing(ring)) {
   const frameMs = ring.map(r => r.frameMs).filter(v => v > 0);
-  const gpuMs = ring.map(r => r.gpuMs).filter(v => typeof v === 'number');
   const spikes = [...ring].filter(r => r.frameMs > 0).sort((a, b) => b.frameMs - a.frameMs).slice(0, 5);
   return {
     samples: ring.length,
     cpuFrameMs: statsOf(frameMs, true),
-    gpuFrameMs: statsOf(gpuMs),
-    worstFrames: spikes,
+    gpuFrameMs: gpuStats, measurement,
+    worstFrames: spikes.map(row => aligned(row, gpu)),
   };
 }

@@ -16,10 +16,12 @@ std::unordered_map<uint32_t, uint32_t> g_viewParent;
 std::unordered_map<uint32_t, uint32_t> g_slotNum;
 std::unordered_map<uint32_t, uint8_t> g_slotKind;
 std::vector<uint32_t> g_resFree, g_sampFree;
-std::unordered_set<uint32_t> g_indirectIds;
+IndirectHandles g_indirectIds;
 std::unordered_map<uint32_t, uint32_t> g_indirectParents;
 bool g_indirectDirty = false;
 uint32_t g_next = 1;
+uint64_t g_releaseEpoch = 1;
+uint32_t g_recentReleases[ReleaseHistorySize]{};
 
 static uint32_t parentOf(uint32_t id) {
     auto it = g_viewParent.find(id);
@@ -27,14 +29,18 @@ static uint32_t parentOf(uint32_t id) {
 }
 
 void markIndirectAdded(uint32_t id) {
-    if (g_indirectIds.insert(id).second) {
+    auto kind = g_handleKind.find(id);
+    const bool raw = kind != g_handleKind.end() && kind->second == HandleKind::RawBuffer;
+    auto& ids = raw ? g_indirectIds.geometry : g_indirectIds.views;
+    if (ids.insert(id).second) {
         g_indirectParents[parentOf(id)]++;
-    }
+        if (raw) rgRegisterGeometry(id);
+    } else if (raw) return;
     g_indirectDirty = true;
 }
 
 void markIndirectRemoved(uint32_t id) {
-    if (g_indirectIds.erase(id) > 0) {
+    if (g_indirectIds.erase(id)) {
         uint32_t p = parentOf(id);
         auto it = g_indirectParents.find(p);
         if (it != g_indirectParents.end()) {
@@ -109,6 +115,12 @@ Napi::Value ResourceStats(const Napi::CallbackInfo& i) {
     auto out = Napi::Object::New(i.Env());
     out.Set("handles", Napi::Number::New(i.Env(), (double)g_res.size()));
     out.Set("uniforms", Napi::Number::New(i.Env(), (double)g_uniforms.size()));
+    out.Set("uniformUploadBytes", Napi::Number::New(i.Env(), (double)g_uniformStats.uploadBytes));
+    out.Set("uniformReuseBytes", Napi::Number::New(i.Env(), (double)g_uniformStats.reuseBytes));
+    out.Set("uniformDescriptorReuses", Napi::Number::New(i.Env(), (double)g_uniformStats.descriptorReuses));
+    out.Set("uniformResidentHits", Napi::Number::New(i.Env(), (double)g_uniformStats.residentHits));
+    out.Set("uniformResidentBytes", Napi::Number::New(i.Env(), (double)g_uniformStats.residentBytes));
+    out.Set("uniformPromotedBytes", Napi::Number::New(i.Env(), (double)g_uniformStats.promotedBytes));
     out.Set("resSlotsUsed", Napi::Number::New(i.Env(), (double)(g_resNext - 1 - g_resFree.size())));
     out.Set("resSlotsCap", Napi::Number::New(i.Env(), (double)kPersistResCap));
     out.Set("sampSlotsUsed", Napi::Number::New(i.Env(), (double)(g_sampNext - g_sampFree.size())));
@@ -169,13 +181,26 @@ SlotWriter textureSrvWriter(ITexture* tex) {
 }
 
 // 一次 draw / dispatch 的一个绑定：uniform 录制时上传到每帧环形缓冲，其余由 rgBinding 同时登记读写和要的状态
-uint32_t resolveBinding(uint32_t id) {
+uint32_t resolveBinding(uint32_t id, bool* drawPage, DrawReads* reads) {
+    // A stream cannot release handles, swap stand-ins or split a graphics
+    // pass. Reuse only a read already declared in this exact graph scope.
+    auto* slot = reads ? &reads->slots[id % std::size(reads->slots)] : nullptr;
+    if (slot && id && slot->id == id) { ++reads->hits; return slot->heap; }
     auto uit = g_uniforms.find(id);
-    if (uit != g_uniforms.end()) return uploadUniform(uit->second);
+    if (uit != g_uniforms.end()) return drawPage ? resolveDrawUniform(id, uit->second, *drawPage) : uploadUniform(uit->second);
+    const uint32_t source = id;
     id = rgStandIn(id);   // 关掉的节点的输出贴图读的是替身（graph_cull.cpp）
-    rgBinding(id);
+    const auto kind = rgBinding(id);
     auto hit = g_heapIdx.find(id);
     if (hit == g_heapIdx.end()) fail("binding handle " + std::to_string(id) + " has no bindless descriptor");
+    if (reads) {
+        if (kind == HandleKind::TextureUav || kind == HandleKind::StorageUav) {
+            reads->reset(reads->fb);
+        } else if (source == id && (kind == HandleKind::Sampler ||
+                   (kind == HandleKind::TextureSrv && !g_indirectParents.count(id)))) {
+            *slot = { id, hit->second };
+        }
+    }
     return hit->second;
 }
 
@@ -279,8 +304,7 @@ Napi::Value WriteBuffer(const Napi::CallbackInfo& i) {
     if (uit != g_uniforms.end()) {
         auto& u = uit->second;
         if (!inRange(offset, byteLen, u.data.size())) fail("writeBuffer uniform range out of bounds");
-        memcpy(u.data.data() + offset, data, byteLen);
-        u.version++;
+        u.write(offset, data, byteLen);
         return i.Env().Undefined();
     }
 
@@ -301,7 +325,7 @@ Napi::Value CreateTexture(const Napi::CallbackInfo& i) {
     TextureDesc d; d.width = (uint32_t)num(i[0]); d.height = (uint32_t)num(i[1]); d.format = textureFormat(str(i[2]));
     if (d.width == 0 || d.height == 0) fail("createTexture with zero dimensions");
     d.isRenderTarget = i[3].As<Napi::Boolean>().Value(); d.mipLevels = i.Length() > 4 ? std::max<uint32_t>(1, (uint32_t)num(i[4])) : 1;
-    bool isStorage = false;
+    bool isStorage = false, external = false;
     uint32_t sampleCount = 1;
     float clearDepth = 1.f;   // 深度贴图的优化清除值：JS 按渲染器的深度方向传远处深度（反向深度 0，正向 1），清除值对上才走快速清除
     if (i.Length() > 5 && i[5].IsObject()) {
@@ -320,6 +344,7 @@ Napi::Value CreateTexture(const Napi::CallbackInfo& i) {
             fail("texture dimension '" + dim + "'");
         }
         if (at(opts, "storage").IsBoolean() && at(opts, "storage").As<Napi::Boolean>().Value()) isStorage = true;
+        external = at(opts, "external").IsBoolean() && at(opts, "external").As<Napi::Boolean>().Value();
         if (at(opts, "sampleCount").IsNumber()) sampleCount = std::max<uint32_t>(1, (uint32_t)num(at(opts, "sampleCount")));
         if (at(opts, "clearDepth").IsNumber()) clearDepth = (float)num(at(opts, "clearDepth"));
     }
@@ -350,6 +375,7 @@ Napi::Value CreateTexture(const Napi::CallbackInfo& i) {
     if (!tex) { dumpDebug(); fail("createTexture failed"); }
     uint32_t id = registerHandle(tex, HandleKind::TextureSrv, SlotTable::Res, textureSrvWriter(tex));
     aliasTextureCreated(id, tex);
+    if (external) aliasPin(id);
     return Napi::Number::New(i.Env(), id);
 }
 
@@ -415,7 +441,8 @@ Napi::Value WriteTexture(const Napi::CallbackInfo& i) {
         rgFn([t, slice, mip, copy = std::move(copy), row, depthPitch] { g_cl->writeTexture(t, slice, mip, copy.data(), row, depthPitch); }, requiredBytes);
     }
     touchIndirectParent(id);
-    return i.Env().Undefined();
+    // Accepted graph payload, excluding unused source capacity and padding.
+    return Napi::Number::New(i.Env(), double(requiredBytes));
 }
 
 ITexture* scratchTexture2D(uint32_t w, uint32_t h, Format fmt, ResourceStates initial, const char* name) {
@@ -512,6 +539,8 @@ Napi::Value CopyTexture(const Napi::CallbackInfo& i) {
     RgScope scope;
     rgRead(srcId);
     rgWrite(dstId);
+    // copy / resolve helpers below use raw textures (id 0). The source also leaves SRV state.
+    touchIndirectParent(srcId);
     if (sd0.sampleCount > 1) {
         if (sd0.format == dd.format && dd.sampleCount == 1 && sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
             w == sd0.width && h == sd0.height && w == dd.width && h == dd.height) {
@@ -1011,7 +1040,7 @@ Napi::Value Release(const Napi::CallbackInfo& i) {
     }
     auto kit = g_handleKind.find(id);
     bool isTex = kit != g_handleKind.end() && kit->second == HandleKind::TextureSrv;
-    g_handleKind.erase(id);
+    if (g_handleKind.erase(id)) advanceReleaseEpoch(id);
     fsForget(id);
     cullForget(id);
     g_uavMip.erase(id);

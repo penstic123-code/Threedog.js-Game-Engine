@@ -2,6 +2,8 @@
 
 # Native for Windows
 
+> In this working tree, Native games use C++ raster frames automatically. The frame includes HDR, PBR, cascades, GTAO, RayQuery DDGI, same-scene planar reflection, exposure and FXAA. Custom TSL, programmable post, per-pixel rays and upscaling remain unavailable. See [current game features](packages/native/docs/guides/07-performance.md) before using older quality options.
+
 [Build the plugin](packages/native/README.md) once. From the repository root in PowerShell, run
 
 ```powershell

@@ -28,18 +28,100 @@ import * as THREE from 'three/webgpu';
 import { mergeCommon, cloneTransformedGeometry } from '../../render/mergeCommon.js';
 
 import { readParams, keysSchema } from '../../core/base/params.js';
-import { movesVertices } from '../../render/patches.js';
 import { warnOnce } from '../../core/base/validate.js';
-import { isShown, isUnder } from '../../core/base/util.js';
-import { holdFar, releaseFar, noRaycast } from '../../render/occlusion.js';
-import { viewDistance, lensScale, farGeometry } from '../../core/assets/assetLod.js';
+import { authoredLayerMask, holdFar, releaseFar, noRaycast } from '../../render/occlusion.js';
+import { individualDraw, hasInstanceInputs } from '../../render/staticGeometry.js';
+import { viewDistance, lensScale, farGeometry, levelAttributes, sameLevelAttributes } from '../../core/assets/assetLod.js';
 import { NEAR_HYSTERESIS } from '../../core/stream/standInTable.js';
-import { StandInCells } from './cells.js';
+import { StandInCells, bakeableMaterial } from './cells.js';
 /** @import { ModuleDef } from '../../types/core' */
 /** @import { Hlod, HlodOptions } from '../../types/world' */
 
 const ADD_KEYS = ['cell', 'near', 'castShadow', 'include'];
 const LOD_RE = /_LOD1$/;
+// Names in a placed model are local to that copy. Prefer unique siblings.
+// Preserve the older cross-branch pairing only for globally unique names.
+function namedLevels(roots) {
+  const names = new Map(), levels = [], byRoot = new Map();
+  function find(o) {
+    if (o.isLOD || o.isBundleGroup) return;
+    if (LOD_RE.test(o.name)) {
+      const name = o.name.replace(LOD_RE, '');
+      let entry = names.get(name);
+      if (!entry) names.set(name, entry = { far: [], near: [] });
+      const level = { node: o, used: false };
+      levels.push(level);
+      entry.far.push(level);
+      return;
+    }
+    for (const child of o.children) find(child);
+  }
+  roots.forEach(find);
+  if (levels.length) {
+    function collect(o) {
+      if (o.isLOD || o.isBundleGroup || LOD_RE.test(o.name)) return;
+      names.get(o.name)?.near.push(o);
+      for (const child of o.children) collect(child);
+    }
+    roots.forEach(collect);
+    for (const { near, far } of names.values()) {
+      if (near.length === 1 && far.length === 1) { byRoot.set(near[0], far[0]); continue; }
+      const siblings = new Map();
+      for (const l of far) {
+        const parent = l.node.parent;
+        siblings.set(parent, siblings.has(parent) ? null : l);
+      }
+      for (const n of near) {
+        const l = siblings.get(n.parent);
+        if (!l) continue;
+        if (l.match) { byRoot.delete(l.match); siblings.delete(n.parent); }
+        else { l.match = n; byRoot.set(n, l); }
+      }
+    }
+  }
+  return { levels, byRoot };
+}
+
+// A proxy bakes world-space geometry and retains a material reference.
+// A different input cannot reuse it, even if the new mesh is also eligible.
+function snapshot(streams, m, level = null) {
+  const g = m.geometry;
+  if (!streams.has(g)) streams.set(g, levelAttributes(g));
+  return { m, level, parent: m.parent, material: m.material, g, streams: streams.get(g), world: m.matrixWorld.clone() };
+}
+function sameInput(s) {
+  const { m, g } = s;
+  return (m.parent === s.parent || (!s.parent && m.parent?.isScene)) &&
+    m.material === s.material && m.geometry === g && sameLevelAttributes(g, s.streams) &&
+    s.world.equals(m.matrixWorld);
+}
+function validSource(e, s, substituted) {
+  const { m, level } = s;
+  if (!sameInput(s) || !canMerge(e, m, !level, substituted || !!level)) return false;
+  if (!level) return true;
+  if (level.visible) return false;
+  for (let p = m; p; p = p.parent) {
+    if (p === e.scene) return true;
+    if (p !== level && !p.visible) return false;
+  }
+  return false;
+}
+// A merged proxy draws one complete geometry on the default layer. Recheck
+// mutable settings at the same cadence as the existing visibility check.
+function canMerge(e, m, inScene = false, substitute = false) {
+  const g = m.geometry, mat = m.material;
+  if (!g?.attributes.position || m.isInstancedMesh || m.isSkinnedMesh || m.isBatchedMesh ||
+      m.morphTargetInfluences || !bakeableMaterial(mat) || authoredLayerMask(m) !== 1 ||
+      (substitute && (!mat.visible || (e.renderer?.backend?.isNativeBackend && mat.userData.raytrace != null))) ||
+      individualDraw(e, m) || hasInstanceInputs(g) || g.drawRange.start !== 0 ||
+      g.drawRange.count < (g.index ?? g.attributes.position).count) return false;
+  for (let p = m; p; p = p.parent) {
+    if (inScene && !p.visible) return false;
+    if (p.isLOD || p.isClippingGroup || p.isBundleGroup || p.userData.static === false || (p.isGroup && p.renderOrder !== 0)) return false;
+    if (p === e.scene) return true;
+  }
+  return !inScene;
+}
 /**
  * Seconds between two near / far decisions. A cell flips when the camera's look-distance crosses `near`; a camera walking or running (10 m/s) covers 2.5 m in a
  * period, far inside the NEAR_HYSTERESIS band (16 m at the default near), so it never lands in a visibly wrong state; a camera flying faster may be a pass late
@@ -59,6 +141,7 @@ export function hlod(opts = {}) {
   const { level: autoLevel = true, ...defaults } = opts;
   let e = null, timer = 0, levelHandle = null, stand = null;
   const handles = new Set();
+  const hiddenLevels = new WeakMap();
   const away = new Set();   // far originals this module holds on the batch layer (holdFar counts holders: a world stand-in may hold one too)
 
   /** Far: the cell center looks farther than near from the render camera; a far cell stays far until it looks nearer than near minus the hysteresis */
@@ -85,11 +168,14 @@ export function hlod(opts = {}) {
     add(target, o = {}) {
       readParams('hlod.add()', keysSchema(ADD_KEYS), o);
       const { cell = e.stream.cellSize, near = e.stream.standIns.near, castShadow = false, include = null } = { ...defaults, ...o };
-      const roots = [].concat(target);
-      for (const r of roots) r.updateMatrixWorld(true);
+      const requested = new Set([].concat(target));
+      const roots = [...requested].filter(r => {
+        for (let p = r.parent; p; p = p.parent) if (p.isLOD || p.isBundleGroup || requested.has(p)) return false;
+        return true;
+      });
+      for (const r of roots) r.updateWorldMatrix(true, true);
       // simplified node xxx_LOD1: record it, hide it
-      const lods = new Map();
-      for (const r of roots) r.traverse(n => { if (LOD_RE.test(n.name)) lods.set(n.name.replace(LOD_RE, ''), { node: n, used: false }); });
+      const { levels, byRoot } = namedLevels(roots);
       // originals: visible plain meshes (skip LOD1 subtrees, skinned, instanced, multi-material)
       const originals = [];
       const walk = n => {
@@ -102,30 +188,74 @@ export function hlod(opts = {}) {
       };
       roots.forEach(walk);
       // swaying meshes keep their own transform (see header); so do mirrored ones (negative scale): baked into a proxy their faces turn inside out, and only a mesh's own matrix flips the winding back
-      for (let i = originals.length; i--;) if (movesVertices(originals[i].material) || originals[i].matrixWorld.determinant() < 0) originals.splice(i, 1);
+      for (let i = originals.length; i--;) if (!canMerge(e, originals[i]) || originals[i].matrixWorld.determinant() < 0) originals.splice(i, 1);
       for (const m of originals) m.userData.hlod = true;   // engine.gfx.batching leaves hlod's meshes alone (marked after the filter: swaying meshes stay batchable)
       // batching may already track one of them, waiting for copies to reach minCount: re-check it now, or the copies that arrive later
       // would batch it anyway and a far cell would draw both the proxy and the batch instance
       if (e.gfx.batching) for (const m of originals) e.gfx.batching.refresh(m);   // a mesh batching does not track: nothing to re-check
       // the LOD1 copy is only merge material: never drawn, never hit by rays; remove() gives it its visible back
-      for (const l of lods.values()) { l.visible = l.node.visible; l.node.visible = false; }
+      for (const { node } of levels) {
+        const hold = hiddenLevels.get(node);
+        if (hold) hold.count++;
+        else {
+          hiddenLevels.set(node, { count: 1, visible: node.visible });
+          node.visible = false;
+        }
+      }
       // split into cells by bounding-box center; where a LOD1 exists, its meshes join the merge instead (each LOD1 used once)
-      const cells = new Map(), box = new THREE.Box3(), v = new THREE.Vector3();
-      const lodOf = m => { for (let p = m; p; p = p.parent) { const l = lods.get(p.name); if (l) return l; if (roots.includes(p)) break; } return null; };
+      const cells = new Map(), streams = new WeakMap(), box = new THREE.Box3(), v = new THREE.Vector3();
+      const lodOf = m => { for (let p = m; p; p = p.parent) { const l = byRoot.get(p); if (l) return l; if (requested.has(p)) break; } return null; };
+      // A named substitute covers the whole branch. If some parts must stay
+      // independent, merge just the selected originals instead.
+      if (byRoot.size) {
+        const selected = new Set(originals);
+        for (const r of roots) r.traverse(m => {
+          if (!m.isMesh || selected.has(m)) return;
+          const l = lodOf(m);
+          if (l) l.partial = true;
+        });
+        for (const l of byRoot.values()) {
+          l.parts = [];
+          l.node.traverse(m => {
+            if (!m.isMesh) return;
+            // Only the LOD root itself was hidden by this registration.
+            for (let p = m; p && p !== l.node; p = p.parent) if (!p.visible) return;
+            if (canMerge(e, m, false, true) && m.matrixWorld.determinant() >= 0) l.parts.push(m);
+            else l.partial = true;
+          });
+        }
+      }
       for (const m of originals) {
         box.setFromObject(m).getCenter(v);
         const key = Math.floor(v.x / cell) + ',' + Math.floor(v.z / cell);
         const c = cells.get(key) || cells.set(key, { key, proxy: [], originals: [], sources: [], center: new THREE.Vector3(), far: false }).get(key);
         c.originals.push(m); c.center.add(v);
+        if (byRoot.size) {
+          const l = lodOf(m);
+          if (l && ((l.cell ??= c) !== c || !canMerge(e, m, false, true))) l.partial = true;
+        } else c.sources.push(m);
+      }
+      // Independent cells cannot switch an entire building atomically.
+      if (byRoot.size) for (const c of cells.values()) for (const m of c.originals) {
         const l = lodOf(m);
-        if (!l) c.sources.push(m);
-        else if (!l.used) { l.used = true; l.node.traverse(n => { if (n.isMesh && !Array.isArray(n.material)) c.sources.push(n); }); }
+        if (!l || l.partial || !l.parts.length) c.sources.push(m);
+        else {
+          (c.substituted ??= new Set()).add(m);
+          if (!l.used) {
+            l.used = true;
+            c.sources.push(...l.parts);
+            for (const part of l.parts) (c.replacements ??= []).push(snapshot(streams, part, l.node));
+          }
+        }
       }
       const group = new THREE.Group();
       group.name = 'hlod'; group.userData.budgetTag = 'hlod'; group.matrixAutoUpdate = false;
       e.add(group, { owner: 'engine:hlod' });
       const list = [...cells.values()];
-      for (const c of list) c.center.divideScalar(c.originals.length);
+      for (const c of list) {
+        c.center.divideScalar(c.originals.length);
+        c.inputs = c.originals.map(m => snapshot(streams, m));
+      }
       // the level the table picks for each source mesh that is a copy of a named model (assetLod.farGeometry): asked first, since a level may still have to be fetched
       const held = new Map(), farOf = new Map();   // held: model name → its farParts (given back by remove()); farOf: source mesh → the level geometry to merge instead of its own
       const named = m => { for (let o = m; o; o = o.parent) if (o.userData.modelName) return true; return false; };
@@ -137,6 +267,9 @@ export function hlod(opts = {}) {
         whenReady: (go => (asking.length ? prep.then(go) : go()))(() => e.jobs.add(function* () {
           for (const c of list) {
             if (h.removed) return;
+            // The job may run many frames after registration. Never publish
+            // a different source under the saved identity.
+            if (!c.inputs.every(sameInput) || (c.replacements && !c.replacements.every(sameInput))) continue;
             const byMat = new Map();
             for (const m of c.sources) (byMat.get(m.material) || byMat.set(m.material, []).get(m.material)).push(m);
             for (const [mat, ms] of byMat) {
@@ -158,9 +291,20 @@ export function hlod(opts = {}) {
           if (h.removed) return;
           h.removed = true; handles.delete(h);
           prep.then(() => { for (const f of held.values()) f.then(r => r?.release()); held.clear(); });   // the levels it merged from
-          for (const c of list) { setFar(c, false); c.watch?.remove(); for (const p of c.proxy) p.geometry.dispose(); for (const m of c.originals) { delete m.userData.hlod; e.gfx.batching?.refresh(m); } }   // unmarked: batching may take them again (as add() re-checks)
+          for (const c of list) {
+            setFar(c, false); c.watch?.remove();
+            for (const p of c.proxy) p.geometry.dispose();
+            for (const m of c.originals) { delete m.userData.hlod; e.gfx.batching?.refresh(m); }
+            delete c.inputs; delete c.replacements; delete c.sources;
+          }
           api.cells = api.cells.filter(c => !list.includes(c));
-          for (const l of lods.values()) l.node.visible = l.visible;
+          for (const { node } of levels) {
+            const hold = hiddenLevels.get(node);
+            if (--hold.count === 0) {
+              hiddenLevels.delete(node);
+              node.visible = hold.visible;
+            }
+          }
           group.removeFromParent();   // proxies share the originals' materials and are never ray-registered: geometries were disposed above
         },
       };
@@ -174,7 +318,9 @@ export function hlod(opts = {}) {
       // would draw it far away ("the burnt-down house is back on the horizon"); its other originals draw one by one meanwhile
       e.camera.updateMatrixWorld();
       const scale = lensScale(e.camera);   // once per pass for every cell
-      for (const h of handles) for (const c of h.cells) if (c.proxy.length) setFar(c, isFar(c, h.near, scale) && c.originals.every(m => isShown(m) && isUnder(m, e.scene)));
+      for (const h of handles) for (const c of h.cells) if (c.proxy.length)
+        setFar(c, isFar(c, h.near, scale) && c.inputs.every(s => validSource(e, s, c.substituted?.has(s.m))) &&
+          (!c.replacements || c.replacements.every(s => validSource(e, s, true))));
       stand.pass(scale);   // the far versions of the member table
     },
   };

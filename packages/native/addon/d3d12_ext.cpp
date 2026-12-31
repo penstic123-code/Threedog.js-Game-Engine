@@ -9,6 +9,7 @@
 #include <ffx_api/dx12/ffx_api_dx12.h>
 #include <algorithm>
 #include <cstdio>
+#include <memory>
 #include <cstring>
 using Microsoft::WRL::ComPtr;
 using namespace nvrhi;
@@ -34,6 +35,55 @@ bool d3d12VideoMemory(uint64_t& budget, uint64_t& usage) {
     if (!g_adapter3 || FAILED(g_adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return false;
     budget = info.Budget; usage = info.CurrentUsage;
     return true;
+}
+
+// Profiling only. The driver interface is optional. Never attribute a
+// different board's clocks to the active adapter on multi-NVIDIA systems.
+namespace {
+struct DeviceSensors {
+    HMODULE module=LoadLibraryExW(L"nvml.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    using Device=void*;
+    using Status=int(*)();
+    using Sensor=int(*)(Device,unsigned*);
+    using Indexed=int(*)(Device,unsigned,unsigned*);
+    template<typename F> F symbol(const char* name) const {
+        return module?reinterpret_cast<F>(GetProcAddress(module,name)):nullptr;
+    }
+    Status stop=nullptr;
+    Device device=nullptr;
+    Indexed clock=symbol<Indexed>("nvmlDeviceGetClockInfo");
+    Indexed temp=symbol<Indexed>("nvmlDeviceGetTemperature");
+    Sensor watts=symbol<Sensor>("nvmlDeviceGetPowerUsage");
+    Sensor cap=symbol<Sensor>("nvmlDeviceGetEnforcedPowerLimit");
+    DeviceSensors() {
+        const auto init=symbol<Status>("nvmlInit_v2"), end=symbol<Status>("nvmlShutdown");
+        const auto count=symbol<int(*)(unsigned*)>("nvmlDeviceGetCount_v2");
+        const auto get=symbol<int(*)(unsigned,Device*)>("nvmlDeviceGetHandleByIndex_v2");
+        if(!init || !end || !count || !get || init()) return;
+        stop=end;
+        unsigned n=0;
+        if(!count(&n) && n==1 && get(0,&device)) device=nullptr;
+    }
+    ~DeviceSensors() {
+        if(stop) stop();
+        if(module) FreeLibrary(module);
+    }
+    void sample(Napi::Object out) const {
+        if(!device) return;
+        unsigned v=0;
+        if(clock && !clock(device,0,&v)) out.Set("graphicsMHz",v);
+        if(clock && !clock(device,2,&v)) out.Set("memoryMHz",v);
+        if(temp && !temp(device,0,&v)) out.Set("temperatureC",v);
+        if(watts && !watts(device,&v)) out.Set("powerW",v/1000.);
+        if(cap && !cap(device,&v)) out.Set("powerLimitW",v/1000.);
+    }
+};
+std::unique_ptr<DeviceSensors> deviceSensors;
+}
+void d3d12SampleSensors(Napi::Object out) {
+    if(g_isSoftware || g_adapterVendorId!=0x10de || !g_dev) return;
+    if(!deviceSensors) deviceSensors=std::make_unique<DeviceSensors>();
+    deviceSensors->sample(out);
 }
 
 bool d3d12HasDevice() { return g_dev != nullptr; }
@@ -256,6 +306,7 @@ DeviceHandle d3d12CreateDevice(bool warp, bool enableDebug, uint32_t srvHeapSize
 }
 
 void d3d12DestroyDevice() {
+    deviceSensors.reset();
     pipelinePoolShutdown();
     psoCacheShutdown();
     d3d12DrainValidationMessages();
@@ -360,6 +411,23 @@ void d3d12EnsureOcclusionHeap() {
     }
     g_occReadback = std::move(readback);
     g_occHeap = std::move(heap);
+}
+
+// Resource state and lifetime are declared in the same render graph as a
+// whole-depth clear. This extension changes only its rectangle coverage.
+void d3d12ClearDepthRegions(ICommandList* cl, ITexture* depth, float value, const std::vector<uint32_t>& rects) {
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(cl->getNativeObject(ObjectTypes::D3D12_GraphicsCommandList));
+    const auto handle = depth->getNativeView(ObjectTypes::D3D12_DepthStencilViewDescriptor,
+        Format::UNKNOWN, TextureSubresourceSet(0, 1, 0, 1));
+    if (!list || !handle.integer) fail("missing depth view for partial clear");
+    D3D12_RECT area[256];
+    const auto n = UINT(rects.size() / 4);
+    if (n == 0 || n > 256 || n * 4 != rects.size()) fail("invalid depth rectangle count");
+    for (UINT k = 0; k < n; ++k) {
+        const auto* p = &rects[k * 4];
+        area[k] = { LONG(p[0]), LONG(p[1]), LONG(p[2]), LONG(p[3]) };
+    }
+    list->ClearDepthStencilView({ SIZE_T(handle.integer) }, D3D12_CLEAR_FLAG_DEPTH, value, 0, n, area);
 }
 
 void d3d12BeginOcclusionQuery(ICommandList* cl, uint32_t idx) {
@@ -531,13 +599,17 @@ bool d3d12DrainPresents() {
     return true;
 }
 
-bool d3d12SlPresentPump(uint32_t count) {
-    if (g_slSwapChain) return true;   // 有 SL 看得见的真交换链：每帧的 Present 已经在驱动 SL
-    if (!ensureSlPump()) return false;
+SlPumpResult d3d12SlPresentPump(uint32_t count, bool nonblocking) {
+    if (g_slSwapChain) return SlPumpResult::Windowed;
+    if (g_deviceLost || !ensureSlPump()) return SlPumpResult::Failed;
     // 隐藏窗口的 Present 可能返回 DXGI_STATUS_OCCLUDED（成功码）；SL 的钩子在真正的 Present 之前跑，回收照样发生
     if (count) g_presentPending = true;
-    for (uint32_t k = 0; k < count; k++) if (FAILED(g_slPumpChain->Present(0, 0))) { d3d12CheckDeviceRemoved(); return false; }
-    return true;
+    for (uint32_t k = 0; k < count; k++) {
+        const HRESULT hr = g_slPumpChain->Present(0, nonblocking ? DXGI_PRESENT_DO_NOT_WAIT : 0);
+        if (nonblocking && hr == DXGI_ERROR_WAS_STILL_DRAWING) return SlPumpResult::Busy;
+        if (FAILED(hr)) { d3d12CheckDeviceRemoved(); return SlPumpResult::Failed; }
+    }
+    return SlPumpResult::Presented;
 }
 
 void d3d12DestroySlPresentPump() {

@@ -83,3 +83,137 @@ test('an expired ticket during teardown cannot interrupt remaining cleanup', asy
   assert.equal(live.size, 0);
   for (const r of await results) assert.equal(r.reason.code, 'native-readback-disposed');
 });
+
+// Only the native decoder is stubbed. r188 commits its value cache and
+// clears dirty ranges before the native stream can reject a later suffix.
+const { default: NodeUniformsGroup } = await import('three/src/renderers/common/nodes/NodeUniformsGroup.js');
+const { default: NodeUniformBuffer } = await import('three/src/renderers/common/nodes/NodeUniformBuffer.js');
+const { default: NodeManager } = await import('three/src/renderers/common/nodes/NodeManager.js');
+const { NumberNodeUniform } = await import('three/src/renderers/common/nodes/NodeUniform.js');
+
+function uniformFixture() {
+  const b = new Backend(), stream = b._stream, live = new Map(), repairs = [];
+  let next = 0;
+  native.createBuffer = bytes => { live.set(++next, new Uint8Array(bytes)); return next; };
+  native.release = id => { assert.ok(live.delete(id)); next = id - 1; };
+  native.writeBuffer = (id, off, data) => {
+    repairs.push(id);
+    live.get(id).set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), off);
+  };
+  function group() {
+    const binding = new NodeUniformsGroup('g', { shared: true, version: 0 });
+    const x = { name: 'x', value: 0, type: 'float' }, y = { name: 'y', value: 0, type: 'uint' };
+    binding.addUniform(new NumberNodeUniform(x));
+    binding.addUniform(new NumberNodeUniform(y));
+    b.createUniformBuffer(binding);
+    const id = b.get(binding).id;
+    return { binding, id, update(a, c) {
+      x.value = a; y.value = c;
+      const changed = binding.update();
+      if (changed) b.updateBinding(binding);
+      binding.clearUpdateRanges();
+      return changed;
+    }, read() {
+      const bytes = live.get(id).buffer;
+      return [new Float32Array(bytes)[0], new Uint32Array(bytes)[1]];
+    } };
+  }
+  native.executeStream = native.endPass = (words, n) => {
+    for (let p = 0; p < n;) {
+      if (words[p++] !== 7) throw Error('bad opcode');
+      const id = words[p++], bytes = words[p++];
+      live.get(id).set(new Uint8Array(words.buffer, 4 * p, bytes));
+      p += Math.ceil(bytes / 4);
+    }
+  };
+  const reject = () => { stream.reserve(1); stream.u32[stream.pos++] = 77; };
+  return { b, stream, group, repairs, reject, live };
+}
+
+test('a shorter buffer update preserves the prior tail after a rejected stream', () => {
+  const { b, stream, reject, live } = uniformFixture();
+  const source = { name: 'array', value: Uint8Array.of(1, 2, 3, 4, 5, 6, 7) };
+  const binding = new NodeUniformBuffer(source, { shared: true });
+  b.createUniformBuffer(binding);
+  reject();
+  b.updateBinding(binding);
+  source.value = Uint8Array.of(8, 9, 10);
+  b.updateBinding(binding);
+  assert.throws(() => stream.flush(), /bad opcode/);
+  assert.deepEqual([...live.get(b.get(binding).id).slice(0, 7)], [8, 9, 10, 4, 5, 6, 7]);
+  b.dispose();
+});
+
+for (const end of [false, true]) test('repair final uniform snapshots after partial rejection, endPass=' + end, () => {
+  const { b, stream, group, repairs, reject } = uniformFixture();
+  const a = group(), c = group();
+  a.update(1, 0xffffffff); c.update(2, 1); stream.flush();
+  a.update(3, 0xffffffff); reject(); c.update(4, 2); a.update(5, 0xffffffff);
+  // The recovery source must be the immutable encoded bytes, not a live JS buffer.
+  a.binding.buffer[0] = 99;
+  assert.throws(() => stream.flush(end), /bad opcode/);
+  assert.equal(stream.pos, 0);
+  assert.equal(c.update(4, 2), false);
+  assert.deepEqual(a.read(), [5, 0xffffffff]);
+  assert.deepEqual(c.read(), [4, 2]);
+  assert.deepEqual(repairs.sort(), [a.id, c.id]);
+  reject(); c.update(6, 2);
+  assert.throws(() => stream.flush(end), /bad opcode/);
+  assert.deepEqual(c.read(), [6, 2]);
+  b.destroyUniformBuffer(c.binding);
+  const fresh = group();
+  assert.equal(c.id, fresh.id);
+  reject(); assert.throws(() => stream.flush(end), /bad opcode/);
+  assert.deepEqual(fresh.read(), [0, 0]);
+  fresh.update(7, 9); stream.flush();
+  assert.deepEqual(fresh.read(), [7, 9]);
+  b.dispose();
+});
+
+test('invalid and unowned writes cannot redirect recovery or hide the rejection', () => {
+  const { b, stream, group, repairs, reject } = uniformFixture();
+  const a = group(), c = group();
+  reject(); stream.uniform(c.id, new Uint32Array([42]));
+  const p = stream.pos;
+  a.update(3, 1);
+  stream.u32[p + 1] = c.id;
+  assert.throws(() => stream.flush(), /bad opcode/);
+  assert.deepEqual(repairs, []);
+  assert.equal(a.update(3, 1), true);
+  stream.flush();
+  assert.deepEqual(a.read(), [3, 1]);
+  assert.deepEqual(c.read(), [0, 0]);
+  for (const write of [undefined, () => { throw Error('repair failed'); }]) {
+    native.writeBuffer = write;
+    const value = write ? 6 : 5;
+    reject(); assert.equal(c.update(value, 1), true);
+    assert.throws(() => stream.flush(), /bad opcode/);
+    assert.equal(c.update(value, 1), true);
+    stream.flush();
+  }
+  a.update(9, 1);
+  b.dispose();
+  assert.equal(stream.pos, 0);
+});
+
+test('missing addon invalidates only the rejected shared group and drops pending owners', () => {
+  const { b, stream, group } = uniformFixture();
+  const nodes = new NodeManager({}, b);
+  b.renderer = { _nodes: nodes };
+  const a = group(), c = group();
+  assert.equal(nodes.updateGroup(a.binding), true);
+  assert.equal(nodes.updateGroup(c.binding), true);
+  assert.equal(nodes.updateGroup(a.binding), false);
+  a.update(3, 1);
+  stream.native = null;
+  assert.throws(() => stream.flush(), TypeError);
+  assert.equal(nodes.updateGroup(c.binding), false);
+  assert.equal(nodes.updateGroup(a.binding), true);
+  assert.equal(a.update(3, 1), true);
+  stream.native = native;
+  stream.flush();
+  assert.deepEqual(a.read(), [3, 1]);
+  c.update(11, 1);
+  b.dispose();
+  assert.equal(stream._uniformWrites.length, 0);
+});

@@ -12,7 +12,7 @@ import { performance } from 'node:perf_hooks';
 import sharp from 'sharp';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { writePng } = await import('../src/png.js');
 const { fog } = await import('../../engine/modules/fog/index.js');
 const { bloom, lut, vignette } = await import('../../post-effects/index.js');
@@ -113,7 +113,7 @@ async function renderColumn(spec, mode) {
   const { scene, camera, beforeRender } = spec.buildFn({ cam: spec.cam });
   const daylight = spec.useDaylight ? staticDaylight(scene) : null;
   const ev100 = exposureToEv100(spec.fixedExp);
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     brickGi: !isDDGI,
     title: `3col-${spec.key}-${mode}`,
     width: W,

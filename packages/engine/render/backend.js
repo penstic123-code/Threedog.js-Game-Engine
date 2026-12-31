@@ -439,6 +439,16 @@ export function releaseRenderer(s, putBack = true) {
   s.r = s.scene = s.camera = s.target = s.mrt = s.objectFn = s.override = s.background = s.bgNode = s.fog = s.fogNode = null;   // a slot keeps no scene alive between borrows
 }
 
+// Only a live engine guide with no caller-supplied render function can
+// share draw records. The identity expires even if the pass throws.
+const guideHandlers = new WeakMap();
+/** @internal */
+export function activeGuideHandler(renderer, scene, draw) {
+  const active = guideHandlers.get(draw);
+  return active && active.r === renderer && active.scene === scene && active.guide === scene.overrideMaterial
+    ? active.submit : null;
+}
+
 // PassNode borrows only a subset of renderer state and also replaces internal
 // draw callbacks. Preserve the fast success path and recover the rest on throw.
 /** @internal */
@@ -465,11 +475,13 @@ export function borrowGuidePass(frame, pass, guide, submit, run) {
   }
   let completed = false;
   r.setRenderObjectFunction(draw);
+  if (actual && !previous) guideHandlers.set(draw, { r, scene, guide, submit });
   try {
     const result = run(frame);
     completed = true;
     return result;
   } finally {
+    guideHandlers.delete(draw);
     r.setRenderObjectFunction(previous);
     if (!completed || r._handleObjectFunction === submit) r._handleObjectFunction = outer;
     if (!completed || r._currentRenderObjectFunction === draw) r._currentRenderObjectFunction = current;

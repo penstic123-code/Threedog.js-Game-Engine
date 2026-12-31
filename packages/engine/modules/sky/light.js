@@ -364,7 +364,10 @@ export class SkyLight {
       if (jumped || (hadLast && stepped)) {
         this._jumped = false;
         this.version++;
-        if (jumped && this.sky._env) this.sky._env.deferred = true;
+        // A direct clock edit can cross the same threshold without a skip
+        // event. Ask for a budgeted check alongside the exposure reset.
+        const env = this.sky._env;
+        if (env && (jumped || env.automaticInterval)) env.deferred = true;
         resetExposure(this.sky.engine);
       } else if (this.version === 0) {
         this.version = 1;

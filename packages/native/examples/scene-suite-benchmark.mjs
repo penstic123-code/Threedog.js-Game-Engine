@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { writePng } = await import('../src/png.js');
 const { reflections } = await import('../../post-effects/threeNodes.js');
 const { build: buildNight } = await import('../scene/night-gallery.js');
@@ -101,7 +101,7 @@ async function runScene({ label, outPrefix, buildFn, camKeys, heroCam, fixedExp,
     const { scene, camera } = buildFn({ cam: camKey });
     const daylight = useDaylight ? staticDaylight(scene) : null;
     const isHero = camKey === heroCam;
-    const engine = createEngine({ tools: true,
+    const engine = standaloneQuality({ tools: true,
       title: `${outPrefix}-${camKey}`, width: W, height: H, headless: true, lights: false,
       quality: { preset: 'low', rt: false, ddgi: true, postBuffers: isHero, upscaler: 'off', exposure: { ev100 }, log: false },
     });

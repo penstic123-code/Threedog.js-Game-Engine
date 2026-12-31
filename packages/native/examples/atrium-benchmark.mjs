@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { writePng } = await import('../src/png.js');
 const { reflections } = await import('../../post-effects/threeNodes.js');
 const { build: buildAtrium } = await import('../scene/sunlit-atrium.js');
@@ -98,7 +98,7 @@ const refPfm = existsSync(refPath) ? readPfmTopDown(refPath, FIXED_EXP) : null;
 for (const camKey of ['atrium', 'mezzanine', 'terrace']) {
   const { scene, camera } = buildAtrium({ cam: camKey });
   const daylight = staticDaylight(scene);
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: `atrium-${camKey}`, width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: true, postBuffers: camKey === 'atrium', upscaler: 'off', exposure: { ev100: EV100 }, log: false },
   });
@@ -166,7 +166,7 @@ for (const camKey of ['atrium', 'mezzanine', 'terrace']) {
 {
   const { scene, camera } = buildAtrium({ cam: 'atrium' });
   const daylight = staticDaylight(scene);
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'atrium-auto', renderProfile: { exposure: 'auto' }, width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: true, upscaler: 'off', log: false },
   });

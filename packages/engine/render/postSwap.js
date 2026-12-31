@@ -1,5 +1,5 @@
 // Transactional non-driver view swap helper and shared effect restoration for PostFX / Quality.
-import { framePassOf, setFramePass } from './passCompile.js';
+import { framePassOf, retirePass, setFramePass } from './passCompile.js';
 
 /** @internal Dispose candidate impls and restore previous effect state on rollback */
 export function restorePostEffects(prevEffects) {
@@ -27,7 +27,7 @@ export function preparePostViewSwap(post, { camera = post.engine.camera } = {}) 
   const restoreState = pipeToDispose => {
     restorePostEffects(prevEffects);
     if (pipeToDispose && pipeToDispose !== prevPipe) {
-      pipeToDispose.scenePass?.dispose();
+      retirePass(pipeToDispose.scenePass);
       pipeToDispose.pipeline?.dispose();
     }
     post._pipe = prevPipe;
@@ -58,7 +58,7 @@ export function preparePostViewSwap(post, { camera = post.engine.camera } = {}) 
         if (s.impl && s.impl !== s.e._impl) s.impl.dispose?.(!s.e.enabled);
       }
       if (prevPipe && prevPipe !== candidatePipe) {
-        prevPipe.scenePass?.dispose();
+        retirePass(prevPipe.scenePass);
         prevPipe.pipeline?.dispose();
       }
     },

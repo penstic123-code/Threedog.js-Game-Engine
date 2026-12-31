@@ -7,7 +7,8 @@ import { mkdirSync } from 'node:fs';
 
 const THREE = await import('three/webgpu');
 const { vec4, float, uv } = await import('three/tsl');
-const { createEngine, runFrames } = await import('../src/core.js');
+const { runFrames } = await import('../src/scripted.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { writePng } = await import('../src/png.js');
 const { reflections } = await import('../../post-effects/threeNodes.js');
 const { build: buildCourtyard } = await import('../scene/courtyard-hall.js');
@@ -115,7 +116,7 @@ function worldBox(cam, worldPos, w, h, halfPx = 6) {
 
 // ---------- Phase 1: explicit postBuffers=false still rejects ----------
 async function testDefaultOff() {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'n2-explicit-off', width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', postBuffers: false, rt: false, upscaler: 'off', exposure: { ev100: EV100 }, log: false },
   });
@@ -132,7 +133,7 @@ async function testDefaultOff() {
 
 // ---------- Phase 2: N2 guards, packing, readback accuracy, reversed depth, release ----------
 async function testN2Buffers({ upscaler = 'off', maxPostAttachments = null, label = upscaler }) {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: `n2-${label}`, width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, upscaler, exposure: { ev100: EV100 }, postBuffers: true, maxPostAttachments, log: false },
   });
@@ -318,7 +319,7 @@ async function testC3SSR({ camKey = 'hall', upscaler = 'off', savePrefix = null 
   const { scene, camera, beforeRender } = buildCourtyard({ cam: camKey });
   const daylight = staticDaylight(scene);
   const cw = 960, ch = 540;
-  const engine = createEngine({
+  const engine = standaloneQuality({
     brickGi: true, title: `c3-ssr-${camKey}-${upscaler}`, width: cw, height: ch, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: false, upscaler, exposure: { ev100: EV100 }, postBuffers: true, log: false },
   });
@@ -397,7 +398,7 @@ async function testC3SSR({ camKey = 'hall', upscaler = 'off', savePrefix = null 
 
 // ---------- Phase 4: SkinnedMesh bone animation & resize (640x360 -> 480x270 -> 640x360) ----------
 async function testSkinnedAndResize() {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'n2-skinned-resize', width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, upscaler: 'off', exposure: { ev100: EV100 }, postBuffers: true, log: false },
   });
@@ -545,7 +546,7 @@ async function testSteadyCosts() {
   const { scene, camera, beforeRender } = buildCourtyard({ cam: 'hall' });
   const daylight = staticDaylight(scene);
   const cw = 960, ch = 540;
-  const engine = createEngine({
+  const engine = standaloneQuality({
     brickGi: true, title: 'n2-steady-cost', width: cw, height: ch, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', exposure: { ev100: EV100 }, postBuffers: true, log: false },
   });

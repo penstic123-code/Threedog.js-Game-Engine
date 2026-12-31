@@ -349,7 +349,7 @@ export const specs = [
         const E = mk(createEngine, 'lc-async-load');
         await E.start();
         const st = { hp: 100 };
-        E.saves.define('lcHero', { save: () => ({ hp: st.hp }), async load(d) { st.hp = d.hp; await new Promise(res => setTimeout(res, 5)); E.events.emit('lc:heroLoaded'); } });
+        E.saves.define('lcHero', { initial: { hp: 100 }, save: () => ({ hp: st.hp }), async load(d) { st.hp = d.hp; await new Promise(res => setTimeout(res, 5)); E.events.emit('lc:heroLoaded'); } });
         let boom = true;
         E.events.on('lc:heroLoaded', () => { if (boom) throw new Error('lc listener boom'); });
         const d = E.saves.collect(); d.parts.lcHero = { hp: 5 };
@@ -382,14 +382,14 @@ export const specs = [
         await E.start();
         const st = { hp: 100 };
         let breakB = true;
-        E.saves.define('lcLive', { save: () => st, load: d => { Object.assign(st, d); } });
-        E.saves.define('lcBreak', { save: () => ({ n: 1 }), load: () => { if (breakB) throw new Error('lc part boom'); } });
+        E.saves.define('lcLive', { initial: { hp: 100 }, save: () => st, load: d => { Object.assign(st, d); } });
+        E.saves.define('lcBreak', { initial: { n: 1 }, save: () => ({ n: 1 }), load: () => { if (breakB) throw new Error('lc part boom'); } });
         const d = JSON.parse(JSON.stringify(E.saves.collect())); d.parts.lcLive = { hp: 5 };
         out.ok = await E.saves.apply(d);
         out.hp = st.hp;
         // a part whose save() is not plain data cannot be a rollback point: the load is refused before anything changes
         breakB = false;
-        E.saves.define('lcFn', { save: () => ({ f: () => 1 }), load: () => {} });
+        E.saves.define('lcFn', { initial: {}, save: () => ({ f: () => 1 }), load: () => {} });
         out.ok2 = await E.saves.apply(d); out.hp2 = st.hp;
         E.dispose();
         [console.error, console.warn] = quiet;

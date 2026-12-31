@@ -144,7 +144,41 @@ function renderViews(engine) {
 const restorers = new WeakMap(), pairs = new WeakMap();
 
 /** @internal A reload/release must return original layers before removing full meshes. */
-export function releaseLod(lod) { restorers.get(lod)?.(); }
+export function releaseLod(lod) { restorers.get(lod)?.bringBack(); }
+
+/** @internal During a managed draw only this exact update is a no-op.
+ * A replacement, manual selection or unmanaged view retains Three traversal. */
+export function isLevelHeld(lod) {
+  const state = restorers.get(lod);
+  return state?.held === true && lod.autoUpdate === true && state.update === lod.update;
+}
+
+/** @internal Only a managed update that ignores probe cameras can be skipped when flattening. */
+export function ignoresProbeCamera(lod) {
+  const state = restorers.get(lod);
+  return !!state && state.update === lod.update && (state.held || (!state.scaled && !!state.owner?.deref()));
+}
+
+/** @internal A managed host can select the authored level once before collecting
+ * its ray scene. Keep this exact selection during nested camera passes. */
+export function prepareLevel(lod, engine, accepts) {
+  const state = restorers.get(lod);
+  if (!state || state.held || state.update !== lod.update || !lod.autoUpdate ||
+      state.owner?.deref() !== engine || lod.levels.length < 2 || lod.transition ||
+      !lod.layers.test(engine.camera.layers)) return null;
+  for (let p = lod; p; p = p.parent) {
+    if (!p.visible) return null;
+    if (p === engine.scene) break;
+    if (!p.parent || p.parent.isLOD) return null;
+  }
+  lod.updateWorldMatrix(true, false);
+  state.incompatible = false;
+  state.accepts = accepts;
+  try { lod.update(engine.camera); }
+  finally { state.accepts = null; }
+  state.held = true;
+  return state;
+}
 
 // Three recomputes its active index only while multiple levels still exist.
 // Return to level zero before removing far levels, including during a raw reload.
@@ -160,8 +194,10 @@ export function driveLevels(lod, engine, scaled = false, cloneOwned = null) {
   const owner = engine && new WeakRef(engine), away = new Set();
   const moveAway = o => { if (!away.has(o)) { away.add(o); holdFar(o, lod); } };
   const bringBack = () => { for (const o of away) releaseFar(o, lod); away.clear(); };
-  restorers.set(lod, bringBack);
+  const state = { bringBack, owner, scaled, held: false, update: null, accepts: null, incompatible: false };
+  restorers.set(lod, state);
   lod.update = function (camera) {
+    if (state.held && this.autoUpdate) return;
     const e = owner?.deref();
     if (e && camera !== e.camera && !scaled) return;
     // the nearest render camera (split screen) picks the level; the call itself comes once from the output camera, the others' calls stay ignored
@@ -176,11 +212,18 @@ export function driveLevels(lod, engine, scaled = false, cloneOwned = null) {
     }
     const full = this.levels[0].object;
     full.visible = true;
-    full.traverse(moveAway);
     const active = this.levels[this.getCurrentLevel()].object;
     const match = pairs.get(active);
+    if (!match || !state.accepts) full.traverse(moveAway);
     if (match) for (let i = 0; i < match.low.length; i++) syncPart(match.low[i], match.full[i]);
+    // The managed validator visits the full hierarchy anyway. Share
+    // that walk and return any partial holds if it rejects a descendant.
+    if (match && state.accepts && !state.accepts(e, full, active, match, moveAway)) {
+      state.incompatible = true;
+      resetLevels(this);
+    }
   };
+  state.update = lod.update;
   lod.clone = function (recursive) {
     bringBack();
     const managed = cloneOwned?.(this);
@@ -191,7 +234,9 @@ export function driveLevels(lod, engine, scaled = false, cloneOwned = null) {
     driveLevels(copy, engine, scaled, cloneOwned);
     if (!copy.levels.length || (ownedLevels.has(copy) && fullOwners.get(copy.levels[0].object) !== copy)) return copy;
     const fullMeshes = meshesOf(copy.levels[0].object);
-    for (const { object } of copy.levels.slice(1)) passRays(object, fullMeshes);
+    for (let i = 1; i < copy.levels.length; ++i) {
+      cloneLevelPair(copy.levels[i].object, fullMeshes, this.levels[i]?.object);
+    }
     return copy;
   };
 }
@@ -205,11 +250,69 @@ function syncPart(low, full) {
   low.visible = full.visible; low.renderOrder = full.renderOrder; low.frustumCulled = full.frustumCulled;
 }
 
+const pose = { matrix: new THREE.Matrix4() };
+/** @internal Scratch local transform including Three's pivot. Do not mutate live objects. */
+export function levelMatrix(o) {
+  if (!o.matrixAutoUpdate) return o.matrix;
+  pose.position = o.position; pose.quaternion = o.quaternion;
+  pose.scale = o.scale; pose.pivot = o.pivot;
+  THREE.Object3D.prototype.updateMatrix.call(pose);
+  pose.position = pose.quaternion = pose.scale = pose.pivot = null;
+  return pose.matrix;
+}
+
+// A provider can deliver reduced files asynchronously. Record the complete
+// level before handing it to the project, and share that snapshot across
+// every reduced level. Keep no geometry alive through a retired snapshot.
+/** @internal */
+export function levelLayout(root) {
+  const nodes = [], attributes = new WeakMap();
+  let mesh = 0;
+  root.traverse(o => {
+    const g = o.isMesh ? o.geometry : null;
+    const local = levelMatrix(o).clone();
+    nodes.push({ local, children: o.children.length, slot: o.isMesh ? mesh++ : -1, geometry: g?.id });
+    if (g && !attributes.has(g)) attributes.set(g, levelAttributes(g));
+  });
+  return { nodes, attributes, mesh };
+}
+
+/** @internal Immutable vertex inputs of a prepared detail level. */
+export function levelAttributes(g) {
+  const refs = [];
+  for (const key of [null, ...Object.keys(g.attributes)]) {
+    const attr = key === null ? g.index : g.attributes[key];
+    if (attr?.isInstancedBufferAttribute || attr?.isStorageBufferAttribute ||
+        attr?.data?.isInstancedInterleavedBuffer) return null;
+    const data = attr?.data ?? attr;
+    refs.push({ key, attr, version: data?.version, array: data?.array, count: attr?.count });
+  }
+  return refs;
+}
+/** @internal Check the complete vertex streams captured by levelAttributes, including interleaved uploads. */
+export function sameLevelAttributes(g, refs) {
+  if (!refs) return false;
+  let count = 1;
+  for (const key in g.attributes) if (Object.hasOwn(g.attributes, key)) count++;
+  if (count !== refs.length) return false;
+  for (const ref of refs) {
+    const a = ref.key === null ? g.index : g.attributes[ref.key];
+    const data = a?.data ?? a;
+    if (ref.attr !== a || ref.version !== data?.version || ref.array !== data?.array || ref.count !== a?.count) return false;
+  }
+  return true;
+}
+function fullLayout(meshes) {
+  let root = meshes[0];
+  while (root?.parent && !root.parent.isLOD && !root.parent.isScene) root = root.parent;
+  return root && levelLayout(root);
+}
+
 /** @internal A level is never hit itself. While it is on screen it hands a ray that cannot see the full mesh over to that mesh; a ray that can see it (near, or engine.rays) hits it directly, so never twice */
-export function passRays(level, fullMeshes, low = meshesOf(level)) {
+export function passRays(level, fullMeshes, low = meshesOf(level), source = fullLayout(fullMeshes), reduced = source && levelLayout(level)) {
   if (low.length !== fullMeshes.length) return;
   const restore = [];
-  pairs.set(level, { low, full: fullMeshes, restore });
+  pairs.set(level, { low, full: fullMeshes, restore, source, reduced });
   low.forEach((m, j) => {
     const f = fullMeshes[j];
     syncPart(m, f);
@@ -220,7 +323,14 @@ export function passRays(level, fullMeshes, low = meshesOf(level)) {
   });
 }
 
-function unpair(level) {
+/** @internal A clone can contain edits. Do not bless them as a new authored pair. */
+export function cloneLevelPair(level, full, original) {
+  const pair = pairs.get(original);
+  passRays(level, full, meshesOf(level), pair?.source, pair?.reduced);
+}
+
+/** @internal Release forwarding and snapshots when a file provider retires a level. */
+export function unpair(level) {
   const pair = pairs.get(level);
   if (!pair) return;
   for (const restore of pair.restore) restore();
@@ -233,6 +343,7 @@ export function refreshLevels(assets, lod) {
   const owned = ownedLevels.get(lod);
   if (!owned || owned.levels[0]?.parent !== lod) return;
   const full = owned.levels[0], meshes = meshesOf(full);
+  const source = assets._levelLayout?.(full) ?? null;
   lod.animations = full.animations;
   const obsolete = [];
   for (const { object, distance } of lod.levels.slice(1)) {
@@ -243,8 +354,12 @@ export function refreshLevels(assets, lod) {
     if (meshes.some((m, i) => m !== pair.full[i] || low[i] !== pair.low[i])) {
       unpair(object);
       for (const m of low) m.userData.lodLevel = owned.levels.indexOf(object);
-      passRays(object, meshes, low);
-    } else low.forEach((m, i) => syncPart(m, meshes[i]));
+      passRays(object, meshes, low, source);
+    } else {
+      pair.source = source;
+      pair.reduced = source && levelLayout(object);
+      low.forEach((m, i) => syncPart(m, meshes[i]));
+    }
   }
   if (!obsolete.length) return;
   // Three skips the current-level calculation once only one level remains.
@@ -398,7 +513,7 @@ function addLevel(object, distance, hysteresis) {
     if (index < 1 || pairs.has(level)) continue;
     const low = meshesOf(level);
     if (low.length !== meshes.length) continue;
-    passRays(level, meshes, low);
+    passRays(level, meshes, low, assets._levelLayout?.(full) ?? null);
     for (const mesh of low) mesh.userData.lodLevel = index;
     const rec = assets._instances.get(level);
     if (rec?.materialLease) detachPaint(rec).remove();
@@ -537,6 +652,7 @@ async function assemble(a, name, owned, { distances, hysteresis = HYSTERESIS, sc
   if (a._disposed) return null;
   if (DEV && !urls.length) warnOnce(coded('asset-lod', `assets.lod('${name}'): no levels for this model, so it draws in full at every distance. Run \`threedog assets optimize --lod\`; its report says when a model is skipped and why`));
   const fullMeshes = meshesOf(full);
+  const source = urls.length ? a._levelLayout?.(full) ?? null : null;
   // the size is the prototype's own measurement (protoOf, the one the load distance and collision read); a model asked for by name alone has none and is measured the same way
   const size = (proto?.size ?? measureBox(full).getSize(new THREE.Vector3())).length() * scale;
   // allSettled: one level failing to load must not strand the others that did (each holds a lease)
@@ -555,7 +671,7 @@ async function assemble(a, name, owned, { distances, hysteresis = HYSTERESIS, sc
       continue;
     }
     for (const m of low) m.userData.lodLevel = i + 1;
-    passRays(copy, fullMeshes, low);
+    passRays(copy, fullMeshes, low, source);
     lod.addLevel(copy, at, hysteresis);
   }
   // shortcut: counts copies ever made, not live ones (a prop's clone is no counted copy of the model); enough for a one-time hint, count live ones if it misfires

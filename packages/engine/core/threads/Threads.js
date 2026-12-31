@@ -49,13 +49,15 @@ const MAX_FAILS = 3;           // consecutive worker failures (no good reply in 
  */
 class Lane {
   /** @internal construct through engine.threads.lane() (the class stays in the declarations because lane() returns it) */
-  constructor(threads, { create, local, name = 'lane', max = Infinity, timeout = 20000, priority = 0 }) {
+  constructor(threads, options) {
+    const { create, local, name = 'lane', max = Infinity, timeout = 20000, priority = 0 } = options;
     this.threads = threads; this.create = create; this.local = local; this.name = name;
     this.priority = priority; this._n = threads._made++;   // who keeps workers when the budget is short: higher priority, then created earlier
     this.wants = false;           // has asked for a worker at least once: counts as "in use" when the budget is shared out
     // A worker that never answers (stuck loop, lost message) would leave its tasks pending forever; past this many ms without any reply or heartbeat it counts as failed
     this.timeout = timeout; this._watch = 0;
     this.max = Math.min(threads.size, max);
+    /** @internal */ this._autoExpand = threads._automatic && options.max === undefined && options.priority === undefined;
     /** @type {{ w: Worker, busy: number, last: number, drain?: boolean }[]} */ this.workers = [];
     this.handler = null;          // the main-thread handler, built when first needed
     this.tasks = new Map();       // id -> { msg, res, rej, moved, slot }
@@ -193,7 +195,10 @@ class Lane {
   _send(msg, transfer) {
     let slot = this.workers.find(s => !s.drain);   // a worker being handed to another lane (drain) gets no new task, so it can empty
     for (const s of this.workers) if (!s.drain && s.busy < slot.busy) slot = s;
-    if (!slot || slot.busy) slot = this._spawn() ?? slot;   // all busy: borrow one more when the budget has it
+    // Pressure can defer expansion only if an existing worker can take
+    // this message. Never force a main-thread fallback or withhold a first worker.
+    if (!slot || (slot.busy && !(this._autoExpand && this.workers.length < this.max &&
+        this.threads._workBudget?.deferExpansion()))) slot = this._spawn() ?? slot;
     if (!slot || this.max <= 0) return null; // an unsuccessful expansion can also have retired the previous slot
     const id = ++this._id;
     return new Promise((res, rej) => {
@@ -267,6 +272,8 @@ export class Threads {
   constructor(opt, cores) {
     /** The one worker budget of the engine: lanes and the Draco / KTX2 decoders together never hold more (0 = main thread only) */
     this.size = threadCount(opt, cores);
+    /** @internal */ this._workBudget = null;
+    /** @internal */ this._automatic = opt == null || opt === true || opt === 'auto';
     /** True when SharedArrayBuffer can be shared with workers (page is cross-origin isolated) */
     this.shared = this.size > 0 && sharedMemory();
     /** @internal */ this.lanes = new Set(); this._made = 0;
@@ -349,7 +356,11 @@ export class Threads {
   _rebalance(lane, slot) {
     if (this.used < this.size) { slot.drain = false; return; }
     const shares = this._shares(this._active());
-    const need = lane.workers.length <= (shares.get(lane) ?? 0) ? null : [...shares].find(([l, n]) => l !== lane && l.workers.length < n);   // shares are capped at max, so a lane short of its share can start the worker
+    // A handoff terminates and starts a worker. Apply the same expansion rule
+    // as _send, continuing past deferred lanes to preserve first/manual grants.
+    const need = lane.workers.length <= (shares.get(lane) ?? 0) ? null : [...shares].find(([l, n]) =>
+      l !== lane && l.workers.length < n &&
+      !(l._autoExpand && this._workBudget && l.workers.some(s => !s.drain) && this._workBudget.deferExpansion()));
     if (!need) { slot.drain = false; return; }   // nobody short (any more): the worker takes tasks again
     slot.w.terminate(); lane.workers.splice(lane.workers.indexOf(slot), 1);
     need[0]._spawn();
@@ -443,5 +454,5 @@ export class Threads {
     } finally { ch.port1.close(); }
   }
   /** @internal engine.dispose calls it */
-  dispose() { for (const l of [...this.lanes]) l.dispose(); this._pure = null; clearTimeout(this._sweepTimer); this._sweepTimer = 0; }
+  dispose() { for (const l of [...this.lanes]) l.dispose(); this._workBudget = this._pure = null; clearTimeout(this._sweepTimer); this._sweepTimer = 0; }
 }

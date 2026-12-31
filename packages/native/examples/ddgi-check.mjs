@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { writePng } = await import('../src/png.js');
 const { reflections } = await import('../../post-effects/threeNodes.js');
 const { build: buildCourtyard } = await import('../scene/courtyard-hall.js');
@@ -129,7 +129,7 @@ function makeUniformSky(val = 0.5) {
 
 // ---------- 1. Zero allocation when off ----------
 async function testZeroAllocWhenOff() {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'n4-off', width: 320, height: 180, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', exposure: { ev100: EV100 }, log: false },
   });
@@ -146,7 +146,7 @@ async function testZeroAllocWhenOff() {
 // ---------- 2. White furnace energy conservation ----------
 async function testFurnace() {
   const w = 320, h = 180;
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'n4-furnace', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: true, upscaler: 'off', exposure: { ev100: exposureToEv100(1.0) }, log: false },
   });
@@ -294,7 +294,7 @@ async function measureFurnace(engine, sky, w, h) {
 // ---------- 3. Sealed dark room negative control ----------
 async function testSealedRoom() {
   const w = 320, h = 180;
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'n4-sealed', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: true, upscaler: 'off', exposure: { ev100: exposureToEv100(1.0) }, log: false },
   });
@@ -349,7 +349,7 @@ async function testCourtyardHall() {
   for (const camKey of ['hall', 'exterior', 'transition']) {
     const { scene, camera, beforeRender } = buildCourtyard({ cam: camKey });
     const daylight = staticDaylight(scene);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: `n4-ch-${camKey}`, width: cw, height: ch, headless: true, lights: false,
       quality: { preset: 'low', rt: false, ddgi: true, upscaler: 'off', exposure: { ev100: EV100 }, log: false },
     });
@@ -445,7 +445,7 @@ async function testHighSpeedScroll() {
   const { scene, camera, beforeRender } = buildCourtyard({ cam: 'exterior' });
   const daylight = staticDaylight(scene);
   const w = 640, h = 360;
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'n4-scroll', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: true, upscaler: 'off', exposure: { ev100: EV100 }, log: false },
   });
@@ -476,7 +476,7 @@ async function testHighSpeedScroll() {
 // ---------- 6. C3 SSR reversed-depth mirror-hit & steady 30-frame GPU ms ----------
 async function testSSRMirrorHit() {
   const w = 640, h = 360;
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'c3-mirror-hit', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'high', rt: false, upscaler: 'off', postBuffers: false, exposure: { ev100: exposureToEv100(1.0) }, log: false },
   });

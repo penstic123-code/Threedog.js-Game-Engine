@@ -292,6 +292,50 @@ function createArmSkinnedMesh(mat) {
     sharedCounts.push(renderer.frame.describe().memory.handles);
   }
   check(sharedCounts[N - 1] <= sharedCounts[4], `shared-geometry SkinnedMesh evicted without dispose (round 5=${sharedCounts[4]}, round ${N}=${sharedCounts[N - 1]})`);
+  // Two raster draws can share the same skeleton as well as a geometry.
+  // Removing one must leave the other's cached bone texture live.
+  const arm = sharedArm.mesh, rig = arm.skeleton;
+  const sharedLit = arm.material;
+  // A flat ID colour includes the faces turned away from the sun.
+  arm.material = new THREE.MeshBasicMaterial({ color: 0x00ff00, toneMapped: false });
+  const twin = new THREE.SkinnedMesh(sharedGeom, arm.material);
+  // Attached mode would cancel the twin's offset against the shared rig.
+  twin.bindMode = THREE.DetachedBindMode;
+  twin.bind(rig, arm.bindMatrix);
+  twin.position.x = 1.5;
+  scene.add(arm, twin);
+  const settled = () => {
+    frame(scene, camera); frame(scene, camera); frame(scene, camera);
+    // Consecutive ray samples differ even at rest. Compare the exact
+    // footprint of these two green meshes against the neutral ground.
+    const pixels = renderer.readPixels(), mask = Buffer.alloc(W * H);
+    for (let i = 0; i < mask.length; i++) {
+      const p = i * 4;
+      mask[i] = pixels[p + 1] > Math.max(pixels[p], pixels[p + 2]) + 10 ? 1 : 0;
+    }
+    return mask;
+  };
+  const together = settled(), texture = rig.boneTexture;
+  let disposals = 0;
+  texture.addEventListener('dispose', () => disposals++);
+  const id = backend.get(texture).id;
+  scene.remove(twin);
+  const single = settled();
+  const visible = mask => mask.reduce((a, x) => a + x, 0);
+  check(visible(single) > 100 && visible(together) > 1.5 * visible(single),
+    `distinct shared-rig silhouettes (${visible(single)} px alone, ${visible(together)} px together)`);
+  check(id !== undefined && backend.get(texture).id === id,
+    'the remaining user of a shared skeleton keeps the same live texture');
+  scene.remove(arm);
+  settled();
+  check(disposals === 0 && rig.boneTexture === texture && !renderer._textures.has(texture),
+    'only the unused renderer upload was retired');
+  scene.add(arm, twin);
+  check(settled().equals(together) && renderer._textures.has(texture) && rig.boneTexture === texture,
+    'reattached skinned objects draw the same silhouette using the original texture');
+  scene.remove(arm, twin);
+  rig.dispose();
+  sharedLit.dispose();
   sharedGeom.dispose();
   sharedArm.mesh.material.dispose();
 

@@ -76,8 +76,17 @@ for (const ortho of [false,true]) {
     setReflectionView(mirror);
     assert.deepEqual(await counts(), [false, false]);
     e.camera.layers.enable(1);
+    const pipe = e.renderer.drawingPipeline;
+    const cull = pipe._cull;
+    let filtered = 0;
+    pipe._cull = function (g, camera, ...rest) {
+      if (e.renderer._reflectionViews.get(camera)?.exclude?.has(pillar)) filtered++;
+      return cull.call(this, g, camera, ...rest);
+    };
     setReflectionView(mirror, { exclude: new Set([pillar]) });
     assert.deepEqual(await counts(), [true, false]);
+    pipe._cull = cull;
+    assert.ok(filtered > 0, 'leaf exclusions reuse native projection');
     setReflectionView(mirror);
     assert.deepEqual(await counts(), [true, true]);
     // Isolate the reflector update so a thrown draw cannot be hidden by a later main pass.

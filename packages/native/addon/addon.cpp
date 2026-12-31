@@ -1,5 +1,6 @@
 // N-API module registration only. Implementations live in device.cpp, resources.cpp, shader.cpp, pipeline.cpp, commands.cpp, compute.cpp, accel.cpp, scene_cull.cpp, window.cpp, swapchain.cpp, input.cpp.
 #include "common.h"
+#include "scene_resident.h"
 #include <windows.h>
 #include <dbghelp.h>
 #include <cstdio>
@@ -110,8 +111,10 @@ static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
     exports["frameStats"] = Napi::Function::New(env, FrameStats);
     exports["frameGpuMs"] = Napi::Function::New(env, FrameGpuMs);
     exports["rgGates"] = Napi::Function::New(env, RgGates);
+    exports["historyRevision"] = Napi::Function::New(env, HistoryRevision);
     exports["rgPrunable"] = Napi::Function::New(env, RgPrunable);
     exports["beginNode"] = Napi::Function::New(env, BeginNode);
+    exports["abortNode"] = Napi::Function::New(env, AbortNode);
     exports["endNode"] = Napi::Function::New(env, EndNode);
     exports["debugMarker"] = Napi::Function::New(env, DebugMarker);
     exports["debugReplayFault"] = Napi::Function::New(env, DebugReplayFault);
@@ -132,6 +135,36 @@ static Napi::Object Setup(Napi::Env env, Napi::Object exports) {
     exports["createBLAS"] = Napi::Function::New(env, CreateBLAS);
     exports["updateBLAS"] = Napi::Function::New(env, UpdateBLAS);
     exports["buildTLAS"] = Napi::Function::New(env, BuildTLAS);
+    exports["sceneFrames"] = Napi::Function::New(env, SceneFrames);
+    exports["residentRaySelection"] = Napi::Boolean::New(env, true);
+    exports["sceneFrameVersion"] = Napi::Number::New(env, 11);
+    exports["sceneCreate"] = Napi::Function::New(env, SceneCreate);
+    exports["sceneRelease"] = Napi::Function::New(env, SceneRelease);
+    exports["sceneViewInstall"] = Napi::Function::New(env, SceneViewInstall);
+    exports["sceneViewRemove"] = Napi::Function::New(env, SceneViewRemove);
+    exports["sceneViewSelect"] = Napi::Function::New(env, SceneViewSelect);
+    exports["sceneViewDraw"] = Napi::Function::New(env, SceneViewDraw);
+    exports["sceneViewStamp"] = Napi::Function::New(env, SceneViewStamp);
+    exports["sceneViewDrop"] = Napi::Function::New(env, SceneViewDrop);
+    exports["sceneSync"] = Napi::Function::New(env, SceneSync);
+    exports["drawStoreCreate"] = Napi::Function::New(env, DrawStoreCreate);
+    exports["residentDrawSpans"] = Napi::Boolean::New(env, true);
+    exports["projectedDrawSpans"] = Napi::Boolean::New(env, true);
+    exports["residentVelocitySpans"] = Napi::Boolean::New(env, true);
+    exports["residentWorldSlots"] = Napi::Boolean::New(env, true);
+    exports["residentMotionSlots"] = Napi::Boolean::New(env, true);
+    exports["residentLocalSlots"] = Napi::Boolean::New(env, true);
+    exports["residentOrderedSlots"] = Napi::Boolean::New(env, true);
+    exports["scenePatchViewGroups"] = Napi::Function::New(env, ScenePatchViewGroups);
+    exports["residentShadowSlots"] = Napi::Boolean::New(env, true);
+    exports["residentRangeSpans"] = Napi::Boolean::New(env, true);
+    exports["residentSpatial"] = Napi::Boolean::New(env, true);
+    exports["drawStoreRelease"] = Napi::Function::New(env, DrawStoreRelease);
+    exports["sceneWalk"] = Napi::Function::New(env, SceneWalk);
+    exports["sceneWorld"] = Napi::Function::New(env, SceneWorld);
+    exports["instanceEdges"] = Napi::Function::New(env, InstanceEdges);
+    exports["instanceRanges"] = Napi::Function::New(env, InstanceRanges);
+    exports["surfaceRanges"] = Napi::Function::New(env, SurfaceRanges);
     exports["sceneCull"] = Napi::Function::New(env, SceneCull);
     exports["compactBLAS"] = Napi::Function::New(env, CompactBLAS);
     RegisterWindow(env, exports);

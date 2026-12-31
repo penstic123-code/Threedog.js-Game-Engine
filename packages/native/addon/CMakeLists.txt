@@ -22,6 +22,28 @@ target_include_directories(rtxmu_no_vulkan_headers INTERFACE ${CMAKE_CURRENT_SOU
 set(nvrhi_vulkan_headers_target rtxmu_no_vulkan_headers)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/nvrhi nvrhi EXCLUDE_FROM_ALL)
 
+# Match NVRHI's default-buffer creation in RTXMU v1.4. D3D12 ignores an
+# initial UAV state on these buffers and promotes COMMON on the first use.
+# Stage the one translation unit. Never edit the shared FetchContent tree,
+# the acceleration-structure state or the upload/readback heap contracts.
+if(TARGET rtxmu)
+  get_target_property(_rtxmu_root rtxmu SOURCE_DIR)
+  get_target_property(_rtxmu_sources rtxmu SOURCES)
+  set(_rtxmu_unit "src/D3D12Suballocator.cpp")
+  set(_rtxmu_staged "${CMAKE_BINARY_DIR}/rtxmu-patched/D3D12Suballocator.cpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_rtxmu_root}/${_rtxmu_unit}")
+  file(READ "${_rtxmu_root}/${_rtxmu_unit}" _rtxmu_original)
+  string(REPLACE "device->CreateCommittedResource(&heapProperties,"
+    "if (heapType == D3D12_HEAP_TYPE_DEFAULT && state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) state = D3D12_RESOURCE_STATE_COMMON;\n        device->CreateCommittedResource(&heapProperties,"
+    _rtxmu_patched "${_rtxmu_original}")
+  if(_rtxmu_patched STREQUAL _rtxmu_original OR NOT _rtxmu_unit IN_LIST _rtxmu_sources)
+    message(FATAL_ERROR "RTXMU D3D12 buffer allocation changed. Review its initial state before updating the dependency.")
+  endif()
+  file(CONFIGURE OUTPUT "${_rtxmu_staged}" CONTENT "${_rtxmu_patched}" @ONLY)
+  list(REMOVE_ITEM _rtxmu_sources "${_rtxmu_unit}")
+  set_property(TARGET rtxmu PROPERTY SOURCES ${_rtxmu_sources} "${_rtxmu_staged}")
+endif()
+
 # Patch NVRHI into the build directory so thirdparty/nvrhi stays clean.
 # Because d3d12-backend.h layout changes (strong rootsigCache + rootsigCacheMutex for thread-safe async PSO),
 # stage ALL 16 src/d3d12/* files into ${CMAKE_BINARY_DIR}/nvrhi-patched/d3d12/ so every nvrhi_d3d12 TU shares one ODR layout.
@@ -335,7 +357,7 @@ execute_process(COMMAND node -p "require('node-addon-api').include" WORKING_DIRE
 string(REPLACE "\"" "" NODE_ADDON_API_DIR "${NODE_ADDON_API_DIR}")
 file(TO_CMAKE_PATH "${NODE_ADDON_API_DIR}" NODE_ADDON_API_DIR)
 
-add_library(threedog_native SHARED addon.cpp d3d12_ext.cpp device.cpp resources.cpp shader.cpp pso_cache.cpp pipeline.cpp commands.cpp framestats.cpp graph.cpp graph_alias.cpp graph_cull.cpp compute.cpp accel.cpp scene_cull.cpp scene_patch.cpp window.cpp swapchain.cpp input.cpp webview.cpp upscale_fsr3.cpp upscale_dlss.cpp framegen.cpp ${CMAKE_JS_SRC})
+add_library(threedog_native SHARED addon.cpp d3d12_ext.cpp device.cpp uniform_page.cpp resources.cpp shader.cpp pso_cache.cpp pipeline.cpp commands.cpp framestats.cpp graph.cpp graph_alias.cpp graph_cull.cpp compute.cpp accel.cpp scene_cull.cpp scene_resident.cpp scene_frame.cpp scene_view.cpp scene_coverage.cpp scene_spatial.cpp surface_ranges.cpp scene_patch.cpp window.cpp swapchain.cpp input.cpp webview.cpp upscale_fsr3.cpp upscale_dlss.cpp framegen.cpp ${CMAKE_JS_SRC})
 set_target_properties(threedog_native PROPERTIES PREFIX "" SUFFIX ".node")
 target_compile_definitions(threedog_native PRIVATE NAPI_VERSION=8 NAPI_CPP_EXCEPTIONS NODE_ADDON_API_CPP_EXCEPTIONS_ALL NOMINMAX)
 target_include_directories(threedog_native PRIVATE ${CMAKE_JS_INC} ${NODE_ADDON_API_DIR} ${DXC_DIR}/build/native/include ${WEBVIEW2_DIR}/build/native/include ${FFX_SDK_DIR}/ffx-api/include ${STREAMLINE_DIR}/include)

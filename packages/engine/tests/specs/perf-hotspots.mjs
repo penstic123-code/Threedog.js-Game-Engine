@@ -13,6 +13,8 @@ export const specs = [
       scene.add(mk('old'));
       const log = [];
       const v = sceneVisitor(scene, { enter: o => log.push('+' + (o.name || o.type)), leave: o => log.push('-' + (o.name || o.type)) });
+      const detached = [];
+      const lifetime = sceneVisitor(scene, { enter() {}, detach: o => detached.push(o.name) });
       const take = () => { v.sync(); const out = log.join(' '); log.length = 0; return out; };
       const first = take();
       const quiet = take();
@@ -35,8 +37,12 @@ export const specs = [
       a.material = new THREE.MeshStandardMaterial();              // 换材质：离开一次（马上），下一帧再进来
       const swapNow = log.join(' '); log.length = 0;
       const swapped = take();
+      lifetime.remove();
+      check('离树通知包括未同步的移除和整棵子树，换材质不触发', detached.slice().sort().join(' ') === 'a b c tmp', detached);
       const walks = v.walks;
       v.remove();
+      scene.remove(g);
+      check('已移除的离树观察者不再收到通知', detached.length === 4, detached);
       scene.add(mk('after'));
       const afterRemove = log.join(' ');
       check('新 visitor 第一次 sync 整场景看一遍（场景本身和原有对象）', first === '+Scene +old', first);

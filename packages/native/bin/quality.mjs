@@ -23,6 +23,7 @@ if (quality !== 'auto' && !Object.hasOwn(PRESETS, quality)) throw Error('unknown
 const frames = Number(v.frames ?? (v.walk ? 40 : 400));
 if (!Number.isSafeInteger(frames) || frames < 1) throw Error('--frames must be a positive integer');
 if (v.walk) {
+  console.warn('[3Dog] --walk exercises standalone Quality presets. For Native game frames use the game entry with --bench.');
   const lights = Number(v.lights ?? 0), exposure = Number(v.exposure ?? 1);
   if (!Number.isSafeInteger(lights) || lights < 0) throw Error('--lights must be a nonnegative integer');
   if (!Number.isFinite(exposure) || exposure <= 0) throw Error('--exposure must be positive');
@@ -58,8 +59,8 @@ try {
   } };
   await runFrames(engine, frames, { shot: v.shot, meter, sample: i => built.step?.(i, frames, engine.renderer) });
   const q = engine.describe('quality').quality;
-  console.log(`scene ${name}, target ${engine.view.adaptive.target} fps; start: ${q.why}`);
-  console.log(`end: levels=${JSON.stringify(q.levels)} upscale=${q.levers.upscalePreset}`);
+  console.log('Native scene', name, 'target fps',engine.view.adaptive.target);
+  console.log('Final quality',q.preset,q.path,q.levers,q.limitations);
   const g = gaps.slice(2).sort((a, b) => a - b);
   if (!g.length) console.log('frame wall ms: n/a (warm-up only)');
   else console.log(`frame wall ms: median ${g[g.length >> 1].toFixed(1)}, p99 ${g[Math.floor(g.length * 0.99)].toFixed(1)}, max ${g.at(-1).toFixed(1)}`);

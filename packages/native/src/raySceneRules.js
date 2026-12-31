@@ -119,15 +119,21 @@ export function isAutoScatterExcluded(obj) {
   return n * tris >= AUTO_SCATTER_MIN_TRIS;
 }
 
+// Both the resident publisher and the standalone collectors enter here.
+// Only surface-specific checks belong after group/range resolution.
+export function rayObjectEligible(obj) {
+  return !!obj.isMesh && !isDrawOnly(obj) && !isBatched(obj) && !onBatchedLayerOnly(obj) &&
+    obj.geometry?.attributes?.position?.itemSize === 3 && !obj.isBatchedMesh &&
+    !(obj.isInstancedMesh && (obj.morphTexture || isAutoScatterExcluded(obj)));
+}
+
 /** Whether rays see this object: a visible mesh with a 3-component position and a surface that is not see-through, not a batched or far-held original.
  *  The one place that decides it: the scene collection and anything that lists "the meshes rays see" ask here.
  *  Skinned and morphing meshes are in, traced in their posed shape (raytracing.js deform pass).
  *  shortcut: BatchedMesh (its merged local geometry would sit at the object matrix as phantom occluders) and an InstancedMesh with per-instance morph weights
  *  (morphTexture: every instance a different shape, the deform pass makes one) are left out, upgrade when a scene needs them as occluders (per-instance BLAS). */
 export function collectRayDraws(obj, out) {
-  // a batched or far-held original (engine.gfx.batching, hlod, assets.lod): its batch or proxy carries it into the rays, the original itself is not drawn and would be a second copy
-  if (!obj.isMesh || isDrawOnly(obj) || isBatched(obj) || onBatchedLayerOnly(obj) || obj.geometry?.attributes?.position?.itemSize !== 3) return false;
-  if (obj.isBatchedMesh || (obj.isInstancedMesh && (obj.morphTexture || isAutoScatterExcluded(obj)))) return false;
+  if (!rayObjectEligible(obj)) return false;
   if (Array.isArray(obj.material)) return !!rayGroups(obj, out);
   const mat = rayMaterialOf(obj);
   if (!mat || isRayOptedOut(obj, mat) || isSeeThrough(mat)) return false;

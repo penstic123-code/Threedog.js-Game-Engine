@@ -50,6 +50,9 @@ export const ERROR_CODES = {
   'save-files-disabled': {
     docs: ['api/saves.md'],
     fix: "Enable save slots with state: { files: true }. Browser attachments require IndexedDB. The Native file store supports world saves only. Use saves.collect() and saves.apply(data) for in-memory snapshots." },
+  'save-index-pending': {
+    docs: ['api/saves.md'],
+    fix: 'Await engine.saves.whenReady before calling engine.saves.list() so the slot index is available.' },
   'save-key-taken': {
     docs: ['recipes/04-content-save.md §"Save format"', 'api/saves.md'],
     fix: 'One owner per save key: pick another key, or call remove() on the handle of the first saves.define before defining it again.' },
@@ -63,6 +66,12 @@ export const ERROR_CODES = {
   'save-autosave': {
     docs: ['recipes/04-content-save.md §3', 'api/saves.md'],
     fix: 'saves.autosave(minutes) takes a positive number of minutes of play.' },
+  'state-closed': {
+    docs: ['api/engine.md §"engine methods"', 'api/saves.md'],
+    fix: 'Finish state reads and replacements before disposing the engine. Cancel pending callbacks on engine.signal and use the current engine for new requests.' },
+  'session-restart-disabled': {
+    docs: ['recipes/04-content-save.md §5', 'api/saves.md'],
+    fix: 'Enable restart in the state options before creating the engine so start() captures the opening state for session.newGame() and session.quit().' },
   'session-early': {
     docs: ['recipes/04-content-save.md §5', 'api/engine.md'],
     fix: 'engine.session needs the new-game state that start() captures: call it from a button or after `await engine.start()`.' },
@@ -525,6 +534,21 @@ export const ERROR_CODES = {
   'native-devbridge-op': {
     docs: [],
     fix: "The dev bridge received an op it does not know. The ops native supports are listed in packages/native/src/devBridge.js; use one of them." },
+  'f3-target-not-found': {
+    docs: ['api/engine.md §"engine properties"'],
+    fix: 'Pass the current scene object, its uuid, userData.id or name to F3. Use "camera" for the active camera.' },
+  'f3-packed-forbidden': {
+    docs: ['api/engine.md §"engine properties"'],
+    fix: 'Run the Native project in development and create the F3 overlay only there. Exclude the overlay from the packed entry point. See Native guide 08-observe-pack.md.' },
+  'f3-disposed': {
+    docs: ['api/engine.md §"engine methods"'],
+    fix: 'Remove hotkey and flycam callbacks when disposing the F3 overlay. Bind new callbacks to a live overlay on the current engine.' },
+  'f3-preview-prop': {
+    docs: ['api/engine.md §"engine properties"'],
+    fix: 'Preview position, rotation, scale or visible on an object, fov on a perspective camera, intensity on a light, or color on a target with a settable color.' },
+  'native-hot-closed': {
+    docs: ['api/engine.md §"engine methods"'],
+    fix: 'Stop watching files and waiting for swaps when the hot reload coordinator closes. Retry a cancelled replacement only with a live coordinator and engine.' },
   'native-hot-module': {
     docs: [],
     fix: "A hot-reloaded module must export install(engine) (a material module createMaterial(engine)). Add the missing export to the file named in the message." },
@@ -603,6 +627,9 @@ export const ERROR_CODES = {
   'native-addon-failed': {
     docs: [],
     fix: "A call into the native addon was refused; the message after 'NativeBackend:' says why (a bad handle, argument out of range, a D3D12 / NVRHI error). The caller passed something the addon cannot use, or a GPU resource was already released." },
+  'native-capture-size': {
+    docs: ['api/engine.md §"engine properties"'],
+    fix: 'Render a frame at the new surface size before calling writePng() again. Wait for resizing to finish before capturing.' },
   'native-capture-busy': {
     docs: [],
     fix: 'Only one photo is in flight. Wait for capturePng to settle before requesting another.' },

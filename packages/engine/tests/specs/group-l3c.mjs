@@ -162,8 +162,7 @@ export const specs = [
     },
   },
   {
-    // HC1e (group-hc1.mjs) made this an engine error instead of a throw from define(): the part stays registered, dev freezes on the report
-    name: '[guard] group L3C 7: a late save part whose save() cannot be stored is reported as save-part-threw naming the part, and does not take the engine down',
+    name: '[guard] group L3C 7: collect reports a late cyclic save part by name and keeps its registration',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async () => {
@@ -171,13 +170,21 @@ export const specs = [
         const E = mk(createEngine, 'l3c-7'); await E.start(); E.dev.halt();
         const cyc = {}; cyc.self = cyc;
         const quiet = console.error; console.error = () => {};
-        let threw = false;
-        try { E.saves.define('l3cLate', { save: () => cyc, load() {} }); } catch { threw = true; } finally { console.error = quiet; }
-        const out = { threw, code: E.dev.error?.code ?? null, where: E.dev.error?.where ?? null };
+        const part = { save: () => cyc, load() {} };
+        let refused, threw = false, omitted, clean;
+        try { E.saves.define('l3cLate', part); } catch (err) { refused = err.code; }
+        const released = !E.saves.providers.has('l3cLate');
+        try {
+          E.saves.define('l3cLate', { ...part, initial: {} });
+          clean = !E.dev.error;
+          omitted = !Object.hasOwn(E.saves.collect().parts, 'l3cLate');
+        } catch { threw = true; } finally { console.error = quiet; }
+        const out = { refused, released, threw, clean, omitted, held: E.saves.providers.has('l3cLate'), code: E.dev.error?.code ?? null, where: E.dev.error?.where ?? null };
         E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       });
-      check('define does not throw; engine.dev.error is save-part-threw and names the part', !r.threw && r.code === 'save-part-threw' && /l3cLate/.test(r.where ?? ''), JSON.stringify(r));
+      check('registration without an initial value gives the key back', r.refused === 'save-initial-required' && r.released, JSON.stringify(r));
+      check('define with opening data succeeds and collect reports save-part-threw naming the part', !r.threw && r.clean && r.held && r.omitted && r.code === 'save-part-threw' && /l3cLate/.test(r.where ?? ''), JSON.stringify(r));
     },
   },
   {

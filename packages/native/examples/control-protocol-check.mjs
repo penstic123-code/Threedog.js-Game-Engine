@@ -73,6 +73,10 @@ try {
   const status = await client.call('engine.status', { detail: true });
   assert.equal(status.pid, child.pid);
   assert.ok(status.memoryMB.rss > 0);
+  assert.ok(status.optimizations.inspect.includes('profiler.optimizations'));
+  const live = await client.call('engine.status', { sources: true });
+  assert.equal(live.optimizations.mode, 'auto');
+  assert.equal((await client.call('engine.status')).optimizations, undefined, 'heartbeat stays light');
 
   const briefView = await client.call('engine.status', {}, { view: { fields: ['pid', 'frame'] } });
   assert.deepEqual(Object.keys(briefView).sort(), ['frame', 'pid']);
@@ -217,6 +221,14 @@ try {
   assert.ok(mem.jsMB.rss > 0);
   const dc = await client.call('profiler.drawCalls');
   assert.equal(typeof dc.totalDraws, 'number');
+  const frameBefore = (await client.call('engine.status')).frame;
+  const opts = await client.call('profiler.optimizations');
+  assert.equal(opts.mode, 'auto');
+  assert.equal(opts.samples, 1);
+  assert.deepEqual(Object.keys(opts.paths).sort(), ['ranges', 'replay', 'resident', 'runs', 'views']);
+  assert.equal((await client.call('engine.status')).frame, frameBefore, 'inspection never advances simulation');
+  assert.ok(opts.services.scheduler);
+  assert.ok(opts.services.scheduler.pools.cores > 0);
   console.log('[check] profiler.* OK');
 
   // 11. CLI `threedog shot --live --width 320` (B1 + B10 default picture check) & `ctl.mjs` CLI.

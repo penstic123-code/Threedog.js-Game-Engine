@@ -4,13 +4,14 @@ import { Object3D } from 'three/src/core/Object3D.js';
 import { Material } from 'three/src/materials/Material.js';
 import Node from 'three/src/nodes/core/Node.js';
 
+const NATIVE_PREFIX = '[threedog-native]';
 const DUAL_THREE_FIX =
   'A second copy of Three.js (likely bundled three/build/three.tsl.js or three.webgpu.js) was loaded before threedog-native registered its three/src hook, splitting TSL stack globals. ' +
   'Fix: run via `npx threedog-native <entry.mjs>` or `node --import threedog-native/register <entry.mjs>`, ' +
   'or move `three` / `three/tsl` / `threedog` / `@threedog/*` imports to dynamic `await import(...)` after `import \'threedog-native\'`.';
 
 function dualThreeError(detail) {
-  const err = new Error(`[threedog-native] Dual Three.js instance detected (${detail}). ${DUAL_THREE_FIX}`);
+  const err = new Error(`${NATIVE_PREFIX} Dual Three.js instance detected (${detail}). ${DUAL_THREE_FIX}`);
   err.code = 'THREEDOG_NATIVE_DUAL_THREE';
   return err;
 }

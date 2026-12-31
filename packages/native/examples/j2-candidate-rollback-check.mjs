@@ -30,7 +30,7 @@ import { isolateTestSession } from './fixtures/tempProject.mjs';
 
 isolateTestSession();
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { runFrames } = await import('../src/scripted.js');
 const { describeRaytracingScene } = await import('../src/raytracing.js');
 const { fog } = await import('../../engine/modules/fog/index.js');
@@ -232,7 +232,7 @@ async function loadSelfAuthoredScene(engine, sceneKey, camName, { withStaticDayl
 }
 
 async function runPass1Baseline(saveDir, frameOutPath) {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'j2-pass1-baseline',
     name: 'j2-pass1-baseline',
     width: W,
@@ -312,7 +312,7 @@ async function runPass1Baseline(saveDir, frameOutPath) {
 }
 
 async function runCandidateCase({ saveDir, sceneKey, camName, ddgi, loadFromDisk, saveBackToDisk }) {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: `j2-pass2-${sceneKey}-${ddgi ? 'ddgi' : 'raster'}`,
     name: `j2-pass2-${sceneKey}-${ddgi ? 'ddgi' : 'raster'}`,
     width: W,
@@ -489,7 +489,7 @@ async function runPass2Candidate(saveDir) {
 }
 
 async function runPass3Rollback(saveDir, frameOutPath) {
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'j2-pass3-rollback',
     name: 'j2-pass3-rollback',
     width: W,

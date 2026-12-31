@@ -17,7 +17,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { describeRaytracingScene } = await import('../src/raytracing.js');
 const { reflections, temporalAA } = await import('../../post-effects/threeNodes.js');
 const { exposureToEv100 } = await import('../../engine/render/units.js');
@@ -173,7 +173,7 @@ function applyDeterministicTrajectory(camera, mover, frame) {
 }
 
 async function runParityMode({ label, rt = false, ddgi = false, batching = true }) {
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: `j1-parity-${label}`,
     name: `j1-parity-${label}`,
     width: W,
@@ -310,7 +310,7 @@ const report = {
 // =========================================================================
 console.log('\n=== PART 1: Legacy Game Compatibility ===');
 {
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'j1-legacy',
     width: W,
     height: H,
@@ -393,7 +393,7 @@ console.log('\n=== PART 2: Explicit Overrides & Delegation ===');
 {
   const { build } = await import(pathToFileURL(resolve(nativeRoot, 'scene/courtyard-hall.js')));
   const built = build({ cam: 'hall' });
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'j1-ddgi-ssr-taa',
     width: W,
     height: H,
@@ -482,7 +482,7 @@ console.log('\n=== PART 2: Explicit Overrides & Delegation ===');
 {
   const { build } = await import(pathToFileURL(resolve(nativeRoot, 'scene/courtyard-hall.js')));
   const built = build({ cam: 'hall' });
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'j1-fsr3-taa-held',
     width: W,
     height: H,
@@ -551,7 +551,7 @@ console.log('\n=== PART 2: Explicit Overrides & Delegation ===');
 {
   const { build } = await import(pathToFileURL(resolve(nativeRoot, 'scene/courtyard-hall.js')));
   const built = build({ cam: 'hall' });
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'j1-explicit-rt',
     width: W,
     height: H,

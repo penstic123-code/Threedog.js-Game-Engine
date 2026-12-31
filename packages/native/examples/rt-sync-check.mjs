@@ -9,17 +9,27 @@ import { Session } from 'node:inspector';
 import { execFileSync } from 'node:child_process';
 const THREE = await import('three');
 const { describeRaytracingScene, describeRayDiagnostics, updateRaytracingScene, disposeRaytracing } = await import('../src/raytracing.js');
+const { getRTUniforms } = await import('../src/rtNodes.js');
+const { RenderWorld } = await import('../src/scene/renderWorld.js');
+const { SceneWorld } = await import('../src/scene/world.js');
+const { ResidentScenes } = await import('../src/scene/resident.js');
 
 // Real scene collection and table sync, with a CPU spy at the device boundary.
 // An equal-sized replacement can overwrite every slot without moving the next batch.
-function checkInstanceSlots() {
-  let id = 0, builds = 0, writes = 0, failWrite = false, tlas, words;
+async function checkInstanceSlots() {
+  let id = 0, builds = 0, writes = 0, failWrite = false, tlas, words, transforms;
   let failStride = 0, failAttribute = false;
   const shapes = [];
+  let refits = 0;
   const attrs = new WeakMap(), buffers = new Set();
   const backend = {
+    device: { limits: { maxComputeWorkgroupsPerDimension: 65535 } },
+    _sync() {}, _stream: { dispatch() {} },
     get(a) { if (!attrs.has(a)) attrs.set(a, { id: ++id }); return attrs.get(a); },
     native: {
+      createStorageBuffer: () => ++id, createStorageView: () => ++id,
+      createShader: () => ++id, createComputePipeline: () => ++id, beginNode() {}, endNode() {},
+      updateBLAS() { refits++; },
       createSampler: () => ++id, getHeapIndex: handle => handle,
       createBuffer(size, kind, stride) {
         if (stride === failStride) throw Error('buffer growth failed');
@@ -28,7 +38,7 @@ function checkInstanceSlots() {
       },
       createBLAS(desc) { shapes.push(desc); return desc.vertexBuffer; }, compactBLAS() {}, release(handle) { buffers.delete(handle); },
       buildTLAS(count, xf, blas, flags) {
-        if (count !== null) { builds++; tlas = [xf[3], blas[0], flags[0]]; }
+        if (count !== null) { builds++; tlas = [xf[3], blas[0], flags[0]]; transforms = xf.slice(0, count * 12); }
         return 1;
       },
       writeBuffer(handle, offset, data) {
@@ -158,13 +168,126 @@ function checkInstanceSlots() {
         else mesh.material.dispose();
       }
     }
+    // Same device frame, different publication. A late write must refresh
+    // the affected TLAS rows without advancing the temporal noise sample.
+    const root = new THREE.Scene(), group = new THREE.Group();
+    const box = new THREE.Mesh(a.geometry, new THREE.MeshStandardMaterial());
+    const otherBox = new THREE.Mesh(a.geometry, new THREE.MeshBasicMaterial());
+    root.add(group);
+    group.add(box, otherBox);
+    const pool = new ResidentScenes(), db = pool.get(root);
+    const c = renderer.renderWorld = db.contract = new RenderWorld(root);
+    const world = new SceneWorld({}, null, db);
+    const stats = { rayScans: 0, raysReused: 0, rayPatches: 0 };
+    renderer.drawingPipeline = renderer._nativeDrawing = { worldFor: () => world };
+    renderer._worldViews = { stats };
+    const publish = () => updateRaytracingScene(renderer, root);
+    try {
+      c.beginFrame();
+      publish();
+      const sample = getRTUniforms().frameIndex.value;
+      c.edit(box).setTransform({ position: new THREE.Vector3(7, 0, 0) });
+      publish();
+      assert.equal(tlas[0], 7, 'same-frame pose');
+      assert.equal(getRTUniforms().frameIndex.value, sample);
+      assert.equal(stats.rayPatches, 1);
+      c.edit(group).setTransform({ position: new THREE.Vector3(3, 0, 0) });
+      renderer.info.frame++;
+      c.beginFrame();
+      // A raster consumer can already have propagated the parent pose.
+      // Ray rows must consume that output without a second JS branch walk.
+      assert.ok(world.update(root));
+      let rereads = 0;
+      Object.defineProperty(group, 'isMesh', { configurable: true, get() { rereads++; return false; } });
+      try { publish(); } finally { delete group.isMesh; }
+      assert.equal(rereads, 0, 'ray synchronization walked the parent again');
+      assert.equal(tlas[0], 10);
+      assert.equal(stats.rayScans, 1, 'moving all members still preserves membership');
+      assert.equal(stats.rayPatches, 3);
+      const scans = stats.rayScans;
+      backend._samplerGeneration = 1;
+      publish();
+      assert.equal(stats.rayScans, scans + 1, 'same-frame sampler replacement');
+      c.edit(box).setVisible(false);
+      publish();
+      assert.equal(tlas[0], 3);
+      c.edit(box).setVisible(true);
+      publish();
+      assert.equal(tlas[0], 10);
+      const instances = new THREE.InstancedMesh(a.geometry, box.material, 2);
+      group.add(instances);
+      c.beginFrame();
+      publish();
+      const before = stats.rayScans;
+      c.edit(instances).setInstances(1, Float32Array.from(new THREE.Matrix4().makeTranslation(11, 0, 0).elements));
+      c.beginFrame();
+      renderer.info.frame++;
+      publish();
+      assert.equal(transforms[3 * 12 + 3], 14);
+      assert.equal(stats.rayScans, before, 'an instance write keeps unaffected geometry and rows');
+      c.edit(group).setTransform({ position: new THREE.Vector3(8, 0, 0) });
+      c.beginFrame();
+      publish();
+      assert.equal(transforms[3 * 12 + 3], 19);
+      assert.equal(stats.rayScans, before);
+      const patched = transforms;
+      c.invalidate('verify against full import');
+      c.beginFrame();
+      publish();
+      assert.equal(stats.rayScans, before + 1);
+      assert.deepEqual(transforms, patched);
+      instances.dispose();
+      const { SceneGather } = await import('../src/scene/gather.js');
+      const g = new SceneGather(db);
+      const skin = new THREE.BoxGeometry(), positions = skin.attributes.position;
+      const weights = new Float32Array(positions.count * 4);
+      for (let i = 0; i < weights.length; i += 4) weights[i] = 1;
+      skin.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(weights.length), 4));
+      skin.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+      skin.morphAttributes.position = [positions.clone()];
+      const actor = new THREE.Group(), bone = new THREE.Bone(), skeleton = new THREE.Skeleton([bone]);
+      const body = new THREE.SkinnedMesh(skin, box.material), coat = new THREE.SkinnedMesh(skin, otherBox.material);
+      body.bind(skeleton);
+      coat.bind(skeleton);
+      actor.add(body, coat, bone);
+      root.add(actor);
+      for (let i = 0; i < 128; i++) root.add(new THREE.Mesh(a.geometry, box.material));
+      const animate = () => { c.beginFrame(); renderer.info.frame++; publish(); g.collect(root); };
+      animate();
+      assert.equal(c.fallback, null, 'a standard shared skeleton does not invalidate a static sibling');
+      const registered = stats.rayScans;
+      actor.position.x = 2;
+      bone.position.y = 1;
+      body.boundingSphere = null;
+      coat.boundingSphere = null;
+      animate();
+      assert.equal(bone.matrixWorld.elements[12], 2);
+      assert.equal(bone.matrixWorld.elements[13], 1);
+      assert.equal(body.bindMatrixInverse.elements[12], -2);
+      assert.equal(g.spheres[g.slots[g.indices.get(coat)] * 8 + 1], coat.boundingSphere.center.y);
+      assert.equal(refits, 2);
+      assert.equal(stats.rayScans, registered);
+      assert.equal(c.stats.rayVisits, 0);
+      assert.ok(c.stats.worldReads <= 4 && c.stats.rasterReads <= 2);
+      body.morphTargetInfluences[0] = .5;
+      animate();
+      assert.equal(refits, 3);
+      assert.equal(stats.rayScans, registered);
+      animate();
+      assert.equal(refits, 3);
+      root.remove(actor);
+      animate();
+      assert.equal(stats.rayScans, registered + 1);
+      skeleton.dispose();
+      skin.dispose();
+    } finally { c.dispose(); pool.dispose(); box.material.dispose(); otherBox.material.dispose(); }
   } finally {
     disposeRaytracing(backend);
     for (const m of [a, b]) { m.dispose(); m.geometry.dispose(); for (const mat of [m.material].flat()) mat.dispose(); }
   }
-  console.log('ok   instance slots survive visibility changes, same-frame scene switches, upload and growth failures');
+  console.log('ok   instance slots survive visibility changes, same-frame scene switches, publication, upload and growth failures');
 }
-if (process.argv.includes('--cpu-only')) { checkInstanceSlots(); process.exit(0); }
+if (process.argv.includes('--cpu-only')) { await checkInstanceSlots(); process.exit(0); }
 // The spy and real device return different handle shapes. Run both, but keep
 // the allocation profile independent of the spy's inline caches.
 execFileSync(process.execPath, [import.meta.filename, '--cpu-only'], { stdio: 'inherit' });

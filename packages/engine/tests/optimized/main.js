@@ -20,13 +20,48 @@ window.optimizedRun = async () => {
   model.position.set(-0.5, -0.5, 0);
   engine.camera.position.set(0, 0, 1.6); engine.camera.lookAt(0, 0, 0);
   engine.gfx.renderOnce(); await new Promise(r => requestAnimationFrame(r)); engine.gfx.renderOnce();
-  let mat = null; model.traverse(o => { if (o.isMesh) mat = o.material; });
+  const mesh = model.getObjectByProperty('isMesh', true), mat = mesh.material;
   const tex = t => t && { compressed: !!t.isCompressedTexture, colorSpace: t.colorSpace, mips: t.mipmaps?.length ?? 0, w: t.image?.width ?? t.mipmaps?.[0]?.width, h: t.image?.height ?? t.mipmaps?.[0]?.height, format: t.format };
   const c2 = document.createElement('canvas'); c2.width = canvas.width; c2.height = canvas.height;
-  const cx = c2.getContext('2d'); cx.drawImage(canvas, 0, 0);
-  const px = cx.getImageData(canvas.width / 2 - 8, canvas.height / 2 - 8, 16, 16).data;
-  let r = 0, g = 0, b = 0; for (let i = 0; i < px.length; i += 4) { r += px[i]; g += px[i + 1]; b += px[i + 2]; }
-  const n = px.length / 4;
-  return { ktx2Loader: !!engine.assets.ktx2, map: tex(mat?.map), normalMap: tex(mat?.normalMap), mean: [r / n, g / n, b / n].map(Math.round), size: [canvas.width, canvas.height] };
+  const cx = c2.getContext('2d', { willReadFrequently: true });
+  const sample = (dx = 0, dy = 0) => {
+    cx.drawImage(canvas, 0, 0);
+    const px = cx.getImageData(canvas.width / 2 - 8 + dx, canvas.height / 2 - 8 + dy, 16, 16).data;
+    const sum = [0, 0, 0];
+    for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += px[i + k];
+    return sum.map(v => Math.round(v / 256));
+  };
+  const result = { ktx2Loader: !!engine.assets.ktx2, map: tex(mat.map), normalMap: tex(mat.normalMap), mean: sample(),
+    size: [canvas.width, canvas.height], tone: renderer.toneMapping, exposure: renderer.toneMappingExposure,
+    environment: engine.scene.environmentIntensity, metalness: mat.metalness, roughness: mat.roughness };
+  // Same source gradients as makeModel in packages/tools/tests/assets-optimize.mjs.
+  const source = color => {
+    const bytes = new Uint8Array(128 * 128 * 4);
+    for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+      bytes.set(color ? [2*x, 2*y, 120, 255] : [120+x%16, 120+y%16, 255, 255], 4 * (y * 128 + x));
+    }
+    const t = new THREE.DataTexture(bytes, 128, 128);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = true;
+    if (color) t.colorSpace = THREE.SRGBColorSpace;
+    t.needsUpdate = true;
+    return t;
+  };
+  const map = mat.map, normalMap = mat.normalMap, raw = source(true), normal = source(false);
+  const basic = new THREE.MeshBasicMaterial({ map, toneMapped: false, fog: false });
+  try {
+    mat.map = raw; mat.normalMap = normal; mat.needsUpdate = true;
+    engine.gfx.renderOnce(); await new Promise(r => requestAnimationFrame(r)); engine.gfx.renderOnce();
+    result.uncompressed = sample();
+    mesh.material = basic;
+    renderer.render(engine.scene, engine.camera);
+    const d = Math.floor(Math.min(canvas.width, canvas.height) * .1);
+    result.direct = [sample(), sample(-d), sample(d), sample(0, -d), sample(0, d)];
+  } finally {
+    mesh.material = mat; mat.map = map; mat.normalMap = normalMap; mat.needsUpdate = true;
+    raw.dispose(); normal.dispose(); basic.dispose();
+  }
+  return result;
 };
 window.ready = true;

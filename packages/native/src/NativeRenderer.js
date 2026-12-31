@@ -4,14 +4,20 @@ import StandardNodeLibrary from 'three/src/renderers/webgpu/nodes/StandardNodeLi
 import { reflectionViews, clipReflection } from './scene/reflection.js';
 import NativeBackend from './NativeBackend.js';
 import { usesReceiverPlane } from '../../engine/render/shadowBlur.tsl.js';
-import { copyCoverage } from '../../engine/render/passCompile.js';
+import { copyCoverage, framePassOf } from '../../engine/render/passCompile.js';
+import { activeGuideHandler } from '../../engine/render/backend.js';
+import { hasDirectAttributes } from '../../engine/render/staticGeometry.js';
 import { smoothSheet, thinSheet } from './lighting.js';
 import { MeshBasicMaterial } from 'three/src/materials/MeshBasicMaterial.js';
+import { Object3D } from 'three/src/core/Object3D.js';
+import { ShadowBaseNode } from 'three/webgpu';
 import { Frame } from './frame.js';
 import { installRaytracingLibrary } from './raytracing.js';
 import { resetRTUniforms } from './rtNodes.js';
 import { installDrawingPipeline } from './scene/NativeDrawingPipeline.js';
 import { MeshRuns, canUseRuns } from './scene/meshRuns.js';
+import { visibleOpaque } from './scene/visibleOpaque.js';
+import { stockCascade } from './scene/cascadeReuse.js';
 import { RecordTable, checkRecordInternals } from './scene/records.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
 import { notePatch } from '../../engine/core/scene/threePatches.js';
@@ -20,6 +26,34 @@ import * as Constants from 'three/src/constants.js';
 import { native } from './addon.js';
 import { pngFromPixels } from '../../tools/lib/pngBuild.mjs';
 import { assertSingleThreeScene, assertSingleThreeObject } from './singleThreeGuard.js';
+
+const { onBeforeRender, onAfterRender, onBeforeShadow, onAfterShadow } = Object3D.prototype;
+const stockShadows = new WeakMap();
+
+// r188 installs its own renderObject function for each shadow. Test the
+// actual cached function, never a name or a user-writable shadowType tag.
+function stockShadow(r, scene, camera, fn) {
+  if (!scene.overrideMaterial?.isShadowPassMaterial || !fn) return false;
+  const prior = stockShadows.get(fn);
+  if (prior?.renderer === r && prior.shadow.camera === camera) return true;
+  // A different list owner can still invoke Three's already verified
+  // handler. Do not consult an old gather for an unknown callback.
+  if (r.drawingPipeline !== r._nativeDrawing) return false;
+  const g = r._nativeDrawing._gathers.get(scene);
+  for (let i = 0; g && i < g.workCount; ++i) {
+    if (!g.workLight[i]) continue;
+    const shadow = g.work[i].shadow;
+    if (shadow?.camera === camera && ShadowBaseNode.prototype.getShadowRenderObjectFunction(r, shadow) === fn) {
+      stockShadows.set(fn, { renderer: r, shadow });
+      return true;
+    }
+  }
+  // The scene contains only the source light. Managed split cameras and
+  // their stock handlers are owned by its current cascade node. Revalidate
+  // the owner (including sibling hooks) instead of caching its dispatch.
+  const node = g && stockCascade(g, camera);
+  return !!node && ShadowBaseNode.prototype.getShadowRenderObjectFunction(r, node.shadow) === fn;
+}
 
 // What three's Renderer needs from the "page" to run in Node: a canvas-shaped object (width/height/style) and nothing else.
 // The native backend never reads pixels from it; the shot tool reads the backend's own framebuffer.
@@ -113,6 +147,8 @@ export default class NativeRenderer extends Renderer {
     // render 深度与最外层 render 纪元：嵌套在同一次最外层 render 里的 pass 复用一份场景采集（src/scene/NativeDrawingPipeline.js）
     this._renderDepth = 0;
     this._renderEpoch = 0;
+    this._nestedDraws = this._nestedTriangles = 0;
+    this._nativeView = 0;
     this._nativeDrawing = installDrawingPipeline(this);
     /** Frame id (info.frame) each object was last drawn in, any pass (engine/render/backend.js drawStamps; the Animator's off-screen test). Stamped before the fast road, which skips onBeforeRender. */
     this.drawnAt = new WeakMap();
@@ -137,13 +173,115 @@ export default class NativeRenderer extends Renderer {
     return result;
   }
   _renderObjects(list, camera, scene, lights, passId = null) {
-    if (this.renderObject !== super.renderObject || !canUseRuns(this, list, scene, camera))
+    const timer = this._nativeDrawing.resident.timer;
+    const views = this._worldViews;
+    if (!timer && !views) return this._submitObjects(list, camera, scene, lights, passId);
+    const previous = timer?.enter('submit');
+    try {
+      if (views?.submit(list, camera, scene, lights, passId)) return;
+      return this._submitObjects(list, camera, scene, lights, passId);
+    } finally { timer?.enter(previous); }
+  }
+  _residentDispatch(scene, camera) {
+    if (this.renderObject !== super.renderObject || this._currentRenderBundle || this._detailView ||
+        this.records.inCallback || this._currentSourceMaterial !== null) return false;
+    const dispatch = this._currentRenderObjectFunction;
+    if (this._nativeView === 2 && activeGuideHandler(this, scene, dispatch)) return true;
+    if (this._handleObjectFunction !== NativeRenderer.prototype._renderObjectDirect) return false;
+    return scene.overrideMaterial === null ? dispatch === super.renderObject :
+      this._getShadowNodes === super._getShadowNodes && stockShadow(this, scene, camera, dispatch);
+  }
+  _submitObjects(list, camera, scene, lights, passId, capture, first = 0) {
+    if (!this.records.enabled || this.records.probe || this.backend._stream.step)
       return super._renderObjects(list, camera, scene, lights, passId);
-    const scan = { skipTo: 0, singleTo: 0 };
-    for (let i = 0; i < list.length;) {
-      // A previous object's callback may have installed an override mid-pass.
-      const item = list[i], run = scene.overrideMaterial ? null : this._meshRuns.take(this, list, i, scan);
-      this._currentRenderObjectFunction(run ?? item.object, scene, camera, item.geometry, run?.material ?? item.material, item.group, lights, item.clippingContext, passId);
+    const dispatch = this._currentRenderObjectFunction;
+    const nativeList = this.drawingPipeline === this._nativeDrawing;
+    const guide = nativeList && this._nativeView === 2 && activeGuideHandler(this, scene, dispatch);
+    const ordinary = NativeRenderer.prototype._renderObjectDirect;
+    if (this._currentRenderBundle || camera.isArrayCamera ||
+        (this._handleObjectFunction !== ordinary && (!guide || this._handleObjectFunction !== guide))) {
+      // A custom handler may re-enter _renderObjectDirect inside Three's loop.
+      const t = this.records, prior = t.inCallback;
+      t.inCallback = true;
+      try { return super._renderObjects(list, camera, scene, lights, passId); }
+      finally { t.inCallback = prior; t.barrier(); }
+    }
+    // An alternate pipeline owns its list. Keep Three's dispatch and order,
+    // including the same per-hook replay boundary as our own list.
+    // A partial interval was already projected against the entire view in
+    // C++. Never run a second visibility pass on just the uncovered slots.
+    if (!capture?.partial && nativeList && this._nativeView === 1 && dispatch === super.renderObject && this.renderObject === super.renderObject &&
+        this._currentSourceMaterial === null && !this.records.inCallback) {
+      list = visibleOpaque(this, list, camera, scene, passId, lights);
+      if (capture) capture.visible = list;
+    }
+    const shadow = dispatch !== super.renderObject && stockShadow(this, scene, camera, dispatch);
+    const scan = nativeList && this._nativeDrawing.policy.runs && dispatch === super.renderObject &&
+      this.renderObject === super.renderObject && canUseRuns(this, list, scene) ? { skipTo: 0, singleTo: 0 } : null;
+    const stats = this._nativeDrawing.stats;
+    const collected = !capture?.partial && nativeList && this._nativeDrawing.policy.resident !== false && this._nativeDrawing.policy.replay && this.backend._stream.spans &&
+      !this.backend._compileScope && (dispatch === super.renderObject || shadow || guide) ? this._nativeDrawing._gathers.get(scene) : null;
+    const gather = collected?.epoch === this._renderEpoch ? collected : null;
+    // The immediate ordinary draw can consume a required representative
+    // found during preflight. This slot belongs to this call, never a scene.
+    const directSeed = gather?.db && dispatch === super.renderObject ? { leader: null } : null;
+    for (let i = 0, end = list.length, boundary = -1; i < end;) {
+      // Recheck the dispatch and override after any preceding callback.
+      // Ordinary opaque meshes need neither per-item renderObject dispatch,
+      // material edits nor hooks. Keep their original position in the list.
+      const item = list[i];
+      if (nativeList && this._shadowEntry?.active && this._shadowEntry.region.skip.has(item.object)) {
+        this.frame.views.shadowSkippedCasters++;
+        ++i;
+        continue;
+      }
+      const direct = nativeList && end > 1 && scene.overrideMaterial === null && this._currentSourceMaterial === null &&
+        this.renderObject === super.renderObject && this._currentRenderObjectFunction === super.renderObject &&
+        this._handleObjectFunction === NativeRenderer.prototype._renderObjectDirect;
+      const run = scan && direct ? this._meshRuns.take(this, list, i, scan, camera) : null;
+      if (capture && run) (capture.runs ??= new Map()).set(first + i, run);
+      const o = run ?? item.object, m = run?.material ?? item.material;
+      // Three can call geometry.getAttribute during the first bind or
+      // revalidation. The accessor can re-enter rendering or remove itself.
+      const ordinaryObject = o.onBeforeRender === onBeforeRender && o.onAfterRender === onAfterRender &&
+        hasDirectAttributes(o.geometry);
+      if (direct && o.isMesh && !m.transparent && !m.isShadowPassMaterial && !m.isMeshPhysicalMaterial &&
+          ordinaryObject) {
+        let leader;
+        if (directSeed && !run && i !== boundary) {
+          directSeed.leader = null;
+          const n = this.records.trySpan(list, i, scan, camera, scene, lights, passId, gather, null, directSeed);
+          // The first unconsumed entry just ended this sequence. It can
+          // still lead an instance run or use its ordinary record.
+          if (n) { stats.plain += n; i += n; boundary = i; continue; }
+          leader = directSeed.leader;
+        }
+        stats.plain++;
+        this._queueObject(o, m, scene, camera, lights, item.group, item.clippingContext, passId, leader);
+      } else {
+        const fn = this._currentRenderObjectFunction;
+        const guideDraw = guide && fn === dispatch && activeGuideHandler(this, scene, fn) === guide;
+        if ((this._handleObjectFunction === ordinary || (guideDraw && this._handleObjectFunction === guide)) &&
+            this.renderObject === super.renderObject && ordinaryObject &&
+            (guideDraw || fn === super.renderObject || (shadow && fn === dispatch && o.onBeforeShadow === onBeforeShadow && o.onAfterShadow === onAfterShadow))) {
+          this._currentRenderObjectFunction(o, scene, camera, item.geometry, m, item.group, lights, item.clippingContext, passId);
+          // Run the real override at the head. RecordTable checks whether
+          // later sources produce the same coverage and pipeline state.
+          if (gather?.db && fn === dispatch && (guideDraw || (shadow && o.castShadow === true && this._getShadowNodes === super._getShadowNodes)) &&
+              i + 1 < end && this._currentRenderObjectFunction === dispatch &&
+              this.renderObject === super.renderObject && this._handleObjectFunction === (guideDraw ? guide : ordinary) &&
+              scene.overrideMaterial && !this.records.inCallback) {
+            i += this.records.trySpan(list, i + 1, null, camera, scene, lights, passId, gather, scene.overrideMaterial);
+          }
+        } else {
+          // Install the boundary before invoking user code. A callback may
+          // remove itself, draw several objects, start a nested render or throw.
+          const t = this.records, prior = t.inCallback;
+          t.inCallback = true;
+          try { this._currentRenderObjectFunction(o, scene, camera, item.geometry, m, item.group, lights, item.clippingContext, passId); }
+          finally { t.inCallback = prior; t.barrier(); }
+        }
+      }
       i += run ? run.count : 1;
     }
   }
@@ -194,12 +332,38 @@ export default class NativeRenderer extends Renderer {
         super._renderObjectDirect(object, filter, scene, camera, lightsNode, group, clippingContext, passId);
       }
     }
+    this._queueObject(object, material, scene, camera, lightsNode, group, clippingContext, passId);
+  }
+  _queueObject(object, material, scene, camera, lightsNode, group, clippingContext, passId, leader) {
     this.drawnAt.set(object, this.info.frame);
+    if (this._detailView) {
+      const schedule = this._nativeDrawing.secondary;
+      object = schedule.detail.select(this, schedule, object, camera, scene, group);
+    }
     const t = this.records;
-    if (t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId)) return;
-    const rec = t.beforeSlow();   // held across the draw: a nested render inside it uses the same table
-    super._renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId);
-    if (t.enabled) t.capture(rec, object, material, lightsNode, group, clippingContext, passId);
+    const replay = this._nativeDrawing.policy.replay;
+    if (!replay || !t.enabled || this.backend._stream.step) {
+      const rec = t.beforeBypass(object, material, lightsNode, passId, replay);
+      let completed = false;
+      try {
+        super._renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId);
+        completed = true;
+      } finally {
+        if (rec) t.afterBypass(rec, completed);
+      }
+      return;
+    }
+    if (t.tryFast(object, material, camera, lightsNode, group, clippingContext, passId, leader)) return;
+    const guard = t.guardAttributes(object, material);
+    if (guard) t.inCallback = true;
+    try {
+      const rec = t.beforeSlow();   // held across the draw: a nested render inside it uses the same table
+      if (t.prepare(rec, scene, camera, group, clippingContext, passId)) return;
+      super._renderObjectDirect(object, material, scene, camera, lightsNode, group, clippingContext, passId);
+      if (t.enabled) t.capture(rec, object, material, lightsNode, group, clippingContext, passId);
+    } finally {
+      if (guard) { t.inCallback = false; t.barrier(); }
+    }
   }
   /** @internal Free three's cached render objects (their uniform buffers, bindings, pipeline use) last drawn from `camera`. three keeps a render object until its
    *  material or object is disposed, keyed by the render context (the target) it was drawn into: a pipeline that goes away with its own targets and camera
@@ -229,6 +393,7 @@ export default class NativeRenderer extends Renderer {
   async _initNative() {
     await super.init();
     checkRecordInternals(this);
+    this.backend._trackRenderPipelines(this._pipelines);
     // RenderObject reduces numeric properties to zero/nonzero. A pane and a frosted
     // surface can both have nonzero roughness but require different shaders and blending.
     const programKey = this._nodes.getCustomProgramCacheKey.bind(this._nodes);
@@ -243,7 +408,7 @@ export default class NativeRenderer extends Renderer {
     // exact texture memory of the live textures (BC by block); non-enumerable because three's Info.reset() zeroes every enumerable field of `memory`
     Object.defineProperty(this.info.memory, 'textureBytes', { configurable: true, enumerable: false, get: () => this.backend.textureBytes });
     this._dropFailedAttributes();
-    this._reflectionViews ??= reflectionViews(this._nodes.nodeFrame);
+    this._reflectionViews ??= reflectionViews(this._nodes.nodeFrame, this._nativeDrawing.secondary, this._nodes);
     if (this._raytracing) this.raytracing = this._raytracing;
     return this;
   }
@@ -272,11 +437,39 @@ export default class NativeRenderer extends Renderer {
   }
   beginFrame() { this.updateFrame(); }
   _startFrame(deltaTime) {
+    const timer = this._nativeDrawing.resident.timer;
+    if (!timer) return this._openFrame(deltaTime);
+    const previous = timer.enter('frameStart');
+    try { return this._openFrame(deltaTime); } finally { timer.enter(previous); }
+  }
+  _openFrame(deltaTime) {
     this.backend.beginFrame();
-    this._meshRuns.reset();
+    this._nativeDrawing.retireDetached(this);
+    if (!this._worldViews?.world.engine?.host.nativeFrames) {
+      this._nativeDrawing.secondary.detail.retire(this.info.frame);
+      this._meshRuns.reset(this.frame.views.deferredReflections > 0);
+    }
     this.frame.update();
     super.updateFrame(deltaTime);
+    this._worldViews?.beginFrame();
     this.onFrame?.(this.info.frame);
+  }
+  // r188 does not unwind beginCompute when a node hook, PSO or dispatch throws.
+  compute(nodes, size = null) {
+    if (!this._initialized) return super.compute(nodes, size);
+    const frame = this._nodes.nodeFrame, id = frame.renderId;
+    const calls = this.info._calls.length, outer = this.backend._computeScope;
+    try {
+      return super.compute(nodes, size);
+    } catch (error) {
+      if (this.backend._computeScope !== outer) this.backend._abortCompute();
+      frame.renderId = id;
+      if (this.info._calls.length > calls) {
+        try { this.inspector.finishCompute(this.backend.getTimestampUID(nodes)); } catch { /* preserve original */ }
+        this.info.finishCompute();
+      }
+      throw error;
+    }
   }
   /** Draws only. The ray-traced scene (TLAS, light table) is not touched here: its one owner calls updateRaytracingScene(renderer, scene) once per frame
    *  (engine.js host.render; low-level loops call it themselves), so a second scene drawn into a render target cannot replace the main scene's.
@@ -285,13 +478,18 @@ export default class NativeRenderer extends Renderer {
    *  several screen renders in one frame (split screen, an overlay) stay one frame. Renders inside a render (passes) and into render targets never open one.
    *  An outside rAF clock (setAnimationLoop under a real clock, the scoreboard's) advances node frames itself. */
   render(scene, camera) {
+    if (this._worldViews?.world.engine?.host.nativeFrames)
+      throw new Error('The native game owns the screen. Use a standalone renderer for manual render().');
     if (!this.framesDriven && this._initialized && this._currentRenderContext === null && this.getRenderTarget() === null && this._animation.getContext() === frameClock) {
       this._startFrame();
       this.autoFrames++;
     }
     if (this._renderDepth === 0) {
       // Offscreen-only, on-demand renderers never call _startFrame.
-      if (!this.framesDriven && this.getRenderTarget() !== null) this._meshRuns.reset();
+      if (!this.framesDriven && this.getRenderTarget() !== null) {
+        this._nativeDrawing.retireDetached(this);
+        this._meshRuns.reset();
+      }
       assertCameraFinite(camera);   // a NaN camera draws only the background and no error: name it at the one top-level entry
       // Native validates during collection and projection. A custom drawing pipeline owns its iteration.
       if (this.drawingPipeline === this._nativeDrawing) {
@@ -299,27 +497,97 @@ export default class NativeRenderer extends Renderer {
         assertSingleThreeObject(scene);
       } else assertSingleThreeScene(scene, camera);
     }
-    if (this._renderDepth++ === 0) this._renderEpoch++;
+    let shadow = null;
+    if (this._renderDepth && scene.overrideMaterial?.isShadowPassMaterial &&
+        this.drawingPipeline === this._nativeDrawing && this.renderObject === super.renderObject &&
+        this._handleObjectFunction === NativeRenderer.prototype._renderObjectDirect) {
+      const pipe = this._nativeDrawing;
+      shadow = pipe.cascades.before(this, scene, camera, pipe._gathers.get(scene));
+      if (shadow === true) {
+        pipe.secondary.depthReady(this, true);
+        return;
+      }
+    }
+    const world = this.drawingPipeline === this._nativeDrawing && scene.matrixWorldAutoUpdate === true ?
+      this._nativeDrawing.worldFor(scene) : null;
+    if (this._renderDepth++ === 0) {
+      this._renderEpoch++;
+      this._nestedDraws = this._nestedTriangles = 0;
+    }
+    const previousDetail = this._detailView;
+    const previousView = this._nativeView;
+    const previousShadowEntry = this._shadowEntry;
+    this._shadowEntry = shadow || null;
     try {
+      world?.intercept(scene);
       const view = this._reflectionViews?.get(camera);
-      if (view?.active) return this._renderMirror(scene, camera, view);
-      super.render(scene, camera);
+      const depthPass = scene.overrideMaterial?.isShadowPassMaterial;
+      const schedule = this._nativeDrawing.secondary;
+      this._detailView = !!(depthPass || view?.active) && schedule.detailView(this, scene, camera, view, depthPass);
+      // Count each nested render exactly once, including a shadow inside a
+      // reflection. The guide can use the very same camera as the main pass.
+      // Identify its target by identity, never by a game-visible label.
+      const v = this.frame.views, info = this.info.render;
+      const before = info.drawCalls - this._nestedDraws;
+      const triangles = info.triangles - this._nestedTriangles;
+      const mirror = view?.active === true;
+      const pass = mirror || depthPass ? null : framePassOf(this);
+      const target = pass && this.getRenderTarget();
+      const main = pass && pass.scene === scene && pass.camera === camera && pass.renderTarget === target;
+      const guide = pass?._matrixGuide;
+      const ao = guide && guide.scene === scene && guide.camera === camera && guide.renderTarget === target;
+      // Keep GPU timer buckets aligned with the draw counters. The GPU
+      // can publish these a few frames later (addon/framestats.cpp).
+      this._nativeView = mirror ? 4 : depthPass ? 3 : main ? 1 : ao ? 2 : 0;
+      if (mirror) this._renderMirror(scene, camera, view, schedule);
+      else super.render(scene, camera);
+      const calls = info.drawCalls - this._nestedDraws - before;
+      const faces = info.triangles - this._nestedTriangles - triangles;
+      this._nestedDraws += calls;
+      this._nestedTriangles += faces;
+      if (mirror) {
+        v.reflectionDraws += calls; v.reflectionTriangles += faces;
+        return;
+      }
+      if (depthPass) {
+        v.shadowDraws += calls; v.shadowTriangles += faces;
+        schedule.depthReady(this);
+      } else if (main) {
+        v.mainDraws += calls; v.mainTriangles += faces;
+      } else if (ao) {
+        v.aoGuideDraws += calls; v.aoGuideTriangles += faces;
+      }
+      if (shadow) {
+        shadow.valid = shadow.accepted && shadow.view.sameViewState(this.backend);
+        if (shadow.active) {
+          v.shadowRegionViews++;
+          v.shadowSavedTiles += shadow.region.retained;
+        }
+        shadow.region = null;
+      }
       if (this._renderDepth === 1 && this._mirrorFailure) throw this._mirrorFailure.error;
     } finally {
+      this._nativeView = previousView;
+      this._shadowEntry = previousShadowEntry;
+      this._detailView = previousDetail;
+      world?.restore(scene);
       if (--this._renderDepth === 0) this._mirrorFailure = null;
     }
   }
   // r188 restores the reflector's material, target and recursion guard only after
   // render returns. Finish its failed pass here, then report the original error
   // after the enclosing render (or a standalone NodeFrame update) has unwound.
-  _renderMirror(scene, camera, view) {
+  _renderMirror(scene, camera, view, schedule) {
     const frame = this._nodes.nodeFrame;
     const id = frame.renderId, depth = this._callDepth, passes = this.backend._passDepth;
     const context = this._currentRenderContext, bundle = this._currentRenderBundle;
     const render = this._currentRenderObjectFunction, handle = this._handleObjectFunction;
     const calls = this.info._calls.length;
     try {
+      const history = schedule.mirror(this, scene, camera, view);
+      if (history === true) return;
       super.render(scene, camera);
+      if (history && !view.failure && !this._mirrorFailure) schedule.mirrorReady(this, history);
     } catch (error) {
       if (this._renderDepth === 1) view.failure = { error };
       else this._mirrorFailure ??= { error };
@@ -342,11 +610,14 @@ export default class NativeRenderer extends Renderer {
   }
   dispose() {
     if (this._disposingPromise) return this._disposingPromise;
+    this._worldViews?.dispose();
     this.frame.dispose();
+    this._nativeDrawing.secondary.dispose();
     this._meshRuns.dispose();
     if (_rtOwner === this) this.raytracing = null;
     // The backend may already have acquired a shared device when Three's init fails.
     this._disposingPromise = super.dispose().finally(() => {
+      this._nativeDrawing.disposeScenes();
       if (_rtOwner === this) this.raytracing = null;
       if (this.backend._deviceRef && !this.backend._disposed) this.backend.dispose();
     });

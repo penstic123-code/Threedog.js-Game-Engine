@@ -1,88 +1,74 @@
-// Native decides which stages it owns. Core alone inspects the PostFX list and builds TSL.
-import { AUTO_EXPOSURE } from '../../../engine/render/exposureCore.js';
-import { externalPost } from '../../../engine/render/fx/postWebGPU.tsl.js';
-import { codedError } from '../../../engine/core/base/errorHints.js';
-import { describeExposure } from './exposurePost.js';
+import * as tsl from 'three/tsl';
+import { Vector4, Texture } from 'three/webgpu';
+import { resolvePostBuffers } from './postBuffers.js';
+import { attachViewSampling, externalPost } from '../../../engine/render/fx/postWebGPU.tsl.js';
 
-export function nativePostDriver(engine, { draw, allowPostBuffers, antialias }) {
-  const host = externalPost(engine.gfx.post, ['ao', 'exposure']);
-  if (draw) {
-    host.attach({ owner: 'game-draw', held: () => 'native game draw owns the pipeline (createEngine({ draw }))' });
-    return null;
-  }
-  let current;
+// The post registry remains inspectable. It must not build a parallel TSL
+// scene pass for a picture owned by the native frame or by an explicit tool.
+export function nativePostDriver(engine, antialias, option) {
+  const allowBuffers=resolvePostBuffers(option);
+  const post=engine.gfx.post;
+  const host = externalPost(post,['ao','exposure','fxaa']);
+  const managed = engine.host.nativeFrames;
   host.attach({
-    get owner() { return engine.draw ? 'game-draw' : 'quality'; },
-    exposure() {
-      if (engine.draw) return { mode: 'off', value: 1 };
-      const q = current;
-      if (!q?.prepared) return { mode: 'pending' };
-      const actual = describeExposure(q);
-      if (actual.mode === 'fixed' || actual.mode === 'pending') return actual;
-      return actual.mode === 'auto' ? actual : { mode: 'off', value: 1, trim: actual.trim };
-    },
-    // A temporal resolve takes precedence. Its absence must not silently
-    // remove coverage filtering when styles or devices change.
-    antialias: antialias === false ? 'off' : 'fxaa',
-    sceneSamples: () => current?.scenePass?.renderTarget.samples ?? 0,
-    building: () => current?._buildingStage,
-    temporalAA: () => !engine.draw && !!current?.upscaleMode,
-    antialiasReason(value, active) {
-      if (!['off', 'fxaa', 'msaa', 'taa'].includes(value))
-        throw codedError('native-post-conflict', 'engine.gfx.post.antialias: expected off, fxaa, msaa or taa, got ' + String(value));
-      const mode = current?.upscaleMode;
-      return value === active ? null : mode
-        ? 'superseded by Quality temporal upscaler (' + mode + ')' : active === 'taa'
-          ? 'temporal effect resolves the picture' : 'requested method unavailable or held on this path';
-    },
-    held(role, readsVelocity) {
-      if (engine.draw) return 'native game draw owns the pipeline';
-      const q = current;
-      if (!q || q.pending) return null;
-      if (role === 'exposure' && q.exposureOpt?.fixed != null)
-        return 'quality.exposure.ev100 is fixed. Omit it to enable automatic metering.';
-      if (role === 'ao' && q.caps.path === 'rays') return 'per-pixel ray GI already carries the occlusion';
-      if (role === 'antialias' && q.upscaleMode && readsVelocity)
-        return 'temporal upscaler (' + q.upscaleMode + ') already runs temporal antialiasing (mutually exclusive with standalone TAA)';
-      return null;
-    },
-    onTake(reason) {
-      current?.invalidatePostCandidates?.(reason || 'post.take()');
-    },
-    sync() {
-      if (engine.draw) return null;
-      const q = current;
-      const plan = host.plan(q?.postBuffersOn ?? allowPostBuffers);
-      if (!q || q.pending) return null;
-      if (host.held()) return null;
-      let pipe;
-      const install = () => {
-        pipe = q.installPost(base => plan.build(base, {
-          scenePass: q.scenePass, scene: q.scene, camera: q.camera, buffer: name => q.postBufferNode(name),
-        }));
+    owner:managed ? 'native' : 'game-draw',
+    // An external driver with no sync hook would let PostFX allocate its own
+    // scene chain on each effect change. The C++ frame has no JS pipeline.
+    sync:()=>{
+      if(!managed || !engine.quality?.prepared || host.held()) return null;
+      const input=tsl.uniform(new Vector4());
+      const scene=engine.scene, camera=engine.camera;
+      const plan=host.plan(allowBuffers);
+      const guides=new Map();
+      const buffer=name=>{
+        if(!guides.has(name)) guides.set(name,tsl.texture(new Texture(),tsl.screenUV));
+        return guides.get(name);
       };
-      if (q.setPostBuffers(plan.buffers, install, plan.samples)) engine.gfx.forgetCompiled();
-      if (pipe === undefined) install();
-      return pipe;
+      // Use the native projection of this view. Depth can be lower resolution
+      // than the final display when a temporal method owns scene resolution.
+      const viewZ=()=>tsl.expression('positionAt(location,float2(rw,rh)).z','float');
+      let source;
+      const scenePass={
+        getViewZNode:viewZ,
+        getLinearDepthNode:()=>tsl.viewZToOrthographicDepth(viewZ(),tsl.cameraNear,tsl.cameraFar),
+        getPreviousTextureNode(name='output') {
+          if(name!=='output') throw Error('Only the previous linear scene color is retained');
+          return buffer('previous');
+        },
+        getTextureNode(name='output') {
+          if(name==='output') return source??=tsl.convertToTexture(input);
+          if(name==='depth') return tsl.expression('graphDepth(location)','float');
+          if(!plan.buffers.includes(name)) throw Error('Declare needsBuffers for '+name);
+          return buffer(name);
+        }
+      };
+      const authored=engine.quality.sceneColor;
+      const base=authored?authored(input,attachViewSampling({scene,camera,scenePass,tsl},()=>scenePass.getTextureNode())):input;
+      if(!base?.isNode) throw Error('quality.sceneColor must return a TSL expression');
+      const chain=plan.build(base,{scenePass,scene,camera,buffer:name=>name==='metalRough'?buffer(name).xy:buffer(name)});
+      if(!chain && !authored) return null;
+      // A declaration permits access. Only a referenced guide needs an MRT.
+      const attachments=Number(guides.has('velocity')) | (Number(guides.has('diffuse'))<<1) |
+        (Number(guides.has('metalRough'))<<2) | (Number(guides.has('normal'))<<3);
+      return {input,hdrNode:base,stages:[],guides,attachments,buffers:plan.buffers,...chain};
     },
+    antialias:managed && antialias==='taa'?'taa':managed && (antialias??engine._renderProfile.antialias??true)?'fxaa':'off',
+    temporalAA:()=>!!engine.quality?.picture?.upscaler,
+    antialiasReason:(asked,actual)=>asked===actual?null:'Temporal AA needs a supported active temporal method',
+    held:role=>{
+      if (!managed) return 'The standalone draw owns the picture';
+      if (role==='ao' || role==='fxaa') return null;
+      if (role==='exposure') return engine.quality?.exposureOpt?.fixed!=null?'Fixed EV100 owns exposure':null;
+      if(!role || role==='color') return null;
+      return 'The requested role needs a separate scene or rendering owner';
+    },
+    exposure:()=>engine.quality?.describe?.().exposure ?? {mode:'off',value:1}
   });
-  const active = (role, id) => engine.gfx.post.byRole(role, id).find(h => h.enabled)?.params;
-  return {
-    sources: {
-      aoSource: () => active('ao', 'ao') ?? null,
-      exposureSource() {
-        const params = active('exposure', 'autoExposure');
-        return params ? { ...AUTO_EXPOSURE, ...params, areas: engine.gfx.areas ?? null } : null;
-      },
-    },
-    connect(quality) {
-      current = quality;
-      const plan = host.plan(quality.postBuffersOn);
-      quality.setPostBuffers(plan.buffers, null, plan.samples);
-      quality.setPostBuilder(host.refresh, host.held);
-    },
-    held: host.held,
-    resume: host.refresh,
-    detach() { current = null; host.detach(); },
-  };
+  // The C++ display owns the built-in resolve.
+  const aa=post.get('fxaa');
+  if (managed && aa) {
+    aa._def={...aa._def,about:{...aa._def.about,acts:'fxaa'}};
+    post._sync();
+  }
+  return { detach:()=>host.detach() };
 }

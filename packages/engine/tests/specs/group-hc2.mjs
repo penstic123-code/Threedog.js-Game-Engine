@@ -18,7 +18,7 @@ export const specs = [
       const r = await ev(async ({ BOOT_SRC, Q, END_SRC }) => {
         const E = await (0, eval)(BOOT_SRC)('hc2a', null), quiet = (0, eval)(Q), end = (0, eval)(END_SRC);
         let bare = 'before';
-        E.saves.define('hcBare', { atomic: true, save: () => bare, load: d => { bare = d; } });
+        E.saves.define('hcBare', { initial: 'before', atomic: true, save: () => bare, load: d => { bare = d; } });
         E.ops.define('hc2.async', { atomic: true, run: async () => { bare = 'written'; await 0; } });
         const res = quiet(E, () => E.ops.run('hc2.async'));
         await new Promise(r => setTimeout(r, 20));
@@ -111,7 +111,7 @@ export const specs = [
         const E = await (0, eval)(BOOT_SRC)('hc2g', null), quiet = (0, eval)(Q), end = (0, eval)(END_SRC);
         let ran = 0;
         E.events.on('hc2:ping', async () => { ran++; });
-        E.saves.define('hcPing', { atomic: true, save: () => 1, load: () => { E.events.emit('hc2:ping'); } });
+        E.saves.define('hcPing', { initial: 1, atomic: true, save: () => 1, load: () => { E.events.emit('hc2:ping'); } });
         quiet(E, () => E.events.emit('hc2:ping'));   // outside a load: fine
         const outside = { ran, error: E.dev.error?.code ?? null };
         let loadErr = null, res = null;
@@ -212,7 +212,7 @@ export const specs = [
       const r = await ev(async ({ BOOT_SRC, Q, END_SRC }) => {
         const E = await (0, eval)(BOOT_SRC)('hc2n', null), end = (0, eval)(END_SRC);
         E.events.once('hc2:once', async () => {});
-        E.saves.define('hcOnce', { atomic: true, save: () => 1, load: () => { E.events.emit('hc2:once'); } });
+        E.saves.define('hcOnce', { initial: 1, atomic: true, save: () => 1, load: () => { E.events.emit('hc2:once'); } });
         const q = console.error; console.error = () => {};
         let res = null; try { res = await E.saves.apply(E.saves.collect(), 'hc2n'); } finally { console.error = q; }
         const out = { res, msg: E.dev.error?.message ?? '' };
@@ -228,7 +228,7 @@ export const specs = [
     async run({ check, ev }) {
       const r = await ev(async ({ BOOT_SRC, END_SRC }) => {
         const T = threedogThreads.all, E = await (0, eval)(BOOT_SRC)('hc2o', [T.photo()]), end = (0, eval)(END_SRC);
-        E.saves.define('hcImp', { atomic: true, save: () => 1, load: () => { E.events.emit('save:imported', 'x'); } });
+        E.saves.define('hcImp', { initial: 1, atomic: true, save: () => 1, load: () => { E.events.emit('save:imported', 'x'); } });
         const res = await E.saves.apply(E.saves.collect(), 'hc2o');
         const out = { res, error: E.dev.error?.message ?? null };
         end(E);

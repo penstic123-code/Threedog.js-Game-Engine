@@ -20,6 +20,7 @@ constexpr size_t kMaxPending = 8;         // 积压超过这个数就阻塞读�
 struct FsPass {
     std::string name;
     const char* kind = "render";
+    uint32_t view = 0;
     int parent = -1;
     uint32_t draws = 0, dispatches = 0;
     std::vector<uint32_t> reads, writes;
@@ -191,10 +192,11 @@ void fsShutdown() {
 
 void fsCountFlush() { g_cur.flushes++; g_flushTotal++; }
 
-ITimerQuery* fsPassBegin(const std::string& name, const char* kind) {
+ITimerQuery* fsPassBegin(const std::string& name, const char* kind, uint32_t view) {
     FsPass p;
     p.name = name;
     p.kind = kind;
+    p.view = view;
     p.parent = g_stack.empty() ? -1 : g_stack.back();
     p.q = takeTimer();
     p.dyn0 = g_dynResAllocTotal;
@@ -259,6 +261,22 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     auto round = [&](double v) { return Napi::Number::New(env, std::round(v * 1000.0) / 1000.0); };
     out["flushAndWait"] = Napi::Number::New(env, (double)g_flushTotal);
     out["dynResTotal"] = Napi::Number::New(env, (double)g_dynResAllocTotal);
+    out["slotWaitTotalMs"] = round(g_slotWaitTotalMs);
+    const bool totalsOnly = i[0].IsBoolean() && i[0].As<Napi::Boolean>().Value();
+    const bool trace = totalsOnly && i[1].IsBoolean() && i[1].As<Napi::Boolean>().Value();
+    const bool compact = totalsOnly && i[2].IsBoolean() && i[2].As<Napi::Boolean>().Value();
+    if (compact) {
+        // Live sampling never enumerates resources or builds pass descriptors.
+        out["handles"] = Napi::Number::New(env, double(g_res.size()));
+    } else {
+    auto uniforms = Napi::Object::New(env);
+    uniforms["uniformUploadBytes"] = Napi::Number::New(env, (double)(g_uniformStats.uploadBytes - g_uniformFrameStart.uploadBytes));
+    uniforms["uniformReuseBytes"] = Napi::Number::New(env, (double)(g_uniformStats.reuseBytes - g_uniformFrameStart.reuseBytes));
+    uniforms["uniformDescriptorReuses"] = Napi::Number::New(env, (double)(g_uniformStats.descriptorReuses - g_uniformFrameStart.descriptorReuses));
+    uniforms["uniformResidentHits"] = Napi::Number::New(env, (double)(g_uniformStats.residentHits - g_uniformFrameStart.residentHits));
+    uniforms["uniformResidentBytes"] = Napi::Number::New(env, (double)(g_uniformStats.residentBytes - g_uniformFrameStart.residentBytes));
+    uniforms["uniformPromotedBytes"] = Napi::Number::New(env, (double)(g_uniformStats.promotedBytes - g_uniformFrameStart.promotedBytes));
+    out["uniformWork"] = uniforms;
 
     // Handles are monotonic (put), and release removes a resource. Checking
     // both catches same-size replacements. Aliasing changes the backing heap
@@ -293,8 +311,10 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     mem["scratch2d"] = Napi::Number::New(env, scratch2DCount());
     aliasStats(env, mem);
     out["memory"] = mem;
-
-    const bool totalsOnly = i[0].IsBoolean() && i[0].As<Napi::Boolean>().Value();
+    }
+    // JS observes the currently recorded scene. The render graph and
+    // asynchronous GPU query each refer to their own, earlier serial.
+    if (trace || compact) out["recordingFrame"] = Napi::Number::New(env, double(g_serial));
     if (!g_havePub) {
         if (!totalsOnly) out["passes"] = Napi::Array::New(env);
         return out;
@@ -305,8 +325,48 @@ Napi::Value FrameStats(const Napi::CallbackInfo& i) {
     out["flushes"] = Napi::Number::New(env, r.flushes);   // 这一帧里同步等 GPU 的次数，稳态应为 0
     if (r.totalMs >= 0.f) out["gpuMs"] = round(r.totalMs); else out["gpuMs"] = env.Null();
     out["cpuFrame"] = Napi::Number::New(env, (double)g_cpuSerial);
-    rgStats(env, out);
-    out["barriers"] = out.Get("graph").As<Napi::Object>().Get("barrierBatches");
+    if (!compact) {
+        rgStats(env, out);
+        out["barriers"] = out.Get("graph").As<Napi::Object>().Get("barrierBatches");
+    }
+    // Reuse the harvested exclusive timers. A cut or incomplete frame
+    // has no breakdown. No extra queries, waits or resource inspection.
+    // IDs 1..4 come from NativeRenderer.render, independent of target names.
+    bool complete = r.totalMs >= 0.f && !r.passes.empty() && !r.flushes && g_pubSegments == 1;
+    if (complete || compact) {
+        double ms[5] = {};
+        double draws = 0, dispatches = 0;
+        for (const auto& p : r.passes) {
+            if (compact) { draws += p.draws; dispatches += p.dispatches; }
+            if (p.cut || !(p.selfMs >= 0.f)) { complete = false; if (!compact) break; }
+            if (p.view > 0 && p.view <= 4) ms[p.view] += p.selfMs;
+        }
+        if (compact) {
+            out["draws"] = Napi::Number::New(env, draws);
+            out["dispatches"] = Napi::Number::New(env, dispatches);
+        }
+        if (complete) {
+            auto views = Napi::Object::New(env);
+            views["main"] = round(ms[1]); views["aoGuide"] = round(ms[2]);
+            views["shadow"] = round(ms[3]); views["reflection"] = round(ms[4]);
+            views["other"] = round(std::max(0.0, r.totalMs-ms[1]-ms[2]-ms[3]-ms[4]));
+            out["gpuViewsMs"] = views;
+            if (trace && !compact) {
+                // --bench alone requests compact labels and exclusive
+                // durations. Ordinary frame counters keep their old cost.
+                auto names = Napi::Array::New(env, r.passes.size());
+                auto times = Napi::Float64Array::New(env, 2*r.passes.size());
+                for (size_t k = 0; k < r.passes.size(); ++k) {
+                    const auto& p = r.passes[k];
+                    names[uint32_t(k)] = Napi::String::New(env, p.name);
+                    times[2*k] = double(p.view);
+                    times[2*k+1] = double(p.selfMs);
+                }
+                out["gpuPassNames"] = names;
+                out["gpuPassTimes"] = times;
+            }
+        }
+    }
     // A benchmark needs the same counters, without allocating a JS object,
     // access arrays and resource names for every pass in every sample.
     if (totalsOnly) return out;

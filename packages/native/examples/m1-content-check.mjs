@@ -3,6 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { installNodePolyfills } from '../src/nodePolyfills.js';
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Particles } from '../../engine/modules/particles/Particles.js';
@@ -17,6 +21,59 @@ const hooks = registerHooks({ load(url, ctx, next) {
 } });
 const { NativeAssets } = await import('../src/assets/assets.js');
 hooks.deregister();
+
+test('external glTF buffers read asynchronously once per parse, recover after failure and stay fresh', async t => {
+  installNodePolyfills();
+  const dir = await mkdtemp(join(tmpdir(), '3dog # 50% gltf-'));
+  const file = join(dir, 'mesh.gltf'), bin = join(dir, 'mesh #.bin');
+  const e = { describe: { add() {} }, faults: { resourceFailed() {} } };
+  const a = e.assets = new NativeAssets(e);
+  a.open({ bake: false });
+  const before = T.Cache.enabled;
+  T.Cache.enabled = true;
+  t.after(async () => { T.Cache.enabled = before; a.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const requests = [], fetch = globalThis.fetch;
+  let slow;
+  t.mock.method(globalThis, 'fetch', (req, init) => {
+    requests.push(req.url ?? req);
+    const pending = fetch(req, init);
+    if (!slow) return pending;
+    const { enter, gate } = slow;
+    slow = null;
+    return pending.then(async response => { enter.resolve(); await gate.promise; return response; });
+  });
+  await writeFile(file, JSON.stringify({
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    buffers: [0, 1].map(() => ({ byteLength: 36, uri: 'mesh%20%23.bin?v=1#buffer' })),
+    bufferViews: [0, 1].map(buffer => ({ buffer, byteLength: 36 })),
+    accessors: [0, 1].map(bufferView => ({ bufferView, componentType: 5126, count: 3, type: 'VEC3', min: [0,0,0], max: [2,2,2] })),
+  }));
+  const load = () => a.model(file, { raw: true });
+  await assert.rejects(load(), /load buffer/);
+  requests.length = 0;
+  for (const x of [1, 2]) {
+    await writeFile(bin, new Float32Array([x,0,0, 0,1,0, 0,0,1]));
+    const root = await load();
+    assert.equal(root.getObjectByProperty('isMesh', true).geometry.attributes.position.getX(0), x);
+    a.release(root);
+    assert.equal(requests.length, x);
+    assert.match(requests.at(-1), /^file:/);
+    assert.equal(T.Cache.get('file:' + requests.at(-1)), undefined);
+  }
+  const root = await load();
+  const enter = Promise.withResolvers(), gate = Promise.withResolvers();
+  slow = { enter, gate };
+  const previous = a.reload(file);
+  await enter.promise;
+  try {
+    await writeFile(bin, new Float32Array([1,0,0, 0,1,0, 0,0,1]));
+    assert.ok(await a.reload(file));
+  } finally { gate.resolve(); }
+  assert.equal(await previous, false);
+  assert.equal(root.getObjectByProperty('isMesh', true).geometry.attributes.position.getX(0), 1);
+  a.release(root);
+});
 
 async function reload(t) {
   let nextFailure;
@@ -167,3 +224,178 @@ test('removal during decode cancels a pending descendant voice before allocation
 });
 
 test('obsolete load errors cannot overwrite a newer rig', async t => { await (await reload(t)).race(); });
+
+async function reloadFixture(t, packaged = false) {
+  const { WorkBudget } = await import('../src/workBudget.js');
+  const dir = await mkdtemp(join(tmpdir(), '3dog-reload-'));
+  const e = { ready: true, _looping: true, page: { visible: true }, _runtime: {}, renderer: { backend: { _pendingPipelines: new Set() } },
+    describe: { add() {} }, faults: { resourceFailed() {} } };
+  const a = e.assets = new NativeAssets(e), budget = e._runtime.workBudget = new WorkBudget(e, 2);
+  t.after(async () => { budget.dispose(); a.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const write = async (name, version) => {
+    const path = join(dir, name);
+    await writeFile(path, JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: version }] }));
+    return path;
+  };
+  if (packaged) {
+    const entries = {};
+    for (const [name, hash] of [['Tree', '1111111111111111'], ['tree', '2222222222222222']]) {
+      const folder = join('baked', hash);
+      await mkdir(join(dir, folder), { recursive: true });
+      await write(join(folder, 'model.glb'), name);
+      await writeFile(join(dir, folder, 'report.json'), JSON.stringify({ vram: {}, lods: { files: [] }, textures: [] }));
+      entries[name + '.gltf'] = { hash };
+    }
+    await writeFile(join(dir, 'baked', 'index.json'), JSON.stringify({ entries }));
+  }
+  a.open({ root: dir, bake: false });
+  return { a, budget, write, dir };
+}
+
+test('packaged model keys remain distinct without source files', async t => {
+  const { a, dir } = await reloadFixture(t, true);
+  const first = await a.model('Tree.gltf'), second = await a.model('tree.gltf');
+  assert.ok(first.getObjectByName('Tree'));
+  assert.ok(second.getObjectByName('tree'));
+  assert.notEqual(a.recordOf(join(dir, 'Tree.gltf')), a.recordOf(join(dir, 'tree.gltf')));
+  assert.equal(a.recordOf(join(dir, 'TREE.gltf')), null);
+  a.release(first); a.release(second);
+});
+
+test('model spelling and watcher casing agree on the same live source only', async t => {
+  const { a, write } = await reloadFixture(t);
+  const file = await write('Tree.gltf', 'first');
+  const second = await write('tree.gltf', 'second');
+  const same = JSON.parse(await readFile(file, 'utf8')).nodes[0].name === 'second';
+  const lower = await a.model(second), upper = await a.model(file);
+  assert.ok(upper.getObjectByName(same ? 'second' : 'first'));
+  assert.equal(a.recordOf(second).source, second);
+  assert.equal(a.tasks().length, same ? 1 : 2);
+  assert.equal(a.recordOf(second).copies.size, same ? 2 : 1);
+  assert.equal(a.recordOf(second) === a.recordOf(file), same);
+  await write('tree.gltf', 'updated');
+  assert.equal(await a.reload(second), true);
+  assert.ok(lower.getObjectByName('updated'));
+  assert.ok(upper.getObjectByName(same ? 'updated' : 'first'));
+  a.release(lower); a.release(upper);
+  assert.equal(a.recordOf(file), null);
+  assert.equal(a.recordOf(second), null);
+  const again = await a.model(file);
+  assert.equal(a.recordOf(file).source, file);
+  a.release(again);
+});
+
+test('a live reload can supersede a blocked parse without publishing the old result', async t => {
+  const { a, budget, write } = await reloadFixture(t);
+  const file = await write('model.gltf', 'old'), root = await a.model(file);
+  const parse = GLTFLoader.prototype.parseAsync, entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  t.mock.method(GLTFLoader.prototype, 'parseAsync', async function (...args) {
+    entered.resolve(); await gate.promise;
+    return parse.apply(this, args);
+  }, { times: 1 });
+  const old = a.reload(file);
+  await entered.promise;
+  try {
+    await write('model.gltf', 'new');
+    const next = a.reload(file);
+    assert.equal(budget.describe().activeModels, 2);
+    assert.equal(await next, true);
+  } finally { gate.resolve(); }
+  assert.equal(await old, false);
+  assert.ok(root.getObjectByName('new'));
+  assert.equal(budget.describe().activeModels, 0);
+  const { models } = budget.describe();
+  assert.equal(models.requested, 3);
+  assert.equal(models.started, 3);
+  assert.equal(models.completed, 3);
+  assert.equal(models.published, 2, 'late result cannot be counted as published');
+  assert.equal(models.discarded, 1);
+  a.release(root);
+});
+
+test('model reloads share the source budget, release before publication and skip stale work', async t => {
+  const { a, budget, write } = await reloadFixture(t);
+  const files = await Promise.all(['a', 'b', 'c'].map(n => write(n + '.gltf', n)));
+  const roots = await Promise.all(files.map(f => a.model(f)));
+  const parse = GLTFLoader.prototype.parseAsync, entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(GLTFLoader.prototype, 'parseAsync', async function (...args) {
+    calls++;
+    if (calls === 1) { entered.resolve(); await gate.promise; }
+    return parse.apply(this, args);
+  });
+  const publishing = Promise.withResolvers(), commit = Promise.withResolvers();
+  const first = a.reload(files[0], { defer: async fn => { publishing.resolve(); await commit.promise; fn(); } });
+  await entered.promise;
+  const stale = a.reload(files[1]), latest = a.reload(files[1]), third = a.reload(files[2]);
+  const during = budget.describe();
+  gate.resolve();
+  await publishing.promise;
+  try {
+    assert.deepEqual(await Promise.all([stale, latest, third]), [false, true, true]);
+    assert.equal(during.activeModels, 1);
+    assert.equal(during.queuedModels, 3);
+    assert.equal(calls, 3);
+    assert.equal(budget.describe().activeModels, 0);
+    assert.equal(budget.describe().models.publishing, 1);
+    assert.equal(budget.describe().models.cancelled, 1);
+  } finally { commit.resolve(); await first; }
+  assert.equal(budget.describe().models.published, 6);
+  for (const root of roots) a.release(root);
+});
+
+test('a raw handout rechecks its source after an intervening reload at delivery', async t => {
+  const { a, budget, write } = await reloadFixture(t);
+  const file = await write('handoff.gltf', 'old'), root = await a.model(file);
+  const request = budget.model.bind(budget);
+  let once = true;
+  budget.model = async (...args) => {
+    const result = await request(...args);
+    if (once) {
+      once = false;
+      await write('handoff.gltf', 'new');
+      assert.ok(await a.reload(file));
+    }
+    return result;
+  };
+  const raw = await a.model(file, { raw: true });
+  assert.ok(root.getObjectByName('new'));
+  assert.ok(raw.getObjectByName('new'));
+  a.release(root); a.release(raw);
+});
+
+test('live model loads share slots, cached requests join, explicit reload stays independently resumable', async t => {
+  const { WorkBudget } = await import('../src/workBudget.js');
+  const e = { ready: true, _looping: true, page: { visible: true }, _runtime: {}, renderer: { backend: { _pendingPipelines: new Set() } },
+    describe: { add() {} }, faults: { resourceFailed() {} }, _onAnimate: () => ({ remove() {} }) };
+  const a = e.assets = new NativeAssets(e);
+  const budget = e._runtime.workBudget = new WorkBudget(e, 2);
+  a.open({ bake: false });
+  t.after(() => { budget.dispose(); a.dispose(); });
+  const file = fileURLToPath(new URL('../../engine/public/models/batch-repeats.gltf', import.meta.url));
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(GLTFLoader.prototype, 'parseAsync', async bytes => {
+    if (!calls++) { entered.resolve(); await gate.promise; }
+    return { scene: new T.Group(), parser: { json: parseGltfText(bytes) }, animations: [] };
+  });
+  const loads = [a.model(file), a.model(file), a.model(file, { raw: true })];
+  await entered.promise;
+  try {
+    assert.equal(budget.describe().activeModels, 1);
+    assert.equal(budget.describe().queuedModels, 1);
+  } finally { gate.resolve(); }
+  const roots = await Promise.all(loads);
+  assert.equal(calls, 2);
+  assert.equal(budget.describe().activeModels, 0);
+  assert.equal(budget.describe().models.requested, 2, 'shared source admission belongs to one read');
+  const paused = Promise.withResolvers();
+  const prior = budget.model(() => paused.promise);
+  const newer = a.model(file, { raw: true });
+  try { assert.ok(await a.reload(file)); }
+  finally { paused.resolve(); }
+  await prior;
+  roots.push(await newer);
+  assert.equal(calls, 4, 'queued raw model skips the superseded generation before decoding');
+  for (const root of roots) a.release(root);
+});

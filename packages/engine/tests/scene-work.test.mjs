@@ -6,7 +6,63 @@ import { Points } from '../core/ops/points.js';
 import { defineHoldStacks } from '../core/ops/holds.js';
 import { Stream } from '../core/stream/Stream.js';
 import { Jobs } from '../core/threads/Jobs.js';
+import { Commits } from '../core/threads/Commits.js';
 import * as tools from '../core/inspect/InspectPerf.js';
+
+test('a nested drain cannot run the current job again or erase its reserved frame cost', async () => {
+  const frames = [], order = [];
+  const jobs = new Jobs({ ready: true, _commits: { epoch: 0 }, _runtime: { workBudget: { frame: (...args) => frames.push(args) } } });
+  const first = jobs.add(() => {
+    order.push('build');
+    if (order.length === 1) jobs.run({ deterministic: true });
+    return 1;
+  }, { cost: Infinity });
+  const second = jobs.add(() => order.push('later'));
+  jobs.run();
+  assert.deepEqual(order, ['build']);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0][3], Infinity);
+  jobs.run({ deterministic: true });
+  assert.deepEqual(await Promise.all([first, second]), [1, 2]);
+  assert.equal(jobs.doneCount, 2);
+});
+
+test('a due fallback cannot re-enter its own generator via the job queue', async () => {
+  const e = { ready: true, time: { tick: 0 } };
+  const commits = e._commits = new Commits(e);
+  const jobs = new Jobs(e);
+  const applied = [];
+  const done = jobs.add(function* () {
+    jobs.run({ deterministic: true });
+    yield;
+    return 42;
+  }, { lag: 1, apply: v => applied.push(v) });
+  commits.tick(1);
+  assert.equal(await done, 42);
+  assert.deepEqual(applied, [42]);
+  assert.equal(jobs.pending, 0);
+});
+
+test('shutdown inside a drain never restores deferred jobs after disposal', () => {
+  const jobs = new Jobs({ ready: true, _commits: { epoch: 0 }, saves: { replacing: true } });
+  jobs.add(() => assert.fail('obsolete'), { valid: () => false });
+  jobs.add(() => jobs.dispose());
+  jobs.run({ deterministic: true });
+  assert.equal(jobs.pending, 0);
+});
+
+test('an exception reporting the frame cannot lose rollback jobs or lock the queue', async () => {
+  const e = { ready: true, _commits: { epoch: 0 }, saves: { replacing: true },
+    _runtime: { workBudget: { frame() { throw Error('frame observer failed'); } } } };
+  const jobs = new Jobs(e);
+  const result = jobs.add(() => 7, { valid: () => !e.saves.replacing });
+  assert.throws(() => jobs.run(), /frame observer failed/);
+  assert.equal(jobs.pending, 1);
+  e.saves.replacing = false;
+  e._runtime.workBudget = null;
+  jobs.run({ deterministic: true });
+  assert.equal(await result, 7);
+});
 
 function fixture() {
   const callbacks = new Set(), life = new AbortController(), uploaded = [], compiled = [];
@@ -131,4 +187,105 @@ test('job step attribution is bounded and follows profiling, object estimates re
   e._prof = null;
   await run('ignored');
   assert.equal(tools.sceneWork(e, 1).jobs, null);
+});
+
+test('busy prepares charge synchronous collection once, without waiting on a frame or billing async time', async t => {
+  const { e, prep, chunk } = fixture();
+  delete prep._compile;
+  let clock = 100, upload = 0;
+  t.mock.method(performance, 'now', () => clock);
+  Object.assign(e, { _looping: true, time: {}, _commits: { epoch: 1 } });
+  e.page.visible = true;
+  e._runtime.budget = { cost: { add(name, ms) { assert.equal(name, 'upload'); upload += ms; } } };
+  const jobs = e.jobs = new Jobs(e);
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  e.renderer.compileAsync = o => {
+    clock += o.name === 'a' ? 1 : 4;
+    return (o.name === 'a' ? first : second).promise;
+  };
+  const a = prep.run(chunk('a')), b = prep.run(chunk('b'));
+  clock += 77;
+  first.resolve();
+  await a;
+  clock += 90;
+  second.resolve();
+  await b;
+  assert.equal(upload, 5);
+  assert.equal(prep.chainedCount, 1);
+  assert.equal(prep.chainedMs, 4);
+  const steps = [];
+  jobs.add(() => steps.push('first'));
+  jobs.add(() => steps.push('second'));
+  jobs.run();
+  assert.deepEqual(steps, ['first']);
+  clock += 17;
+  jobs.run();
+  assert.deepEqual(steps, ['first', 'second']);
+  for (let i = 0; i < 3; i++) {
+    await Promise.all([prep.run(chunk('x')), prep.run(chunk('y'))]);
+    jobs.add(() => steps.push('build'));
+    jobs.add(() => steps.push('release'), { release: true });
+    jobs.run();
+    assert.deepEqual(steps.slice(-2), ['release', 'build'], 'continual prepares and releases cannot starve builds');
+  }
+  jobs.add(() => steps.push('build'));
+  jobs.add(() => steps.push('expensive'), { release: true, cost: Infinity });
+  await Promise.all([prep.run(chunk('x')), prep.run(chunk('y'))]);
+  jobs.run();
+  assert.equal(steps.at(-1), 'expensive', 'release can still consume the slice itself');
+  jobs.run();
+  assert.equal(steps.at(-1), 'build');
+  for (const mode of ['idle', 'deterministic', 'halted', 'headless', 'closed']) {
+    const c = prep.run(chunk('c')), d = prep.run(chunk('d'));
+    e._runtime[mode] = true;
+    if (mode === 'closed') jobs.dispose();
+    await Promise.all([c, d]);
+    if (mode === 'idle') jobs.run();
+    if (mode === 'deterministic') {
+      jobs.add(() => {});
+      jobs.add(() => {});
+      jobs.run({ deterministic: true });
+      assert.equal(jobs.pending, 0);
+    }
+    assert.equal(jobs._prepareMs, 0, mode);
+    delete e._runtime[mode];
+  }
+});
+
+test('cancelled work cannot use the build floor while prepares and releases keep arriving', t => {
+  let clock = 100;
+  t.mock.method(performance, 'now', () => clock);
+  for (const invalid of [{ valid: () => false }, { signal: AbortSignal.abort() }]) {
+    const jobs = new Jobs({ _looping: true, ready: true, _commits: { epoch: 0 }, page: { visible: true }, time: {} });
+    let builds = 0, releases = 0;
+    jobs.add(() => builds++);
+    for (let i = 0; i < 100; i++) {
+      clock += 17;
+      jobs.add(() => releases++, { release: true });
+      jobs.add(() => assert.fail('cancelled job ran'), { priority: 1, ...invalid });
+      jobs._chargePrepare(8);
+      jobs.run();
+    }
+    assert.deepEqual([builds, releases, jobs.pending], [1, 100, 0]);
+  }
+});
+
+test('cancelled releases cannot take the only release slot on every busy frame', t => {
+  let clock = 100;
+  t.mock.method(performance, 'now', () => clock);
+  for (const invalid of [{ valid: () => false }, { signal: AbortSignal.abort() }]) {
+    for (const debt of [0, 8]) {
+      const jobs = new Jobs({ _looping: true, ready: true, _commits: { epoch: 0 }, page: { visible: true }, time: {} });
+      let builds = 0, releases = 0;
+      jobs.add(() => releases++, { release: true });
+      for (let i = 0; i < 100; i++) {
+        clock += 17;
+        jobs.add(() => assert.fail('cancelled release ran'), { release: true, priority: 1, ...invalid });
+        jobs.add(() => builds++, { cost: debt ? 0 : Infinity });
+        jobs._chargePrepare(debt);
+        jobs.run();
+      }
+      assert.deepEqual([builds, releases, jobs.pending], [100, 1, 0]);
+    }
+  }
 });

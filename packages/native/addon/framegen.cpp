@@ -400,9 +400,8 @@ static Napi::Value FrameGenMark(const Napi::CallbackInfo& i) {
     return i.Env().Undefined();
 }
 
-static Napi::Value FrameGenSetTags(const Napi::CallbackInfo& i) {
-    if (!g_fgEnabled || !g_fgToken || !g_slSetConstants || !g_slSetTagForFrame) return i.Env().Undefined();
-    auto o = i[0].As<Napi::Object>();
+void recordFrameGenSetTags(const Napi::Object& o) {
+    if (!g_fgEnabled || !g_fgToken || !g_slSetConstants || !g_slSetTagForFrame) return;
     auto* depthTex = get<ITexture>((uint32_t)num(at(o, "depth")));
     auto* velTex = get<ITexture>((uint32_t)num(at(o, "velocity")));
     auto* hudlessTex = get<ITexture>((uint32_t)num(at(o, "hudless")));
@@ -446,6 +445,11 @@ static Napi::Value FrameGenSetTags(const Napi::CallbackInfo& i) {
             fail("framegen-set-tag-failed: " + slResultReason(r));
         }
     });
+    return;
+}
+
+Napi::Value FrameGenSetTags(const Napi::CallbackInfo& i) {
+    recordFrameGenSetTags(i[0].As<Napi::Object>());
     return i.Env().Undefined();
 }
 

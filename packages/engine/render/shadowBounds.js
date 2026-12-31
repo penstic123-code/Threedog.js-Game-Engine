@@ -4,22 +4,60 @@ import * as THREE from 'three/webgpu';
 import { shadowTexel } from './shadowBias.js';
 import { leftQuarter } from './backend.js';
 
+// A registered original hierarchy may supply contiguous runs of leaves
+// that cannot cast. Raster proxies and camera culling do not qualify.
+export const shadowBoundsIndex = Symbol('shadowBoundsIndex');
+
 /**
  * A walk over the scene's visible shadow-casting meshes, any number of objects per call, gathering their bounds (zero-thickness quads left out). The one definition
  * of "where the casters are": one pass initially and a slice per frame thereafter
  * @param {((box:THREE.Box3, size:THREE.Vector3) => void) | null} [visit] optional visitor for each caster
- * @param {() => any} sceneOf the scene, read when a walk starts (a game may swap engine.scene)
+ * @param {any} engine the scene and active pipeline can change between walks
  */
-function casterWalk(sceneOf, visit = null) {
+function casterWalk(engine, visit = null) {
   const stack = [], all = new THREE.Box3(), one = new THREE.Box3(), size = new THREE.Vector3();
+  let ranges = 0;
   return {
     /** Visit up to n objects; the bounds once the walk is through (the next call starts a new walk), else null @param {number} n @returns {THREE.Box3 | null} */
     step(n) {
-      if (!stack.length) { all.makeEmpty(); stack.push(sceneOf()); }
+      const scene = engine.scene, index = engine.renderer?.drawingPipeline?.[shadowBoundsIndex]?.(scene);
+      if (!stack.length) { all.makeEmpty(); stack.push(scene); }
       for (let i = 0; i < n && stack.length; i++) {
-        const o = stack.pop();
+        let o = stack.pop();
+        if (ranges && o[shadowBoundsIndex]) {
+          const source = o[shadowBoundsIndex];
+          if (source === index) {
+            const count = Math.min(n - i, o.end - o.start);
+            o.end -= count;
+            if (o.end > o.start) stack.push(o);
+            else { source.pending--; ranges--; }
+            i += count - 1;
+            continue;
+          }
+          // The tree changed between slices. Resume the original stack in
+          // order, including a leaf that now casts or gained children.
+          const leaf = source.nodes[--o.end];
+          if (o.end > o.start) stack.push(o);
+          else { source.pending--; ranges--; }
+          o = leaf;
+        }
         if (!o.visible) continue;   // as traverseVisible: a hidden group hides what is under it
-        for (const c of o.children) stack.push(c);
+        const slot = index?.slots.get(o);
+        if (slot === undefined) {
+          for (const c of o.children) stack.push(c);
+        } else {
+          const first = index.links[3*slot], end = first + index.links[3*slot+1];
+          for (let k = first; k < end;) {
+            const run = index.runs[k];
+            if (!run) stack.push(index.nodes[k++]);
+            else {
+              stack.push({ [shadowBoundsIndex]: index, start: k, end: k + run });
+              index.pending++;
+              ranges++;
+              k += run;
+            }
+          }
+        }
         if (!o.isMesh || !o.castShadow) continue;
         // the mesh alone (its children are visited on their own), with three's own boxes: an InstancedMesh's covers its instances, a SkinnedMesh's its pose
         const b = o.isInstancedMesh || o.isSkinnedMesh ? o : o.geometry;
@@ -59,7 +97,7 @@ export function marginFollower(e, light, adaptive = false) {
     if (depth + radius <= 0 || depth - radius > budget || radius < depth * fovScale / 256) return;
     demand = Math.max(demand, Math.min(budget, depth + radius));
   };
-  const walk = casterWalk(() => e.scene, adaptive ? visit : null), at = new THREE.Vector3(), dir = new THREE.Vector3();
+  const walk = casterWalk(e, adaptive ? visit : null), at = new THREE.Vector3(), dir = new THREE.Vector3();
   const heightOf = b => (b.isEmpty() ? 0 : b.max.y - b.min.y);
   // the first answer in one go (the margin a new set of cascades starts with); afterwards a slice a frame, a new walk MARGIN_EVERY frames after the last ended.
   // Matrices as the last frame drew them: the renderer keeps them current, and a walk spread over frames must not refresh the whole scene's each frame.

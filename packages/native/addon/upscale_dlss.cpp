@@ -51,6 +51,27 @@ static bool g_dlssrrQueried = false;
 static bool g_dlssrrSupported = false;
 static std::string g_dlssrrReason;
 
+// Successful evaluations in one host frame share a single presentCommon tick.
+// A busy queue keeps its pending tick, with at most two retries during idle frames.
+static struct {
+    bool pending = false;
+    uint32_t attempts = 0;
+    uint64_t presents = 0, busy = 0, failures = 0;
+} g_headless;
+
+void finishHeadlessDlssFrame() {
+    if (!g_headless.pending) return;
+    if (hasSwapChain()) { g_headless.pending = false; return; }
+    if (!g_headless.attempts) return;
+    --g_headless.attempts;
+    const auto result = d3d12SlPresentPump(1, true);
+    if (result == SlPumpResult::Busy) { ++g_headless.busy; return; }
+    g_headless.pending = false;
+    if (result == SlPumpResult::Presented) ++g_headless.presents;
+    if (result == SlPumpResult::Failed && ++g_headless.failures == 1)
+        fprintf(stderr, "[native] dlss: headless Streamline present unavailable\n");
+}
+
 std::string slResultReason(sl::Result r) {
     switch (r) {
     case sl::Result::eOk: return "";
@@ -203,6 +224,12 @@ Napi::Value SlTiming(const Napi::CallbackInfo& i) {
     out.Set("initMs", Napi::Number::New(i.Env(), g_slInitMs));
     out.Set("bindMs", Napi::Number::New(i.Env(), g_slBindMs));
     out.Set("waitMs", Napi::Number::New(i.Env(), g_slWaitMs));
+    if (i.Length() && i[0].IsBoolean() && i[0].As<Napi::Boolean>().Value()) {
+        out.Set("headlessPresents", Napi::Number::New(i.Env(), double(g_headless.presents)));
+        out.Set("headlessBusy", Napi::Number::New(i.Env(), double(g_headless.busy)));
+        out.Set("headlessFailures", Napi::Number::New(i.Env(), double(g_headless.failures)));
+        out.Set("headlessPending", Napi::Boolean::New(i.Env(), g_headless.pending));
+    }
     return out;
 }
 
@@ -301,7 +328,11 @@ template <class Pred> static void freeDlssViewportsWhere(Pred pred, bool reclaim
     // SL 只把这些资源排进延迟释放表，回收在它的 Present 钩子里（d3d12_ext.cpp d3d12SlPresentPump 的注释）。kSlReclaimPresents 次 Present 走过 SL 的帧延迟；
     // 无头时由这里替它 Present，窗口模式下下一帧的 Present 自然做
     constexpr uint32_t kSlReclaimPresents = 8;
-    if (reclaim && !d3d12SlPresentPump(kSlReclaimPresents)) fprintf(stderr, "[native] dlss: freed feature memory stays until shutdown (no Streamline present could run its garbage collection)\n");
+    if (reclaim) {
+        const auto result = d3d12SlPresentPump(kSlReclaimPresents);
+        if (result == SlPumpResult::Presented || result == SlPumpResult::Windowed) g_headless.pending = false;
+        else fprintf(stderr, "[native] dlss: freed feature memory stays until shutdown (no Streamline present could run its garbage collection)\n");
+    }
 }
 
 uint32_t dlssViewportCount() {
@@ -321,6 +352,7 @@ void shutdownDlss() {
         g_slShutdown();
     }
     g_dlssVps.clear();
+    g_headless = {}; // slShutdown collected the final frame, including any pending tick.
     g_slInitialized = false;
     g_slFrameGenLoaded = g_slDlssRRLoaded = false;
     g_slInitMs = g_slBindMs = g_slWaitMs = -1;
@@ -353,8 +385,7 @@ void shutdownDlss() {
 //   engine's exposure is applied after it, as with no upscaler.
 // "warm": other render sizes ([[w, h], ...]) whose features are built now from this frame's inputs (reset, output overwritten by
 // the real evaluation recorded after them), so a later preset switch finds its feature ready. Sizes larger than the inputs are skipped.
-Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
-    auto o = i[0].As<Napi::Object>();
+void recordUpscaleDlss(const Napi::Object& o) {
     const bool rr = at(o, "albedo").IsNumber();
     std::string reason;
     if (rr ? !queryDlssRR(reason) : !queryDlss(reason)) {
@@ -500,6 +531,10 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
             if (r != sl::Result::eOk) {
                 fail("dlss-evaluate-failed: " + slResultReason(r));
             }
+            if (!hasSwapChain()) {
+                g_headless.pending = true;
+                g_headless.attempts = 3;
+            }
         });
     };
 
@@ -515,6 +550,11 @@ Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
         }
     }
     record(viewportOf(rw, rh), rw, rh, false);
+    return;
+}
+
+Napi::Value UpscaleDlss(const Napi::CallbackInfo& i) {
+    recordUpscaleDlss(i[0].As<Napi::Object>());
     return i.Env().Undefined();
 }
 

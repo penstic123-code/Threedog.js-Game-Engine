@@ -1,0 +1,220 @@
+import '../src/register.js';
+import assert from 'node:assert/strict';
+const { BoxGeometry, Mesh, Group, MeshStandardMaterial, Scene } = await import('three/webgpu');
+const { Batching } = await import('../../engine/core/stream/Batching.js');
+const { drawOnly } = await import('../../engine/core/scene/drawOnly.js');
+const { collectRayDraws, rayModeOf } = await import('../src/raySceneRules.js');
+const { NativeDrawingPipeline } = await import('../src/scene/NativeDrawingPipeline.js');
+const { optimizationPolicy } = await import('../src/scene/optimizationPolicy.js');
+
+const engine = { scene: new Scene(), renderer: { backend: { isNativeBackend: true } }, gfx: { occlusion: { watch() {} } } };
+const batching = new Batching(engine, { minCount: 2 });
+const geometry = new BoxGeometry(), material = new MeshStandardMaterial();
+const root = new Group();
+root.userData.batch = true;
+const [a, b, skip, shadow, alpha, forced, helper] = Array.from({ length: 7 }, () => new Mesh(geometry, material));
+skip.userData.raytrace = false;
+shadow.userData.raytrace = 'shadow';
+alpha.userData.raytrace = 'alpha';
+forced.userData.raytrace = true;
+drawOnly(helper);
+root.add(a, b, skip, shadow, alpha, forced, helper);
+engine.scene.add(root);
+function rays() {
+  batching.update();
+  const draws = [];
+  engine.scene.traverseVisible(o => collectRayDraws(o, draws));
+  return draws.flatMap(o => Array(o.isInstancedMesh ? o.count : 1).fill(rayModeOf(o) ?? 'auto')).sort();
+}
+assert.deepEqual(rays(), ['alpha', 'auto', 'auto', 'shadow', true]);
+assert.equal(batching.stats.instances, 2);
+{
+  const r = engine.renderer, pipe = new NativeDrawingPipeline();
+  pipe.renderer = r;
+  r._nativeDrawing = r.drawingPipeline = pipe;
+  r._renderDepth = r._renderEpoch = 1;
+  const scene = engine.scene;
+  const run = use => {
+    pipe.policy = optimizationPolicy(use ? 'auto' : 'no-resident');
+    batching.skip();
+    try {
+      const world = pipe.worldFor(scene);
+      if (use) {
+        assert.ok(world?.update(scene), 'the placement filter coexists with native world transforms');
+        assert.ok(world.tree.nodes.includes(a), 'the public hierarchy and rays still see the original');
+        assert.equal(a.matrixWorld.elements[12], root.position.x);
+      } else {
+        assert.equal(world, null);
+        scene.updateMatrixWorld();
+      }
+      const g = pipe._gatherFor(scene, null);
+      assert.equal(!!g.db, use, 'projection uses the live resident policy');
+      assert.ok(!g.objects.includes(a) && g.objects.some(o => o?.isInstancedMesh));
+      assert.equal(a.parent, root);
+      assert.equal(root.children.length, 7);
+    } finally { batching.unskip(); }
+  };
+  try {
+    run(true);
+    root.position.x = 3;
+    run(false);
+    run(true);
+    r.drawingPipeline = {};
+    batching.skip();
+    try { assert.ok(Object.hasOwn(root, 'updateMatrixWorld'), 'an independent renderer keeps the Three walk'); }
+    finally { batching.unskip(); }
+    r.drawingPipeline = pipe;
+    const installed = root.updateMatrixWorld = () => {};
+    batching.skip();
+    try { assert.equal(pipe.worldFor(scene).update(scene), false, 'honor a custom update'); }
+    finally { batching.unskip(); }
+    assert.equal(root.updateMatrixWorld, installed);
+    delete root.updateMatrixWorld;
+    root.position.x = 0;
+    run(true);
+  } finally {
+    pipe.disposeScenes();
+    delete r._nativeDrawing;
+    delete r.drawingPipeline;
+  }
+}
+geometry.getAttribute = () => { throw new Error('speculative geometry access'); };
+batching.refresh(root);
+assert.equal(rays().length, 5);
+assert.equal(batching.stats.instances, 0, 'custom attribute access belongs to the original draw');
+delete geometry.getAttribute;
+batching.refresh(root);
+assert.equal(rays().length, 5);
+assert.equal(batching.stats.instances, 2);
+a.userData.raytrace = false;
+assert.deepEqual(rays(), ['alpha', 'auto', 'shadow', true]);
+assert.equal(a.layers.mask, 1);
+delete a.userData.raytrace;
+batching.refresh(root);
+assert.deepEqual(rays(), ['alpha', 'auto', 'auto', 'shadow', true]);
+assert.equal(batching.stats.instances, 2);
+root.visible = false;
+assert.deepEqual(rays(), []);
+drawOnly(b);
+root.visible = true;
+assert.deepEqual(rays(), ['alpha', 'auto', 'shadow', true]);
+material.userData.raytrace = false;
+assert.deepEqual(rays(), []);
+batching.dispose();
+console.log('PASS placement keeps per-mesh ray visibility and modes through promotion, refresh and rejoin');
+
+const { hlod } = await import('../../engine/modules/hlod/index.js');
+const { StandInTable } = await import('../../engine/core/stream/standInTable.js');
+const { PerspectiveCamera } = await import('three/webgpu');
+const stream = { cellSize: 32 };
+stream.standIns = new StandInTable(stream);
+const scene = new Scene(), camera = new PerspectiveCamera(50);
+camera.position.z = 100;
+const h = hlod({ level: false });
+const api = h.install({ ...engine, scene, camera, stream, add: o => scene.add(o), i18n: { set() {} },
+  events: { on: () => ({ remove() {} }) }, jobs: { add: fn => Promise.resolve().then(() => [...fn()]) } }, { track() {} });
+const level = new Group();
+const [plain, excluded, custom, hidden, subset, instances] = Array.from({ length: 6 }, () => new Mesh(new BoxGeometry(), new MeshStandardMaterial()));
+excluded.userData.raytrace = false;
+custom.intersectsFrustum = () => false;
+hidden.layers.set(2);
+subset.geometry.setDrawRange(0, 3);
+instances.count = 2;
+level.add(plain, excluded, custom, hidden, subset, instances);
+scene.add(level);
+const handle = api.add(level, { near: 10 });
+await handle.whenReady;
+api.update();
+assert.equal(handle.cells.length, 1);
+const cell = handle.cells[0];
+assert.equal(cell.originals.length, 1);
+assert.equal(cell.originals[0], plain);
+assert.equal(cell.far, true);
+plain.geometry.getAttribute = () => { throw new Error('speculative geometry access'); };
+api.update();
+assert.equal(cell.far, false, 'a new attribute accessor invalidates an already built HLOD');
+delete plain.geometry.getAttribute;
+api.update();
+assert.equal(cell.far, true);
+plain.userData.raytrace = 'shadow';
+api.update();
+assert.equal(cell.far, false);
+assert.equal(plain.layers.mask, 1);
+delete plain.userData.raytrace;
+api.update();
+assert.equal(cell.far, true);
+const visibleMaterial = plain.material;
+plain.material = new MeshStandardMaterial();
+plain.material.userData.raytrace = false;
+api.update();
+const swapped = [];
+collectRayDraws(plain, swapped);
+for (const p of cell.proxy) if (p.visible) collectRayDraws(p, swapped);
+assert.equal(swapped.length, 0, 'a new material can exclude the entire source from rays');
+assert.equal(cell.far, false);
+assert.equal(plain.layers.mask, 1);
+plain.material = visibleMaterial; api.update();
+assert.equal(cell.far, true);
+handle.remove();
+const house = new Group(), near = new Group(), substitute = new Mesh(new BoxGeometry(), new MeshStandardMaterial());
+near.name = 'house';
+substitute.name = 'house_LOD1';
+const wall = new Mesh(new BoxGeometry(), material), glass = new Mesh(new BoxGeometry(), material);
+glass.userData.raytrace = 'shadow';
+near.add(wall, glass);
+house.add(near, substitute);
+scene.add(house);
+const partial = api.add(house, { near: 10 });
+await partial.whenReady;
+api.update();
+assert.equal(partial.cells[0].proxy[0].material === wall.material, true, 'a whole-house LOD cannot also include an excluded part');
+partial.remove();
+delete glass.userData.raytrace;
+const materialVeto = api.add(house, { near: 10 });
+await materialVeto.whenReady;
+api.update();
+const traced = [];
+house.traverseVisible(o => collectRayDraws(o, traced));
+for (const c of materialVeto.cells) for (const proxy of c.proxy) if (proxy.visible) collectRayDraws(proxy, traced);
+assert.equal(traced.length, 0, 'a replacement material must not restore an excluded ray surface');
+materialVeto.remove();
+delete material.userData.raytrace;
+material.onBeforeRender = () => {};
+const hooked = api.add(house, { near: 10 });
+await hooked.whenReady;
+assert.equal(hooked.cells.length, 0, 'material callbacks need original object identity');
+hooked.remove();
+delete material.onBeforeRender;
+const hiddenTrim = new Mesh(new BoxGeometry(), new MeshStandardMaterial());
+hiddenTrim.visible = false;
+substitute.add(hiddenTrim);
+const trim = api.add(house, { near: 10 });
+await trim.whenReady;
+assert.ok(trim.cells[0].proxy.every(p => p.material !== hiddenTrim.material));
+trim.remove();
+substitute.remove(hiddenTrim);
+substitute.scale.x = -1;
+const mirrored = api.add(house, { near: 10 });
+await mirrored.whenReady;
+assert.equal(mirrored.cells[0].proxy[0].material, wall.material, 'avoid inverted authored winding');
+mirrored.remove();
+substitute.scale.x = 1;
+const whole = api.add(house, { near: 10 });
+await whole.whenReady;
+api.update();
+assert.equal(whole.cells[0].proxy[0].material === substitute.material, true, 'a complete branch still uses its named LOD');
+material.userData.raytrace = 'shadow';
+api.update();
+assert.equal(whole.cells[0].far, false, 'late ray policy must override an existing named proxy');
+delete material.userData.raytrace;
+whole.remove();
+glass.position.x = 64;
+const split = api.add(house, { near: 10 });
+await split.whenReady;
+api.update();
+assert.equal(split.cells.length, 2);
+assert.ok(split.cells.every(c => c.far && c.proxy.length && c.proxy[0].material === wall.material),
+  'independently switched cells cannot share one replacement for both branches');
+split.remove();
+h.dispose();
+console.log('PASS HLOD keeps individual draw and ray settings on originals');

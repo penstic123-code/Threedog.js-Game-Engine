@@ -63,7 +63,7 @@ export const specs = [
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); mesh.position.set(0, 3, 0); E.add(mesh);
         const crate = E.ops.allow(() => E.rigid.add(mesh, { id: 'crate', size: [1, 1, 1] }));
         let armed = false;
-        E.saves.define('mapBad', { save: () => 1, load() { if (armed) { armed = false; throw new Error('a part that cannot load'); } } });
+        E.saves.define('mapBad', { initial: 1, save: () => 1, load() { if (armed) { armed = false; throw new Error('a part that cannot load'); } } });
         for (let i = 0; i < 60; i++) E.dev.step(1 / 60, { render: false, describe: false });
         E.saves.save('s'); await E.saves.flush();
         crate.body.setLinvel({ x: 7, y: 0, z: 0 }, true);
@@ -196,7 +196,7 @@ export const specs = [
         E.quests.define('q', { title: 'Q', steps: [{ text: 'go', target: { x: 3, y: 0, z: 4 }, done: () => false }] });
         E.quests.start('q');
         let armed = false;
-        E.saves.define('mapBad', { save: () => 1, load() { if (armed) { armed = false; throw new Error('a part that cannot load'); } } });
+        E.saves.define('mapBad', { initial: 1, save: () => 1, load() { if (armed) { armed = false; throw new Error('a part that cannot load'); } } });
         E.dev.step(1 / 60);
         E.saves.save('s'); await E.saves.flush();
         const before = E.describe().hud.markers.length;

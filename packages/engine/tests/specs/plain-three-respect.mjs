@@ -69,7 +69,9 @@ export const specs = [
       const want = ['shadow-accessors', 'scene-add-hook', 'mesh-material-accessor', 'renderer-render', 'light-idle-shadow', 'node-twin-dress', 'node-builder-hook', 'webgpu-record-sweep', 'batching-draw-walk'];
       check('threePatches lists every change (class, objects, renderer) with scope and what is lost', want.every(id => ids.includes(id)) && r.patches.every(p => p.scope && p.lost),
         JSON.stringify(r.patches.map(p => [p.id, p.scope, p.offable])));
-      check('those that cannot be undone say so (offable false): node-twin-dress, occlusion-layers-test', r.patches.filter(p => !p.offable).map(p => p.id).sort().join() === 'node-twin-dress,occlusion-layers-test', JSON.stringify(r.patches.filter(p => !p.offable)));
+      const required = ['node-twin-dress', 'occlusion-layers-test', 'occlusion-readback'];
+      check('material conversion, layer filtering and pending query cleanup declare that they cannot be switched off separately',
+        r.patches.filter(p => !p.offable).map(p => p.id).sort().join() === required.join(), JSON.stringify(r.patches.filter(p => !p.offable)));
     },
   },
   {

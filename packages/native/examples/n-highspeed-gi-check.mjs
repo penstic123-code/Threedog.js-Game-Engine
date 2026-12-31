@@ -12,7 +12,7 @@ import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { build: buildCourtyard } = await import('../scene/courtyard-hall.js');
 const { staticDaylight } = await import('../tools/staticDaylight.mjs');
 const { exposureToEv100 } = await import('../../engine/render/units.js');
@@ -253,7 +253,7 @@ async function readLin(engine) {
 async function runGiOff(route) {
   const fixture = buildColonnadedAvenue();
   const w = 640, h = 360;
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'n-gi-off', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', exposure: { ev100: FIXED_EV100 }, log: false },
   });
@@ -310,7 +310,7 @@ async function runGiOff(route) {
 async function runN1RasterAuto(route) {
   const fixture = buildColonnadedAvenue();
   const w = 640, h = 360;
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     brickGi: true, title: 'n1-raster-auto', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', exposure: { ev100: FIXED_EV100 }, log: false },
   });
@@ -559,7 +559,7 @@ function buildEdgeCaseRoom() {
 async function runN3EdgeCasesForMode(label, ddgi) {
   const room = buildEdgeCaseRoom();
   const w = 320, h = 180;
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     brickGi: !ddgi, title: `n3-${label}`, width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi, upscaler: 'off', exposure: { ev100: FIXED_EV100 }, log: false },
   });
@@ -641,7 +641,7 @@ async function runN3EdgeCasesForMode(label, ddgi) {
 async function runN4Ddgi(route) {
   const fixture = buildColonnadedAvenue();
   const w = 640, h = 360;
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'n4-ddgi-480m', width: w, height: h, headless: true, lights: false,
     quality: { preset: 'low', rt: false, ddgi: true, upscaler: 'off', exposure: { ev100: FIXED_EV100 }, log: false },
   });
@@ -752,7 +752,7 @@ async function runF014StaticViews() {
         preset: 'low', rt: false, ddgi: true, upscaler: 'off', log: false,
         ...(mode === 'fixed' ? { exposure: { ev100: FIXED_EV100 } } : {}),
       };
-      const engine = createEngine({ tools: true, autoExposure: mode === 'auto', title: `f014-${camKey}-${mode}`, width: cw, height: ch, headless: true, lights: false, quality: qOpts });
+      const engine = standaloneQuality({ tools: true, autoExposure: mode === 'auto', title: `f014-${camKey}-${mode}`, width: cw, height: ch, headless: true, lights: false, quality: qOpts });
       try {
         await engine.start();
         if (beforeRender) await beforeRender(engine.renderer);

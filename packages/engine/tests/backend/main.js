@@ -322,6 +322,8 @@ window.releaseCases = async () => {
   const base = records(e);
   const spawn = () => { const ms = []; for (let i = 0; i < 12; i++) { const m = new THREE.Mesh(new THREE.BoxGeometry(), mat); m.frustumCulled = false; ms.push(m); e.scene.add(m); } e.gfx.renderOnce(); return ms; };
   let ms = spawn(); out.drawn = records(e) - base;
+  const targets = new Set(ms);
+  out.drawnObjects = new Set([...e.renderer._objects._renderObjects].map(ro => ro.object).filter(o => targets.has(o))).size;
   for (const m of ms) { m.removeFromParent(); m.geometry.dispose(); }
   e.gfx.renderOnce(); out.plainDrop = records(e) - base;
   const sweep = g => { g._records.sweepNow(); g._records.sweepNow(); };   // both, as a mesh must stay out across two

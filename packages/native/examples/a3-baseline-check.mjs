@@ -182,10 +182,10 @@ function getActualPath(engine, mode) {
   return {
     mode,
     preset: q.preset ?? 'low',
-    rt: q.rt ?? false,
-    upscaler: q.upscaler ?? 'off',
-    ddgi: q.gi?.ddgi ? { active: true, memoryMB: q.gi.ddgi.memoryMB ?? null, clears: q.gi.ddgi.clears ?? null } : { active: false },
-    giMethod: q.gi?.method ?? (mode === 'ddgi' ? 'ddgi' : 'raster'),
+    rt: ['rays','pathtrace'].includes(q.path?.path),
+    upscaler: q.levers?.upscaleMode ?? 'off',
+    ddgi: { active:!!q.ddgi },
+    giMethod: q.path?.giState?.state ?? 'unknown',
   };
 }
 
@@ -208,7 +208,7 @@ async function runWithEngine(spec, mode, fn) {
     engine.scene = scene;
     engine.camera = camera;
     setCameraSpec(camera, spec.cameras[spec.heroCam]);
-    await engine.quality.prepare(scene, camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
     const adapter = engine.renderer.backend?.adapter ?? 'unknown';
     const driverInfo = engine.renderer.backend?.adapterInfo ?? native.adapterInfo?.() ?? null;
     const actualPath = getActualPath(engine, mode);

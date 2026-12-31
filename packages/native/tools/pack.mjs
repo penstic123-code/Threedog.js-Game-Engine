@@ -47,6 +47,7 @@ process.stdout.write(bakeRun.stdout);
 for (const m of bakeRun.stdout.matchAll(/^(?:baked|cache hit)\s+(.+?)\s+->\s+([0-9a-f]+)/gm)) baked.set(m[1], m[2]);
 for (const m of (bakeRun.stderr || '').matchAll(/^failed\s+(.+)$/gm)) bakeFailed.push(m[1].trim());
 if (bakeRun.status !== 0 && !bakeFailed.length) { console.error(bakeRun.stderr || bakeRun.stdout); process.exit(1); }
+const rawModels=new Set();
 const bakedSources = new Set([...baked.keys()].filter(k => !isAbsolute(k) && !k.startsWith('..')).map(k => resolve(gameDir, k).toLowerCase()));
 
 // ---- 1. trace the JS the game imports ------------------------------------------------------------------------------------------
@@ -166,6 +167,8 @@ async function trace(id, source) {
     if (html && !script) throw Error('native UI host has no module script');
     result = scanModule(script, virtual || html || isModule(id), infer ? spec => entryKind(id, spec) : undefined);
   } catch (e) { throw new Error(`cannot parse ${where}: ${e.message}`, { cause: e }); }
+  if (!relative(gameDir,id).startsWith('..') && !id.includes(sep+'node_modules'+sep))
+    for (const source of result.rawModels) rawModels.add(source);
   for (const feature of result.selected) selected.add(feature);
   if (result.graphics?.seen) {
     graphics.seen = true;
@@ -270,6 +273,19 @@ function addDir(d, uvFiles = null) {
     if (e.isDirectory()) { if (p.toLowerCase() !== destination.toLowerCase()) addDir(p, e.name === 'uv1' ? include : null); }   // Windows paths: case-insensitive
     else if (!bakedSources.has(p.toLowerCase()) && (!include || include(e.name)) && (!uvFiles || uvFiles('uv1/' + e.name))) files.add(p);   // a baked source stays out: the package has its baked copy
   }
+}
+// A raw copy reads the source even if another copy was baked. For a
+// computed path, keep the source set rather than guessing from filenames.
+if (rawModels.has(null)) {
+  console.warn('[3Dog] Dynamic raw model path. Keeping original model files alongside baked assets.');
+  bakedSources.clear();
+}
+for (const source of rawModels) if (source!==null) {
+  const full=resolve(gameDir,source);
+  if (!bakedSources.has(full.toLowerCase())) continue;
+  if (!existsSync(full)) throw Error('Missing raw model source: '+source);
+  bakedSources.delete(full.toLowerCase());
+  files.add(full);
 }
 addDir(gameDir);
 

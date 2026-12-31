@@ -10,7 +10,7 @@ import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { runFrames } = await import('../src/scripted.js');
 const { staticDaylight } = await import('../tools/staticDaylight.mjs');
 const { reflections } = await import('../../post-effects/threeNodes.js');
@@ -234,7 +234,7 @@ async function runC1() {
         log: false,
         ...(expMode === 'fixed' ? { exposure: { ev100: EV100 } } : {}),
       };
-      const engine = createEngine({
+      const engine = standaloneQuality({
         title: `c1-${giMode}-${expMode}`,
         width: W,
         height: H,
@@ -314,7 +314,7 @@ async function runC1() {
   {
     const w = 320;
     const h = 180;
-    const engine = createEngine({
+    const engine = standaloneQuality({
       brickGi: true,
       title: 'c1-isolation',
       width: w,
@@ -419,7 +419,7 @@ async function runC1() {
     const w = 320;
     const h = 180;
     const sky = makeUniformEnv(2.0);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'c1-sealed-ddgi',
       width: w,
       height: h,
@@ -459,7 +459,7 @@ async function runC1() {
     const w = 320;
     const h = 180;
     const sky = makeUniformEnv(0.15, 0.25, 0.45);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'c1-moving-cube-gi',
       width: w,
       height: h,
@@ -528,7 +528,7 @@ async function runC2() {
     const H = 540;
     const { scene, camera, step, beforeRender } = buildCourtyard({ cam: 'hall', sunMove: true });
     const daylight = staticDaylight(scene);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'c2-courtyard-shadows',
       width: W,
       height: H,
@@ -619,7 +619,7 @@ async function runC2() {
   {
     const W = 320;
     const H = 180;
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'c2-dynamic-casters',
       width: W,
       height: H,
@@ -774,7 +774,7 @@ async function runC2() {
   async function runSealedSun100(shadowSideMode) {
     const W = 320;
     const H = 180;
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: `c2-sealed-sun100-${shadowSideMode}`,
       width: W,
       height: H,
@@ -839,7 +839,7 @@ async function runC3(brassCache) {
   {
     const W = 320;
     const H = 180;
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'c3-ao-isolation',
       width: W,
       height: H,
@@ -934,7 +934,7 @@ async function runC3(brassCache) {
     const W = 480;
     const H = 270;
     const sky = skyGround(0x2878ff, 0x3b2416, 1.5);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       brickGi: !isDDGI,
       title: `c3-rough-sweep-${giMode}`,
       width: W,
@@ -1032,7 +1032,7 @@ async function runC3(brassCache) {
     const H = 540;
     const { scene, camera, beforeRender } = buildCourtyard({ cam: 'exterior' });
     const daylight = staticDaylight(scene);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       brickGi: !isDDGI,
       title: `c3-ext-brass-${giMode}`,
       width: W,
@@ -1077,7 +1077,7 @@ async function runC3(brassCache) {
     const H = 360;
     const { scene, camera, beforeRender } = buildCourtyard({ cam: 'hall' });
     const daylight = staticDaylight(scene);
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'c3-ssr-pan',
       width: W,
       height: H,

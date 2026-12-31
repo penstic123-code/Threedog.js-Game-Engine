@@ -163,7 +163,7 @@ async function compare(camera, waterView, shading, projection) {
   camera.lookAt(center);
   camera.updateMatrixWorld(true);
   engine.camera = camera;
-  await engine.quality.prepare(scene, camera);
+  await runFrames(engine,1);
 
   const modes = mode === '--baseline-only' ? ['view'] : ['view', 'scene'];
   for (const by of modes) {
@@ -215,7 +215,7 @@ try {
   engine.renderer.toneMappingExposure = 1;
   assert.equal(engine.renderer.backend.isNativeBackend, true);
   assert.equal(engine.renderer.reversedDepthBuffer, true);
-  assert.equal(engine.quality.caps.path, 'raster');
+  assert.equal(engine.quality.describe().path.path, 'raster');
   assert.equal(engine.gfx.post.active, false);
   const waterView = engine.gfx.water;
   const { body } = engine.ground.addWater({ position: [0, 0, 0], level: 0.1, halfWidth: 6, halfDepth: 8 });

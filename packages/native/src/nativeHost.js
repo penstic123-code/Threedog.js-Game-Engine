@@ -99,8 +99,17 @@ export class WebWorkerShim {
       this['on' + type]?.(ev);
       for (const fn of listeners) if (set.has(fn)) fn(ev);
     };
+    this._ended = false;
+    const fail = e => {
+      if (this._ended) return;
+      this._ended = true;
+      emit('error', { message: e.message || String(e), error: e, preventDefault() {} });
+    };
     this._w.on('message', d => emit('message', { data: d }));
-    this._w.on('error', e => emit('error', { message: e.message || String(e), error: e, preventDefault() {} }));
+    this._w.on('error', fail);
+    // A worker can exit without throwing, even with code zero. Notify the
+    // lane once so it can retire the slot and recover outstanding tasks.
+    this._w.on('exit', code => { if (!this._ended) fail(new Error('Worker exited unexpectedly (' + code + ')')); });
     this._w.on('messageerror', () => emit('messageerror', {}));
   }
   addEventListener(type, fn, opts) {
@@ -122,6 +131,7 @@ export class WebWorkerShim {
   }
   postMessage(m, transfer = []) { this._w.postMessage(m, transfer); }
   terminate() {
+    this._ended = true;
     for (const removers of Object.values(this._removers)) for (const remove of removers.values()) remove();
     this.onmessage = this.onerror = this.onmessageerror = null;
     return this._w.terminate();
@@ -221,6 +231,7 @@ export function createNativeHost(opts) {
   const uiHost = createNativeUIHost({ headless: opts.headless, devRoot: opts.devRoot, getSize: opts.getSize });
 
   return {
+    nativeFrames: !!opts.nativeFrames,
     params: () => new URLSearchParams(query),
     setParams: q => { query = new URLSearchParams(q); },
     href: () => pathToFileURL(resolve(baseDir, 'index.html')).href,

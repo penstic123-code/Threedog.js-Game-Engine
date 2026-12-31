@@ -206,12 +206,26 @@ export const specs = [
         const { B } = await window.__bt();
         const T = __threedogThree, g = new T.BoxGeometry(0.4, 0.4, 0.4), m = new T.MeshStandardMaterial(), p = engine.players.local.character.position;
         const mine = [], opted = [];
+        // Count across all shadow variants. The draw key includes both shadow
+        // flags; a geometry/material-only lookup silently missed every entry.
+        const plainCount = gg => {
+          const prefix = `${gg.id}|${m.id}|`;
+          let n = 0;
+          for (const [key, item] of B.plain) if (key.startsWith(prefix)) n += item.n;
+          return n;
+        };
         for (let i = 0; i < 12; i++) { const x = new T.Mesh(g, m); x.position.set(p.x + 3 + i * 0.6, p.y + 40, p.z + 3); (i % 2 ? engine.scene : engine).add(x); mine.push(x); }
         engine.dev.step(0.05); engine.dev.step(0.05);
         const rc = new T.Raycaster(new T.Vector3(mine[0].position.x, p.y + 60, mine[0].position.z), new T.Vector3(0, -1, 0));
         rc.camera = engine.camera;
         const own = { layer0: mine.every(x => x.layers.mask === 1 && !B.of(x).length), hit: rc.intersectObjects(engine.scene.children, true)[0]?.object === mine[0],
-          hint: B.stats.hint ?? null, counted: B.plain.get(`${g.id}|${m.id}`)?.n ?? 0, perf: /userData\.batch = true/.test(engine.dev.inspect.perf().text) };
+          hint: B.stats.hint ?? null, counted: plainCount(g), perf: /userData\.batch = true/.test(engine.dev.inspect.perf().text) };
+        const caster = new T.Mesh(g, m);
+        caster.castShadow = true;
+        caster.position.copy(mine[0].position);
+        engine.add(caster);
+        engine.dev.step(0.05);
+        own.split = plainCount(g) === 13 && B.counted.get(caster)?.[0] !== B.counted.get(mine[0])?.[0] && B.stats.hint === own.hint;
         const g2 = new T.BoxGeometry(0.2, 0.2, 0.2);
         for (let i = 0; i < 12; i++) { const x = new T.Mesh(g2, m); x.position.set(p.x + 3 + i * 0.6, p.y, p.z + 5); x.userData.batch = true; engine.scene.add(x); opted.push(x); }
         engine.dev.step(0.05); engine.dev.step(0.05);
@@ -220,19 +234,21 @@ export const specs = [
         const g3 = new T.BoxGeometry(0.3, 0.3, 0.3), g4 = new T.BoxGeometry(0.25, 0.25, 0.25), refused = [];
         for (let i = 0; i < 12; i++) {
           const inst = new T.InstancedMesh(g3, m, 1); inst.position.set(p.x + 3 + i * 0.6, p.y + 40, p.z + 7);
-          const anim = new T.Group(); anim.add(new T.Mesh(g4, m)); anim.animations = [new T.AnimationClip('idle', 1, [new T.VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 0, 1, 0])])];   // the clip moves the root: refused whole anim.position.set(p.x + 3 + i * 0.6, p.y + 40, p.z + 9);
+          const anim = new T.Group(); anim.add(new T.Mesh(g4, m)); anim.animations = [new T.AnimationClip('idle', 1, [new T.VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 0, 1, 0])])];   // the clip moves the root: refused whole
+          anim.position.set(p.x + 3 + i * 0.6, p.y + 40, p.z + 9);
           engine.add(inst); engine.add(anim); refused.push(inst, anim);
         }
         engine.dev.step(0.05); engine.dev.step(0.05);
-        opt.refusedCounted = [g3, g4].map(gg => B.plain.get(`${gg.id}|${m.id}`)?.n ?? 0);
-        for (const x of [...mine, ...opted, ...refused]) engine.remove(x);
+        opt.refusedCounted = [g3, g4].map(plainCount);
+        for (const x of [...mine, caster, ...opted, ...refused]) engine.remove(x);
         engine.dev.step(0.05);
-        return { own, opt, after: B.plain.has(`${g.id}|${m.id}`) };
+        return { own, opt, after: plainCount(g) > 0 };
       } catch (err) { return { err: String(err.stack) }; } });
       if (r.err) { check('runs without error', false, r.err); return; }
       check('12 identical game meshes (scene.add and engine.add) are not batched: layer 0, no instance', r.own.layer0, JSON.stringify(r.own));
       check('a plain THREE.Raycaster over the scene hits the game mesh itself', r.own.hit, JSON.stringify(r.own));
       check('dev hint in batching.stats and inspect.perf() names userData.batch = true', r.own.counted === 12 && /userData\.batch = true/.test(r.own.hint) && r.own.perf, JSON.stringify(r.own));
+      check('an incompatible shadow caster counts separately without inflating the hint', r.own.split, JSON.stringify(r.own));
       check('userData.batch = true opts game meshes in (batched)', r.opt.batched, JSON.stringify(r.opt));
       check('instanced and animated game roots (which batching refuses) do not count toward the hint', r.opt.refusedCounted.every(n => n === 0), JSON.stringify(r.opt));
       check('removed game meshes no longer count toward the hint', r.after === false, String(r.after));

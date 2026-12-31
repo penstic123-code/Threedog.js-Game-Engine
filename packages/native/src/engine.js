@@ -5,17 +5,21 @@ import { Engine } from '../../engine/core/engine/Engine.js';
 import { createRequire } from 'node:module';
 import { codedError, coded } from '../../engine/core/base/errorHints.js';
 import { reportError } from '../../engine/core/base/errors.js';
-import { backendName, freshFrame } from '../../engine/render/backend.js';
+import { backendName } from '../../engine/render/backend.js';
 import { nativePostDriver } from './quality/postDriver.js';
 import { exposureAttribution } from './quality/exposurePriority.js';
 import { managedScene, launchPolicy, nativePicture, sunAttribution } from './picturePolicy.js';
+import { attachRenderWorld, prepareRenderWorldSwap } from './scene/residentViews.js';
 import { createNativeHost } from './nativeHost.js';
+import { WorkBudget } from './workBudget.js';
 import NativeRenderer from './NativeRenderer.js';
 import { assertSingleThreeScene } from './singleThreeGuard.js';
 import { transformHint } from './scene/transformHint.js';
-import { routeWindowEvent } from './NativeBackend.js';
+import NativeBackend, { routeWindowEvent } from './NativeBackend.js';
 import { bindings, selectedFeatures } from './services.js';
 const load = createRequire(import.meta.url);
+const rendererReadback = NativeRenderer.prototype.getArrayBufferAsync;
+const backendReadback = NativeBackend.prototype.getArrayBufferAsync;
 
 function resolveServices(options, metaFn = null) {
   const services = {};
@@ -44,8 +48,8 @@ import { updateRaytracingScene } from './raytracing.js';
 import { bridgeAvailable, invalidateScreen, startDevBridge } from './host/devBridge.js';
 import { NativeFrameGen } from './framegen.js';
 import { resolveExposure } from './quality/exposurePost.js';
-import { Quality, defaultRays, devicePreset, resolveMethod, methodChoices, invalidateSceneMaterials } from './quality.js';
-import { compileForFrame } from '../../engine/render/passCompile.js';
+import { ALL_RAY_EFFECTS, RAY_EFFECTS } from './quality/options.js';
+import { qualityBoolean, resolveFrameRays, devicePreset, probeCaps, methodChoices, probeChoice, pickUpscaleMode, presetForShare, RES } from './quality/resolve.js';
 import { PRESETS, forcedPreset, hasPreset } from '../../engine/render/graphics.js';
 import { native } from './addon.js';
 import { saveFrame } from './png.js';
@@ -53,7 +57,6 @@ import { frameCapture } from './frameCapture.js';
 import { NativeAssets } from './assets/assets.js';
 import { createFaults } from './faults.js';
 import { gameDir } from './saveStoreFs.js';
-import { resolvePostBuffers } from './quality/postBuffers.js';
 import { indirectInputs } from '../../engine/render/probes.js';
 import { responseOwner } from '../../engine/render/terms.js';
 import { describeColor } from '../../engine/core/inspect/describeRender.js';
@@ -72,6 +75,7 @@ export function createEngine(rawInput = {}) {
   const managed = !!inputObj[managedScene];
   const {
     title = 'threedog-native',
+    sceneContract = 'resident',
     name,
     width = 1280,
     height = 720,
@@ -93,7 +97,7 @@ export function createEngine(rawInput = {}) {
     data = false,
     brickGi = false,
     capacity = 1024,
-    target = 'js',
+    target,
     assets: assetsOpt = {},
     saveDir: saveDirIn,
     storeOpts,
@@ -112,33 +116,51 @@ export function createEngine(rawInput = {}) {
   // Validate synchronously so misuse fails before creating a renderer or host.
   // Resolve once for the host, store, crash reports and bridge. Keep legacy projects on their existing path.
   const gameName = engineOpts.saveKey ?? (name || title);
+  if (sceneContract !== 'three' && sceneContract !== 'resident')
+    throw codedError('native-scene-contract', "sceneContract expects 'three' or 'resident'", TypeError);
+  if (!draw && (native.residentMotionSlots !== true || native.sceneFrameVersion !== 11))
+    throw codedError('native-scene-contract', 'Resident scenes require the matching Native addon. Rebuild or update the runtime.');
   const QUALITY_TOP_KEYS = ['rt', 'preset', 'upscaler', 'restir', 'regir', 'ddgi'].filter(k => k in engineOpts);
   if (QUALITY_TOP_KEYS.length) {
     const sample = QUALITY_TOP_KEYS.map(k => `${k}: ${JSON.stringify(engineOpts[k])}`).join(', ');
     throw codedError('native-quality-option', `createEngine({ ${QUALITY_TOP_KEYS.join(', ')} }): graphics/RT knobs belong inside 'quality', not at top level. Fix: createEngine({ quality: { ${sample} } })`, TypeError);
   }
   if (!(typeof quality === 'string' || (quality && typeof quality === 'object' && !Array.isArray(quality)))) {
-    throw codedError('native-quality-option', `createEngine({ quality: ${JSON.stringify(quality)} }): quality is 'auto', a preset name (${Object.keys(PRESETS).join(' | ')}) or an options object { preset, rt, upscaler, ... }. A game that draws the picture itself passes draw: (scene, camera) => { ... } instead`, TypeError);
+    throw codedError('native-quality-option', `createEngine({ quality: ${JSON.stringify(quality)} }): quality is 'auto', a preset name (${Object.keys(PRESETS).join(' | ')}) or an options object { preset, rt, upscaler, ... }. Native games use the resident raster frame`, TypeError);
   }
   if (typeof quality === 'object' && 'tier' in quality) throw codedError('native-quality-option', "createEngine({ quality: { tier } }): tiers are gone, the preset is { preset: 'low' | 'medium' | 'high' | 'ultra' } (the engine's graphics presets, render/graphics.js)", TypeError);
   const presetAsked = typeof quality === 'string' ? quality : quality.preset ?? 'auto';
   if (presetAsked !== 'auto' && !hasPreset(PRESETS, presetAsked)) throw codedError('native-quality-option', `createEngine({ quality }): unknown preset '${String(presetAsked)}' (expected auto | ${Object.keys(PRESETS).join(' | ')})`, TypeError);
   if (typeof quality === 'object') {
-    if (quality.rt !== undefined && typeof quality.rt !== 'boolean') throw codedError('native-quality-option', 'quality.rt expects a boolean (true or false)', TypeError);
+    if(quality.planarReflections!==undefined) qualityBoolean('planarReflections',quality.planarReflections);
+    if(quality.ddgi!==undefined) qualityBoolean('ddgi',quality.ddgi);
+    if(quality.sceneColor!=null && typeof quality.sceneColor!=='function') throw codedError('native-quality-option','quality.sceneColor expects a TSL builder',TypeError);
     resolveExposure(quality.exposure);
   }
   if (draw !== null && typeof draw !== 'function') {
     throw codedError('native-quality-option', `createEngine({ draw }): draw is a function (scene, camera) that draws the frame, got ${typeof draw}`, TypeError);
   }
 
+  if (launchMeta && draw) throw codedError('native-scene-contract','runGame owns the frame. Custom draw callbacks require a standalone renderer.');
   const qualityOpts = typeof quality === 'string' ? {} : { ...quality };
   delete qualityOpts.preset;
-  // the render path and upscaler: methods, not precisions (the presets never pick them); the shared points hold what the player or the game asked for, switchQuality applies it.
-  // `method` is what runs: the request fallen back along the chain the card allows (quality.js resolveMethod), set once the card is known (onBoot) and after every switch
-  const method = { rt: qualityOpts.rt ?? defaultRays(), upscaler: qualityOpts.upscaler ?? 'auto' };
+  if (!draw) {
+    for (const key of ['restir','regir']) {
+      if (![undefined,null,false,'auto','off'].includes(qualityOpts[key]))
+        throw codedError('native-quality-unsupported', 'quality.'+key+' is unavailable for Native game frames. Omit it or use auto.');
+    }
+    if (qualityOpts.giPass && !['ddgi','none','off','auto'].includes(qualityOpts.giPass))
+      throw codedError('native-quality-unsupported','Unsupported Native quality.giPass '+String(qualityOpts.giPass)+'. Use quality.ddgi or quality.rt.');
+    if (qualityOpts.giPass==='auto') delete qualityOpts.giPass;
+  }
+  // Requested settings are diagnostic input. Only executable methods are reported as running.
+  let progressive=qualityOpts.rt==='pathtrace';
+  let selected=resolveFrameRays(qualityOpts.rt);
+  let planar=qualityOpts.planarReflections??true;
+  const requested = { rt: !launchMeta?.cliNoRt && !!selected, upscaler: qualityOpts.upscaler ?? 'auto' };
+  const method = { rt:false, upscaler:'off' };
   const rtBase = launchMeta?.cliNoRt ? '--no-rt' : qualityOpts.rt !== undefined ? 'quality.rt' : 'default';
   delete qualityOpts.rt; delete qualityOpts.upscaler;
-  qualityOpts.postBuffers = resolvePostBuffers(qualityOpts.postBuffers);
   // Sampling is independent of palette ownership. Explicit filtering still wins.
   const filtering = qualityOpts.anisotropy ?? 'auto';
   if (filtering !== 'auto' && !(Number.isInteger(filtering) && filtering >= 1 && filtering <= 16))
@@ -178,24 +200,13 @@ export function createEngine(rawInput = {}) {
     step: 0,
     evidenceSource: 'direct',
   })));
-  let curW = width, curH = height, renderCount = 0, bridge = null, disposing = null, drawPostNoticed = false;
+  let curW = width, curH = height, renderCount = 0, bridge = null, disposing = null;
   const resizeHandlers = new Set();
-  // Normalize feature requests BEFORE device creation so read-only raster / draw runs never initialize Streamline/DLSS/FSR3.
-  const wantFrameGen = !headlessFlag && frameGen === true;
-  const wantRt = !draw && !!method.rt;
-  const wantUpscaler = draw ? 'off' : method.upscaler;
-  const wantDlss = !draw && (wantUpscaler === 'auto' || wantUpscaler === 'dlss');
-  const wantDlssRR = wantRt;
-  const wantStreamline = !warp && (wantDlss || wantDlssRR || wantFrameGen);
-  // reversed depth like the browser host (core/engine/browserHost.js): float depth 1 at near, so faces 1 m apart at 10 km still sort; the upscalers and
-  // native passes read the direction from renderer.reversedDepthBuffer
   const renderer = new NativeRenderer({
-    width, height, warp, windowed: !headlessFlag, streamline: wantStreamline, frameGen: wantFrameGen, reversedDepthBuffer: true,
+    width, height, warp, windowed: !headlessFlag, streamline:!warp && (requested.upscaler==='dlss' || !!frameGen),
+    frameGen:!!frameGen && !headlessFlag, reversedDepthBuffer:true,
   });
-  // Streamline's slInit (plugin signature checks, NGX requirements) needs no device: start on a native worker ONLY for features explicitly requested.
-  if (wantStreamline) {
-    native.slStart({ dlss: wantDlss, dlssRR: wantDlssRR, frameGen: wantFrameGen });
-  }
+  if (launchMeta?.optimizations) renderer._nativeDrawing.policy = launchMeta.optimizations;
   const sdl = sdlDevices({
     get width() { return curW; },
     get height() { return curH; },
@@ -205,66 +216,31 @@ export function createEngine(rawInput = {}) {
     keyLayout: addonKeyLayout(native),
   });
 
-  const hasReadingAssets = () => engine.assets.tasks().some(t => t.what === 'reading');
-  // prepares the quality pipeline for the scene
-  const prepareOf = q => q.prepare(engine.scene, engine.camera);
-
-  // host.drawReady: the quality pipeline prepares in the background; the frame it is not ready for is not drawn (fixed steps and frame hooks go on).
-  // The one preparation in flight is kept here (asked again every frame, and a render path switch waits for it before it disposes the Quality it belongs to).
-  // booting and hostPreparing serialize dispose() against async startup work.
-  let parked = null, drawing = false;
-  let preparing = null, switching = null, booting = null, hostPreparing = null;
-  const prepareQuality = () => {
-    if (draw) return null;
-    if (preparing) return preparing;
-    if (disposing || engine.phase === 'disposed') return null;
-    const q = engine.quality;
-    if (!q || q.pending || q.prepared || hasReadingAssets()) return null;
-    return preparing = prepareOf(q).finally(() => { preparing = null; });
-  };
+  let booting = null, hostPreparing = null;
+  const wantedMethod = () => ({ rt:!!engine.mod.get('render.rayTracing').value(), upscaler:engine.mod.get('render.upscaler').value() });
   let photos;
   // Only completed main views can back a pixel query. The dev bridge also
   // compares camera poses after temporary captures, without per-frame allocations.
   const screen = { tick: null, frame: 0, view: null, observe: serviceOptions.tools, sample: null };
-  let scenePasses = 0;
-  function observePass(ctx, desc) {
-    const pass = engine.quality?.scenePass;
-    if (!pass || ctx.renderTarget !== pass.renderTarget) return;
-    // Multi-view draws and changing viewports do not have one projection for the whole buffer.
-    screen.sample = ++scenePasses === 1 ? pass._captureView(ctx, desc) : null;
-  }
-  const drawReady = () => switching ?? prepareQuality();   // a render path or upscaler switch is rebuilding Quality: the window keeps the last picture
-
-  // 光追场景（TLAS、灯表、光线 uniform）在 onBeforeDraw 回调之后、场景 pass 之前同步一次，光线看到的就是本帧要画的姿态。
-  // 画质管线（Quality.render）自己在它的 draw 开头同步；游戏自己画（draw）或裸 renderer 的路径在这里同步
-  const drawScene = (s, c) => {
-    drawing = true;
-    try { return drawView(s, c); }
-    finally { drawing = false; }
-  };
-  const drawView = (s, c) => {
-    if (!draw && engine.quality) { engine.quality.render(s, c); return; }
-    updateRaytracingScene(renderer, s, { camera: c });
-    if (draw) draw(s, c);
-    else renderer.render(s, c);
-  };
-
-  // host.render: draws the picture (into targetRt when given). The frame's other work (node frame, hooks, clocks) is core's (loop.js _render); presenting is host.present
+  // Managed draws always target the host framebuffer. A standalone tool may
+  // explicitly supply its own draw, but a failed game frame never calls it.
   function render(_engine, _dt, targetRt = null) {
     if (disposing || engine.phase === 'disposed') return;
-    renderer.framesDriven = true;   // from the first engine frame on core opens every frame (freshFrame in loop.js _render), render() must not open a second one. start() already runs engine frames, so a tool that then calls quality.render itself opens each frame with renderer.beginFrame()
-    if (targetRt !== null) {
+    renderer.framesDriven = true;
+    if (screen.observe) invalidateScreen(engine);
+    if (draw) {
       const prev = renderer.getRenderTarget();
-      renderer.setRenderTarget(targetRt);
-      try { drawScene(engine.scene, engine.camera); } finally { renderer.setRenderTarget(prev); }
-    } else if (screen.observe) {
-      invalidateScreen(engine);
-      scenePasses = 0;
-      renderer.backend._observePass = observePass;
-      try { engine.frameGen.drawFrame(engine.scene, engine.camera, drawScene); }
-      finally { renderer.backend._observePass = null; }
+      if (targetRt) renderer.setRenderTarget(targetRt);
+      try {
+        updateRaytracingScene(renderer,engine.scene,{camera:engine.camera});
+        draw(engine.scene,engine.camera);
+      } finally { if (targetRt) renderer.setRenderTarget(prev); }
     } else {
-      engine.frameGen.drawFrame(engine.scene, engine.camera, drawScene);
+      if (targetRt) throw codedError('native-scene-contract','Native game frames require the host surface');
+      const markers=engine.frameGen.active;
+      if (markers) engine.frameGen._beginSubmit();
+      try { renderer._worldViews.renderGame(engine); }
+      finally { if (markers) engine.frameGen._mark('renderEnd'); }
     }
     faults.renderOk();   // a draw that threw never gets here: core's soft report (host.reportSoft) counted it
     renderCount++;
@@ -302,131 +278,128 @@ export function createEngine(rawInput = {}) {
     engine.ui._poll?.();
   }
 
-  // The graphics levels Quality reads every frame: the engine's own points (render/graphics.js; the preset, the player's pick, or an effect of the game that lives in the table), renderScale
-  // as the share of the whole ratio render.pixelRatio holds. Native passes can run
-  // without a matching optional module (e.g. DDGI without brick GI). In that
-  // case read the active preset; a live point still owns overrides and auto steps.
-  const gfxSettings = () => {
-    const q = engine.gfx.quality, out = { renderScale: Math.min(1, engine.mod.get('render.pixelRatio').value() / (engine.view.adaptive.base || 1)) };
-    const preset = q.presets()[q.preset];
-    for (const k of ['shadows', 'lightShadows', 'gi']) out[k] = q.running(`gfx.${k}`) ?? preset?.[k];
-    return out;
-  };
-  const makeQuality = (m = method) => new Quality(renderer, {
-    ...qualityOpts,
-    owner: engine,
-    rt: m.rt,
-    upscaler: m.upscaler,
-    clock: ambientClock,
-    settings: gfxSettings,
-    holdShadow: l => engine._gameLights.holdShadow(l),   // the ray path's frozen shadow maps go through the engine's one writer of shadow.autoUpdate (core/scene/gameLights.js)
-    shadowSwitch: false,   // shadows.enabled is the engine's point (core defineShadows), Quality reads the flag
-    ...postDriver.sources,
-  });
-
-  // The render path and the upscaler the points ask for now. Read when a switch runs, not when it is asked for: a request made while another runs is answered by the points' value then
-  const wantedMethod = () => ({ rt: !!engine.mod.get('render.rayTracing').value(), upscaler: engine.mod.get('render.upscaler').value() });
-  const sameMethod = (a, b) => a.rt === b.rt && a.upscaler === b.upscaler;
-  // what the request runs on this card: { method, notes } (the notes are the steps down the chain and why), or { error } for a value that is no method at all (an unknown upscaler name)
-  const resolve = asked => { try { return resolveMethod(renderer, asked); } catch (err) { return { error: err }; } };
-  const SAFE = { rt: false, upscaler: 'off' };   // the least a card needs
-  // the request a build refused ({ want, why }): the points keep what the player asked for (their value is not ours to take back), the game runs `method`, and describe().renderer says so.
-  // The same request is not tried again until the points change
-  let refused = null;
-  let lastFallbacks = [];
-  const first = e => String(e?.message ?? e).split('\n')[0];
-
-  /**
-   * Make the render path (ray tracing on / off) and the upscaler the points ask for while the game runs. Quality's constructor writes process-wide state (renderer.raytracing, the ray gates, fog
-   * visibility) and remembers what was there, so the old one is disposed BEFORE the new one is built; host.drawReady holds the window on the last picture meanwhile (no black frame).
-   * Requests run one after the other, each reads the points when it starts: a quick A, B, A leaves the A that was running alone. A request the card cannot run (an upscaler it lacks) is refused
-   * before anything is taken down. Failure while building: the new one is disposed, the previous method is built again, native-quality-switch is told to the player and errors.log;
-   * if even that fails, the least a card needs (raster path, no upscaler) is built; if that fails the game stops like a failed start.
-   */
-  const switchQuality = () => {
-    const run = async () => {
-      if (disposing || engine.phase === 'disposed') return;
-      if (preparing) await preparing.catch(() => {});   // a first prepare in flight belongs to the Quality about to be disposed: it ends (or is dropped by it) before
-      if (disposing || engine.phase === 'disposed') return;
-      const old = engine.quality;
-      if (draw || !old || old.pending || faults.describe().stopped) return;
-      const asked = wantedMethod(), r = resolve(asked);
-      lastFallbacks = r.notes ?? [];
-      if (r.error) {   // no such method: refused before anything is taken down
-        refused = { want: asked, why: first(r.error) };
-        faults.switchFailed(codedError('native-quality-switch', `${JSON.stringify(asked)} cannot run, staying on ${JSON.stringify(method)}: ${first(r.error)}`));
-        return;
+  // The one game frame owner is ResidentViews. This object exposes its
+  // actual settings to inspection and assets, never a second render method.
+  function frameSettings() {
+    const exposureOpt = resolveExposure(qualityOpts.exposure);
+    const limitations = new Set();
+    if (frameGen && headlessFlag) limitations.add('frame generation requires a window');
+    const reported = new Set();
+    function limit(note) {
+      limitations.add(note);
+      if (!packed && engineOpts.validate!==false && !reported.has(note)) {
+        reported.add(note);
+        console.warn('[3Dog] Native frame: '+note+'. See profiler.optimizations.');
       }
-      // a request that falls back to what already runs (ray tracing asked on a card without it, DLSS on one without it while none runs) builds nothing
-      if (sameMethod(r.method, method)) return;
-      const want = r.method, prev = { ...method };
-      const build = async (m, requested = false) => {
-        const q = makeQuality(m);
-        try {
-          postDriver.connect(q);
-          // the ray code is compiled into the materials by the path the renderer runs: every material builds again for the new one, compiled behind the held picture
-          invalidateSceneMaterials(engine.scene);
-          await prepareOf(q);
-          if (!disposing) await compileForFrame(renderer, engine.scene, engine.camera, engine.scene);
-          // Drop a superseded candidate before publication. Rebuild the last good
-          // configuration while the next request is resolved from current points.
-          if (disposing || (requested && !sameMethod(wantedMethod(), asked))) {
-            postDriver.detach();
-            q.dispose();
-            return false;
-          }
-        } catch (err) { postDriver.detach(); q.dispose(); throw err; }
-        engine.quality = q;
-        Object.assign(method, m);
+    }
+    const caps = probeCaps(renderer);
+    let choice = probeChoice(engine,qualityOpts.ddgi,qualityOpts.giPass,qualityOpts.giPass==='ddgi',!!launchMeta?.cliNoDdgi);
+    const rayMode=()=>!launchMeta?.cliNoRt && caps.rayHardware && wantedMethod().rt ? (progressive?2:1):0;
+    if(requested.rt && !caps.rayHardware) limitations.add('ray tracing requires hardware RayQuery');
+    let ddgiOn=choice.requested && !!caps.rayHardware;
+    if (choice.requested && !ddgiOn) limitations.add('DDGI requires hardware RayQuery');
+    const picture = { cascades:0, mirrors:0, gtao:false, fxaa:false, probes:0, exposure:null };
+    // Only resolve vendor support when the requested method changes.
+    let key,mode=null;
+    let notch=0, baseResolution='native';
+    const resolutionStep={
+      down() {
+        if (!picture.upscaler || baseResolution==='native' || RES.indexOf(baseResolution)+notch>=RES.length-1) return false;
+        notch++;
         return true;
-      };
-      engine.quality = pendingQuality();
-      try {
-        old.dispose();
-        postDriver.detach();
-        if (await build(want, true) || disposing) return;
-      } catch (err) {
-        if (disposing) return;
-        refused = { want: asked, why: first(err) };
-        lastFallbacks = [];
-        if (!old._disposed) {
-          engine.quality = old;   // teardown refused before releasing the live pipeline
-          faults.switchFailed(codedError('native-quality-switch', `cannot release the current render path: ${first(err)}`));
-          return;
-        }
-        if (old.prepared) {   // stopped partway through restoring the renderer
-          faults.switchFatal(codedError('native-quality-switch', `incomplete render path teardown: ${first(err)}`));
-          return;
-        }
-        faults.switchFailed(codedError('native-quality-switch', `switching the render path to ${JSON.stringify(want)} failed, back to ${JSON.stringify(prev)}: ${first(err)}`));
-      }
-      try { await build(prev); return; } catch (err) {
-        if (disposing) return;
-        faults.switchFailed(codedError('native-quality-switch', `the previous render path ${JSON.stringify(prev)} could not be built again, falling to the raster path without an upscaler: ${first(err)}`));
-      }
-      try { await build(SAFE); } catch (err) {
-        engine.quality = pendingQuality();   // the disposed one is not asked to prepare again every frame
-        faults.switchFatal(codedError('native-quality-switch', `no render path could be built: ${first(err)}`));
-      }
+      },
+      up() { if (notch) notch--; },
+      lowered:()=>notch>0,
+      text:()=> 'resolution preset '+baseResolution+' to '+picture.resolution
     };
-    const p = switching = (switching ?? Promise.resolve()).then(run).finally(() => {
-      if (switching !== p) return;
-      switching = null;
-      followPoints();   // the points moved while this ran: the last request is the one that counts
-    });
-    return p;
-  };
-  const followPoints = () => {
-    // Startup reads the points itself. Reconcile once on ready rather than
-    // enqueueing a switch that might wait forever if startup is cancelled.
-    if (disposing || draw || switching || !engine.ready || engine.quality?.pending || faults.describe().stopped) return;
-    const asked = wantedMethod();
-    if (refused && sameMethod(refused.want, asked)) return;
-    refused = null;
-    const r = resolve(asked);
-    if (r.error || !sameMethod(r.method, method)) switchQuality();
-    else lastFallbacks = r.notes ?? [];   // same path, new request (e.g. accepting the fallback)
-  };
+    const temporal=()=>{
+      const share=engine.gfx.quality.shareOf('renderScale');
+      const requestedMode=wantedMethod().upscaler;
+      const nativeAA=requestedMode==='auto' && share>=1 && !rayMode() &&
+        engine.mod.get('post.antialias').value()==='taa';
+      const fullScale=requestedMode==='auto' && share>=1 && !rayMode() && !nativeAA;
+      const asked=launchMeta?.cliNoUpscale || fullScale || rayMode()===2 ? 'off' : requestedMode;
+      const rr=!!rayMode() && (asked==='auto' || asked==='dlss');
+      const signature=asked+':'+rr;
+      if(signature!==key) {
+        const up=probeCaps(renderer,{rt:rr,upscaler:asked});
+        Object.assign(caps,up);
+        mode=pickUpscaleMode(up,asked);
+        key=signature;
+      }
+      const resolution=mode && (asked!=='auto' || share<1 || mode==='dlss-rr') ? presetForShare(share):'native';
+      // Avoid paying a temporal resolve on an unscaled automatic raster frame.
+      const chosen=resolution==='native' && asked==='auto'?
+        (nativeAA && mode==='dlss' && caps.dlaa===true?mode:null):mode;
+      baseResolution=resolution;
+      if (!chosen || resolution==='native' || !engine.view.adaptive.on) notch=0;
+      else notch=Math.min(notch,RES.length-1-RES.indexOf(resolution));
+      const actual=notch?RES[RES.indexOf(resolution)+notch]:resolution;
+      picture.resolution=actual;
+      return {mode:chosen,resolution:actual,fg:!!engine.frameGen.enabled};
+    };
+    const activePath = () => {
+      const lit = picture.probes>0;
+      const effects=picture.rayEffects??0;
+      const sun=!!(effects&RAY_EFFECTS.sunShadows) && !!picture.sunCast;
+      const local=!!(effects&RAY_EFFECTS.localShadows) && !!picture.localCast;
+      const rays=!!picture.rayMode, path=picture.rayMode===2?'pathtrace':rays?'rays':'raster';
+      return {
+        path, owner:'native', requested:wantedMethod().rt?(progressive?'pathtrace':'rays'):'raster', rtSource:engine._attribution.rtSource,
+        rayHardware:!!caps.rayHardware, rayUse:rays?path:lit?'ddgi-probes':'none', gtao:picture.gtao, rtSpecular:!!(effects&RAY_EFFECTS.reflections),
+        rtShadow:sun || local, rtSunShadows:sun, rtLocalShadows:local, planarReflections:picture.planar??planar, samples:picture.samples??0,
+        gi:path==='pathtrace'?'path traced indirect':lit?'ddgi (RayQuery clipmap)':'ambient and direct lighting',
+        sunShadow:sun?'ray queries':picture.cascades>1?'cascades':picture.cascades?'shadow maps':'off',
+        cascades:picture.cascades, mirrors:picture.mirrors, localLights:picture.localLights??0, antialias:picture.upscaler==='dlss' && picture.scale===1?'dlaa':picture.upscaler??(picture.fxaa?'fxaa':'off'), toneMapping:picture.toneMapping, shadowMapSize:picture.mapSize,
+        giState:{state:path==='pathtrace'?'pathtrace':lit?'ddgi':'disabled',hardware:!!caps.rayHardware,requested:choice.requested?'ddgi':'none',
+          actualPath:path,ddgiRequested:choice.requested,ddgiSource:choice.source,mounted:picture.mounted===true || path==='pathtrace',enabled:lit || path==='pathtrace',
+          updated:lit || path==='pathtrace',contributing:lit || path==='pathtrace'?null:false,bricks:null,baked:null,coveredProbes:null}
+      };
+    };
+    return {
+      caps, prepared:true, exposureOpt, limitations, limit, defaults:new Set(limitations), picture,
+      // Use the existing render.rayTracing point as the master. Switching it
+      // off temporarily keeps the last selected subset for settings restore.
+      get rt(){
+        if(!wantedMethod().rt) return false;
+        if(progressive) return 'pathtrace';
+        if(!selected || selected===ALL_RAY_EFFECTS) return true;
+        return Object.freeze(Object.fromEntries(Object.entries(RAY_EFFECTS).map(([k,b])=>[k,!!(selected&b)])));
+      },
+      set rt(value){
+        const mask=resolveFrameRays(value);
+        selected=mask;
+        progressive=value==='pathtrace';
+        engine.mod.get('render.rayTracing').setBase(!!mask);
+      },
+      get rayEffects(){return rayMode() ? selected || ALL_RAY_EFFECTS : 0;},
+      get planarReflections(){return planar;},
+      set planarReflections(value){planar=qualityBoolean('planarReflections',value);},
+      get ddgi(){return choice.requested;},
+      set ddgi(value){
+        choice=probeChoice(engine,qualityBoolean('ddgi',value),null,false,!!launchMeta?.cliNoDdgi);
+        ddgiOn=choice.requested && !!caps.rayHardware;
+        const reason='DDGI requires hardware RayQuery';
+        if(choice.requested && !ddgiOn) {this.defaults.add(reason); limit(reason);}
+        else {this.defaults.delete(reason); limitations.delete(reason);}
+      },
+      get ddgiOpt(){return choice.requested;},get ddgiOn(){return ddgiOn && rayMode()!==2;},get ddgiSource(){return choice.source;},
+      get rayMode(){return rayMode();},get usesRays(){return ddgiOn || rayMode()!==0;},
+      temporal,resolutionStep,sceneColor:qualityOpts.sceneColor,
+      _path:activePath, readExposure:async()=>picture.readExposure?.()??exposureOpt.fixed??1,
+      rayDiagnostics:null,
+      _authoredLods:{observed:0,selected:0,reduced:0,manual:0,incompatible:0,excluded:0},
+      contentChanged() { engine.renderWorld.invalidate('assets'); },
+      describe: () => ({
+        path:activePath(), preset:engine.gfx.quality.preset, ddgi:picture.probes>0, owner:'native',
+        rayDiagnostics:engine.quality.rayDiagnostics,
+        pipeline:picture.pipeline??null,
+        levers:{upscaleMode:picture.upscaler??null,upscalePreset:picture.resolution??null,renderScale:picture.scale??1}, limitations:[...limitations],
+        exposure:picture.exposure??{mode:'pending'}
+      })
+    };
+  }
+
   // the boot's steps in ms, returned to core startup (engine.dev.startup.initParts.host): where a slow cold start spends its init
   const disposedBootError = () => codedError('engine-disposed', 'engine.start(): engine.dispose() ran, so this engine will not start; a disposed engine cannot start, create a new one');
   async function onBoot() {
@@ -455,29 +428,36 @@ export function createEngine(rawInput = {}) {
         // Pure read-only snapshot (zero side effects: never probes vendor SDKs during describe() or status()!).
         get method() {
           const asked = wantedMethod();
-          return { running: draw || engine.quality?.pending ? null : { ...method }, switching: !!switching, asked, fallbacks: [...lastFallbacks], refused: refused ? { asked: refused.want, why: refused.why } : null };
+          return { running:draw || engine.quality?.pending ? null : {...method,rt:!!engine.quality?.picture?.rayMode,upscaler:engine.quality?.picture?.upscaler??'off'}, switching:false, asked,
+            fallbacks:[...(engine.quality?.limitations ?? [])], refused:null };
         },
         // what the settings menu offers for the two method points, with the reason a value cannot run here (render/graphics.js defineMethodPoints)
-        get methods() { return methodChoices(renderer, { draw: !!draw }); },
+        get methods() { return methodChoices(renderer, {draw:!!draw, nativeFrames:!draw}); }
       };
       const tsl = await import('three/tsl');
       if (disposing || engine.phase === 'disposed') return steps;
-      engine._runtime.device?.({ renderer, tsl });
+      // r188 forwards the request before its first await. Only the stock,
+      // initialized backend outside a render pass fills the target inline.
+      engine._runtime.device?.({ renderer, tsl, readbackWritesNow: r => r === renderer && r._initialized === true &&
+        r.getArrayBufferAsync === rendererReadback && r.backend._passDepth === 0 && r.backend.getArrayBufferAsync === backendReadback });
       lap('data');
-      if (!draw) {
-        const bootResolved = resolveMethod(renderer, method);
-        Object.assign(method, bootResolved.method);   // the first Quality runs the request as far as the card allows; the points keep what was asked
-        lastFallbacks = bootResolved.notes ?? [];
-      }
-      lap('upscalerProbe');
-      steps.streamline = native.slTiming();   // SL's own ms: initMs (on the worker when slStart ran), bindMs (slSetD3DDevice), waitMs (the boot waiting for the worker)
       engine.assets.open();
       if (!draw) {
-        engine.quality = makeQuality();
+        engine.quality = frameSettings();
+        if(frameGen && !headlessFlag) {
+          try {engine.frameGen.enable(typeof frameGen==='object'?frameGen:{});}
+          catch(error) {
+            const reason='frame generation unavailable ('+error.message+')';
+            engine.quality.defaults.add(reason);
+            engine.quality.limitations.add(reason);
+          }
+        }
+        engine.gfx.post._sync();
+        renderer.backend.materialAnisotropy=filtering==='auto' ? (SURFACE_TAPS[presetAsked]??8) : filtering;
         // the device's preset: the one asked for (createEngine({ quality }), else the query's ?threedog-preset), else what the card's memory holds; the engine's points
         // take it as their base (the player's settings stay above it)
         engine.gfx.quality.rebase({ preset: presetAsked === 'auto' ? forcedPreset(engine.host) ?? devicePreset(engine.quality.caps) : presetAsked });
-        postDriver.connect(engine.quality);
+
       }
       lap('quality');
       if (devAllowed && !disposing && engine.phase !== 'disposed') {
@@ -518,23 +498,9 @@ export function createEngine(rawInput = {}) {
       await engine._runtime.sync();
       if (disposing || engine.phase === 'disposed') return;
     }
-    if (!headlessFlag || engine.scene.children.length > 0) {
-      await prepareQuality();
-      if (disposing || engine.phase === 'disposed') return;
-    }
-    await engine.quality?.settle();   // content that came after an early prepare is decided before the startup compile, not in the first frame
-    if (disposing || engine.phase === 'disposed') return;
-    if (bridge && !packed && draw && !drawPostNoticed) {
-      const heldReq = engine.gfx.post.status().effects.filter(h => !h.managed && h.held);
-      if (heldReq.length) {
-        drawPostNoticed = true;
-        const names = heldReq.slice(0, 3).map(h => h.name).join(', ');
-        const extra = heldReq.length > 3 ? ` (+${heldReq.length - 3} more)` : '';
-        console.info(
-          `[threedog] render.post: ${names}${extra} requested while createEngine({ draw }) owns the frame (pipelineOwner='game-draw'). `
-          + `Keep draw to render your own post chain, or recreate the engine without draw to let Quality run engine.gfx.post.`,
-        );
-      }
+    if (!draw) {
+      await renderer._worldViews.prepareGame(engine,true);
+      for (const note of engine.quality.limitations) engine.quality.limit(note);
     }
   }
 
@@ -564,37 +530,44 @@ export function createEngine(rawInput = {}) {
     renderer,
     sdl,
     getSize: () => ({ width: curW, height: curH }),
+    nativeFrames: !draw,
     onBoot: runBoot,
     onPrepare: runPrepare,
     onShutdown: shutdown,
     createAssets: e => new NativeAssets(e, { root: devRoot, ...assetsOpt }),
     prepareSceneSwap(s) {
       if (!s?.isScene) throw codedError('native-view-swap', 'engine.scene takes a THREE.Scene', TypeError);
-      if (switching) throw codedError('native-view-swap', 'Cannot swap scenes during a render method switch');
-      return (parked ?? engine.quality)?.prepareSceneSwap?.(s) ?? null;
+      return draw ? null : prepareRenderWorldSwap(renderer, engine, s);
     },
     prepareCameraSwap(c) {
       if (!c?.isCamera) throw codedError('native-view-swap', 'engine.camera takes a THREE.Camera', TypeError);
-      if (switching) throw codedError('native-view-swap', 'Cannot swap cameras during a render method switch');
-      return (parked ?? engine.quality)?.prepareCameraSwap?.(c) ?? null;
+      if (!draw && !(c.isPerspectiveCamera || c.isOrthographicCamera))
+        throw codedError('native-view-swap','Expected a perspective or orthographic camera');
+      return null;
     },
     acceptScene(s) {
-      if (!s?.isScene) throw codedError('native-view-swap', 'engine.scene takes a THREE.Scene', TypeError);
-      if (switching) throw codedError('native-view-swap', 'Cannot swap scenes during a render method switch');
-      (parked ?? engine.quality)?._changeContent?.(s);
+      if (!s?.isScene) throw codedError('native-view-swap','Expected a Scene');
     },
     acceptCamera(c) {
-      if (!c?.isCamera) throw codedError('native-view-swap', 'engine.camera takes a THREE.Camera', TypeError);
-      if (switching) throw codedError('native-view-swap', 'Cannot swap cameras during a render method switch');
-      (parked ?? engine.quality)?.setCamera(c);
+      if (!c?.isCamera) throw codedError('native-view-swap','Expected a Camera');
     },
-    resolutionStep: () => engine.quality?.resolutionStep?.() ?? null,
-    hasUpscaler: () => !!engine.quality?.upscaleMode,
+    resolutionStep: () => engine.quality?.resolutionStep ?? null,
+    hasUpscaler: () => !!engine.quality?.picture?.upscaler,
     suspend: () => engine._runtime.suspended?.() ?? false,
-    render,
+    render(e, dt, target) {
+      const timer = renderer._nativeDrawing?.resident.timer;
+      if (!timer) return render(e, dt, target);
+      const previous = timer.enter('drawOther');
+      try { return render(e, dt, target); } finally { timer.enter(previous); }
+    },
     poll,
-    drawReady,
-    present: () => renderer.present(vsync),
+    drawReady: () => null,
+    present() {
+      const timer = renderer._nativeDrawing?.resident.timer;
+      if (!timer) return renderer.present(vsync);
+      const previous = timer.enter('present');
+      try { return renderer.present(vsync); } finally { timer.enter(previous); }
+    },
     // an error that escaped the engine's own tick: reported, and the picture and the game stop as a dev error does
     onSoftError: (err, key) => faults.softFailed(err, key),
     onFrameError: err => faults.tickFailed(err),
@@ -612,17 +585,34 @@ export function createEngine(rawInput = {}) {
     fov,
     near,
     // the controller that moves the effects' steps and the render resolution down under load; a fixed preset asked for at creation holds it off, as in the settings' 'auto' mode
-    adaptiveResolution: adaptiveResolution ?? presetAsked === 'auto',
-    antialias: false, // the external renderer has no MSAA; Quality resolves the explicit request below
+    adaptiveResolution: draw ? adaptiveResolution : (adaptiveResolution ?? (presetAsked==='auto' && !engineOpts.pixelSize)),
+    antialias: false,
     saveKey: gameName,
   });
+  renderer._nativeDrawing.secondary.attach(engine);
+  if (!draw) {
+    // The shared query renderer uses JS draw callbacks. Reject before it
+    // changes ownership or creates a proxy. Explicit off is a supported veto.
+    const occ=engine.gfx.occlusion;
+    const {get,set}=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(occ),'enabled');
+    Object.defineProperty(occ,'enabled',{configurable:true,get,set(value) {
+      if (value===true) throw codedError('native-occlusion-unsupported',
+        'Native has automatic same-view occlusion. Remove occlusion.enabled=true and query proxies. See profiler.optimizations.frame.coverageTests.');
+      set.call(this,value);
+    }});
+    engine.renderWorld = attachRenderWorld(renderer, engine.scene);
+    engine.renderWorld.engine = engine;
+  }
   // the one exit for errors while the game runs: told to the player, written to errors.log, degraded or stopped by how bad it is (faults.js)
   const faultDir = gameDir(gameName, saveDir);
   if (typeof native.setCrashDumpDir === 'function') native.setCrashDumpDir(faultDir);
   const faults = engine.faults = createFaults(engine, { dir: faultDir, headless: headlessFlag, shaderFaults: () => renderer.backend?.shaderFaults.splice(0) ?? [], onFatal, onEntry: entry => bridge?.recordFault?.(entry) });
   engine.describe.add('faults', () => faults.describe());
+  const workBudget = engine._runtime.workBudget = new WorkBudget(engine, host.cores(), () => photos, services.dataCompileStats,
+    () => native.debugAsyncPsoStats?.()?.inFlight ?? 0);
+  if (engine.threads) engine.threads._workBudget = workBudget;
   // Count owned workers without loading optional services. Data is shared per Node environment.
-  engine.describe.add('workerPools', () => {
+  engine._runtime.workerPools = () => {
     const { workers, queued, inFlight, completedWaiting } = native.debugAsyncPsoStats();
     return {
       cores: host.cores(),
@@ -632,14 +622,17 @@ export function createEngine(rawInput = {}) {
       data: services.dataPoolStats?.() ?? null,
       pipelines: { workers, queued, inFlight, completedWaiting },
     };
-  });
+  };
+  engine.describe.add('workerPools', engine._runtime.workerPools);
   // Allow --fresh CLI flag in Node even when Vite DEV is false.
   if (!packed && (devAllowed || argv?.includes('--fresh'))) engine._urlState.dev = true;
   if (far !== undefined) engine.mod.get('view.far.base').setBase(far);
 
-  if (services.attachData) services.attachData(engine, services.createWorld({ capacity, tickRate: 60, target, time: engine.time }));
-  // the picture's clock for auto exposure: ambient time, which runs behind a pause and stands still when a freezer asked for still (core/time/time.js)
-  const ambientClock = { get time() { return engine.time.now('ambient'); } };
+  if (services.attachData) services.attachData(engine, services.createWorld({
+    capacity, tickRate: 60, target, time: engine.time, autoGpu: target !== undefined,
+    dataWorkerLimit: () => workBudget.requestDataWorkers(),
+  }));
+
   // per-frame upkeep before the picture is drawn: the light pool and the baked assets' streaming follow the camera
   engine.onBeforeDraw(ctx => {
     engine.scene.userData.lightPool?.update(Math.min(0.1, ctx.dt), engine.camera);
@@ -655,25 +648,20 @@ export function createEngine(rawInput = {}) {
     _lastScreen: { value: screen },
     devBridge: { get: () => bridge, enumerable: true },
   });
-  // what engine.quality is before the GPU is up, and after a switch that could not build any render path (the game stops, see faults.switchFatal): nothing to prepare or draw with
-  const pendingQuality = () => ({
-    pending: true,
-    describe: () => ({ pending: true, preset: presetAsked }),
-    dispose() {},
-    setCamera() {},
-    contentChanged() {},
-  });
-  engine.quality = draw ? null : pendingQuality();
-  engine.events.once('engine:ready', followPoints);
-  if (!packed && !draw && engineOpts.validate !== false) {
+  engine.quality = draw ? null : {
+    pending:true,
+    describe:()=>({pending:true,preset:presetAsked}),
+    contentChanged() { engine.renderWorld.invalidate('assets'); }
+  };
+  // Only tools explicitly validating a Three draw need the matrix-walk hint.
+  if (!packed && !host.nativeFrames && engineOpts.validate === true) {
     engine.events.once('engine:ready', () => {
       const hint = transformHint(engine.scene);
       if (hint) console.info(hint);
     });
   }
-  // the render path and the upscaler as shared points: the player's choice lands on the settings layer, a change goes to switchQuality (a method, not a precision: presets never pick them)
-  // (the points are core's, render/graphics.js defineMethodPoints, so the menu shows them on every backend; here they start at what createEngine({ quality }) asked)
-  for (const [name, base] of [['render.rayTracing', method.rt], ['render.upscaler', method.upscaler]]) { const p = engine.mod.get(name); p.setBase(base); p.watch(followPoints); }
+  engine.mod.get('render.rayTracing').setBase(requested.rt);
+  engine.mod.get('render.upscaler').setBase(requested.upscaler);
   if (services.hot) engine.hot = new services.hot(engine, devRoot);
   // a dev game's generator files (picture/gen and what they import) swap while it runs
   if (devAllowed) engine.hot.watchGen(devRoot);
@@ -702,42 +690,8 @@ export function createEngine(rawInput = {}) {
   };
 
   if (!draw) engine.mod.get('shadows.enabled').setBase(engine._renderProfile.shadows);
-  const postDriver = nativePostDriver(engine, {
-    draw, allowPostBuffers: qualityOpts.postBuffers,
-    antialias: engineOpts.antialias ?? engine._renderProfile.antialias ?? true,
-  });
-
-  // A loan parks one prepared pipeline. No second frame loop or competing post owner.
-  engine.takeDraw = fn => {
-    const editable = () => {
-      if (disposing || !engine.ready || drawing || preparing || switching || engine.frameGen.enabled || postDriver?.held())
-        throw codedError('native-post-conflict', 'Change draw ownership between ready frames, with post released and frame generation off');
-    };
-    editable();
-    if (draw || !engine.quality?.prepared || typeof fn !== 'function')
-      throw codedError('native-post-conflict', 'takeDraw needs a prepared managed frame and a draw function');
-    parked = engine.quality;
-    engine.quality = null;
-    draw = fn;
-    let active = true;
-    return { remove() {
-      if (!active || disposing || engine.phase === 'disposed') return;
-      editable();
-      draw = null;
-      engine.quality = parked;
-      try {
-        postDriver.resume();
-        parked.resetHistory();
-      } catch (err) {
-        draw = fn;
-        engine.quality = null;
-        throw err;
-      }
-      active = false;
-      parked = null;
-      followPoints();
-    } };
-  };
+  const postDriver = nativePostDriver(engine,engineOpts.antialias,qualityOpts.postBuffers);
+  engine.takeDraw = () => { throw codedError('native-scene-contract','The native game owns its frame. Use a standalone renderer for custom passes.'); };
   // Decision-source attribution (M2 Step 4 & 5 / 01 · B & 11 · C): read-only snapshots recorded at decision points.
   const projectPresetReq = launchMeta?.projectPreset ?? (explicitKeys.has('quality') ? (typeof raw.quality === 'string' ? raw.quality : raw.quality?.preset ?? 'auto') : 'auto');
   const cliPresetReq = launchMeta?.cliPreset ?? null;
@@ -812,7 +766,7 @@ export function createEngine(rawInput = {}) {
   engine.describe.add('capabilities', () => describeCapabilities(engine));
   if (!headlessFlag && !packed && engineOpts.validate !== false) {
     const devHint = devAllowed ? ` · workflow: engine.hot.{loadModule,loadMaterial,watch} + devBridge (.threedog/dev.json, connect())` : ` · devBridge: pass dev: true`;
-    console.info(`[threedog] Native setup · --schema services · engine.inspectLighting() · engine.gfx.batching.stats${devHint}`);
+    console.info(`[threedog] Native setup · --schema services · --schema optimizations · engine.inspectLighting() · profiler.optimizations${devHint}`);
   }
 
   // 先写出文件（要看的就是这张图），再查空白：纯黑/纯色的帧抛 picture-blank（tools/picture/look.mjs），故意画纯色帧的传 { allowBlank: true }
@@ -832,6 +786,7 @@ export function createEngine(rawInput = {}) {
     if (disposing) return disposing;
     if (engine.phase === 'disposed') return;
     engine._closing = true;
+    workBudget.dispose();
     engine._disposeErrors ??= [];
     if (headlessFlag) renderer.onSurfaceResize = null;
     // One step that throws must not stop the rest, the rule core's dispose (core/engine/lifecycle.js) keeps for its own steps: a closed window
@@ -851,18 +806,11 @@ export function createEngine(rawInput = {}) {
         // Three may still issue device calls after compileAsync yields. start() owns its rejection.
         await engine._startupCompile?.catch(() => {});
         await tidy(() => engine.gfx._prep?._busy);
-        await tidy(() => preparing);
-        await tidy(() => switching);
+
         const b = bridge;
         bridge = null;
         await tidy(() => b?.close());
         await tidy(() => photos?.close());
-        if (engine.quality?.flushContent) {
-          try { await engine.quality.flushContent(); } catch { /* ignore mid-dispose content errors */ }
-        }
-        await tidy(() => (parked ?? engine.quality)?.dispose());
-        parked = null;
-        // Quality owns and already disposed its pipeline and scenePass when !draw.
         await tidy(() => postDriver?.detach());
         await tidy(() => engine.frameGen.disable());
         await tidy(() => engine.hot?.close());

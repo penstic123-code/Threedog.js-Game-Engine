@@ -74,7 +74,9 @@ export const environmentMethods = {
     this._envOff();   // a second call replaces the first (a new interval, hot reload, another scene); the old handle's remove() then does nothing
     // interval is read at each frame: the default follows the level (a stored preset arrives after this call, and a later level change reaches it with no listener);
     // a number the game gave never changes
-    const e = this.engine, env = this._env = { into, get interval() { return interval ?? DEFAULT_INTERVAL * SLOWER[e.gfx.quality.running('gfx.environment')]; }, key: null, since: 0, builds: 0, buildMs: Infinity, target: null, queued: false, granted: false, stale: false, deferred: !this._envFramed, listens: [] };
+    const e = this.engine, env = this._env = { into, automaticInterval: interval === null,
+      get interval() { return interval ?? DEFAULT_INTERVAL * SLOWER[e.gfx.quality.running('gfx.environment')]; },
+      key: null, since: 0, builds: 0, buildMs: Infinity, target: null, queued: false, granted: false, stale: false, deferred: !this._envFramed, listens: [] };
     try {
       // an explicit call takes the map back from a game write; the warning's way back then names this `into`
       this._oEnv.manual(false); this._oEnv.levels = { ...this._oEnv.levels, back: `engine.gfx.sky.addEnvironment({ into: ${into === e.scene ? 'engine.scene' : 'into'} })` };

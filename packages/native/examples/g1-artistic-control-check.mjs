@@ -228,7 +228,7 @@ async function runMode1Realistic() {
     camera.aspect = W / H;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
-    await engine.quality.prepare(scene, camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
 
     // Settle DDGI cleanly, then capture baseline frame with zero optional post effects and zero fog.
     await stepFrames(engine, 40);
@@ -384,7 +384,7 @@ async function runMode2Firewatch({ runPaletteCheck = false, saveImage = true, ta
     camera.aspect = W / H;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
-    await engine.quality.prepare(scene, camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
 
     engine.use(fog({ density: 0.022, height: 1.0, falloff: 0.04, anisotropy: 0.72, albedo: 0xffa06b, ambient: 0.55, distance: 64 }));
     const hBloom = engine.gfx.post.add(bloom({ strength: 0.05, radius: 0.4, threshold: 1.4 }));
@@ -530,7 +530,7 @@ async function runMode3UnlitOverride() {
     engine.camera = camera;
     engine.renderer.toneMapping = THREE.NoToneMapping;
     engine.renderer.toneMappingExposure = 1.0;
-    await engine.quality.prepare(scene, camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
 
     // A full takeover must also cover defaults added after this test was written.
     const post = engine.gfx.post;

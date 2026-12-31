@@ -25,12 +25,18 @@ function makeMesh(B, g, capacity) {
   // No DynamicDrawUsage: on WebGPURenderer it means a full refresh of every batch, every pass, every frame, and a batch rests almost always. three sees a write by the attribute's version either way
   im.castShadow = g.cast; im.receiveShadow = g.receive;
   im.matrixAutoUpdate = false; im.raycast = noRaycast;   // rays hit the originals (on BATCH_LAYER), never the batch
+  // These identity locals do not recompose themselves. A new instance
+  // buffer or reattached parent still needs the current scene transform.
+  im.matrixWorldNeedsUpdate = true;
   im.userData = { budgetTag: 'batch', cell: g.cell };
   // a batch of baked meshes carries each instance's lightmap placement the way it carries instanceColor, so the baked material stays one material and one batch
   // however many pages its members sit on. Made here, before the batch's first draw, so three builds its program with the attribute in it
   if (isPool(g.material.lightMap)) im[ST_ATTRIBUTE] = new THREE.InstancedBufferAttribute(Float32Array.from({ length: capacity * 4 }, (_, i) => NOT_THERE[i % 4]), 4);
   g.mesh = im; B.byMesh.set(im, g); B.root.add(im);
-  if (!B.root.parent) B.engine.scene.add(B.root);   // joins at the first batch: a scene with none is the game's alone
+  if (!B.root.parent) {
+    B.root.matrixWorldNeedsUpdate = true;
+    B.engine.scene.add(B.root);
+  }
   g.watch?.remove();
   let version = -1;   // the box follows the instances: a stale one would hide what stands elsewhere now
   const world = new THREE.Box3();
@@ -172,11 +178,13 @@ export function localTint(B, m) {
 /** Bounds follow the instances (frustum culling) */
 export function bounds(g) { const im = g.mesh; if (!im) return; im.computeBoundingSphere(); im.computeBoundingBox(); }
 
-/** Transform + visibility snapshot of a root (TRS when three composes the matrix, the matrix itself when the game does) */
+/** Root pose and visibility. Three composes TRS around the optional local pivot. */
 export function snap(o, s) {
   if (o.matrixAutoUpdate) {
     const p = o.position, q = o.quaternion, k = o.scale;
     s[0] = p.x; s[1] = p.y; s[2] = p.z; s[3] = q.x; s[4] = q.y; s[5] = q.z; s[6] = q.w; s[7] = k.x; s[8] = k.y; s[9] = k.z; s.length = 10;
+    const v = o.pivot;
+    if (v !== null) s.push(v.x, v.y, v.z);
   } else { for (let i = 0; i < 16; i++) s[i] = o.matrix.elements[i]; s.length = 16; }
   s.push(o.visible && !isHeldFar(o) ? 1 : 0);   // a root held away (far cell, stand-in) draws nothing: for the snapshot it is as good as hidden
 }
@@ -185,7 +193,9 @@ export function same(o, s) {
   if (s[s.length - 1] !== (o.visible && !isHeldFar(o) ? 1 : 0)) return false;
   if (o.matrixAutoUpdate) {
     const p = o.position, q = o.quaternion, k = o.scale;
-    return s.length === 11 && s[0] === p.x && s[1] === p.y && s[2] === p.z && s[3] === q.x && s[4] === q.y && s[5] === q.z && s[6] === q.w
+    const v = o.pivot;
+    if (v === null ? s.length !== 11 : s.length !== 14 || s[10] !== v.x || s[11] !== v.y || s[12] !== v.z) return false;
+    return s[0] === p.x && s[1] === p.y && s[2] === p.z && s[3] === q.x && s[4] === q.y && s[5] === q.z && s[6] === q.w
       && s[7] === k.x && s[8] === k.y && s[9] === k.z;
   }
   if (s.length !== 17) return false;

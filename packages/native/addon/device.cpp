@@ -1,7 +1,9 @@
 // NVRHI device lifecycle, 3-frame completion-query ring, per-frame upload ring, and SM 6.6 bindless descriptor tables.
 #include "common.h"
+#include "scene_frame.h"
 #include <windows.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 using namespace nvrhi;
 
@@ -83,6 +85,7 @@ void ensureOpen() {
 // 每个在途帧一块上传堆缓冲（CpuAccessMode::Write，建好就常驻映射）：常量缓冲和间接参数在录制时就要有描述符，
 // 数据由 CPU 直接写进映射内存、描述符用带范围的视图写进 g_resTable 的动态区。缓冲满了翻倍，旧的留到本帧栅栏过了再放。
 struct UploadRing {
+    UniformRing uniforms;
     BufferHandle buf;
     uint8_t* mapped = nullptr;
     size_t cap = 0;
@@ -91,8 +94,11 @@ struct UploadRing {
     std::vector<BufferHandle> overflow;
 };
 static std::vector<UploadRing> g_uploadRings;
+UniformStats g_uniformStats, g_uniformFrameStart;
+static uint64_t g_uniformToken = 0;
 
 static void createRingBuffer(UploadRing& r, size_t bytes) {
+    r.uniforms.replaceBuffer();
     BufferDesc d;
     d.byteSize = bytes;
     d.isConstantBuffer = true;   // 允许建 CBV（大小按 256 对齐）
@@ -112,6 +118,8 @@ static void createRingBuffer(UploadRing& r, size_t bytes) {
 }
 
 static void initUploadRings(uint32_t frameCount, size_t initialBytes) {
+    g_uniformStats = g_uniformFrameStart = {};
+    g_uniformToken = 0;
     g_uploadRings.clear();
     g_uploadRings.resize(frameCount);
     for (auto& r : g_uploadRings) createRingBuffer(r, initialBytes);
@@ -120,6 +128,7 @@ static void initUploadRings(uint32_t frameCount, size_t initialBytes) {
 static void resetUploadRing(uint32_t frameIdx) {
     if (frameIdx >= g_uploadRings.size()) return;
     auto& r = g_uploadRings[frameIdx];
+    r.uniforms.reclaim(g_frames[frameIdx].dynResUsed);
     r.overflow.clear();
     r.off = 0;
     r.argSrvHeapIdx = UINT32_MAX;
@@ -146,9 +155,14 @@ void waitQuery(IEventQuery* q) {
     checkDeviceRemoved();
 }
 
+// Time spent waiting before an in-flight frame slot can be used again.
+// The graph replay, driver submission, release and GC costs are separate.
+double g_slotWaitTotalMs = 0.0;
 static void reclaimSlot(FrameSlot& s, uint32_t idx) {
     if (s.inFlight) {
+        const auto start = std::chrono::steady_clock::now();
         waitQuery(s.query);
+        g_slotWaitTotalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         s.inFlight = false;
         g_nv->runGarbageCollection();
     }
@@ -187,6 +201,9 @@ EventQueryHandle submit() {
     if (d3d12DeviceLost()) d3d12CheckDeviceRemoved();   // 设备已丢：不再往里提交，报同一个错
     // 回放出错：本帧已回放的部分照常关闭、提交、记栅栏（命令列表不留到下次），提交完再抛
     std::exception_ptr replayErr;
+    // Promote stable draw constants at the tail of this queue submission.
+    // Nothing in the current graph can observe the new contents.
+    if (rgDepth() == 0 && g_passes.empty()) recordUniformPage();
     try { rgFlush(); } catch (...) { replayErr = std::current_exception(); }
     if (!g_open) {
         if (replayErr) std::rethrow_exception(replayErr);
@@ -287,11 +304,16 @@ uint32_t uploadUniform(UniformEntry& u) {
     auto& r = g_uploadRings[g_frameIdx];
     size_t sz = std::max<size_t>(256, (u.data.size() + 255) & ~255ull);
     size_t off = allocUploadSpace(r, sz, 256);
-    memcpy(r.mapped + off, u.data.data(), u.data.size());
-    if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::ConstantBuffer(
-        heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, BufferRange(off, sz)))) {
-        fail("writeDescriptorTable(ConstantBuffer) failed");
-    }
+    // Unique across handles and versions, including release/recreate and PATCH.
+    if (u.lastVersion != u.version) u.uploadToken = ++g_uniformToken;
+    r.uniforms.upload(g_frames[g_frameIdx].dynResUsed - 1, off, sz, u.uploadToken, g_uniformStats,
+        [&] { memcpy(r.mapped + off, u.data.data(), u.data.size()); },
+        [&] {
+            if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::ConstantBuffer(
+                heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, BufferRange(off, sz)))) {
+                fail("writeDescriptorTable(ConstantBuffer) failed");
+            }
+        });
     u.lastFrameId = g_frameId;
     u.lastVersion = u.version;
     u.lastHeapIdx = heapIdx;
@@ -306,6 +328,7 @@ void uploadArgs(const uint32_t* args, uint32_t count, uint32_t& outSrvHeapIdx, u
     size_t off = allocUploadSpace(r, sz, sizeof(uint32_t));
     if (r.argSrvHeapIdx == UINT32_MAX) {
         uint32_t heapIdx = allocDynResHeapIdx();
+        r.uniforms.args(g_frames[g_frameIdx].dynResUsed - 1);
         if (!g_nv->writeDescriptorTable(g_resTable, BindingSetItem::StructuredBuffer_SRV(
             heapIdx - g_resTable->getFirstDescriptorIndexInHeap(), r.buf, Format::UNKNOWN, BufferRange(0, r.cap)))) {
             fail("writeDescriptorTable(Args_SRV) failed");
@@ -317,9 +340,12 @@ void uploadArgs(const uint32_t* args, uint32_t count, uint32_t& outSrvHeapIdx, u
     outFirstElem = (uint32_t)(off / sizeof(uint32_t));
 }
 
-Napi::Value BeginFrame(const Napi::CallbackInfo& i) {
-    if (!g_nv) return i.Env().Undefined();
+void beginDeviceFrame() {
+    if (!g_nv) return;
     if (d3d12DeviceLost()) d3d12CheckDeviceRemoved();
+    // A headless frame can submit its predecessor here. Include that
+    // work in the new interval, just like the host frameStart scope.
+    g_uniformFrameStart = g_uniformStats;
     if (g_open || rgPending()) {
         if (!g_passes.empty()) fail("beginFrame called inside active render pass");
         submit();
@@ -327,8 +353,14 @@ Napi::Value BeginFrame(const Napi::CallbackInfo& i) {
     } else {
         reclaimCompletedSlots();
     }
+    // A readback or descriptor split may have submitted this frame in several pieces.
+    finishHeadlessDlssFrame();
     fsNextFrame();
     rgNextFrame();
+}
+
+Napi::Value BeginFrame(const Napi::CallbackInfo& i) {
+    beginDeviceFrame();
     return i.Env().Undefined();
 }
 
@@ -502,7 +534,7 @@ static Napi::Value initDevice(const Napi::CallbackInfo& i, bool warp, bool windo
     if (!g_resLayout) fail("createBindlessLayout(resource) failed");
     g_resTable = g_nv->createDescriptorTable(g_resLayout);
     if (!g_resTable) fail("createDescriptorTable(resource) failed");
-    g_nv->resizeDescriptorTable(g_resTable, kTotalResTableCap);   // shortcut: fixed 32768 persistent + 3x32768 per-frame dynamic slots, grow dynamically if scene exceeds limits
+    g_nv->resizeDescriptorTable(g_resTable, kTotalResTableCap);   // fixed persistent, per-frame and immutable uniform-page ranges
     // 堆索引 0 永远是空描述符、不分给任何资源：光追的实例表 / 材质表用 0 表示「没有」（无法线、无 uv、无贴图），
     // 读这些表的着色器即使有标志位挡着，GPU 上仍会按 0 去访问描述符（小分支可能被摊平成无条件读）。0 要是分给了
     // 真资源，它一释放（或者渲染图把 id 背后的贴图换掉），这些访问就落到已释放的显存上：实测卧室 low 的场景深度占了
@@ -572,6 +604,7 @@ static void teardownDevice() {
     shutdownAccel();
     shutdownFsr3();
     shutdownDlss();
+    advanceReleaseEpoch();
     g_res.clear();
     g_handleKind.clear();
     g_uavMip.clear();
@@ -598,6 +631,7 @@ static void teardownDevice() {
         s.inFlight = false;
     }
     g_uploadRings.clear();
+    resetUniformPage();
     g_pushSet = nullptr; g_pushLayout = nullptr;
     g_resTable = nullptr; g_resLayout = nullptr;
     g_sampTable = nullptr; g_sampLayout = nullptr;

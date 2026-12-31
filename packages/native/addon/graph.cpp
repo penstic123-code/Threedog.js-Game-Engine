@@ -28,6 +28,7 @@
 // 这样图永远不会停在「段回放了一半、Fn 已被搬走」的状态（以前下一次提交会重复编译同一段，再调用搬空的 Fn 抛
 // bad_function_call，后端从此坏掉）。已经回放进命令列表的活留在里面，随下一次提交执行。
 #include "common.h"
+#include "scene_frame.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -44,6 +45,7 @@ namespace {
 enum class Op : uint8_t {
     Use,     // 资源要处在某状态（flag：0 贴图 1 缓冲 2 加速结构）；编译后每批的第一条改成 Batch，其余回放时跳过
     Batch,   // 编译出的一批屏障：g_entries[u, u + a)
+    HeapGeometry, // After reordering, restore only VB/IBs taken out of their initial SRV state.
     Sync,    // 用途范围边界：后面的 Use 不并进前面那批（pass 里插的 dispatch）
     Gfx, Cmp, Push, Draw, Dispatch, DispatchIndirect,
     ClearColor, ClearDepth, TimerBegin, TimerEnd, OccBegin, OccEnd, Fn,
@@ -57,7 +59,7 @@ struct RgOp {
     uint8_t pad = 0;
     uint32_t u = 0;        // 状态 / 记录下标 / 小参数
     void* p = nullptr;     // 资源
-    uint32_t a = 0, b = 0, c = 0, d = 0;   // 子资源范围或 dispatch 尺寸
+    uint32_t a = 0, b = 0, c = 0, d = 0;   // 子资源范围、偏离初始状态的几何 id (a) 或 dispatch 尺寸
 };
 static_assert(sizeof(RgOp) == 32, "RgOp stays compact");
 
@@ -71,6 +73,8 @@ struct Node {
     size_t chunkAcc = 0;               // 未交出那一段的读写从 acc[chunkAcc] 开始
     std::vector<uint32_t> attach;      // render pass 的附件：每一段的 draw 都在写它们，切开后的新段也要算上
     IFramebuffer* fb = nullptr;        // render pass 的帧缓冲：切开后的新段重新声明附件状态（中间插进来的活可能转走了它们）
+    IFramebuffer* drawFb = nullptr;    // 当前段实际声明过的层，跨 executeStream 保留
+    IFramebuffer* deferredIndirectFb = nullptr;  // 只有这张帧缓冲正在写的子资源仍欠一次间接读声明
     std::vector<uint32_t> clears;      // 整张清除的别名候选贴图：清除录在节点开头，属于它交出的第一段
     std::string label;                 // 追踪用：有名节点是名字，无名散项是录它的入口函数（只在 THREEDOG_NATIVE_RG_TRACE 时填）
 };
@@ -96,15 +100,32 @@ std::vector<uint32_t> g_words;         // push constants、清除值
 std::vector<IBuffer*> g_vbs;
 std::vector<std::function<void()>> g_fns;
 std::exception_ptr g_replayError;      // 本次回放里第一个抛异常的操作（其余照常回放），rgFlush 收尾后再抛
+// A JS view may have finished recording before the failed graph ran.
+// Reject its retained result even if the next camera and resources match.
+uint64_t g_historyRevision = 0;
 std::vector<Entry> g_entries;
-std::unordered_map<void*, int> g_batchKey;   // Last entry per resource. Indices before batch start are stale.
+struct LastUse {
+    int head = -1;                       // Entries before the current batch do not participate in merging.
+    bool queued = false;                 // At most one pending geometry restore per buffer.
+};
+std::unordered_map<void*, LastUse> g_batchKey;
+// Lives as long as the open command list, including early upload replays.
+// Released resources are held by FrameSlot::pendingRelease until its fence.
+// Map elements (unlike iterators) stay at stable addresses across rehash.
+std::vector<std::pair<IBuffer*, LastUse*>> g_displacedGeometry;
 std::unordered_set<void*> g_uavQuiet;  // 回放时：当前命令列表里 UAV 屏障已关的贴图（上一次 UAV 用途是只读）
 size_t g_pendingBytes = 0;             // 还没回放的上传数据量（写缓冲 / 贴图在录制时拷了一份）
 size_t g_earlyReplayBytes = 256u << 20;   // pending upload bytes above this replay early at a node end (debugEarlyReplayBytes lowers it in tests)
 
 // 统计（每帧）
-enum { kRecord = 0, kCompile = 1, kReplay = 2, kNone = 3 };
-struct FrameCpu { double ms[3] = {0, 0, 0}; uint32_t nodes = 0, batches = 0, states = 0, initialBufferReads = 0; uint64_t ops = 0; };
+enum { kRecord = 0, kCompile = 1, kReplay = 2, kNone = SceneStageEnd };
+struct FrameCpu {
+    double ms[kNone]{};
+    bool sceneSample=false;
+    uint32_t nodes = 0, batches = 0, states = 0, initialBufferReads = 0;
+    uint64_t ops = 0, indirectVisits = 0, readBindingHits = 0;
+    uint32_t geometryProbes = 0, geometryRestores = 0;
+};
 FrameCpu g_cpuCur, g_cpuLast;
 int g_cpuCat = kNone;
 std::chrono::steady_clock::time_point g_cpuT0;
@@ -179,6 +200,7 @@ template <class F> void guarded(F&& f) {
     try {
         f();
     } catch (...) {
+        ++g_historyRevision;
         if (!g_replayError) g_replayError = std::current_exception();
     }
 }
@@ -216,7 +238,7 @@ void replay(const Chunk& ops) {
     ICommandList* cl = g_cl.Get();   // 自动屏障在命令列表打开时就关了（ensureOpen）：所有屏障都由编译出的 Batch 放
     for (const RgOp& o : ops) {
         switch (o.op) {
-            case Op::Use: case Op::Sync: break;
+            case Op::Use: case Op::Sync: case Op::HeapGeometry: break;
             case Op::Batch: {
                 // 别名贴图本帧第一次出现：先放别名屏障再转状态，转到 RT / DS 后 Discard（初始化），后面才是 pass 自己的清除。
                 // 第一次出现不是附件状态说明本帧用法跟布局对不上，帧末会记成违例并重排，这里不激活
@@ -275,9 +297,9 @@ void replay(const Chunk& ops) {
                     if (d.ib) cl->drawIndexedIndirect(d.indOff, 1);
                     else cl->drawIndirect(d.indOff, 1);
                 } else {
-                    DrawArguments da; da.instanceCount = d.inst; da.vertexCount = d.count; da.startInstanceLocation = d.firstInst;
-                    if (d.ib) { da.startIndexLocation = d.first; cl->drawIndexed(da); }
-                    else { da.startVertexLocation = d.first; cl->draw(da); }
+                    DrawArguments da; da.vertexCount = o.a; da.instanceCount = o.b; da.startInstanceLocation = o.d;
+                    if (d.ib) { da.startIndexLocation = o.c; cl->drawIndexed(da); }
+                    else { da.startVertexLocation = o.c; cl->draw(da); }
                 }
                 break;
             }
@@ -324,12 +346,19 @@ bool overlaps(const TextureSubresourceSet& x, const TextureSubresourceSet& y) {
            hit(x.baseArraySlice, x.numArraySlices, y.baseArraySlice, y.numArraySlices);
 }
 
+void queueGeometry(IBuffer* buffer, LastUse& last) {
+    if (last.queued) return;
+    g_displacedGeometry.emplace_back(buffer, &last);
+    last.queued = true;
+}
+
 // 这条 Use 能不能并进当前批：同一资源（重叠的子资源）要么状态相同，要么都是只读（按位合成）；贴图的只读合成只在子资源完全相同时做
 bool addUse(const RgOp& o, size_t start) {
     const TextureSubresourceSet sub(o.a, o.b, o.c, o.d);
     // One lookup per use. Keep the map until dropRecorded() instead of
     // freeing and allocating the same nodes at every pass boundary.
-    int& head = g_batchKey.try_emplace(o.p, -1).first->second;
+    auto& last = g_batchKey[o.p];
+    int& head = last.head;
     int prev = head >= 0 && (size_t)head >= start ? head : -1;
     ResourceStates st = (ResourceStates)o.u;
     int match = -1;
@@ -348,6 +377,13 @@ bool addUse(const RgOp& o, size_t start) {
     } else {
         g_entries.push_back(Entry{o.p, o.flag, st, sub, prev, o.uavRead != 0});
         head = (int)g_entries.size() - 1;
+    }
+    // An already released handle can still be referenced by recorded
+    // work. Keep that buffer conservative until submission.
+    if (o.flag == 1 && o.a && !last.queued) {
+        ++g_cpuCur.geometryProbes;
+        if (g_indirectIds.geometry.count(o.a) || !g_res.count(o.a))
+            queueGeometry(static_cast<IBuffer*>(o.p), last);
     }
     return true;
 }
@@ -377,15 +413,36 @@ void compile(Chunk& ops) {
         b.a = (uint32_t)(g_entries.size() - start);
         batchOp = -1;
     };
+    auto use = [&](const RgOp& o, size_t i) {
+        if (batchOp >= 0 && addUse(o, start)) return;
+        close();
+        batchOp = (int)i;
+        start = g_entries.size();
+        addUse(o, start);
+    };
     for (size_t i = 0; i < ops.size(); i++) {
         RgOp& o = ops[i];
         switch (o.op) {
             case Op::Use: {
-                if (batchOp >= 0 && addUse(o, start)) break;
-                close();
-                batchOp = (int)i;
-                start = g_entries.size();
-                addUse(o, start);
+                use(o, i);
+                break;
+            }
+            case Op::HeapGeometry: {
+                // A later upload can run before an earlier outer draw. Decide
+                // here in playback order, never from record-time dirty bits.
+                g_cpuCur.indirectVisits += g_displacedGeometry.size();
+                for (auto [b, last] : g_displacedGeometry) {
+                    last->queued = false;
+                    const auto initial = b->getDesc().initialState;
+                    if ((g_entries[(size_t)last->head].state & initial) == initial) continue;
+                    ++g_cpuCur.geometryRestores;
+                    RgOp read{Op::Use};
+                    read.flag = 1;
+                    read.p = b;
+                    read.u = (uint32_t)initial;
+                    use(read, i);
+                }
+                g_displacedGeometry.clear();
                 break;
             }
             case Op::Fn: case Op::Dispatch: case Op::DispatchIndirect: case Op::Sync:
@@ -439,11 +496,14 @@ void replayEmitted() {
 
 // 本次录下的东西全部作废（rgFlush 收尾或出意外时）：已回放的段、屏障表、开着的节点不再引用的记录表
 void dropRecorded() {
+    // 新命令列表从初始状态开始。若上一次编译抛错，被丢弃的 Use 同样不能算已生效。
+    if (!g_indirectIds.empty()) g_indirectDirty = true;
     for (auto& c : g_emitted) giveChunk(std::move(c));
     g_emitted.clear();
     g_pendingBytes = 0;
     g_entries.clear();
     g_batchKey.clear();
+    g_displacedGeometry.clear();
     if (g_stack.empty()) {
         // 开着的节点（被同步回读切开的）之后的操作还会引用这些表，只在没有节点开着时清
         g_draws.clear();
@@ -466,9 +526,24 @@ void cpuSwitch(int cat) {
 RgCpu::RgCpu(int cat) : prev(g_cpuCat) { if (cat != g_cpuCat) cpuSwitch(cat); }
 RgCpu::~RgCpu() { if (prev != g_cpuCat) cpuSwitch(prev); }
 
+bool sampleSceneRecord() {
+    // Keep normal command recording free of per-draw clock reads.
+    if((g_traceFrame&31u)!=0) return false;
+    g_cpuCur.sceneSample=true;
+    return true;
+}
+
 size_t rgDepth() { return g_stack.size(); }
 
-void rgBegin(const std::string* name, const char* kind, const char* site) {
+void rgRegisterGeometry(uint32_t id) {
+    // Only early replay can have compiled any part of this command list.
+    if (g_batchKey.empty()) return;
+    auto* b = get<IBuffer>(id);
+    auto last = g_batchKey.find(b);
+    if (last != g_batchKey.end()) queueGeometry(b, last->second);
+}
+
+void rgBegin(const std::string* name, const char* kind, const char* site, uint32_t view) {
     std::unique_ptr<Node> n;
     if (!g_nodePool.empty()) { n = std::move(g_nodePool.back()); g_nodePool.pop_back(); }
     else n = std::make_unique<Node>();
@@ -478,23 +553,29 @@ void rgBegin(const std::string* name, const char* kind, const char* site) {
     n->acc.clear();
     n->chunkAcc = 0;
     n->attach.clear();
-    n->fb = nullptr;
+    n->fb = n->drawFb = nullptr;
+    n->deferredIndirectFb = nullptr;
     n->clears.clear();
     if (traceFile()) n->label = name ? *name : shortSite(site);
     bool nested = !g_stack.empty();
     g_stack.push_back(std::move(n));
     if (name) {
         g_cpuCur.nodes++;
-        if (ITimerQuery* q = fsPassBegin(*name, kind)) { auto& o = push(Op::TimerBegin); o.p = q; }
+        if (ITimerQuery* q = fsPassBegin(*name, kind, view)) { auto& o = push(Op::TimerBegin); o.p = q; }
     }
-    // 嵌套节点可能排到外层前面：光追间接引用的资源（g_indirectIds）在本节点第一次 draw / dispatch 时重新声明一遍状态
-    if (nested && !g_indirectIds.empty()) g_indirectDirty = true;
+    // A later child (including an upload) can be hoisted before an
+    // already recorded outer draw. Neither side can inherit its first
+    // indirect read from another node. Draws in one node still share it.
+    if ((name || nested) && !g_indirectIds.empty()) g_indirectDirty = true;
 }
 
 void rgEnd() {
     if (g_stack.empty()) fail("render graph node end without begin");
     Node& n = *g_stack.back();
     int parent = (int)g_stack.size() - 2;
+    // 嵌套节点可能移到外层未提交的写之前。不能让它替外层消耗写后的声明。
+    if ((parent >= 0 || n.deferredIndirectFb) && !g_indirectIds.empty()) g_indirectDirty = true;
+    n.deferredIndirectFb = nullptr;
     std::vector<uint64_t> acc = aliasEnabled() ? chunkAccSorted(n) : std::vector<uint64_t>();
     if (n.named) {
         // 计时器是否包住了本节点：本节点提前到直接外层未交出那段前面，只有外层已经交出过一段（计时开头在那段里，
@@ -518,6 +599,9 @@ void rgEnd() {
 
 void rgAbandon() {
     if (g_stack.empty()) return;
+    if (!g_indirectIds.empty()) g_indirectDirty = true;
+    g_stack.back()->deferredIndirectFb = nullptr;
+    ++g_historyRevision;
     std::unique_ptr<Node> done = std::move(g_stack.back());
     g_stack.pop_back();
     if (done->named) fsPassAbandon();
@@ -554,12 +638,6 @@ static bool fbWritesSubresource(IFramebuffer* fb, ITexture* tex, const TextureDe
     return false;
 }
 
-static IFramebuffer* currentNodeWriteFb() {
-    if (g_activeDrawFb) return g_activeDrawFb;
-    if (!g_passes.empty() && g_passes.back().node == rgDepth()) return g_passes.back().fb.Get();
-    return nullptr;
-}
-
 // 本次 draw / dispatch 里被 UAV 绑定的资源本体（视图已换成本体）：rgCompute / rgGfx 开头清空，rgBinding 记入，
 // rgIndirectRefs 用它跳过同一资源的间接 id 并在写后置脏。通常只有几块，线性查找比哈希集合快
 std::vector<uint32_t> g_uavThisCall;
@@ -577,13 +655,15 @@ uint32_t accessOf(ResourceStates st) {
     return 1;
 }
 
-void pushUse(uint8_t type, void* p, ResourceStates st, const TextureSubresourceSet& s = AllSubresources, bool uavRead = false, Node& node = cur()) {
+RgOp& pushUse(uint8_t type, void* p, ResourceStates st, const TextureSubresourceSet& s = AllSubresources, bool uavRead = false, Node& node = cur()) {
     auto& o = push(Op::Use, node);
     o.flag = type; o.p = p; o.u = (uint32_t)st; o.uavRead = uavRead;
-    o.a = s.baseMipLevel; o.b = s.numMipLevels; o.c = s.baseArraySlice; o.d = s.numArraySlices;
+    o.a = type == 0 ? s.baseMipLevel : 0; o.b = s.numMipLevels; o.c = s.baseArraySlice; o.d = s.numArraySlices;
+    return o;
 }
 
 void useFramebuffer(IFramebuffer* fb, Node& node) {
+    node.drawFb = fb;
     const auto& d = fb->getDesc();
     for (const auto& a : d.colorAttachments) if (a.texture) pushUse(0, a.texture, ResourceStates::RenderTarget, a.subresources, false, node);
     if (d.depthAttachment.texture)
@@ -621,11 +701,27 @@ void useHandle(uint32_t id, HandleKind kind) {
 
 void rgUseTex(uint32_t id, ITexture* t, const TextureSubresourceSet& s, ResourceStates st) {
     if (id) note(id, accessOf(st));
+    // 异步回读还在同一条命令列表。CopySource 不改数据，但会取代 ShaderResource。
+    if (id && st == ResourceStates::CopySource) touchIndirectParent(id);
     pushUse(0, t, st, s);
 }
 void rgUseBuf(uint32_t id, IBuffer* b, ResourceStates st) {
     if (id) note(id, accessOf(st));
-    pushUse(1, b, st);
+    auto& use = pushUse(1, b, st);
+    if (!id) return;
+    const auto& desc = b->getDesc();
+    // A raw buffer may acquire a heap index after its upload, even after
+    // an early replay. Keep its ID only on a non-initial use.
+    if ((desc.initialState & st) != st && desc.keepInitialState && !desc.canHaveUAVs &&
+        (desc.initialState & (ResourceStates::VertexBuffer | ResourceStates::IndexBuffer)) != 0 &&
+        (desc.initialState & ResourceStates::ShaderResource) != 0)
+        use.a = id;
+    // 普通几何的初始状态已经含 VB/IB 和 SRV，存储缓冲兼作顶点或间接参数时则需合成读状态。
+    if (!g_indirectDirty && !g_indirectIds.empty() &&
+        (use.a || st == ResourceStates::CopySource || st == ResourceStates::IndirectArgument ||
+         ((st == ResourceStates::VertexBuffer || st == ResourceStates::IndexBuffer) && desc.canHaveUAVs))) {
+        touchIndirectParent(id);
+    }
 }
 void rgUseAccel(uint32_t id, rt::IAccelStruct* as, ResourceStates st) {
     if (id) note(id, accessOf(st));
@@ -646,10 +742,10 @@ void rgSetActiveDrawFb(IFramebuffer* fb) { g_activeDrawFb = fb; }
 
 // 绑定表里的句柄：读写推导和要的状态一次给出。SRV 是读，UAV 读写都可能（不知道着色器怎么用，两边都记）。
 // 视图（存储缓冲的 SRV / UAV 视图、贴图的 UAV 视图）的读写记在资源本体上，同一资源的不同视图在图里是同一个资源
-void rgBinding(uint32_t id) {
-    if (g_stack.empty()) return;
+HandleKind rgBinding(uint32_t id) {
+    if (g_stack.empty()) return HandleKind::Unknown;
     auto k = g_handleKind.find(id);
-    if (k == g_handleKind.end()) return;
+    if (k == g_handleKind.end()) return HandleKind::Unknown;
     auto vp = g_viewParent.find(id);
     uint32_t res = vp != g_viewParent.end() ? vp->second : id;
     if (g_activeDrawFb && (k->second == HandleKind::TextureSrv || k->second == HandleKind::TextureUav)) {
@@ -675,7 +771,10 @@ void rgBinding(uint32_t id) {
         default: break;
     }
     useHandle(id, k->second);
+    return k->second;
 }
+
+void rgReadBindingHits(uint32_t hits) { g_cpuCur.readBindingHits += hits; }
 
 // 光追按实例表里的堆索引间接读的资源（getHeapIndex 登记的 g_indirectIds）：不在绑定列表里，推导不出来，
 // 所以它们变脏（新登记、被写、新命令列表、嵌套节点开始）后的第一个 draw / dispatch 把状态补上。只要状态，不进读写集合。
@@ -685,8 +784,10 @@ void rgBinding(uint32_t id) {
 //   - 本次 UAV 写到的资源只要有间接视图就置脏：下一次使用前补上 UAV -> SRV 屏障，否则下一个 pass 读到的是没挡住的写。
 // 其他置脏时刻（新登记、writeBuffer、嵌套节点开始、提交换命令列表）都只会把标记设为真，这里是唯一清掉它的地方，
 // 所以「跳过就保持为真」和它们不冲突
-static bool handleActiveAttachmentIndirect(uint32_t id, uint32_t resId, HandleKind kind, bool dirty) {
-    IFramebuffer* fb = currentNodeWriteFb();
+static bool handleActiveAttachmentIndirect(uint32_t id, uint32_t resId, HandleKind kind) {
+    // An inline dispatch may read the open pass's last attachment.
+    // Only a graphics draw is actively writing it.
+    IFramebuffer* fb = g_activeDrawFb;
     if (!fb) return false;
     if (kind != HandleKind::TextureSrv && kind != HandleKind::TextureUav) return false;
     auto it = g_res.find(resId);
@@ -699,7 +800,7 @@ static bool handleActiveAttachmentIndirect(uint32_t id, uint32_t resId, HandleKi
         return fbWritesSubresource(fb, tex, td, sub);
     }
     if (!fbWritesSubresource(fb, tex, td, AllSubresources)) return false;
-    if (dirty && (td.mipLevels > 1 || td.arraySize > 1)) {
+    if (td.mipLevels > 1 || td.arraySize > 1) {
         uint32_t slices = td.dimension == TextureDimension::Texture3D ? 1 : td.arraySize;
         for (uint32_t m = 0; m < td.mipLevels; m++) {
             for (uint32_t s = 0; s < slices; s++) {
@@ -714,27 +815,46 @@ static bool handleActiveAttachmentIndirect(uint32_t id, uint32_t resId, HandleKi
 }
 
 void rgIndirectRefs() {
-    if (!g_indirectDirty && g_uavThisCall.empty()) return;
-    bool dirty = g_indirectDirty;
-    bool deferredIndirect = false;
-    for (uint32_t id : g_indirectIds) {
+    auto& deferred = cur().deferredIndirectFb;
+    if (!g_indirectDirty && (!deferred || deferred == g_activeDrawFb)) {
+        // rgBinding 已将 UAV 视图换成本体。只看本次写入，不枚举全场景的间接读表。
+        for (uint32_t res : g_uavThisCall) {
+            if (g_indirectParents.count(res)) { g_indirectDirty = true; break; }
+        }
+        g_uavThisCall.clear();
+        return;
+    }
+    // 同一帧缓冲一直在写的部分可以延至换附件或结束节点。其余 mip / slice 仍在本次声明。
+    deferred = nullptr;
+    bool pendingUav = false;
+    if (!g_indirectIds.geometry.empty()) push(Op::HeapGeometry);
+    g_cpuCur.indirectVisits += g_indirectIds.views.size();
+    for (uint32_t id : g_indirectIds.views) {
         auto vp = g_viewParent.find(id);
         uint32_t res = vp != g_viewParent.end() ? vp->second : id;
         auto k = g_handleKind.find(id);
         if (k == g_handleKind.end()) continue;
-        if (uavThisCall(res) || handleActiveAttachmentIndirect(id, res, k->second, dirty)) {
-            deferredIndirect = true;
+        if (uavThisCall(res)) { pendingUav = true; continue; }
+        if (handleActiveAttachmentIndirect(id, res, k->second)) {
+            deferred = g_activeDrawFb;
             continue;
         }
-        if (!dirty) continue;
         useHandle(id, k->second);
     }
-    g_indirectDirty = deferredIndirect;
+    g_indirectDirty = pendingUav;
     g_uavThisCall.clear();
 }
 
 uint32_t rgGfx(const RgDraw& d) {
     g_uavThisCall.clear();   // 一次 draw 的开头（绑定在这之后解析）
+    // A different layer may have read this attachment as an SRV. The
+    // pass's initial framebuffer is not necessarily the last draw's.
+    if (d.fb != cur().drawFb) {
+        useFramebuffer(d.fb);
+        // An inline dispatch may have consumed the last deferred read.
+        // The new write must be visible to the next dispatch or pass.
+        if (!g_indirectIds.empty()) g_indirectDirty = true;
+    }
     uint32_t idx = (uint32_t)g_draws.size();
     g_draws.push_back(d);
     push(Op::Gfx).u = idx;
@@ -745,7 +865,12 @@ uint32_t rgVbs(IBuffer* const* vbs, uint32_t n) {
     g_vbs.insert(g_vbs.end(), vbs, vbs + n);
     return first;
 }
-void rgDrawCall(uint32_t idx) { push(Op::Draw).u = idx; }
+// Multiple contiguous ranges of one original draw share its graphics
+// state, bindings and resource declarations. RgOp already has four slots.
+void rgDrawCall(uint32_t idx, uint32_t count, uint32_t inst, uint32_t first, uint32_t firstInst) {
+    auto& o = push(Op::Draw);
+    o.u = idx; o.a = count; o.b = inst; o.c = first; o.d = firstInst;
+}
 
 void rgPush(const void* data, uint32_t bytes) {
     uint32_t off = (uint32_t)g_words.size();
@@ -757,6 +882,7 @@ void rgPush(const void* data, uint32_t bytes) {
 
 void rgCompute(const ComputeState& cs) {
     g_uavThisCall.clear();   // 一次 dispatch 的开头（绑定在这之后解析）
+    cur().drawFb = nullptr;
     uint32_t idx = (uint32_t)g_cmps.size();
     g_cmps.push_back(cs);
     push(Op::Cmp).u = idx;
@@ -843,12 +969,11 @@ void rgFlush() {
             aliasSegmentEnd();
         }
     } catch (...) {
+        ++g_historyRevision;
         dropRecorded();   // 意外（内存不足等）：本次录的整批作废，不留下半编译的段给下一次
         throw;
     }
     dropRecorded();
-    // 回放完就提交：新命令列表里 NVRHI 把资源当回初始状态，光追间接引用的资源要重新声明
-    if (!g_indirectIds.empty()) g_indirectDirty = true;
     if (g_replayError) {
         std::exception_ptr e = g_replayError;
         g_replayError = nullptr;
@@ -869,13 +994,24 @@ void rgNextFrame() {
 void rgStats(Napi::Env env, Napi::Object& out) {
     auto round = [&](double v) { return Napi::Number::New(env, std::round(v * 1000.0) / 1000.0); };
     auto cpu = Napi::Object::New(env);
-    cpu["record"] = round(g_cpuLast.ms[kRecord]);
+    const auto& ms=g_cpuLast.ms;
+    cpu["record"] = round(ms[kRecord]+ms[SceneEncode]+ms[SceneDrawRecord]+ms[SceneBind]);
+    if(g_cpuLast.sceneSample) {
+        cpu["sceneEncode"]=round(ms[SceneEncode]);
+        cpu["sceneDraw"]=round(ms[SceneDrawRecord]);
+        cpu["sceneBind"]=round(ms[SceneBind]);
+        cpu["otherRecord"]=round(ms[kRecord]);
+    }
     cpu["compile"] = round(g_cpuLast.ms[kCompile]);
     cpu["replay"] = round(g_cpuLast.ms[kReplay]);
     out["cpuMs"] = cpu;
     auto g = Napi::Object::New(env);
     g["nodes"] = Napi::Number::New(env, g_cpuLast.nodes);
     g["ops"] = Napi::Number::New(env, (double)g_cpuLast.ops);
+    g["indirectVisits"] = Napi::Number::New(env, (double)g_cpuLast.indirectVisits);
+    g["geometryProbes"] = Napi::Number::New(env, g_cpuLast.geometryProbes);
+    g["geometryRestores"] = Napi::Number::New(env, g_cpuLast.geometryRestores);
+    g["readBindingHits"] = Napi::Number::New(env, (double)g_cpuLast.readBindingHits);
     g["barrierBatches"] = Napi::Number::New(env, g_cpuLast.batches);   // 图放的屏障批数（每批一次 commitBarriers）
     g["barrierStates"] = Napi::Number::New(env, g_cpuLast.states);     // 各批合成后的状态声明条数
     g["initialBufferReads"] = Napi::Number::New(env, g_cpuLast.initialBufferReads);
@@ -890,6 +1026,7 @@ void cleanupGraph() {
     }
     g_stack.clear(); g_nodePool.clear(); g_emitted.clear(); g_chunkPool.clear();
     g_draws.clear(); g_cmps.clear(); g_words.clear(); g_vbs.clear(); g_fns.clear(); g_entries.clear(); g_batchKey.clear();
+    g_displacedGeometry.clear();
     g_pendingBytes = 0;
     g_replayError = nullptr;
     cleanupAlias();
@@ -900,6 +1037,8 @@ void cleanupGraph() {
 Napi::Value BeginNode(const Napi::CallbackInfo& i) {
     std::string name = str(i[0]);
     rgBegin(&name, "compute");
+    if (i.Length() > 1 && i[1].IsBoolean() && i[1].As<Napi::Boolean>().Value())
+        return Napi::Number::New(i.Env(), double(rgDepth()));
     return i.Env().Undefined();
 }
 
@@ -909,6 +1048,12 @@ Napi::Value EndNode(const Napi::CallbackInfo& i) {
 }
 
 // 测试用故障注入：录一个回放时抛异常的操作（npm test 的 examples/graph-fault-check.mjs 用它锁住「回放出错后下一帧照常提交」）
+uint64_t graphHistoryRevision() { return g_historyRevision; }
+
+Napi::Value HistoryRevision(const Napi::CallbackInfo& i) {
+    return Napi::Number::New(i.Env(), double(graphHistoryRevision()));
+}
+
 Napi::Value DebugReplayFault(const Napi::CallbackInfo& i) {
     RgScope scope;
     rgFn([] { fail("debug replay fault"); });

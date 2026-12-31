@@ -40,6 +40,28 @@ const then = (v, f) => (v && typeof v.then === 'function' ? v.then(f) : f(v));
 /** the list as it is when none of it is a promise, else a promise of the list */
 const all = list => (list.some(v => v && typeof v.then === 'function') ? Promise.all(list) : list);
 const instanceId = (kind, cell, lod) => kind + '@' + (cell ? cell.join(',') : '*') + (lod ? '#' + lod : '');
+
+// Jobs and the fixed-tick collision fallback can take turns advancing one
+// iterator. A finished generator's next() loses its return value (or error),
+// so keep the terminal step until both callers have observed it.
+function sharedSteps(it) {
+  let done, failed = false, error;
+  return {
+    next() {
+      if (failed) throw error;
+      if (done) return done;
+      try {
+        const step = it.next();
+        if (step.done) done = step;
+        return step;
+      } catch (err) { failed = true; error = err; throw err; }
+    },
+    finish() {
+      while (!done) this.next();
+      return done.value;
+    },
+  };
+}
 /** `kind:cx,cz:anchor` (a kind without cells: `kind:*:anchor`) -> its parts, or null */
 const parseId = id => { const m = typeof id === 'string' ? /^([^:/]+):((?:0|-?[1-9]\d*),(?:0|-?[1-9]\d*)|\*):(.+)$/.exec(id) : null; return m && { kind: m[1], cell: m[2], anchor: m[3] }; };
 const kindLike = m => m && typeof m === 'object' && typeof m.name === 'string' && (typeof m.run === 'function' || m.engine === 'proxy');
@@ -62,7 +84,7 @@ export class Gen {
     this.lastSwap = null;
     // the vite plugin's page script finds the engines here (it cannot import the engine); a Gen takes itself out again in dispose()
     (globalThis[Symbol.for('threedog.gens')] ??= new Set()).add(this);
-    /** @internal key -> Promise of a run in flight (two readers of one instance share it) */ this._pending = new Map();
+    /** @internal key -> in-flight promise and optional local iterator */ this._pending = new Map();
     /** @internal counters for describe().gen and tests */ this._stats = { runs: 0, hits: 0, merges: 0, kinds: Object.create(null) };
     this._local = makeGenHandler(this._kinds);
     this._lane = null; this._tcfg = null; this._thash = new WeakMap();
@@ -167,7 +189,7 @@ export class Gen {
     const src = meta?.codeHash ?? hashValue([proxy ? m.name : Function.prototype.toString.call(m.run), cell, inputs]);
     const codeHash = proxy ? hashValue([src, PROXY_VERSION]) : src;
     const signature = hashValue([codeHash, cell, inputs, m.params ?? {}]);
-    return { codeHash, signature, retry: false, cell, ship, packCells: cells ?? null, inputs, params: m.params ?? {}, bundled: !!meta?.bundled, proxy, show: proxy ? { distance: null, far: true } : m.show ? { distance: m.show.distance ?? null, far: false } : null };
+    return { kind: m, codeHash, signature, retry: false, cell, ship, packCells: cells ?? null, inputs, params: m.params ?? {}, bundled: !!meta?.bundled, proxy, show: proxy ? { distance: null, far: true } : m.show ? { distance: m.show.distance ?? null, far: false } : null };
   }
 
   /**
@@ -242,7 +264,7 @@ export class Gen {
         const key = hashValue([name, info.codeHash, GEN_VERSION, info.params, this.seed, plan.cell, lod, hashes]);
         this._tap?.(name, plan.cell, key);
         this._live.set(instanceId(name, plan.cell, lod), key);   // sizes only: describe().gen.instances
-        const node = { key, name, cell: plan.cell, lod, info, size: info.cell, ins, edits: edits?.edits ?? null, overrides, rec: this.store.action(key) };
+        const node = { key, name, cell: plan.cell, lod, info, size: info.cell, ins, edits: edits?.edits ?? null, context: edits?.context, overrides, rec: this.store.action(key) };
         const st = this._stats.kinds[name] ??= { runs: 0, hits: 0 };
         if (node.rec) { this._stats.hits++; st.hits++; return node; }
         return then(this._make(node, o), rec => { node.rec = rec; return node; });
@@ -305,15 +327,34 @@ export class Gen {
     const again = () => then(this._make(node, o), r => r.out);
     if (o.sync) return again();
     rec.loading ??= this.store.load(rec.outHash).then(out => { rec.loading = null; if (out) this.store.keep(rec, out); return out; });
-    return rec.loading.then(out => out ?? again());
+    return rec.loading.then(out => out ?? rec.out ?? again());
   }
   /** @internal run a node and put the result in the action table; two readers of one instance share the run. A node whose key is known (its bytes were not kept) is made again into the same record */
   _make(node, o) {
-    const go = () => then(this._gather(node, o), msg => then(this._execute(msg, node.info, o), r => this._settle(node, r)));
-    if (o.sync) return go();
-    let p = this._pending.get(node.key);
-    if (!p) { p = Promise.resolve(go()).finally(() => this._pending.delete(node.key)); this._pending.set(node.key, p); }
-    return p;
+    const current = this._pending.get(node.key);
+    if (o.sync) {
+      if (current?.steps) return current.publish(current.steps.finish());
+      return this._settle(node, this._execute(this._gather(node, o), node, o));
+    }
+    if (current) return current.promise;
+    let record;
+    const task = { publish: result => {
+      if (!record) record = this._settle(node, result);
+      // Another synchronous instance may have evicted these bytes before
+      // Jobs observed the completed step. Restore through the normal LRU.
+      else if (record.out == null && result.out != null) this.store.keep(record, result.out);
+      return record;
+    } };
+    const run = then(this._gather(node, o), msg => {
+      // A synchronous request can finish the same key while its inputs load.
+      const ready = this.store.action(node.key);
+      return ready?.out != null ? ready : then(this._execute(msg, node, o, task), task.publish);
+    });
+    task.promise = Promise.resolve(run).finally(() => {
+      if (this._pending.get(node.key) === task) this._pending.delete(node.key);
+    });
+    this._pending.set(node.key, task);
+    return task.promise;
   }
   _settle(node, r) {
     const st = this._stats.kinds[node.name] ??= { runs: 0, hits: 0 };
@@ -328,22 +369,29 @@ export class Gen {
    * (one step per yield of the kind, so a kind that yields is never one long frame): gen has no budget of its own, it spends the one per-frame share every loader spends
    * (an engine without jobs, as in a data-only test, runs it at once)
    */
-  _execute(msg, info, o) {
+  _execute(msg, node, o, task = null) {
+    const { info, context } = node;
     if (info.proxy) {
       if (o.sync) throw codedError('gen-kind', `gen: '${msg.kind}' is a proxy kind: its merge needs the part models, which load asynchronously. Read it with engine.gen.get`);
       return runProxy(this, msg, o);
     }
-    if (o.sync) return this._local(msg);
-    if (info.bundled && this.e.threads && this.lane().describe().where === 'workers') return this.lane().run(msg);
-    // A plain await gen.get() must also work before start and in a stepped host without a running frame loop.
-    return this.e.jobs && (o.stream || this.e.jobs.live) ? this.e.jobs.add(this._local.steps(msg), { priority: o.priority, label: 'gen:' + msg.kind }) : Promise.resolve().then(() => this._local(msg));
+    if (o.sync) return this._local(msg, info.kind, context);
+    const local = () => {
+      task.steps = sharedSteps(this._local.steps(msg, info.kind, context));
+      // A plain await gen.get() must work even without a running frame loop.
+      return this.e.jobs && (o.stream || this.e.jobs.live) ? this.e.jobs.add(task.steps, { priority: o.priority, label: 'gen:' + msg.kind }) : Promise.resolve().then(() => task.steps.finish());
+    };
+    if (info.bundled && this.e.threads && this.lane().describe().where === 'workers') {
+      return this.lane().run({ ...msg, codeHash: info.codeHash, terrainHash: context?.hash }).then(r => r.stale ? local() : r);
+    }
+    return local();
   }
 
   /** @internal the gen lane, made on first use: workers come from engine.threads' one budget */
   lane() {
     if (!this._lane) {
       this._lane = this.e.threads.lane({ name: 'gen', create: () => new Worker(new URL('./genWorker.js', import.meta.url), { type: 'module' }), local: () => makeGenHandler(this._kinds, null, cfg => this.e.terrain?.genInput?.(null)?.make?.(cfg)) });
-      if (this._tcfg) this._lane.broadcast({ type: 'terrain', cfg: this._tcfg }, 'terrain');
+      if (this._tcfg) this._lane.broadcast({ type: 'terrain', cfg: this._tcfg, hash: this._thash.get(this._tcfg) }, 'terrain');
     }
     return this._lane;
   }
@@ -351,15 +399,16 @@ export class Gen {
   /** @internal the ground as an input: its hash (config + edits in the box) and the edits a run carries; a new config is sent to both threads once */
   _ground(box) {
     const t = this.e.terrain?.genInput?.(box);
-    if (!t) return { hash: 'none', edits: null };
-    if (t.cfg !== this._tcfg) {
-      this._tcfg = t.cfg;
-      this._local({ type: 'terrain', cfg: t.cfg, make: t.make });
-      this._lane?.broadcast({ type: 'terrain', cfg: t.cfg }, 'terrain');
-    }
+    // The terrain module may have been removed since the last broadcast.
+    if (!t) return { hash: 'none', edits: null, context: { terrain: null, hash: 'none' } };
     let h = this._thash.get(t.cfg);
     if (!h) this._thash.set(t.cfg, h = hashValue(t.cfg));   // once per config: a height map is a megabyte of pixels
-    return { hash: hashValue([h, t.edits]), edits: t.edits };
+    if (t.cfg !== this._tcfg) {
+      this._local({ type: 'terrain', cfg: t.cfg, make: t.make, hash: h });
+      this._tcfg = t.cfg;
+      this._lane?.broadcast({ type: 'terrain', cfg: t.cfg, hash: h }, 'terrain');
+    }
+    return { hash: hashValue([h, t.edits]), edits: t.edits, context: this._local.context() };
   }
 
   /**

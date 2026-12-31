@@ -185,8 +185,8 @@ function declareActions(ctx) {
 function listen(e, ctx, st) {
   // the players' footsteps: plain listeners, so a game's own listener adds to them instead of taking the one slot (silent until audio.sounds names a sound)
   const isPlayer = c => st.bodies.get(c.id)?.character === c;   // a body players.add made
-  ctx.track(e.events.on('character:step', ({ character }) => { if (isPlayer(character)) e.audio.playSfx(stepSound(e, character.groundType())); }));
-  ctx.track(e.events.on('character:land', ({ character, impact }) => { if (isPlayer(character) && impact > 3) e.audio.playSfx(stepSound(e, character.groundType()), { volume: Math.min(2, impact / 6) }); }));
+  ctx.track(e.events.on('character:step', ({ character }) => { if (isPlayer(character)) e.audio?.playSfx(stepSound(e, character.groundType())); }));
+  ctx.track(e.events.on('character:land', ({ character, impact }) => { if (isPlayer(character) && impact > 3) e.audio?.playSfx(stepSound(e, character.groundType()), { volume: Math.min(2, impact / 6) }); }));
   ctx.track(e.events.on('ground:change', b => st.paths.dropTiles(b)));   // dug or raised ground: resample the path rasters there
   for (const n of ['level:loaded', 'level:unloaded']) ctx.track(e.events.on(n, () => { st.paths.tiles.clear(); e.control.endTasks(null, 'level'); }));   // another level, or none: no cached raster and no path planned on it applies
 }

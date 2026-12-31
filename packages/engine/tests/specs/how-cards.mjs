@@ -11,14 +11,22 @@ export const specs = [
     url: '/tests/review3-docs/index.html',
     timeout: 120000,
     async run({ check, page }) {
-      const cards = capabilityCards(DOCS).filter(c => c.kind !== 'recipe').map(({ id, kind, use, install, requires, create, slots }) => ({ id, kind, use, install, requires, create, slots }));
+      const all = capabilityCards(DOCS).filter(c => c.kind !== 'recipe');
+      // Requires prints calls without imports. Resolve each through its own
+      // module's canonical target, including factories providing multiple slots.
+      const owners = Object.fromEntries(all.filter(c => c.kind === 'module').map(({ entry: { factory } }) => [factory.name, factory.from]));
+      const cards = all.map(({ id, kind, use, install, requires, create, entry }) => ({ id, kind, use, install, requires, create, expected: entry.factory?.name }));
       check('there are module and group cards', ['module', 'group'].every(k => cards.some(c => c.kind === k)), String(cards.length));
-      const bad = await page.evaluate(async cards => {
+      const bad = await page.evaluate(async ({ cards, owners }) => {
         const TD = window.TD, out = [];
         const canvas = document.body.appendChild(document.createElement('canvas'));
         let n = 0;
         const fresh = () => TD.createEngine({ canvas, ui: { loading: false }, urlState: false, pixelRatio: 1, adaptiveResolution: false, saveKey: `how-card-${++n}` });
-        const callsIn = text => [...text.matchAll(/\b(\w+)\(\)/g)].map(m => m[1]);
+        const dependency = text => {
+          const call = /^(\w+)\(\)$/.exec(text)?.[1];
+          if (!Object.hasOwn(owners, call)) throw new Error(`unknown required module ${text}`);
+          return window.cardFactory(owners[call], call)();
+        };
         // `a.b()` is a function on engine.a, `a.b` or `engine.a` is a member; a dash or an unknown name is what this test exists to catch
         const real = (e, word) => {
           const path = word.replace(/^engine\./, '').replace(/\(\)$/, '').split('.');
@@ -32,17 +40,20 @@ export const specs = [
           return word.endsWith('()') ? typeof v === 'function' : path.length > 1 ? v !== undefined : last in e;
         };
         for (const c of cards) {
-          const e = fresh(), say = msg => out.push(`${c.id}: ${msg}`), freeCard = /nothing to install/.test(c.install);
+          const e = fresh(), say = msg => out.push(`${c.id}: ${msg}`), freeCard = !c.expected && c.install === 'in every engine, nothing to install';
           try {
             if (!freeCard) {
-              const [, call, wanted] = /engine\.use\((\w+)\((?:\{ ([\w, ]+) \})?\)\)/.exec(c.install) ?? [];
+              const match = /^import \{ (\w+) \} from '([^']+)'; engine\.use\(\1\((?:\{ ([\w, ]+) \})?\)\)$/.exec(c.install);
+              if (!match) throw new Error(`invalid Install line: ${c.install}`);
+              const [, call, from, wanted] = match;
+              if (c.expected && call !== c.expected) say(`Install calls ${call}, expected ${c.expected}`);
+              const factory = window.cardFactory(from, call);
+              if (from !== owners[call]) say(`Install imports ${call} from ${from}, expected ${owners[call]}`);
               // what the line says the game must pass: values only this test needs, and an option nobody filled in here fails the install below
               const fill = { pick: 'nearest', role: 'host', transport: TD.fakeNetwork().connect() }, given = Object.fromEntries((wanted?.split(', ') ?? []).map(k => [k, fill[k]]));
-              const named = /import \{ ([^}]*) \}/.exec(c.install)?.[1].split(', ') ?? [];
-              for (const k of named) if (typeof TD[k] !== 'function') say(`Install imports ${k}, which threedog does not export`);
               if (/^\w+$/.test(c.id) && c.kind === 'group' && e[c.id] != null) say(`Install says to install something, but a bare engine has engine.${c.id}`);
-              const need = c.requires === 'none' ? [] : callsIn(c.requires);
-              e.use(...need.flatMap(k => TD[k]()), ...[TD[call](wanted ? given : undefined)].flat());
+              const need = c.requires === 'none' ? [] : c.requires.split(', ').flatMap(dependency);
+              e.use(...need, ...[factory(wanted ? given : undefined)].flat());
             } else if (!(c.id in e)) say('says "in every engine", a bare engine has no such member');
             for (const word of (c.use ?? '').split(', ').filter(Boolean)) if (!real(e, word)) say(`Use names ${word}, which is not there`);
             if (c.create) {
@@ -54,7 +65,7 @@ export const specs = [
           try { e.dispose({ keepContext: true }); } catch { /* the next card gets a new engine either way */ }
         }
         return out;
-      }, cards);
+      }, { cards, owners });
       check('every card holds on a live engine', !bad.length, bad.join(' | '));
     },
   },

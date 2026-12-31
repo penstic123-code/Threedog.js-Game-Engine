@@ -31,8 +31,12 @@ try {
   engine.camera.position.set(0, 0.6, 1.6); engine.camera.lookAt(0, 0, 0); engine.camera.updateMatrixWorld();
   for (let k = 0; k < 4; k++) await frame();
   const ref = await frame();
+  const status = engine.describe('frame').frame.scene.optimizations;
+  check(status.mode === 'auto' && status.paths.resident.evidence.nodes > 0 &&
+    status.services.scheduler && status.paths.views.evidence.mode === 'fixed', 'frame inspection uses the registered owners');
 
   // B1：回放中抛异常，异常要报给 JS，下一帧照常提交
+  const priorReplay = native.historyRevision?.();
   native.debugReplayFault();
   const quiet = [console.error, console.warn]; console.error = console.warn = () => {};
   try { await frame(); } finally { [console.error, console.warn] = quiet; }
@@ -42,9 +46,14 @@ try {
   // the fault exit shows an error toast (6 s on the UI clock, which a step advances): let it go away so the picture compare sees only the 3D frame
   await engine.dev.step(7);
   check(same(await frame(), ref), 'frame after replay fault renders the same picture');
+  check(native.historyRevision?.() > priorReplay, 'replay failure invalidates retained views');
 
   // B5：BeginPass 参数有错（resolveDepth 句柄不存在），图和 pass 栈都不变
   const rt = native.createTexture(4, 4, 'rgba8unorm', true);
+  const retained = native.beginPass({ colors: [rt], viewport: [0, 0, 4, 4], clearColors: [[0, 1, 0, 1]],
+    nativeView: 4, retainColor: true });
+  native.endPass();
+  check(retained === true, 'eligible mirror color is pinned before graph recording');
   throws(() => native.beginPass({ colors: [rt], viewport: [0, 0, 4, 4], resolveDepth: 999999 }), /unknown handle/, 'beginPass bad resolveDepth');
   // C++ fail() 的错误在 addon.js 里变成带码的错误：没有名字的是 native-addon-failed，有名字的（"framegen-unsupported: …"）是 native-<名字>，都带 fix
   let cppErr = null;
@@ -70,9 +79,32 @@ try {
     ['bad-opcode', new Uint32Array([77]), 1, /unknown stream opcode/],
   ]) {
     open(name);
+    const previous = native.historyRevision?.();
     throws(() => native.executeStream(words, n), reason, name);
+    check(native.historyRevision?.() > previous, 'abandoning a pass invalidates view history');
     throws(() => native.endPass(), /outside render pass/, 'invalid stream abandons its pass');
   }
+  for (const [name, words, templates, used, reason] of [
+    ['bad-list-count', [10, 2, 0, 0, 1, 0], [], 0, /draw list count/],
+    ['bad-list-offset', [10, 1, 0xffffffff, 0, 1, 0], [0, 0, 5], 3, /draw list template/],
+    ['bad-list-arena', [10, 1, 0, 0, 1, 0], [0, 0, 5], 5, /exceeds template/],
+    ['bad-list-layout', [10, 1, 0, 0, 1, 0], [1, 0xffffffff, 5], 3, /draw list layout/],
+    ['bad-list-data', [10, 1, 0, 0, 1, 1], [0, 0, 5], 3, /draw list matrices/],
+    ['missing-scene', [10, 1, 0, 0, 1, 0x101, 2], [0, 0, 5], 3, /draw list template/],
+    ['invalid-history', [10, 1, 0, 0, 1, 0x202, 2], [0, 0, 5], 3, /draw list template/],
+    ['bad-list-draw', [10, 1, 0, 0, 1, 0], [0, 0, 5], 3, /draw header/],
+  ]) {
+    open(name);
+    throws(() => native.endPass(Uint32Array.from(words), words.length, Uint32Array.from(templates), used), reason, name);
+    throws(() => native.endPass(), /outside render pass/, 'bad list abandons its pass');
+  }
+  const bank = native.drawStoreCreate();
+  try {
+    open('stale-template-prefix');
+    throws(() => native.endPass(Uint32Array.of(10,1,0,0,1,0), 6, null, 3, bank, 3, null), /stale template prefix/, 'bank prefix');
+    open('invalid-projection-handle');
+    throws(() => native.endPass(Uint32Array.of(10,1,0,0,1,0), 6, Uint32Array.of(0,0,5), 3, bank, 0, bank), /invalid or released/, 'typed handles');
+  } finally { native.drawStoreRelease(bank); }
   open('outer-control');
   native.beginNode('nested-control');
   throws(() => native.executeStream(new Uint32Array(1), 2), /wordCount exceeds/, 'nested compute owns its node');

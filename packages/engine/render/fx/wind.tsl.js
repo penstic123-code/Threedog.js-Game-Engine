@@ -4,7 +4,7 @@
 // (with rotated / scaled instances, pass it through instanceOffset() (threedog/tsl) before adding to positionLocal, since a vertex offset goes before the instance transform).
 // Uniforms are not parameters: the Fn reads the global uWindPhase / uWind (uWindPhase: effects.js advances it from uTime, uWindFreq and uWind); here the engine is found at build time from the compiling renderer.
 import { instanceMatrixOf } from './objectOrigin.tsl.js';
-import { Fn, attribute, vec3, vec4, sin, max, dot, length, modelWorldMatrix, modelWorldMatrixInverse } from 'three/tsl';
+import { Fn, attribute, vec3, vec4, sin, max, dot, length, modelWorldMatrix, modelNormalMatrix, transpose } from 'three/tsl';
 import { codedError } from '../../core/base/errorHints.js';
 import { engineNodes } from './uniforms.tsl.js';
 import { WIND as N } from '../fxNumbers.js';
@@ -36,7 +36,9 @@ export const wind = Fn(/** @param {[Nd<'vec3'>, Nd<'vec3'>, Nd<'float'>]} a @par
   const bend = weight ? attribute('windWeight', 'float') : position.y;
   const height = max(bend, 0).mul(length(modelWorldMatrix.mul(vec4(up, 0)).xyz));
   const delta = vec3(dir.x, 0, dir.y).mul(height.mul(amplitude).mul(u.uWind).mul(sway));
-  const local = modelWorldMatrixInverse.mul(vec4(delta, 0)).xyz;
+  // A displacement has no translation. The transpose of Three's normal
+  // matrix is the inverse linear transform, including non-uniform scale.
+  const local = transpose(modelNormalMatrix).mul(delta);
   if (!m) return local;
   // InstancedMesh TRS has orthogonal columns. A collapsed axis contributes zero.
   const offset = local.toVar(); // Share the complete sway calculation across all three projections.

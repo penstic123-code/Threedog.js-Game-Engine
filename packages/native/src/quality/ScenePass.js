@@ -1,18 +1,6 @@
 import PassNode from 'three/src/nodes/display/PassNode.js';
-import { Layers, Matrix4, Object3D } from 'three/webgpu';
+import { Layers, Matrix4 } from 'three/webgpu';
 import { codedError } from '../../../engine/core/base/errorHints.js';
-
-// A guide may run object callbacks, including custom matrix updates under
-// invisible parents. Check again each frame, never freeze game-owned nodes.
-const { updateMatrixWorld, updateMatrix, onBeforeRender, onAfterRender } = Object3D.prototype;
-function plainTree(o) {
-  if (o.updateMatrixWorld !== updateMatrixWorld || o.updateMatrix !== updateMatrix ||
-      o.onBeforeRender !== onBeforeRender || o.onAfterRender !== onAfterRender ||
-      o.matrixWorldNeedsUpdate || o.isLOD || o.isSkinnedMesh || o.isBone) return false;
-  const children = o.children;
-  for (let i = 0; i < children.length; i++) if (!plainTree(children[i])) return false;
-  return true;
-}
 
 // A post effect may sample this pass but cannot change its attachment or AO contract.
 export class ScenePass extends PassNode {
@@ -24,9 +12,17 @@ export class ScenePass extends PassNode {
     const g = r._renderDepth > 0 && r.drawingPipeline === r._nativeDrawing &&
       r._nativeDrawing?._gathers.get(scene);
     if (!g || g.epoch !== r._renderEpoch || g.matrixGuideId == null ||
-        g.matrixGuideId !== this._matrixGuide?.id || scene.matrixWorldAutoUpdate !== true ||
-        !plainTree(scene)) return super.updateBefore(frame);
+        g.matrixGuideId !== this._matrixGuide?.id) return super.updateBefore(frame);
     g.matrixGuideId = null;
+    // Keep the guide's projection only after checking the main view's
+    // current descriptors. Visibility, bounds and layers are writable too.
+    g.checkGuide = true;
+    // Only this same-epoch guide/main pair shares a synchronous draw.
+    // A custom render function may have changed poses during the guide.
+    if (scene.matrixWorldAutoUpdate !== true || !r._nativeDrawing.worldFor(scene)?.canReuse(scene, !r.getRenderObjectFunction())) {
+      g.epoch = -1;
+      return super.updateBefore(frame);
+    }
     scene.matrixWorldAutoUpdate = false;
     try { return super.updateBefore(frame); }
     finally { scene.matrixWorldAutoUpdate = true; }

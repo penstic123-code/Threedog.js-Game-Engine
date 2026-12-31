@@ -8,6 +8,8 @@
 Use the same camera, device and workload before and after a change. Check the headless GPU with `threedog doctor`. For a device budget, `threedog perf --stress` reports where each workload crosses 16.7 or 33 ms. Set limits in section 4.
 
 ## 1. Measure frame time and read GPU time
+
+This recipe covers Web. For Native use `npm.cmd run --silent schema -- optimizations` or `npm.cmd run live -- profiler.optimizations`. Check `paths.replay.evidence.renderWorld` for resident edits, coverage and fallback. See the Native performance guide for the opt-in write contract, visibility, shadow reuse and shared budgets.
 - Start with `engine.dev.inspect.perf()` or `threedog inspect perf`. On WebGPU, `compute` reports GPU milliseconds per tracked compute pass when supported, not the whole frame. Check draws, CPU phases, compile stalls and memory. For plain Three.js use `renderer.info`. Check textures with `engine.dev.inspect.materials()`.
 - `engine.dev.viewMode('shaderCost')` shows compiled cost from green to red (gray if uncompiled). Try `'overdraw'` for repeated pixels, `'off'` to restore. `threedog perf --frame` lists draws and passes. Spector.js capture requires WebGL. Measure GPU times separately.
 - **F3 panel** (`engine.dev.panel`; `debug()` module, dev builds, null without it; action `debugPanel`).

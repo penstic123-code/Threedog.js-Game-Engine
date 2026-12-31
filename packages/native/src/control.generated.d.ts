@@ -75,6 +75,7 @@ export interface BuiltinRpcParams {
   'profiler.frameLog': { "sinceFrame"?: number; "limit"?: number; "clear"?: boolean };
   'profiler.gpu': Record<string, never>;
   'profiler.memory': Record<string, never>;
+  'profiler.optimizations': Record<string, never>;
   'profiler.passes': Record<string, never>;
   'profiler.resources': Record<string, never>;
   'profiler.start': { "maxFrames"?: number };

@@ -27,8 +27,8 @@ export const specs = [
         try { E.saves.define('b6Async', { atomic: true, save: () => ({}), load: async () => {} }); } catch (err) { defineCode = err.code; }
         const defineKept = E.saves.providers.has('b6Async');
         // a plain function that returns a Promise is not: the rollback refuses it
-        E.saves.define('b6Slow', { atomic: true, save: () => ({ v: slow }), load: d => Promise.resolve().then(() => { slow = d.v; }) });
-        E.saves.define('b6Plain', { atomic: true, save: () => ({ v: plain }), load: d => { plain = d.v; } });
+        E.saves.define('b6Slow', { initial: { v: 0 }, atomic: true, save: () => ({ v: slow }), load: d => Promise.resolve().then(() => { slow = d.v; }) });
+        E.saves.define('b6Plain', { initial: { v: 0 }, atomic: true, save: () => ({ v: plain }), load: d => { plain = d.v; } });
         E.ops.define('b6.inner', { atomic: true, run: () => { slow = 1; plain = 1; return { ok: false, code: 'no' }; } });
         E.ops.define('b6.outer', { atomic: true, run: e => { e.ops.run('b6.inner'); plain = 2; } });
         let plainAtReturn = null;

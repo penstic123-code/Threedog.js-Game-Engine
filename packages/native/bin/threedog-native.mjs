@@ -65,6 +65,9 @@ if (args[0] === '--schema') {
   const { describeCapabilities } = await import('../src/capabilities.js');
   const { entry, chain, ecosystem, help, workflow } = describeCapabilities(null, { help: true });
   const { gfxFx, ...staticChain } = chain; // gfxFx is enumerated only on a live engine.
+  const inspect = ctl + ' profiler.optimizations';
+  staticChain.optimizations = { ...staticChain.optimizations, inspect,
+    offline: staticChain.optimizations.offline.replace(staticChain.optimizations.inspect, inspect) };
   // Some displayed keys are actions containing dots. Resolve them as a whole
   // before interpreting a prefix as a module or searching example text.
   const action = args[1]?.replace(/^chain\./, '');
@@ -258,6 +261,7 @@ if (!args.length || args[0] === '-h' || args[0] === '--help') {
   console.log('Find a task in an initialized Native project: node .threedog/run.mjs tools how "inspect lighting" or node .threedog/run.mjs tools how --browse');
   console.log('<entry> --shot view.png --frames 2,6    One run writes view.2.png and view.6.png. See --schema chain.input.sequence.');
   console.log('<entry> --frames 120 --bench --shot run.png    Frame times and active paths in run.png.bench.json.');
+  console.log('--schema optimizations    Automatic rendering paths, live checks and one-launch controls.');
   console.log('--handoff <entry> [key] [--record file.json]   Inspect sources and matching evidence. See --schema handoff.');
   console.log('<entry> --observe file.json [--observe-steps 2,4,6 --frames 6] [--watch vars,section] [--pixel x,y [--surface]]  Record a scripted run (v1 or multi-step v2).');
   console.log('--compare before.json after.json predictions.json   Check a replay against JSON pointer -> [before,after].');
@@ -267,7 +271,7 @@ if (!args.length || args[0] === '-h' || args[0] === '--help') {
 
 // Only game launches get a concise guide. Keep stdout clean for machine-readable captures.
 if (args[0] && !args[0].startsWith('-') && process.env.THREEDOG_NATIVE_GUIDE !== '0') {
-  console.error('[3Dog Native] Short checks, human playtest. Current topics: node .threedog/run.mjs tools how --browse | --schema verify | live | rpc | services | geometry.shape | renderProfile.world | material | handoff');
+  console.error('[3Dog Native] Short checks, human playtest. Current topics: node .threedog/run.mjs tools how --browse | --schema verify | live | rpc | services | optimizations | geometry.shape | renderProfile.world | material | handoff');
 }
 const registerUrl = pathToFileURL(resolve(import.meta.dirname, '../src/register.js')).href;
 const env = { ...process.env };

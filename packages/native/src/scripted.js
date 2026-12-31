@@ -31,7 +31,7 @@ function parsePressSchedule(spec) {
  * Throws when a gameplay error was recorded (engine._runtime.error): a stepped run does not throw on its own, so a check that ignored it would pass on a broken game.
  * Throws at once, with the fault's code, when the faults stopped the game (engine.faults fatal: a lost device, draws failing in a row).
  * @param {any} engine @param {number} frames
- * @param {{ meter?: { take(i:number):void }, sample?: (frame: number) => void, afterStep?: (step: number) => void | Promise<void>, update?: (dt: number) => void, press?: string | string[] | null, shot?: string | Record<number, string> | null, allowBlank?: boolean }} [opts]
+ * @param {{ meter?: { take(i:number):void, beginStep?:()=>void, endStep?:()=>void }, sample?: (frame: number) => void, afterStep?: (step: number) => void | Promise<void>, update?: (dt: number) => void, press?: string | string[] | null, shot?: string | Record<number, string> | null, allowBlank?: boolean }} [opts]
  * @returns {Promise<void>}
  */
 export async function runFrames(engine, frames, { meter = null, sample = null, afterStep = null, update = null, press = null, shot = null, allowBlank = false } = {}) {
@@ -75,8 +75,11 @@ export async function runFrames(engine, frames, { meter = null, sample = null, a
       }
       meter?.take(frame);
       sample?.(frame);
-      const flight = engine._step(STEP, { describe: false });
-      if (flight) await flight;
+      meter?.beginStep?.();
+      try {
+        const flight = engine._step(STEP, { describe: false });
+        if (flight) await flight;
+      } finally { meter?.endStep?.(); }
       started = frame + 1;
       // A synchronous renderer can otherwise starve worker messages for the entire capture.
       if (shot && frame + 1 < frames) await new Promise(resolve => setImmediate(resolve));

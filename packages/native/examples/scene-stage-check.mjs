@@ -2,7 +2,7 @@ import { createEngine, THREE as T } from 'threedog-native/core';
 import assert from 'node:assert/strict';
 
 let reject = false;
-const e = createEngine({ tools: true, headless: true, width: 96, height: 64, saveDir: './out/scene-stage', warp: process.argv.includes('--warp'),
+const e = createEngine({ tools: true, sceneContract: 'resident', headless: true, width: 96, height: 64, saveDir: './out/scene-stage', warp: process.argv.includes('--warp'),
   renderProfile: 'unlit-flat', quality: { preset: 'low', rt: false, ddgi: false, upscaler: 'off', log: false, postBuffers: true,
     sceneColor(c, { scene, tsl }) {
       if (reject) throw Error('stage rejected');
@@ -25,9 +25,32 @@ try {
   const next = new T.Scene();
   next.background = original.background;
   next.userData.gain = 0.2;
+  const rootHandle = e.renderWorld.edit(original);
+  const oldCamera = e.camera, binding = e.renderWorld;
+  const stamps = e.renderer.drawnAt;
+  e.camera = oldCamera.clone();
+  e.camera = oldCamera;
+  assert.equal(e.renderWorld, binding);
+  const veto = e._viewSwap.onSceneSwap(() => ({ commit() { throw Error('subscriber veto'); } }));
+  assert.throws(() => { e.scene = next; }, /subscriber veto/);
+  veto.remove();
+  assert.equal(e.renderWorld, binding);
+  rootHandle.setVisible(true);
+  assert.equal(e.renderer.drawnAt, stamps, 'rollback retains the owner');
+  assert.equal(await draw(), first);
   e.scene = next;
+  assert.equal(e.renderWorld.scene, next);
+  assert.equal(e.renderer.renderWorld, e.renderWorld);
+  assert.throws(() => rootHandle.touch());
+  const nextHandle = e.renderWorld.edit(next);
   const second = await draw();
   e.scene = original;
+  assert.equal(e.renderWorld.scene, original);
+  assert.throws(() => rootHandle.touch());
+  assert.throws(() => nextHandle.touch());
+  assert.notEqual(e.renderWorld.edit(original), rootHandle);
+  assert.notEqual(e.renderer.drawnAt, stamps);
+  assert.equal(stamps.views, null, 'detached stamps cannot read reassigned slots or retain the old scene');
   const back = await draw();
   const post = e.gfx.post;
   let released = 0;
@@ -39,6 +62,7 @@ try {
   reject = true;
   assert.throws(() => { e.scene = next; }, /stage rejected/);
   assert.equal(e.scene, original);
+  assert.equal(e.renderWorld.scene, original);
   for (let n = 0; n < 3; n++) assert.throws(add, /stage rejected/);
   const pipeline = e.quality.describe().pipeline;
   console.log({ first, second, back, pipeline });
@@ -120,4 +144,14 @@ try {
   assert.ok(e.scene === original);
   assert.equal(await draw(), first);
   console.log('PASS rejected scene, attachment add/remove, external filter and retry');
+  const reset = e.quality.resetHistory;
+  const previous = e.renderWorld.edit(original);
+  e.quality.resetHistory = () => { throw Error('after publication'); };
+  try { assert.throws(() => { e.scene = next; }, /after publication/); }
+  finally { e.quality.resetHistory = reset; }
+  assert.equal(e.scene, next);
+  assert.equal(e.renderWorld.scene, next);
+  assert.throws(() => previous.touch());
+  e.scene = original;
+  assert.equal(await draw(), first);
 } finally { await e.dispose(); }

@@ -10,6 +10,8 @@
 
 ## 日常验证与真人验收
 
+只用 runGame 和正常的 Three.js 对象。变换、可见性和常用材质参数会自动同步，缓冲区写入后按 Three.js 惯例设 needsUpdate。替换属性对象等无法观测的写入才需要 engine.renderWorld.edit(mesh).touch()。从 profiler.optimizations 查看 owner、frame、quality、limitations。
+
 - 日常开发禁止用脚本、CLI、逐帧操控或挂机跑完整流程、通关。仅在用户明确要求专项全程自动验证时例外。先写预期变化和应保持项，证据够用就停。
 - CPU 可查逻辑和几何。联动从可信状态走几步，查 `RPC game.state` 或 `--observe`。无头仍绘制。纯逻辑用会话 `RPC engine.step` 的 `render:false`，核对 stepped 和 rendered。预览和调光直接取 Native 真机 GPU 画面。不可用时说明未验，勿用 CPU 模拟图代替。查 `npm.cmd run --silent schema -- verify`。
 - AI 负责修复、回归和客观证据。初见引导、真实操作手感、难度节奏、美术听感、乐趣和自然通关交给用户。交付时分开写“已实测”和“待真人验收”，后者只列本次相关的起点、试法、关注点和已知风险。未试玩不代签，不用预设胜利当通关。
@@ -21,4 +23,5 @@
 
 连续取景先用 `npm.cmd run live -- sessions` 查已有会话。核对项目、PID、加载内容与状态，复用匹配会话。没有匹配会话时，在独立终端启动并保持 `npm.cmd start -- --dev --headless`，用 `npm.cmd run live -- status --timeout 30000` 等待就绪。场景陈设写在已注册的 `stage.mjs`，玩家状态留在入口。修改后执行 `npm.cmd run live -- reload module stage.mjs`，再用 `npm.cmd run live -- shot view.png 3` 推进 3 帧并截图。首次重载核对 PID 不变、画面变化和游戏状态保留。只关闭自己启动的会话 `npm.cmd run live -- engine.quit`。多会话加 `--pid 数字`。
 用 `node .threedog/run.mjs live status` 核对 sources.plan 和 sources.differences。改动前看 restartOnly 和 sources.hot，改动后按 plan.action 处理。普通入口和依赖改动需重启。热模块可将 plan.reload 各项交给 engine.reload，或用已有监听，见 `npm.cmd run --silent schema -- live`。unknown、安装失败、启动参数、资源与存档要单独查证。无绘制推进或相机改变后，用 `RPC capture.frame` 的 `render:true` 在当前时刻重绘再读像素。
-只看一次或需要冷启动时用 `npm.cmd run shot -- view.png --frames 35 --headless`。画面异常或卡顿查 `--schema handoff.pixel` 或 `--schema handoff.bench`。
+只看一次或需要冷启动时用 `npm.cmd run shot -- view.png --frames 35 --headless`。画面异常查 `--schema handoff.pixel`。
+性能先查 `npm.cmd run --silent schema -- optimizations`。用 `npm.cmd run live -- profiler.optimizations` 查匹配的会话。追加 `--report after.bench.json` 可离线读旧报告，再加 `--before before.bench.json` 可对照。核对路径、原物体和建议，再决定是否需要 `--schema handoff.bench`。查 `paths.replay.evidence` 区分 JS 列表、代表刷新和原生段。`services.scheduler.workBudget` 给出任务和加载压力，`services.simulation.systems` 给出实际执行目标。区分没有合适对象、项目显式关闭和回退。不要为提高命中数擅自改剔除、回调或画质。

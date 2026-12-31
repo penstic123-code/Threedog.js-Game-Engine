@@ -48,7 +48,7 @@ function sameTargets(saved, targets) {
 const rememberTargets = targets => targets?.map(attr => ({ attr, version: versionOf(attr) }));
 /** A geometry's morph targets in one float buffer for the deform pass: target after target, each vertex's position delta then its normal delta (only the kinds the
  *  geometry morphs: mp / mn may be undefined). Read with getX/Y/Z, so interleaved or quantized targets come out as plain floats. */
-function rtMorphDeltas(mp, mn, vCount) {
+export function rtMorphDeltas(mp, mn, vCount) {
   const kinds = [mp, mn].filter(Boolean), stride = kinds.length * 3, count = kinds[0].length;
   const out = new Float32Array(count * vCount * stride);
   for (let t = 0; t < count; t++) {
@@ -92,7 +92,7 @@ export function disposeGeomRec(state, native, backend, rec) {
 // The deform pass: writes a skinned and / or morphing mesh's posed vertices (object space) into its own buffers, which its BLAS is built from and hit shading reads.
 // Same order and formulas as three's vertex stage: morph targets first (Morph.js morphReference: base * morphBase + sum(influence * delta), normals too when the
 // geometry morphs them), then skinning (Skinning.js) on the morphed vertex. boneCount 0 = not skinned, morphCount 0 = no morph targets.
-const DEFORM_HLSL = `#pragma pack_matrix(row_major)
+export const DEFORM_HLSL = `#pragma pack_matrix(row_major)
 cbuffer _Bindless : register(b0) { uint4 _args0; uint4 _args1; };
 uint _bidx(uint s) { StructuredBuffer<uint> _ab = ResourceDescriptorHeap[_args0.x]; return _ab[_args0.y + s]; }
 struct _BoneMat { float4x4 v; };
@@ -115,12 +115,18 @@ void main(uint3 tid : SV_DispatchThreadID) {
   if (v >= cb.vertexCount) return;
   ByteAddressBuffer srcPos = ResourceDescriptorHeap[_bidx(1u)];
   RWByteAddressBuffer outPos = ResourceDescriptorHeap[_bidx(6u)];
+#ifdef FRAME_VERTEX
+  uint vertexOffset = v * 48u;
+  float3 p = asfloat(srcPos.Load3(vertexOffset));
+  float3 n0 = asfloat(srcPos.Load3(vertexOffset+12u));
+#else
   float3 p = asfloat(srcPos.Load3(v * 12u));
   float3 n0 = float3(0.0, 0.0, 0.0);
   if (cb.hasNormal != 0u) {
     ByteAddressBuffer srcNorm = ResourceDescriptorHeap[_bidx(2u)];
     n0 = asfloat(srcNorm.Load3(v * 12u));
   }
+  #endif
   float3 n = n0;
 
   if (cb.morphCount > 0u) {
@@ -160,6 +166,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
     p = mul(skinnedP, cb.bindMatrixInverse).xyz;
     n = mul(skinnedN, cb.bindMatrixInverse).xyz;
   }
+#ifdef FRAME_VERTEX
+#if FRAME_PREVIOUS
+  RWByteAddressBuffer lastPos = ResourceDescriptorHeap[_bidx(7u)];
+  lastPos.Store3(v*12u,outPos.Load3(vertexOffset));
+#endif
+  outPos.Store3(vertexOffset,asuint(p));
+  outPos.Store3(vertexOffset+12u,asuint(length(n)>1e-8 ? normalize(n) : n0));
+  outPos.Store2(vertexOffset+24u,srcPos.Load2(vertexOffset+24u));
+  outPos.Store4(vertexOffset+32u,srcPos.Load4(vertexOffset+32u));
+#else
   outPos.Store3(v * 12u, asuint(p));
 
   if (cb.hasNormal != 0u) {
@@ -167,6 +183,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float lenN = length(n);
     outNorm.Store3(v * 12u, asuint(lenN > 1e-8 ? n / lenN : n0));
   }
+#endif
 }`;
 
 // Compiles the shared deform compute pipeline lazily on the first skinned or morphing mesh.
@@ -206,7 +223,13 @@ function refreshStream(state, backend, native, s, src, owned = false) {
     return true;
   }
   const version = versionOf(src);
-  if (s.src === src && s.version === version && backend.get(s.attr).id === s.id) return false;
+  if (s.src === src && s.version === version) {
+    const current = backend.get(s.attr);
+    if (current.id === s.id) {
+      if (state.resources) current.raySnapshot = state.resources;
+      return false;
+    }
+  }
   const pack = !s.index && !owned && (src.isInterleavedBufferAttribute ||
     (s.skin ? !(src.array instanceof Uint32Array && src.itemSize === 4) : !(src.array instanceof Float32Array)));
   const copy = pack ? packedStream(state, src, s.skin, version) : null;
@@ -214,7 +237,8 @@ function refreshStream(state, backend, native, s, src, owned = false) {
   const attributes = backend.renderer._attributes;
   if (!attributes.has(attr) || attributes.get(attr).version !== attr.version)
     attributes.update(attr, s.index ? AttributeType.INDEX : AttributeType.VERTEX);
-  const id = backend.get(attr).id;
+  const data = backend.get(attr), id = data.id;
+  if (state.resources) data.raySnapshot = state.resources;
   const heap = heapOf(state, native, id);
   if (attr !== s.attr) {
     if (copy) copy.refs++;

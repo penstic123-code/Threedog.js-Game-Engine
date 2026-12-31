@@ -34,12 +34,11 @@ const stream = seed => { const r = { state: seed | 0 }; return () => mulberry32(
  * Run one instance in steps: each yield is one step, finally returns { out, outHash, ms }. If run is a generator it pauses at every yield; a plain function run finishes in one step (plus a separate "compute output hash" step).
  * The main-thread fallback hands each step to engine.jobs (an instance taking 13-16 ms does not blow a half frame); the worker and sync path use runKind to run it all at once, with the same result.
  * msg: { kind, cell: [cx, cz] | null, size, seed, lod, params, inputs: { name: upstream output | { terrain: true } }, edits, overrides?: { anchor: { set } | { remove: true } } }
- * @param {Record<string, any>} kinds
+ * @param {any} k module that supplied the action key
  * @param {any} msg
  * @param {{ terrain: any }} env this thread's terrain copy (built on init broadcast)
  */
-function* stepKind(kinds, msg, env) {
-  const k = kinds[msg.kind];
+function* stepKind(k, msg, env) {
   if (!k) throw codedError('gen-kind', `gen: kind '${msg.kind}' is not in this thread's list (virtual:threedog-gen); gen.add only modules from it, or kinds that run on the main thread`);
   const { cell, size } = msg;
   const box = cell ? { cx: cell[0], cz: cell[1], size, x0: cell[0] * size, z0: cell[1] * size, x1: (cell[0] + 1) * size, z1: (cell[1] + 1) * size } : null;
@@ -74,8 +73,8 @@ function* stepKind(kinds, msg, env) {
 }
 
 /** Run one instance in one go (worker and sync path): all steps of stepKind back to back */
-function runKind(kinds, msg, env) {
-  const it = stepKind(kinds, msg, env);
+function runKind(k, msg, env) {
+  const it = stepKind(k, msg, env);
   for (let s = it.next(); ; s = it.next()) if (s.done) return s.value;
 }
 
@@ -93,14 +92,23 @@ function ground(env, edits) {
  * @param {(cfg: any) => any} [buildTerrain] optional terrain builder (injected by genWorker or engine.terrain.genInput so gen stays free of static L3 terrain imports)
  */
 export function makeGenHandler(kinds, load, buildTerrain = null) {
-  const env = { terrain: null };
-  const handler = msg => {
-    if (msg.type === 'terrain') { const mk = msg.make ?? buildTerrain; env.terrain = msg.cfg && mk ? mk(msg.cfg) : null; return null; }
+  let env = { terrain: null, hash: null };
+  const handler = (msg, kind = kinds[msg.kind], context = env) => {
+    if (msg.type === 'terrain') {
+      const mk = msg.make ?? buildTerrain;
+      env = { terrain: msg.cfg && mk ? mk(msg.cfg) : null, hash: msg.hash };
+      return null;
+    }
     // a promise: serve() holds every later message until it settles, so no run sees the old code after this one
     if (msg.type === 'kinds') return load ? load(msg.url).then(m => { Object.assign(kinds, m.default); return null; }) : null;
-    return runKind(kinds, msg, env);
+    // A lane restart replays open messages after loading the new graph.
+    // Decline a stale dispatch before invoking the wrong generator.
+    if ((msg.codeHash != null && kind?.[GEN_META]?.codeHash !== msg.codeHash) ||
+        (msg.terrainHash != null && context.hash !== msg.terrainHash)) return { stale: true };
+    return runKind(kind, msg, context);
   };
   /** the same run as steps (one per yield of the kind): the main thread gives each to engine.jobs */
-  handler.steps = msg => stepKind(kinds, msg, env);
+  handler.steps = (msg, kind = kinds[msg.kind], context = env) => stepKind(kind, msg, context);
+  handler.context = () => env;
   return handler;
 }

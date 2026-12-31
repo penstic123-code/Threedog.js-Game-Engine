@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 const THREE = await import('three/webgpu');
 const { vec4 } = await import('three/tsl');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { resolveMethod } = await import('../src/quality.js');
 const { QUALITY_RATIOS, renderSizeOf } = await import('../src/upscale/UpscaleNode.js');
 const { temporalAA, motionBlur } = await import('../../post-effects/threeNodes.js');
@@ -208,7 +208,7 @@ const summary = { e1: {}, e2: {} };
 // =========================================================================
 async function runPhase1NativeTAA() {
   console.log('\n=== PHASE 1: E1 Native-res TAA (upscaler: off, postBuffers: true) ===');
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'e1-native-taa', width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, upscaler: 'off', postBuffers: true, exposure: { ev100: EV100 }, log: false },
   });
@@ -405,7 +405,7 @@ async function runPhase1NativeTAA() {
 // =========================================================================
 async function runPhase2MutualExclusion() {
   console.log('\n=== PHASE 2: E1 Mutual exclusion (temporalAA vs native upscaler) ===');
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'e1-mutex', width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, upscaler: 'auto', postBuffers: true, exposure: { ev100: EV100 }, log: false },
   });
@@ -461,7 +461,7 @@ async function runPhase2MutualExclusion() {
 // =========================================================================
 async function runPhase3MotionBlur() {
   console.log('\n=== PHASE 3: E1 Optional velocity motionBlur() ===');
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'e1-motionblur', width: W, height: H, headless: true, lights: false,
     quality: { preset: 'low', rt: false, upscaler: 'off', postBuffers: true, exposure: { ev100: EV100 }, log: false },
   });
@@ -568,7 +568,7 @@ async function runPhase4E2() {
   }
 
   // 4b. Live engine across off, auto, dlss, fsr3, simulated unsupported card, bogus refusal
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'e2-dynres', width: W, height: H, headless: true, lights: false,
     quality: { preset: 'high', rt: false, upscaler: 'off', exposure: { ev100: EV100 }, log: false },
   });

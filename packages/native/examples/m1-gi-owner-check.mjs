@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { THREE as T } from 'threedog-native/core';
+import { native } from '../src/addon.js';
 const { Quality } = await import('../src/quality.js');
 const { registerGiPass, unregisterGiPass } = await import('../src/gi/registry.js');
 const { setupQualityGI, releaseQualityGI, onQualityLightingJump } = await import('../src/quality/gi.js');
@@ -12,6 +13,29 @@ registerGiPass('m1owner', { requiresRayHardware:false, create(){
   return { dispose(){ disposed++; } };
 }});
 try {
+  const query = native.queryAdapter;
+  try {
+    native.queryAdapter = () => ({ vramMB: 8192, vendorId: 0x10de });
+    const make = (giPass, cliNoDdgi, ddgi = false) => new Quality({
+      shadowMap: {}, backend: { raytracingSupported: true, adapter: 'test adapter' },
+    }, { owner: { _attribution: { cliNoDdgi } }, log: false, rt: false, upscaler: 'off',
+      exposure: { ev100: 0 }, ddgi, giPass });
+    const off = make('ddgi', true);
+    assert.equal(off.ddgiSource, '--no-ddgi');
+    assert.equal(off.ddgiOn, false);
+    assert.equal(off.giPassOpt, null);
+    const populated = new T.Scene().add(mesh);
+    assert.equal(setupQualityGI(off, populated), 'none');
+    populated.remove(mesh);
+    assert.equal(make('m1owner', true).giPassOpt, 'm1owner');
+    const named = make('ddgi', false);
+    assert.equal(named.ddgiOn, true);
+    assert.equal(named.ddgiOpt, true);
+    assert.equal(named.ddgiSource, 'quality.giPass');
+    assert.equal(make('m1owner', false, true).ddgiOpt, false);
+    assert.equal(make(null, false, true).ddgiOn, true);
+    assert.equal(make(null, true, true).ddgiOn, false);
+  } finally { native.queryAdapter = query; }
   Quality.prototype._watchScene.call(q,scene);
   assert.equal(setupQualityGI(q,scene),'none');
   scene.add(mesh); q._watch.sync(); assert.ok(q._contentDirty);

@@ -14,6 +14,7 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, Loop, Discard, int, ivec2, vec2, vec3, vec4, float, uniform, texture, screenCoordinate, positionView, frontFacing, length, normalize, dot, pow, min, max, select } from 'three/tsl';
 import { BATCH, FACE_FORWARD, FACE_RIGHT, FACE_UP, makeCaptureCameras, placeCameras, setCaptureRange } from './probeCapture.js';
 import { borrowRenderer, readLayer, maxTextureSize, copyRegion, stagedRow } from './backend.js';
+import { borrowCaptureContext } from './passCompile.js';
 import { DEPTH_N, DEPTH_TILE, DEPTH_SHARPNESS, probeMaxDist, octDecode } from './probeGridRead.tsl.js';
 import { encodeWNode, decodeWNode, encodeW } from './giCover.js';
 import { FREE_DIRS, FREE_N } from './giClassify.js';
@@ -63,7 +64,7 @@ export function makeVisibilityTargets(res) {
 /** Both renderers check the original group material before applying the distance override.
  * Hide each shared material once, keeping opaque siblings and child meshes in the draw. */
 function hideGlass(o, seeThrough, hidden) {
-  if (!o.isMesh || !o.visible) return;
+  if (!o.isMesh) return;   // an automatic LOD may show a previously hidden level during projection
   const materials = o.material;
   if (Array.isArray(materials)) {
     for (const m of materials) if (m?.visible && seeThrough(m)) { hidden.push(m); m.visible = false; }
@@ -82,7 +83,7 @@ export function warmVisibility(renderer, scene, at, seeThrough) {
   const target = new THREE.RenderTarget(6 * FACE, BATCH * FACE, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
   const u = passesFor(renderer, target.texture, target.texture), small = makeVisibilityTargets({ x: 1, y: 1, z: 1 }), changed = [];
   placeCameras(u.cams, BATCH, (slot, out) => out.copy(at), null, FACE);
-  const hidden = [];
+  const hidden = [], restoreLevels = visIndexOf(scene).saveLevels();
   try {
     scene.traverse(o => {
       hideGlass(o, seeThrough, hidden);
@@ -91,12 +92,17 @@ export function warmVisibility(renderer, scene, at, seeThrough) {
     borrowRenderer(renderer, () => {
       scene.background = null; scene.backgroundNode = null; scene.overrideMaterial = u.mat;
       if (renderer.lighting) renderer.lighting.enabled = false;   // as the bake's passes below: the same render-object keys
-      renderer.setMRT(null); renderer.setRenderTarget(target); renderer.render(scene, u.cams);
+      renderer.setMRT(null); renderer.setRenderTarget(target);
+      borrowCaptureContext(renderer, u.cams, () => renderer.render(scene, u.cams));
       // the per-probe passes into throwaway targets of the kinds a bake writes (offsets and free distances: float RGBA, depth moments: half RG)
       renderer.autoClear = false; u.first.value = 0; u.count.value = 0;   // count 0: every fragment discards, only the programs are built
-      for (const [m, dst] of [[u.relocate, small.offset], [u.depth, small.depth], [u.free, small.offset]]) { renderer.setRenderTarget(dst); u.quad.material = m; u.quad.render(renderer); }
+      for (const [m, dst] of [[u.relocate, small.offset], [u.depth, small.depth], [u.free, small.offset]]) {
+        renderer.setRenderTarget(dst); u.quad.material = m;
+        borrowCaptureContext(renderer, u.quad.camera, () => u.quad.render(renderer));
+      }
     }, { scene });
   } finally {
+    restoreLevels?.();
     for (const o of changed) o.frustumCulled = true;
     for (const m of hidden) m.visible = true;
     target.dispose(); small.depth.dispose(); small.offset.dispose();
@@ -174,6 +180,7 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
       const autoMat = scene.matrixWorldAutoUpdate;
       const nearList = cullBox ? visIndex.query(cullBox, seeThrough) : null;
       const savedChildren = nearList ? scene.children : null;
+      const restoreLevels = nearList ? null : visIndex.saveLevels();
       const hidden = [];
       try {
         if (nearList) {
@@ -198,6 +205,7 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
         }, { scene });
       } finally {
         if (savedChildren) scene.children = savedChildren;
+        restoreLevels?.();
         for (const o of hidden) o.visible = true;
         scene.matrixWorldAutoUpdate = autoMat;
       }
@@ -221,7 +229,7 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
       for (const [material, dst] of passes) {
         renderer.setRenderTarget(dst);
         u.quad.material = material;
-        u.quad.render(renderer);
+        borrowCaptureContext(renderer, u.quad.camera, () => u.quad.render(renderer));
       }
     };
     for (let first = 0; first < total; first += rows) {
@@ -251,7 +259,7 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
           renderer.autoClear = false;   // each batch draws its own rows of the same target, viewports do not overlap
           if (only) {
             placeCameras(arrayCam, n, readPos, null, FACE, slot => only[start + slot]);
-            renderer.render(scene, arrayCam); split.probes += n;   // measure
+            borrowCaptureContext(renderer, arrayCam, () => renderer.render(scene, arrayCam)); split.probes += n;   // measure
             if (isLast) {
               // redrawn rows are copied back into the capture target: only is ascending, so consecutive rows are copied in one go
               for (let i = 0; i < only.length;) {
@@ -262,7 +270,7 @@ export async function bakeProbeVisibility(renderer, scene, grid, { targets, offs
             }
           } else {
             placeCameras(arrayCam, n, readPos, null, FACE, start);
-            renderer.render(scene, arrayCam); split.probes += n;   // measure
+            borrowCaptureContext(renderer, arrayCam, () => renderer.render(scene, arrayCam)); split.probes += n;   // measure
           }
           if (isLast) runPasses(first, count);
         }, cullBox);

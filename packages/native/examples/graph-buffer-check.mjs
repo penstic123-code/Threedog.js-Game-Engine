@@ -5,6 +5,7 @@ import '../src/register.js';
 const T = await import('three/webgpu');
 const { native } = await import('../src/addon.js');
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
+const { optimizationReport } = await import('../src/scene/optimizationReport.js');
 const r = await new NativeRenderer({ width: 160, height: 120 }).init();
 const s = new T.Scene(), c = new T.PerspectiveCamera(50, 4 / 3, .1, 40);
 c.position.z = 5;
@@ -21,8 +22,12 @@ try {
   const totals = r.frame.describe(true);
   assert.ok(stable.passes.length > 0);
   assert.equal(totals.passes, undefined, 'bench samples omit detailed pass lists');
-  for (const k of ['memory', 'frame', 'gpuMs', 'cpuFrame', 'graph', 'cpuMs', 'scene'])
+  for (const k of ['memory', 'frame', 'gpuMs', 'cpuFrame', 'graph', 'cpuMs'])
     assert.deepEqual(totals[k], stable[k], k);
+  const { optimizations, secondaryViews, ...counts } = stable.scene;
+  assert.deepEqual(totals.scene, counts, 'compact samples retain every raw scene counter');
+  assert.deepEqual(secondaryViews, r._nativeDrawing.secondary.describe());
+  assert.deepEqual(optimizationReport(r, [totals.scene]), optimizations, 'compact samples reconstruct the full policy report');
   // Resource count alone misses a release followed by a larger allocation.
   const memory = () => r.frame.describe(true).memory;
   const b0 = memory().bufferMB, rt0 = memory().renderTargetMB;

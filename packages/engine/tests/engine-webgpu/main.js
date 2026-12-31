@@ -458,13 +458,14 @@ window.vegetationGameMaterial = async () => {
   painted.setAttribute('color', new THREE.Float32BufferAttribute(new Array(painted.attributes.position.count * 3).fill(1), 3));
   const mixed = new THREE.Group(); mixed.add(new THREE.Mesh(painted, new THREE.MeshLambertMaterial({ vertexColors: true })), new THREE.Mesh(new THREE.ConeGeometry(), new THREE.MeshLambertMaterial()));
   painted.setAttribute('customWeight', new THREE.Float32BufferAttribute(new Array(painted.attributes.position.count).fill(1), 1));
-  const quiet = !e.describe().warnings.list.some(w => w.code === 'vegetation-ignored');
+  const warnings = () => e.describe().warnings?.list ?? [];
+  const quiet = !warnings().some(w => w.code === 'vegetation-ignored');
   e.vegetation.define('mixed', { model: mixed, positions: [[4, 4]] });
   const merged = e.gfx.vegetation.kind('mixed').geometry;
   const out = { colors: merged.attributes.color?.count === merged.attributes.position.count,
-    notice: quiet && e.describe().warnings.list.some(w => w.code === 'vegetation-ignored' && /mixed.*customWeight/.test(w.text)), copied: l !== leaf && b !== bark, colorNode: l.colorNode === paint, lighting: l.setupLightingModel({})?.game === 'soft', look: l.look?.rim === 0.2,
+    notice: quiet && warnings().some(w => w.code === 'vegetation-ignored' && /mixed.*customWeight/.test(w.text)), copied: l !== leaf && b !== bark, colorNode: l.colorNode === paint, lighting: l.setupLightingModel({ context: {} })?.game === 'soft', look: l.look?.rim === 0.2,
     patches: materialPatches(l).join(','),
-    named: !!n.isMeshToonNodeMaterial && n.setupLightingModel({})?.game === 'soft' };
+    named: !!n.isMeshToonNodeMaterial && n.setupLightingModel({ context: {} })?.game === 'soft' };
   // a copy of a copy: the engine's wrappers are unwrapped to the game's part each time, so nothing nests and every patch is there once
   const wrapped = Symbol.for('threedog.patchWrapper'), inner = f => f?.[wrapped] ? f[wrapped]() : f, l2 = cloneMaterial(l), b2 = cloneMaterial(b);
   out.twice = inner(l2.setupLightingModel) === lighting && materialPatches(l2).join(',') === out.patches && materialPatches(b2).join(',') === materialPatches(b).join(',');

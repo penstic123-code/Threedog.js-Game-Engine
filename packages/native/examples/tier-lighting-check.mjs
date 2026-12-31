@@ -13,7 +13,7 @@ await import('../src/register.js');
 const { presetSettings } = await import('../src/quality.js');
 const THREE = await import('three');
 const { PMREMGenerator } = THREE;
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { runFrames } = await import('../src/scripted.js');
 const { exposureToEv100 } = await import('../../engine/render/units.js');
 const { build, SIZE } = await import('../scene/tiers.js');
@@ -26,7 +26,7 @@ async function open(mode, tier) {
   const built = build({ mode });
   let engine;
   try {
-    engine = createEngine({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: tier, rt: true, log: false, exposure: { ev100: exposureToEv100(1) } } });
+    engine = standaloneQuality({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: tier, rt: true, log: false, exposure: { ev100: exposureToEv100(1) } } });
     await engine.start();
     if (engine.quality.caps.path !== 'rays') {
       await engine.dispose();
@@ -161,7 +161,7 @@ if (!only || only === 'F') {
   scene.add(sun, sun.target, new THREE.HemisphereLight(0x8899aa, 0x445566, 0.3));
   camera.position.set(8, 12, 14); camera.lookAt(2.5, 0, 0); camera.updateMatrixWorld();
   let engine;
-  try { engine = createEngine({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: 'low', rt: false, log: false, exposure: { ev100: exposureToEv100(1) } } }); await engine.start(); }
+  try { engine = standaloneQuality({ headless: true, lights: false, width: SIZE.width, height: SIZE.height, quality: { preset: 'low', rt: false, log: false, exposure: { ev100: exposureToEv100(1) } } }); await engine.start(); }
   catch (e) { if (/not available|unsupported/.test(e.message)) { console.log(`skip F: ${e.message}`); process.exit(failed ? 1 : 0); } throw e; }
   engine.scene = scene; engine.camera = camera;
   await engine.quality.prepare(scene, camera);

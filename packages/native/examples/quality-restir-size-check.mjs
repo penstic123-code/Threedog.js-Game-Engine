@@ -25,6 +25,19 @@ async function checkSize() {
   const frame = () => q.render(engine.scene, engine.camera);
   engine.renderer.beginFrame(); frame();
   check(q.describe().restir.active === true && q.describe().restir.fits, 'ReSTIR active at the prepare size');
+  // At 1000x540 balanced fits the original 640x360 buffers, quality does not.
+  engine.view.adaptive.on = true;
+  check(engine.host.resolutionStep().down(), 'can temporarily lower the host resolution');
+  engine.renderer.setSize(1000, 540, false);
+  engine.renderer.beginFrame(); frame();
+  check(q.res === 'balanced' && q.describe().restir.active, 'balanced fits the prepared buffers');
+  engine.view.adaptive.on = false;
+  engine.renderer.beginFrame(); frame();
+  check(q.res === 'quality' && !q.describe().restir.fits && !q.describe().restir.active,
+    'restoring quality switches to clustered lighting on the first larger draw');
+  engine.renderer.setSize(640, 360, false);
+  engine.renderer.beginFrame(); frame();
+  check(q.describe().restir.active, 'back at the prepare size before the portrait resize');
   engine.renderer.setSize(360, 640, false);
   engine.renderer.beginFrame(); frame();
   check(!q.describe().restir.fits && !q.describe().restir.active, 'a portrait frame with equal area exceeds the prepared height');

@@ -9,7 +9,7 @@ import { startRays } from './ray-path.mjs';
 // 另查 regir: 'off' 时一帧都不建格。
 await import('../src/register.js');
 const { presetSettings } = await import('../src/quality.js');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { runFrames } = await import('../src/scripted.js');
 const { exposureToEv100 } = await import('../../engine/render/units.js');
 const { build } = await import('../scene/manylights.js');
@@ -23,7 +23,7 @@ let cur = 'high';
 
 async function withGrid(regir, run) {
   const { scene, camera } = build({ lights: 4096 });
-  const engine = createEngine({ headless: true, lights: false, width: 640, height: 360, quality: { preset: 'auto', rt: true, regir, log: false, exposure: { ev100: exposureToEv100(1) } } });
+  const engine = standaloneQuality({ headless: true, lights: false, width: 640, height: 360, quality: { preset: 'auto', rt: true, regir, log: false, exposure: { ev100: exposureToEv100(1) } } });
   try {
     if (!await startRays(engine)) return false;
     engine.scene = scene; engine.camera = camera;

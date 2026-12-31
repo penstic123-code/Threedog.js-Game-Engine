@@ -12,16 +12,9 @@ import { instancedArray } from 'three/src/nodes/accessors/Arrays.js';
 import { instanceIndex } from 'three/src/nodes/core/IndexNode.js';
 import { Vector3 } from 'three/src/math/Vector3.js';
 import { includeRTCode, emitRTCall, rtSceneArg, getRTUniforms, RT_NO_AMBIENT, RTPassNode } from '../rtNodes.js';
-import { buildDdgiHlsl } from './ddgiHlsl.js';
+import { probeKernels, DDGI_CASCADES, DDGI_GRID, DDGI_SPACINGS, DDGI_RAYS_PER_PROBE, DDGI_DIST_N, DDGI_DIST_TEXELS, DDGI_PROBES_PER_CASCADE, DDGI_TOTAL_PROBES } from './ddgiHlsl.js';
 
-export const DDGI_CASCADES = 3;
-export const DDGI_GRID = [16, 8, 16];
-export const DDGI_SPACINGS = [0.75, 1.5, 4.0];
-export const DDGI_RAYS_PER_PROBE = 64;
-export const DDGI_DIST_N = 8;
-export const DDGI_DIST_TEXELS = DDGI_DIST_N * DDGI_DIST_N;
-export const DDGI_PROBES_PER_CASCADE = DDGI_GRID[0] * DDGI_GRID[1] * DDGI_GRID[2];
-export const DDGI_TOTAL_PROBES = DDGI_CASCADES * DDGI_PROBES_PER_CASCADE;
+export { DDGI_CASCADES, DDGI_GRID, DDGI_SPACINGS, DDGI_RAYS_PER_PROBE, DDGI_DIST_N, DDGI_DIST_TEXELS, DDGI_PROBES_PER_CASCADE, DDGI_TOTAL_PROBES };
 
 const SH_VECTORS = 8;  // seven packed SH vectors and one feedback history per probe
 const SH_STRIDE = 16;   // float4
@@ -42,11 +35,7 @@ const WARM_CYCLE = [2, 1, 0];
 // budget (near twice, middle and far once) across all four batches.
 const ROTATION_OFFSETS = [0, 1, 0, 2];
 
-const { sampleSrc: HLSL_DDGI_SAMPLE_SRC, traceSrc: HLSL_DDGI_TRACE_SRC, updateSrc: HLSL_DDGI_UPDATE_SRC } = buildDdgiHlsl({
-  cascades: DDGI_CASCADES, grid: DDGI_GRID, spacings: DDGI_SPACINGS, probesPerCascade: DDGI_PROBES_PER_CASCADE,
-  raysPerProbe: DDGI_RAYS_PER_PROBE, distN: DDGI_DIST_N, distTexels: DDGI_DIST_TEXELS,
-});
-
+const { sampleSrc: HLSL_DDGI_SAMPLE_SRC, traceSrc: HLSL_DDGI_TRACE_SRC, updateSrc: HLSL_DDGI_UPDATE_SRC } = probeKernels;
 const _sampleCode = new CodeNode(HLSL_DDGI_SAMPLE_SRC);
 const _traceCode = new CodeNode(HLSL_DDGI_TRACE_SRC);
 const _updateCode = new CodeNode(HLSL_DDGI_UPDATE_SRC);

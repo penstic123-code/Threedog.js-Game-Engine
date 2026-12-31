@@ -97,6 +97,29 @@ export function registerGuide(pass, guide, enabled = null) {
   return { dispose: () => guides.delete(guide) };
 }
 const FRAME_PASS = new WeakMap();   // renderer -> the PassNode the frame draws the scene through
+// A loading frame can change cameras while r188 yields between queued
+// materials. Its saved texture references still need the old target's GPU
+// formats. Retire only that pass, after the last compile using it settles.
+const compiling = new WeakMap();
+function retainPass(pass, signal) {
+  let state = compiling.get(pass);
+  if (!state) compiling.set(pass, state = { readers: 0, disposeArgs: null });
+  state.readers++;
+  signal.addEventListener('abort', () => {
+    if (--state.readers) return;
+    compiling.delete(pass);
+    if (!state.disposeArgs) return;
+    try { pass.dispose(...state.disposeArgs); }
+    catch (err) { warnOnce(coded('post-effect', 'retired scene pass cleanup failed: ' + String(err))); }
+  }, { once: true });
+}
+
+/** @internal Release a Web post pass without invalidating queued render contexts. */
+export function retirePass(pass, ...args) {
+  const state = compiling.get(pass);
+  if (state) state.disposeArgs = args;
+  else pass?.dispose(...args);
+}
 const queueHooks = new WeakMap(), beginHooks = new WeakMap(), finishHooks = new WeakMap();
 const SWITCH = 'compile-item-state';
 notePatch(SWITCH, "Snapshot shared attachment and scene state while compileAsync queues a capture. Three owns target, MRT, context and restoration across yields (render/passCompile.js)",
@@ -118,7 +141,7 @@ export const framePassOf = renderer => FRAME_PASS.get(renderer) ?? null;
  * one (and the item patch holds), else for the canvas. The pass state is set only while three collects the work items (synchronously); each item
  * then carries its own context, restored before each yield by Three.
  * @param {any} r @param {any} obj @param {any} camera @param {any} scene
- * @param {((start:()=>Promise<void>)=>Promise<void>) | null} collect Synchronous scope for streaming content. Startup draws a warm-up frame instead.
+ * @param {((start:()=>Promise<void>)=>Promise<void>) | null} collect Synchronous collection scope for startup and streaming, including registered guides.
  * @returns {Promise<void>}
  */
 export function compileForFrame(r, obj, camera, scene, collect = null) {
@@ -159,7 +182,7 @@ function compilePass(r, obj, scene, pass) {
   }, () => {
     root.overrideMaterial = override;
     r.transparent = transparent;
-  }, 'the post chain scene pass', 'this content compiled for the canvas');
+  }, 'the post chain scene pass', 'this content compiled for the canvas', pass);
 }
 
 /**
@@ -177,10 +200,11 @@ export function compileForTarget(r, scene, camera, target, state) {
 
 // r188 restores render target, MRT and context before every yield. A capture still needs
 // its own scene snapshot because its stand-in lights disappear as soon as collection ends.
-function compileUnder(r, obj, camera, scene, set, leave, what, lost) {
+function compileUnder(r, obj, camera, scene, set, leave, what, lost, pass = null) {
   // Keep the item callbacks across asynchronous yields, but never during unrelated draws after compilation.
   const scope = new AbortController();
   try {
+    if (pass && !r.backend?.isNativeBackend) retainPass(pass, scope.signal);
     patchItems(r, scope.signal);
     r[CALLER] = { state: stateOf(r), leave };
     try {
@@ -221,16 +245,41 @@ const SCENE_OUTER = Symbol('threedog.sceneOuter'); // on an item's precompilatio
 /** what a pipeline is built from (formats, sample count, depth / stencil state); three writes them into the render context on every render @param {any} c */
 const targetOf = c => ({ textures: c.textures, depthTexture: c.depthTexture, depth: c.depth, stencil: c.stencil });
 
+/**
+ * A direct Three compileAsync can be between two items when a temporary GI target draws.
+ * r188 shares RenderContexts by format, MRT, camera kind and call depth, even across
+ * unrelated targets. Put the attachments back before the capture yields or disposes.
+ * The next render writes its own viewport, clears and clipping. Leave Three's binding
+ * and version caches alone. The target and MRT must already be set for this one draw.
+ * @internal @template T @param {any} r @param {any} camera @param {() => T} draw @returns {T}
+ */
+export function borrowCaptureContext(r, camera, draw) {
+  if (r.backend?.isNativeBackend || !r.backend?.isWebGPUBackend || !patchOn(SWITCH) ||
+      typeof r._renderContexts?.get !== 'function' || !Number.isInteger(r._callDepth)) return draw();
+  const target = r.getRenderTarget();
+  if (!target) return draw();
+  const c = r._renderContexts.get(target, r.getMRT(), r._callDepth + 1, camera);
+  const prior = targetOf(c);
+  const rt = c.renderTarget, face = c.activeCubeFace, mip = c.activeMipmapLevel, width = c.width, height = c.height;
+  const view = c.camera, quad = c.fullscreenPass;
+  try { return draw(); } finally {
+    Object.assign(c, prior);
+    c.renderTarget = rt; c.activeCubeFace = face; c.activeMipmapLevel = mip;
+    c.width = width; c.height = height; c.camera = view; c.fullscreenPass = quad;
+  }
+}
+
 /** @param {any} r */
 const endCollection = r => { const c = r[CALLER]; delete r[CALLER]; try { putBack(r, c.state); } finally { c.leave?.(); } };
 
 /**
  * Every scene field three reads while it builds a work item's nodes and keys (NodeManager getEnvironmentNode / getFogNode / getCacheKey), plus the
  * background pair, which only the collection reads (Background.update) and is kept so an item never sees a half-restored scene. Read at draw time as
- * uniforms, so not kept: environmentIntensity / environmentRotation, backgroundIntensity / backgroundRotation / backgroundBlurriness. Not kept either:
- * overrideMaterial itself. Each queued guide item keeps its material inputs in ITEM_OVERRIDE.
+ * uniforms, so not kept: environmentIntensity / environmentRotation, backgroundIntensity / backgroundRotation / backgroundBlurriness.
+ * NodeManager bypasses its per-material key cache only when scene.overrideMaterial is the material being built.
+ * Keep that identity as well as the per-object inputs in ITEM_OVERRIDE.
  */
-const SCENE_KEYS = ['fog', 'fogNode', 'environment', 'environmentNode', 'background', 'backgroundNode'];
+const SCENE_KEYS = ['fog', 'fogNode', 'environment', 'environmentNode', 'background', 'backgroundNode', 'overrideMaterial'];
 /**
  * The scene state an item builds under. The light set is in it because three 0.187 keeps one LightsNode per scene (Lighting.getNode), shared by every
  * camera, and each render or collection writes its own light list into it: a capture's stand-in sun and the main picture's sun take turns there.

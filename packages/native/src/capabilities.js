@@ -4,6 +4,7 @@
 // verified diagnostics only (no speculative warnings or GPU-ms reciprocal FPS), and optional usage help on request.
 
 import { nativeDaylight } from './picturePolicy.js';
+import { optimizationGuide } from './scene/optimizationPolicy.js';
 import { PROFILES, PRESETS, TONE_NAMES, EXPOSURE_VALUES, LIGHTING_VALUES, CUSTOM_KEYS } from '../../engine/render/pictureOptions.js';
 import { UPSCALERS, defaultRays } from './quality/options.js';
 import { resolveExposurePriority } from './quality/exposurePriority.js';
@@ -25,6 +26,7 @@ const VERIFIED_RPC_SUBSET = [
   'capture.debugViews',
   'profiler.capture',
   'profiler.gpu',
+  'profiler.optimizations',
   'profiler.passes',
   'profiler.start',
   'profiler.stop',
@@ -82,7 +84,7 @@ function buildOptionalHelp(path, gpuMs, fg) {
     'In an initialized project use npm start or npm run shot. Only with an installed package, launch native ESM scripts via `npx threedog-native <entry.mjs>` or `node --import threedog-native/register <entry.mjs>` so all three/tsl imports share one three/src instance.',
     'Managed daylight needs no sky module. Check renderProfile.world before adding a time-of-day sky, lighting.inspect for actual light inputs, and material.surface for a local response.',
     'With tools:true or --dev, use hot reload: split tunable look/world/material modules and load via engine.hot.loadModule / loadMaterial + engine.hot.watch(dir) so edits apply without restarting D3D12.',
-    `Post effects are available via ${CANONICAL_ENTRY}: engine.gfx.post.add(bloom() | vignette() | lut() | grain() | outline() | dof()); custom effect params use new THREE.Color(hex) for color uniforms and return TSL.vec4(rgb, input.a).`,
+    'Use engine.gfx.post for AO, exposure, FXAA and fragment color expressions. Check active.limitations after drawing.',
   ];
   if (path === 'rays' && fg?.supported === true && !fg.requiresRestart && !fg.enabled && gpuMs !== null && gpuMs > 25) {
     items.push(`Measured DXR GPU time is ${gpuMs.toFixed(1)} ms; optional DLSS Frame Generation can be enabled with engine.frameGen.enable({ frames: 2 }).`);
@@ -185,14 +187,14 @@ export function describeCapabilities(engine, opts = {}) {
       severity: 'warning',
       meshCount: rd.opaqueCutoutCount,
       triangleCount: rd.opaqueCutoutTriangles,
-      message: `DDGI treats ${rd.opaqueCutoutCount} alpha-tested meshes as solid. Per-pixel RT is off. For a coverage comparison set mesh.userData.raytrace = 'alpha' on a representative mesh, then restore its prior value. Extra ray tests cost GPU time. See quality.ddgi.`,
+      message: `DDGI treats ${rd.opaqueCutoutCount} alpha-tested meshes as solid. Per-pixel RT is off. Inspect the explicit opaque override on those surfaces.`,
     });
   }
-  if (path === 'rays' && rd?.ignoredInstanceColors) {
+  if ((path === 'rays' || path === 'pathtrace') && rd?.ignoredInstanceColors) {
     diagnostics.push({ code: 'ray-instance-color', severity: 'warning',
       message: `Ray hits ignore instanceColor for ${rd.ignoredInstanceColors} instance draws. Use separate materials for different ray hit colors.` });
   }
-  if (path === 'rays' && rd?.ignoredNodes?.list?.some(x => !x.synced)) {
+  if ((path === 'rays' || path === 'pathtrace') && rd?.ignoredNodes?.list?.some(x => !x.synced)) {
     const materials = rd.ignoredNodes.list.filter(x => !x.synced).map(x => x.material);
     const preview = materials.slice(0, 3).join(', ');
     diagnostics.push({
@@ -202,13 +204,13 @@ export function describeCapabilities(engine, opts = {}) {
       message: `Unsynced TSL material(s) in ray scene (${preview}); check ignoredNodes for unsupported slots and estimates. syncRayMaterial can override standard surface values only`,
     });
   }
-  if (path === 'rays' && rd && rd.triangleCount > 300000) {
+  if ((path === 'rays' || path === 'pathtrace') && rd && rd.triangleCount > 300000) {
     diagnostics.push({
       code: 'ray-blas-heavy',
       severity: 'warning',
       triangleCount: rd.triangleCount,
       meshCount: rd.meshCount,
-      message: `DXR BLAS holds ${rd.triangleCount} tris (${rd.meshCount} meshes). Compare a decorative mesh with mesh.userData.raytrace = false, then restore its prior value. drawOnly is permanent.`,
+      message: `Ray surfaces reference ${rd.triangleCount} triangles across ${rd.meshCount} ranges before instancing. Compare a decorative mesh with mesh.userData.raytrace = false, then restore its prior value. drawOnly is permanent.`,
     });
   }
 
@@ -221,13 +223,15 @@ export function describeCapabilities(engine, opts = {}) {
     entry: CANONICAL_ENTRY,
     active: {
       path,
+      owner:q?.owner, limitations:q?.limitations,
       rayUse: q?.path?.rayUse ?? 'unknown',
       pipeline: q?.pipeline ?? null,
       exposure: q?.exposure ?? null,
-      gi: q?.levers?.gi ?? 'none',
+      gi: q?.path?.giState?.state ?? q?.levers?.gi ?? 'none',
       upscaler: q?.levers?.upscaleMode ?? null,
       frameGen: fg ? { supported: fg.supported, probed: fg.probed, requiresRestart: fg.requiresRestart, enabled: !!fg.enabled } : null,
-      batching: engine?.gfx?.batching?.stats ? { ...engine.gfx.batching.stats } : 'unknown',
+      batching: q?.owner==='native' ? { owner:'native', mergedDraws:frame?.scene?.renderWorld?.mergedDraws ?? null } :
+        engine?.gfx?.batching?.stats ? { ...engine.gfx.batching.stats } : 'unknown',
       modules: mods.running,
       modulesRegistered: mods.registered,
       modulesPending: mods.pending,
@@ -255,6 +259,7 @@ export function describeCapabilities(engine, opts = {}) {
       },
     },
     chain: {
+      optimizations: optimizationGuide,
       'world.add': "Add a world record or entity at a position. Enable streaming:true. Import { world } from 'threedog' and call engine.use(world()). const record = engine.world.add({ kind:'crate', id:'box1', position:[1,0,1] }). Give each record a unique ID. Register views separately. See modules.world and grid.place.",
       'inventory.of': "Bind existing inventory containers or import backpack item counts by reference. With gameplay:true and state:true, import { inventory } from '@threedog/kits/rpg' and call engine.use(inventory()). Register the game state once with engine.saves.define('round',{state,atomic:true}). Bind an empty container before loading: const bag = engine.inventory.of('player',{counts:()=>state.bag}). The same writable object owns non-negative integer quantities. Use regular containers for per-piece data. See modules.inventory.",
       'gfx.prepare': "Prewarm scene chunks, shaders and streaming geometry with a per-frame upload budget. After startup, await engine.gfx.prepare([west,east],{perFrame:1}) before attaching the chunks. The limit counts roots, not bytes or ms. Split large roots yourself. Headless or halted batches drain immediately. Pass signal to cancel pending work. Reduce first frame shader compilation stutter by loading visible assets before startup. Check engine.dev.startup.compileParts and profiler.cpu. See services.stream.",
@@ -271,7 +276,7 @@ export function describeCapabilities(engine, opts = {}) {
         cameras: "Use a first person camera with mouse look. import { firstPersonRig } from 'threedog'; import { runGame, THREE } from 'threedog-native/core'; await runGame({ cameras: true }, e => { const target = new THREE.Object3D(); e.scene.add(target); const h = e.cameras.add(firstPersonRig({ target, height: 1.6, pointerLock: true, hideTarget: false })); }); Click in the window to lock the cursor. Escape releases it. Headless checks can verify the pose only. Move the target yourself or use a character controller. The rig alone supplies no walking, gravity or ground collision. For a third person follow camera see followRig. Call h.remove() when done.",
         state: "Save and load game progress on disk with state:true (saves and session). Before startup register your object with engine.saves.define('round', {state}). Files are on by default. Keep saveKey stable for disk saves or use state:{files:false} for memory only. In a --dev session, game.checkpoint and game.restore require files and cover registered providers only.",
         audio: "Play a positional sound (spatial audio) with engine.audio.playSfx('door', {at: doorMesh}). First enable audio:{sounds:{door:'sfx/door.wav'}} in runGame. Keep the returned voice. It can be null, including before audio:ready. An Object3D source follows its world position. The default listener is engine.camera. Move the cue with voice?.setPosition([x,y,z]) in metres, resume tracking with voice?.setPosition(doorMesh), and use voice?.stop() on teardown.",
-        batching: "Batch static or dynamic meshes with identical geometry or a shared material. Shared geometry and material with moving copies: use THREE.InstancedMesh, setMatrixAt, mark instanceMatrix.needsUpdate and recompute bounds. Different rigid shapes sharing material: consider THREE.BatchedMesh. Native still draws each merged range separately and excludes it from the ray scene. Deforming a fixed topology: keep the BufferGeometry and index, update position and normals, mark changed attributes and refresh bounds. Only opt known static copies into root.userData.batch=true before scene.add. Static stream/level repeats batch automatically. After editing parts call engine.gfx.batching.refresh(root). Disable with batching:false. Compare --bench frame and GPU times. batching.stats counts automatic batches.",
+        batching: "Native merges adjacent compatible surfaces. Use THREE.InstancedMesh for repeated geometry. Inspect profiler.optimizations.paths.runs. BatchedMesh ranges are excluded from rays.",
         rays: "Enable picking and camera occlusion queries with rays:true. For a few objects use THREE.Raycaster. const h=engine.rays.addStatic(root,{occluder:true}); engine.rays.pick(0,0); h.remove(). Add fixed:true only for an immutable tree and remove before moving it.",
         stream: "For a large world beyond the visible region enable streaming:true. Set engine.stream.radius in metres. const h=engine.stream.add({position:[40,0,0],radius:8,build:()=>makeHouse()}); h.remove(). Return positioned objects. Store progress separately. For long jumps await engine.stream.teleport([x,0,z],{move:()=>movePlayer()}).",
         jobs: "Schedule main-thread work across frames for long builds. Use threads:0 then engine.jobs.add(function*(){for(const x of items){build(x);yield;}}). The frame budget can allow several yields in one frame. Let the loop run. Avoid awaiting a queued job during startup.",
@@ -335,7 +340,7 @@ export function describeCapabilities(engine, opts = {}) {
         albedo: "Show albedo to inspect base color and texture without light or shadow. With tools:true and no other active view, use engine.dev.viewMode('albedo') then engine.dev.viewMode('off') and redraw. This preview can change temporal history. For a read-only buffer use capture.debugViews before capture.frame with channel:'albedo' when available. Three multiplies the linear color, map and vertex colors. Start colored maps at white. Mark color textures THREE.SRGBColorSpace and leave data maps linear.",
         vertexColors: "Paint vertex colors on custom triangle geometry with optional normals and indices. const mesh = engine.gfx.mesh(geo, { color: 0xffffff, roughness: 0.55 }); engine.scene.add(mesh); Pass triangle BufferGeometry or { positions, indices?, hexColors?, normals?, uvs? } with flat xyz, triangle indices, one sRGB 0xRRGGBB per vertex, xyz normals and uv pairs. For linear RGB(A) pass colors instead of hexColors. Uint8Array colors are sRGB(A) bytes. Extra attributes accept named Three BufferAttributes. Float32 and index buffers are shared. Pass a Three material as the second argument to keep it unchanged, e.g. new THREE.MeshBasicMaterial({vertexColors:true}). Paint albedo without precomputing light. Default materials add missing normals in place. Share indices for smooth surfaces, split vertices at creases. Vertex colors multiply the base color. The second argument takes MeshStandardNodeMaterial parameters, including colorNode, plus optional effects (applyEffects options, clouds off by default). Project lighting applies automatically. Both shadow flags start on; supply a shadow-casting light. Use material.lighting to change shading or material.unlit for independent colors.",
         standard: 'Cast and receive shadows on a lit mesh. Set mesh.receiveShadow = true on receivers and mesh.castShadow = true on casters. Use a shadow-casting light, enable shadow maps and cover the subject with its shadow camera. An ordinary THREE.MeshStandardMaterial works. Use MeshStandardNodeMaterial for a procedural colorNode. Use alphaTest for cutout holes. Transparent blending alone may cast a solid shadow. Probe lighting uses separate coverage rules in quality.ddgi.',
-        unlit: 'Use unlit flat colors that ignore scene lights. new THREE.MeshBasicNodeMaterial() bypasses lights, but metering and tone mapping still apply. See renderProfile for palette control. Use colorNode for per-fragment shading.',
+        unlit: 'Use unlit flat colors that ignore scene lights. new THREE.MeshBasicNodeMaterial() bypasses lights, but metering and tone mapping still apply. See renderProfile for palette control. Use colorNode or fragmentNode for per-fragment shading, positionNode for local displacement. Standard node materials also take roughnessNode, metalnessNode, normalNode and emissiveNode. Secondary rays use base properties.',
         effects: '/* Add wrap lighting and procedural detail to a material. */ engine.gfx.applyEffects(mat, { lighting: { wrap: 0.3 }, detail: { noise: "grain", projection: "triplanar" } })',
         lighting: "/* Shape direct light on one material with a custom diffuse curve. */ engine.gfx.applyEffects(mat, { clouds: false, lighting: { diffuseResponse: cosine => cosine.mul(2.5).floor().div(2) } })",
         bands: "Combine toon shading bands and tinted shade on selected lit meshes with cast shadows. const paint = engine.gfx.terms.overrideDiffuseResponse({ bands:3, shade:0x8696ff, strength:0.4 }, {root:scene}); Omit shade and strength for steps alone. Use {mesh} for one object. Includes whole instances and batches, skips unlit. Specular, AO and exposure remain. Call paint.remove() to restore.",
@@ -348,17 +353,17 @@ export function describeCapabilities(engine, opts = {}) {
         coordinates: '/* Read world space position, normal, UV and vertex color in TSL. */ TSL.positionWorld, TSL.normalWorld, TSL.uv(), TSL.vertexColor().rgb; TSL.uniform(value) for live parameters.',
         color: '/* Tint the diffuse color of a mesh material or paint a height gradient without affecting duplicates by cloning it first. Assign the clone to the edited slot. Change the shared material directly to tint every copy. For active scoped overrides see material.scope. Set a plain tint with material.color.set(0xeab34e). Override the base color on a node material with colorNode. */ material.colorNode = TSL.mix(TSL.color(0x303030), TSL.color(0xeeeeee), TSL.smoothstep(0, 1, TSL.positionWorld.y))',
       },
-      effects: "/* Add screen outlines, bloom or grain after rendering. */ import { bloom, outline, grain } from '@threedog/post-effects'; // gfx.post.add(outline({thickness:1, strength:.6, fadeNear:20, fadeFar:90}))",
+      effects: "Use gfx.post.add with TSL expressions. display.texture and sampleOffset schedule native passes. Effects requiring JS updateBefore draws or another scene render are unsupported.",
       post: {
         owner: post.owner ?? (engine ? 'unknown' : 'quality'),
-        sceneColor: 'Replace linear scene color before exposure and upscaling. quality.sceneColor(color, { tsl, scenePass, scene, camera }) returns a TSL vec4 before exposure and upscaling',
+        sceneColor: 'quality.sceneColor(color, { tsl, scenePass, scene, camera }) returns a linear TSL vec4 after temporal resolve and before display exposure and tone mapping',
         add: '/* Add a post effect in an existing output slot. */ engine.gfx.post.add({ name: "passthrough", slot: "hdr", node(input) { return input; } })',
         slots: ['hdr', 'tone', 'ldr', 'final'],
         depth: '/* Read linear depth inside a post effect. */ ctx.scenePass.getLinearDepthNode()',
         projectWorld: 'Project a world point to screen coordinates inside a post effect. const hit = ctx.projectWorld(TSL.uniform(worldPosition)); hit.uv uses top-left origin, hit.depth is forward distance, hit.onScreen tests the frustum only. Pixel offset: ctx.uv.sub(hit.uv).div(ctx.pixelSize).',
         sampling: 'Sample neighboring pixels in a post effect. ctx.sample(ctx.uv.add(offsetUV)) or ctx.sampleOffset(1, 0) in pixels. Reads share one lazy target per effect. ctx.pixelSize tracks resolution. quality.sceneColor and post effects share sampleOffset, sample, uv, pixelSize and projectWorld.',
         buffers: [...POST_BUFFER_NAMES],
-        usage: "hdr edits exposed linear color before tone mapping. tone replaces the output transform. ldr and final edit display color. Declare needsBuffers per effect, e.g. ['normal'] for ctx.buffer('normal'). Depth needs no attachment. Update with handle.set(values), detach with handle.remove().",
+        usage: "hdr edits linear color before display exposure and tone mapping. tone replaces the output transform. ldr and final edit display color. Declare needsBuffers per effect, e.g. ['normal'] for ctx.buffer('normal'). Depth needs no attachment. Update with handle.set(values), detach with handle.remove().",
         example: "/* Fade by depth in an HDR post effect. */ engine.gfx.post.add({ name: 'fade', slot: 'hdr', params: { amount: 0.2 }, node: (c, { tsl: T, scenePass, p }) => T.vec4(T.mix(c.rgb, T.vec3(1), scenePass.getLinearDepthNode().mul(p.amount)), c.a) })",
         ownership: 'createEngine owns the frame. Custom draw replaces the whole pipeline and holds all post effects.',
       },
@@ -405,6 +410,29 @@ export function describeCapabilities(engine, opts = {}) {
     } : {}),
   };
 
+  if (!engine || engine.host?.nativeFrames) {
+    Object.assign(out.chain.quality,{
+      rt:{default:false,type:"boolean | 'pathtrace' | { sunShadows?: boolean, localShadows?: boolean, reflections?: boolean }"},
+      ddgi:'Managed raster uses the resident opaque standard surfaces and RayQuery probes when available. quality.ddgi overrides the default. --no-ddgi wins. Check engine.inspectLighting().path.giState and profiler.optimizations.frame.probeUpdates. Ray admission honors drawOnly, batched sources, scatter budgets and mesh/material opt-outs. Basic and see-through surfaces are excluded. Cutouts default to exclusion. Use mesh.userData.raytrace = "alpha" for UV0 coverage or "opaque" for solid coverage. Check profiler.optimizations.rayDiagnostics. Inspect frame.rayScans, rayUpdates and raysReused separately.',
+      upscaler:['auto','off','dlss','fsr3'], exposure:'Auto metering follows the post registry. quality.exposure.ev100 selects fixed EV100. toneMappingExposure is a final trim.',
+      usage:'runGame uses the C++ frame. Use quality.rt=true for all pixel rays or quality.rt={localShadows:true} for local shadows alone. Select sunShadows, localShadows and reflections independently. Omitted effects are off. Set quality.planarReflections=false to skip authored mirror passes. After start assign engine.quality.rt, .ddgi or .planarReflections. Inspect path.rtSunShadows, rtLocalShadows, rtSpecular and mirrors. The pathtrace value adds sampled bounces after the raster first hit, moving reprojection and static accumulation. Check profiler.optimizations and engine.quality.describe().limitations. Standalone Quality controls do not select a game pipeline.'
+    });
+    const chain=out.chain;
+    chain.gfxHelpers=['engine.gfx.post', 'engine.gfx.excludeFromRays(obj)', 'engine.gfx.renderOnce()'];
+    chain.renderProfile.usage='Native uses linear HDR and one display transform, with FXAA on by default. Set antialias:false for hard edges. Profile tone mapping and fixed EV100 apply to the entire scene after planar reflection and transparency.';
+    chain.lighting.local='PointLight and SpotLight share one resident table. Inspect quality.localLights in profiler.optimizations. Cost scales with active lights. Enable quality.rt.localShadows for direct shadows from lights with castShadow. The first active directional light uses cascades unless sunShadows selects RayQuery. Mirrors retain cascades.';
+    chain.lighting.exposure=chain.quality.exposure;
+    chain.material.reflection='Use TSL.reflector on a MeshBasicNodeMaterial as colorNode or TSL.mix(TSL.color(0x212121), view, 0.25). Add view.target to the scene with local +Z facing the camera. Reflection layers follow the camera unless overridden by setReflectionView. Reserved batched and occlusion query layers are excluded. Call it again after editing an exclusion set.';
+    chain.material.standard='MeshStandardMaterial supports base, normal, roughness, metalness, emissive, alpha, AO and light maps. Enable castShadow and receiveShadow on meshes and castShadow on the main directional light. Inspect frame.shadowProjections and frame.reusedCascades for executed and cached depth maps.';
+    chain.effects='Use engine.gfx.post for built-in ao, autoExposure and fxaa. Native display resolves after linear HDR shading. Use pure fragment expressions in quality.sceneColor or the post registry. Check limitations for unsupported inputs.';
+    const held='Only fragment color expressions and basic uniforms are supported. Inspect limitations for unsupported inputs.';
+    for(const k of ['effects','lighting','bands','shade','wind','surface','projectLighting','scope','stages','coordinates','color']) chain.material[k]=held;
+    chain.material.color='Set colorNode on a basic or standard node material. Update a scalar or color uniform in place.';
+    Object.assign(chain.post,{
+      owner:'native',usage:chain.effects,ownership:'C++ executes all display passes. No JS scene pass.',slots:[],buffers:[],
+      sceneColor:chain.effects,add:chain.effects,depth:held,projectWorld:held,sampling:held,example:"engine.gfx.post.antialias='fxaa'"
+    });
+  }
   if (opts?.help) {
     out.help = buildOptionalHelp(path, gpuMs, fg);
   }

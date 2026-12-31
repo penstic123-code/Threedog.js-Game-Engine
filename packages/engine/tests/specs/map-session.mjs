@@ -202,7 +202,7 @@ export const specs = [
       const r = await ev(async () => {
         const { mk, createEngine } = threedogThreads, q = mapQuiet(), E = mk(createEngine, 'map-reg');
         await E.start();
-        const part = v => ({ save: () => ({ v }), load() {} });
+        const part = v => ({ initial: { v }, save: () => ({ v }), load() {} });
         E.saves.define('mapKey', part('first'));
         let threw = null;
         try { E.saves.define('mapKey', part('second')); } catch (err) { threw = err.code ?? err.message; }

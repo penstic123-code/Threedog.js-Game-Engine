@@ -149,7 +149,7 @@ function possibleGraphics(options) {
   const upRaw = optionValue(qNode, 'upscaler');
   const restirRaw = optionValue(qNode, 'restir');
   const giPassRaw = optionValue(qNode, 'giPass');
-  const rt = rtRaw === true || rtRaw === unknown
+  const rt = rtRaw === true || rtRaw === 'pathtrace' || rtRaw === unknown
     || upRaw === 'dlss-rr'
     || restirRaw === 'on' || restirRaw === 'reference' || restirRaw === unknown
     || giPassRaw === 'rtgi' || giPassRaw === 'restir' || giPassRaw === unknown;
@@ -262,9 +262,15 @@ export function scanModule(source, module, entryKind = () => null) {
       }
     }
   };
+  const rawModels = new Set();
   const parents = new WeakMap();
   walk(ast, (n, parent, key) => {
     if (parent) parents.set(n, parent);
+    if (n.type==='CallExpression' && n.callee.type==='MemberExpression' &&
+        (n.callee.computed ? literalString(n.callee.property) : n.callee.property.name)==='model') {
+      const raw = optionValue(n.arguments[1], 'raw');
+      if (raw===true || raw===unknown) rawModels.add(literalString(n.arguments[0]));
+    }
     if ((n.type === 'ImportDeclaration' || n.type === 'ExportAllDeclaration' || n.type === 'ExportNamedDeclaration') && n.source) {
       add(n.source.value, 'esm');
       if (n.type !== 'ImportDeclaration') unknownImport(n.source.value);
@@ -289,5 +295,5 @@ export function scanModule(source, module, entryKind = () => null) {
     }
     if (namespaces.has(n.name)) namespaceUse(namespaces.get(n.name), parent, key, parents.get(parent));
   });
-  return { edges, selected, explain, graphics };
+  return { edges, selected, explain, graphics, rawModels };
 }

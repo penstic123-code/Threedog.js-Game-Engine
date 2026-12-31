@@ -1,11 +1,14 @@
 // DXR 1.1 acceleration structures (BLAS per geometry, per-frame TLAS in bindless heap) and heap index lookup.
 #include "common.h"
+#include "scene_frame.h"
 #include <cstring>
 #include <vector>
 using namespace nvrhi;
 
 static rt::AccelStructHandle g_tlas;
 static uint32_t g_tlasId = 0;
+static uint64_t tlasRevision = 0;
+uint64_t accelerationRevision() { return tlasRevision; }
 static size_t g_tlasCap = 0;
 static std::vector<uint32_t> g_tlasBlas;   // BLAS handle per instance of the last build: same list = transform-only change = refit
 static int g_tlasForceFull = 0;            // full rebuilds still owed after a BLAS compaction (compaction moves BLAS memory)
@@ -38,6 +41,7 @@ Napi::Value QueryVideoMemory(const Napi::CallbackInfo& i) {
     auto out = Napi::Object::New(i.Env());
     out.Set("budgetMB", Napi::Number::New(i.Env(), (double)(budget >> 20)));
     out.Set("usageMB", Napi::Number::New(i.Env(), (double)(usage >> 20)));
+    if(i[0].IsBoolean() && i[0].As<Napi::Boolean>().Value()) d3d12SampleSensors(out);
     return out;
 }
 
@@ -80,9 +84,11 @@ static rt::GeometryDesc parseBlasGeom(const Napi::Object& o, uint32_t& outVbId, 
         outIbId = u32(at(o, "indexBuffer"), "BLAS indexBuffer");
         auto* ib = get<IBuffer>(outIbId);
         uint32_t icount = u32(at(o, "indexCount"), "BLAS indexCount");
+        if (!icount || icount%3) fail("BLAS requires complete indexed triangles");
         bool idx16 = str(at(o, "indexFormat")) == "uint16";
-        if (!inRange(0, (uint64_t)icount * (idx16 ? 2 : 4), ib->getDesc().byteSize)) fail("BLAS index range exceeds indexBuffer size");
-        tri.setIndexBuffer(ib)
+        const uint64_t start = at(o, "indexOffset").IsNumber() ? u64(at(o, "indexOffset"), "BLAS indexOffset") : 0;
+        if (start % (idx16 ? 2 : 4) || !inRange(start, (uint64_t)icount * (idx16 ? 2 : 4), ib->getDesc().byteSize)) fail("BLAS index range exceeds indexBuffer size");
+        tri.setIndexBuffer(ib).setIndexOffset(start)
            .setIndexCount(icount)
            .setIndexFormat(idx16 ? Format::R16_UINT : Format::R32_UINT);
     }
@@ -121,14 +127,8 @@ Napi::Value CreateBLAS(const Napi::CallbackInfo& i) {
     return Napi::Number::New(i.Env(), blasId);
 }
 
-Napi::Value UpdateBLAS(const Napi::CallbackInfo& i) {
-    auto o = i[0].As<Napi::Object>();
-    uint32_t blasId = u32(at(o, "blas"), "updateBLAS blas");
-    auto bk = g_handleKind.find(blasId);
-    if (bk == g_handleKind.end() || bk->second != HandleKind::Blas) fail("updateBLAS expects a BLAS handle");
-    rt::IAccelStruct* as = get<rt::IAccelStruct>(blasId);
-    uint32_t vbId = 0, ibId = 0;
-    rt::GeometryDesc geom = parseBlasGeom(o, vbId, ibId);
+static void refitBlas(uint32_t blasId,uint32_t vbId,uint32_t ibId,const rt::GeometryDesc& geom) {
+    auto* as=get<rt::IAccelStruct>(blasId);
     {
         // Refits a dynamic BLAS in place from updated GPU vertex streams and barriers before TLAS refit.
         RgScope node(std::string("blas-update"), "native");
@@ -141,6 +141,28 @@ Napi::Value UpdateBLAS(const Napi::CallbackInfo& i) {
         });
     }
     g_indirectDirty = true;
+}
+
+void refitFrameBlas(uint32_t blasId,uint32_t vbId,uint32_t ibId,uint32_t first,uint32_t count,bool nonOpaque) {
+    auto* vb=get<IBuffer>(vbId);
+    rt::GeometryTriangles tri;
+    tri.setVertexBuffer(vb).setVertexFormat(Format::RGB32_FLOAT)
+       .setVertexCount(uint32_t(vb->getDesc().byteSize/48)).setVertexStride(48)
+       .setIndexBuffer(get<IBuffer>(ibId)).setIndexOffset(uint64_t(first)*4)
+       .setIndexCount(count).setIndexFormat(Format::R32_UINT);
+    rt::GeometryDesc geom;
+    geom.setTriangles(tri).setFlags(nonOpaque ? rt::GeometryFlags::None : rt::GeometryFlags::Opaque);
+    refitBlas(blasId,vbId,ibId,geom);
+}
+
+Napi::Value UpdateBLAS(const Napi::CallbackInfo& i) {
+    auto o = i[0].As<Napi::Object>();
+    uint32_t blasId = u32(at(o, "blas"), "updateBLAS blas");
+    auto bk = g_handleKind.find(blasId);
+    if (bk == g_handleKind.end() || bk->second != HandleKind::Blas) fail("updateBLAS expects a BLAS handle");
+    uint32_t vbId = 0, ibId = 0;
+    rt::GeometryDesc geom = parseBlasGeom(o, vbId, ibId);
+    refitBlas(blasId,vbId,ibId,geom);
     return i.Env().Undefined();
 }
 
@@ -173,6 +195,10 @@ Napi::Value BuildTLAS(const Napi::CallbackInfo& i) {
     const float* xfp = xf.Data();
     const uint32_t* blasp = blas.Data();
     const uint32_t* flp = fl.Data();
+    return Napi::Number::New(i.Env(), buildSceneAcceleration(n, xfp, blasp, flp, nullptr));
+}
+
+uint32_t buildSceneAcceleration(uint32_t n, const float* xfp, const uint32_t* blasp, const uint32_t* flp, const uint32_t* ids) {
     std::vector<rt::InstanceDesc> descs(n);
     std::vector<uint32_t> blasIds(blasp, blasp + n);
     uint32_t lastOk = 0;   // the handle kind is checked once per distinct handle in a row: most neighbours share a BLAS
@@ -188,7 +214,7 @@ Napi::Value BuildTLAS(const Napi::CallbackInfo& i) {
         memcpy(t, xfp + (size_t)k * 12, sizeof(t));
         descs[k].setBLAS(lastPtr)
                 .setTransform(t)
-                .setInstanceID(k)
+                .setInstanceID(ids ? ids[k] : k)
                 .setInstanceMask((flp[k] >> 8) & 0xff)
                 .setFlags((flp[k] & 1) ? rt::InstanceFlags::None : rt::InstanceFlags::ForceOpaque);
     }
@@ -236,5 +262,6 @@ Napi::Value BuildTLAS(const Napi::CallbackInfo& i) {
     }
     g_tlasBlas = std::move(blasIds);
     markIndirectAdded(g_tlasId);
-    return Napi::Number::New(i.Env(), g_tlasId);
+    ++tlasRevision;
+    return g_tlasId;
 }

@@ -4,6 +4,7 @@
 import * as THREE from 'three/webgpu';
 import { FROZEN } from './staticGeometry.js';
 import { sceneVisitor } from '../core/scene/sceneDelta.js';
+import { ignoresProbeCamera } from '../core/assets/assetLod.js';
 
 const VIS_CELL = 16, VIS_MAX_R = 32, VIS_BIAS = 0x2000000, VIS_STRIDE = 0x4000000;
 const visCellKey = (gx, gz) => (gx + VIS_BIAS) * VIS_STRIDE + (gz + VIS_BIAS);
@@ -40,6 +41,7 @@ const hitsBox = (cx, cy, cz, r2, loX, loY, loZ, hiX, hiY, hiZ) => {
 };
 
 const worldSphereOf = (o, computeIfMissing) => {
+  if (!o.frustumCulled || o.intersectsFrustum !== THREE.Mesh.prototype.intersectsFrustum) return null;
   const g = o.geometry;
   if (!g || !o.isMesh || o.isInstancedMesh || o.isBatchedMesh || o.isSkinnedMesh || o.children.length > 0 || o.morphTargetInfluences?.length) return null;
   let bs = g.boundingSphere;
@@ -88,7 +90,7 @@ const needsMatrixUpdate = (o, scene) => {
 };
 
 /** Per-scene spatial visibility index, created lazily and kept up to date via sceneVisitor.
- *  @param {any} scene @returns {{ query: (cullBox: number[], seeThrough: (m: any) => boolean) => any[] | null, warm: () => void }} */
+ *  @param {any} scene @returns {{ query: (cullBox: number[], seeThrough: (m: any) => boolean) => any[] | null, warm: () => void, saveLevels: () => (() => void) | null }} */
 export function visIndexOf(scene) {
   let idx = VIS_INDEXES.get(scene);
   if (idx) return idx;
@@ -102,9 +104,14 @@ export function visIndexOf(scene) {
       if (arr.length === 0) buckets.delete(k);
     }
   };
+  const lods = new Set();
   const view = sceneVisitor(scene, {
-    enter: o => { if (o.isMesh || o.isLine || o.isPoints || o.isSprite) pending.add(o); },
+    enter: o => {
+      if (o.isLOD) lods.add(o);
+      if (o.isMesh || o.isLine || o.isPoints || o.isSprite) pending.add(o);
+    },
     leave: o => {
+      if (o.isLOD) lods.delete(o);
       pending.delete(o);
       dynamic.delete(o);
       large.delete(o);
@@ -112,6 +119,29 @@ export function visIndexOf(scene) {
       if (e) { removeFromBuckets(e); entries.delete(o); }
     },
   });
+  // r188 LOD.update changes both the visible rows and its hysteresis / transition state.
+  // Only undo Three's own selection. A custom update owns its side effects.
+  const saveLevels = () => {
+    view.sync();
+    if (!lods.size) return null;
+    const saved = [];
+    for (const lod of lods) {
+      if (!lod.autoUpdate || lod.update !== THREE.LOD.prototype.update || lod.levels.length < 2) continue;
+      saved.push({ lod, level: lod._currentLevel, progress: lod._transitionProgress,
+        rows: lod.levels.map(({ object }) => ({ object, visible: object.visible })) });
+    }
+    if (!saved.length) return null;
+    return () => {
+      for (const { lod, level, progress, rows } of saved) {
+        // A draw hook can take ownership or replace the model during the capture.
+        if (!lod.autoUpdate || lod.update !== THREE.LOD.prototype.update || lod.levels.length !== rows.length ||
+            rows.some(({ object }, i) => object !== lod.levels[i].object)) continue;
+        if (lod._currentLevel !== level) lod._currentLevel = level;
+        if (lod._transitionProgress !== progress) lod._transitionProgress = progress;
+        for (const { object, visible } of rows) if (object.visible !== visible) object.visible = visible;
+      }
+    };
+  };
   const flush = () => {
     view.sync();
     if (!pending.size) return;
@@ -139,6 +169,8 @@ export function visIndexOf(scene) {
   const query = (cullBox, seeThrough) => {
     if (scene.matrixWorldNeedsUpdate || scene.isClippingGroup || scene.layers.test !== LAYERS_TEST) return null;
     flush();
+    // The renderer selects each automatic LOD before descending into its children.
+    for (const lod of lods) if (lod.visible && lod.autoUpdate && !ignoresProbeCamera(lod)) return null;
     const [loX, loY, loZ, hiX, hiY, hiZ] = cullBox, out = [], seen = new Set();
     const accept = o => {
       if (isHiddenSeeThrough(o, seeThrough)) return true;
@@ -177,6 +209,6 @@ export function visIndexOf(scene) {
     }
     return out;
   };
-  VIS_INDEXES.set(scene, idx = { query, warm: flush });
+  VIS_INDEXES.set(scene, idx = { query, warm: flush, saveLevels });
   return idx;
 }

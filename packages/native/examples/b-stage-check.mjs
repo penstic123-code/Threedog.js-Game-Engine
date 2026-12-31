@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const THREE = await import('three/webgpu');
-const { createEngine, runFrames } = await import('../src/core.js');
+const { runFrames } = await import('../src/scripted.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { staticDaylight } = await import('../tools/staticDaylight.mjs');
 const { sky } = await import('@threedog/kits/open-world');
 const { exposureToEv100 } = await import('../../engine/render/units.js');
@@ -143,7 +144,7 @@ function frameStats(linData, dispData, width, height) {
 async function withAnalyticEngine({ width = 256, height = 256, ev100 = exposureToEv100(1), autoExposure = false, toneMapping = THREE.NoToneMapping, ddgi = false, lights = false } = {}, fn) {
   const quality = { preset: 'low', rt: false, ddgi, upscaler: 'off', log: false };
   if (!autoExposure && ev100 !== null) quality.exposure = { ev100 };
-  const engine = createEngine({
+  const engine = standaloneQuality({
     title: 'b-stage-check',
     width,
     height,
@@ -676,7 +677,7 @@ async function runB3SkyStates() {
     { name: 'low_12deg', elevDeg: 12, azDeg: 35 },
   ];
   for (const sc of sunCases) {
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: `b3-${sc.name}`, lights: true,
       width: 320,
       height: 180,
@@ -732,7 +733,7 @@ async function runB3SkyStates() {
 
   // 2) Live sky swap inside engine sky() module + user-authored sun preservation check.
   {
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: 'b3-sky-swap-and-sun-owner', lights: true,
       width: 320,
       height: 180,
@@ -921,7 +922,7 @@ async function runB3CourtyardAblation() {
     const quality = { preset: 'low', rt: false, ddgi: true, upscaler: 'off', log: false };
     if (!st.autoExposure) quality.exposure = { ev100: exposureToEv100(FIXED_EXP) };
 
-    const engine = createEngine({
+    const engine = standaloneQuality({
       title: `b3-courtyard-${st.key}`,
       width: W,
       height: H,

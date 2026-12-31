@@ -41,7 +41,7 @@ export interface NativePostHandle {
   set(values: Record<string, any>): void;
   remove(): void;
 }
-export type NativeRenderPath = 'rays' | 'raster' | 'game-owned' | 'pending' | 'unknown';
+export type NativeRenderPath = 'rays' | 'pathtrace' | 'raster' | 'game-owned' | 'pending' | 'unknown';
 
 import type { BuiltinRpcParams } from './control.generated.js';
 export type { BuiltinRpcParams };
@@ -59,6 +59,8 @@ export interface NativeCapabilityDiagnostic {
 
 export type NativeExposure =
   | { mode: 'pending'; trim?: number }
+  | { mode: 'off'; value: number; trim: number; ev100: null }
+  | { mode: 'auto'; trim: number; metering?: null; range?: null; key?: number; compensation?: number }
   | { mode: 'fixed'; ev100: number; value: number; trim: number }
   | { mode: 'auto' | 'off (exposure 1)'; key?: number; compensation?: number; trim: number;
       range: [number, number] | null;
@@ -66,7 +68,7 @@ export type NativeExposure =
 
 type ProfileName = Extract<CoreOptions['renderProfile'], string>;
 type ProfileFields = Extract<CoreOptions['renderProfile'], object>;
-type RayUse = 'none' | 'ddgi-probes' | 'per-pixel' | 'unknown';
+type RayUse = 'none' | 'ddgi-probes' | 'rays' | 'pathtrace' | 'per-pixel' | 'unknown';
 type FrameGenState = { supported: boolean | 'unknown'; probed: boolean; requiresRestart: boolean; enabled: boolean };
 type ExposureConflict = { source: string; winner: string; fix: string };
 type QualityDecision = {
@@ -82,11 +84,13 @@ type ExposureDecision = {
 export interface NativeCapabilities {
   entry: string;
   active: {
+    owner?: 'native';
+    limitations?: string[];
     path: NativeRenderPath;
     rayUse: RayUse;
     exposure: NativeExposure | null;
     /** Completed pipeline builds per Quality instance, not GPU shader compilations. */
-    pipeline: { builds: number; sceneColor: 'custom' | 'default'; projection: 'perspective' | 'orthographic'; postBuffers: PostBuffer[] } | null;
+    pipeline: { builds: number; sceneColor: 'custom' | 'default'; projection: 'perspective' | 'orthographic'; postBuffers: PostBuffer[]; displayPasses?: number; previousColor?: boolean; surfaceGraphs?: number } | null;
     gi: string;
     upscaler: string | null;
     frameGen: FrameGenState | null;
@@ -130,7 +134,7 @@ export interface NativeCapabilities {
     start: string;
     input: { action: string; test: string; sequence: string; timing: string };
     size: string;
-    quality: { preset: string[]; rt: { default: boolean; type: 'boolean' }; ddgi: string; upscaler: string[]; exposure: string; usage: string; inspect: string };
+    quality: { preset: string[]; rt: { default: boolean; type: string }; ddgi: string; upscaler: string[]; exposure: string; usage: string; inspect: string };
     renderProfile: {
       profiles: Record<ProfileName, ProfileFields>;
       custom: { keys: (keyof ProfileFields)[]; toneMapping: NonNullable<ProfileFields['toneMapping']>[]; exposure: NonNullable<ProfileFields['exposure']>[]; lighting: NonNullable<ProfileFields['lighting']>[] };
@@ -291,7 +295,7 @@ export interface NativeGfx extends Pick<CoreEngine['gfx'], 'sky' | 'water' | 'te
       first: PostEffectDef<A>, second: PostEffectDef<B>, ...more: { [I in keyof Rest]: PostEffectDef<Rest[I]> }
     ): NativePostHandle[];
     get(name: string): NativePostHandle | undefined;
-    status(): { owner: 'game-draw' | 'quality'; effects: Array<{ name: string; enabled: boolean; held: string | null; managed: boolean }> };
+    status(): { owner: 'game-draw' | 'quality' | 'native'; effects: Array<{ name: string; enabled: boolean; held: string | null; managed: boolean }> };
     list(): Array<{ name: string; slot: PostSlot | 'resolve'; order: number; enabled: boolean }>;
     antialias: 'off' | 'fxaa' | 'msaa' | 'taa';
     readonly active: boolean;
@@ -315,7 +319,31 @@ export interface NativeGfx extends Pick<CoreEngine['gfx'], 'sky' | 'water' | 'te
 }
 
 type NativePart = boolean | (Record<string, unknown> & { module?: string; export?: string });
+/** Published edits for the Native resident scene contract. */
+export interface RenderWorldEdit {
+  setTransform(pose: { position?: import('three/webgpu').Vector3; quaternion?: import('three/webgpu').Quaternion; scale?: import('three/webgpu').Vector3 }): this;
+  setVisible(visible: boolean): this;
+  setLayers(mask: number): this;
+  setMaterial(material: import('three/webgpu').Material | import('three/webgpu').Material[]): this;
+  setGeometry(geometry: import('three/webgpu').BufferGeometry): this;
+  setTexture(key: string, texture: import('three/webgpu').Texture | null): this;
+  setInstances(first: number, matrices: Float32Array): this;
+  touch(): this;
+  add(child: import('three/webgpu').Object3D): this;
+  setParent(parent: import('three/webgpu').Object3D): this;
+  remove(): this;
+}
+
+/** A selection replaces the previous one. Omitted effects are off. */
+export type NativeRaySelection = boolean | 'pathtrace' | {
+  sunShadows?: boolean;
+  localShadows?: boolean;
+  reflections?: boolean;
+};
+
 export interface NativeEngineOptions {
+  /** Both spellings select the same C++ game frame. Omit this field in new games. */
+  sceneContract?: 'three' | 'resident';
   ui?: Pick<NonNullable<CoreOptions['ui']>, 'theme'|'css'|'fonts'> & {
     templates?: Record<string, NativePart>;
     [name:string]: NativePart | string | string[] | undefined | NonNullable<CoreOptions['ui']>['theme'];
@@ -333,7 +361,7 @@ export interface NativeEngineOptions {
   state?: boolean | { restart?: boolean; files?: boolean };
   data?: boolean;
   capacity?: number;
-  /** data defaults to JS. 'auto' trials may leave columns on the GPU. Await engine.data.sync() before CPU reads. */
+  /** With data enabled, an omitted target keeps CPU ownership and may trial equivalent native kernels. 'js' pins JS. Explicit 'auto' or 'gpu' may leave columns on the GPU. Await engine.data.sync() before CPU reads. */
   target?: 'js' | 'native' | 'gpu' | 'auto';
   lights?: boolean;
   autoExposure?: boolean;
@@ -353,20 +381,20 @@ export interface NativeEngineOptions {
   /** Bare Native installs no lights. Use picture:false to take over the picture defaults. */
   picture?: boolean;
   renderProfile?: CoreOptions['renderProfile'];
-  /** Defaults to FXAA if no temporal resolve is active. For hard pixels use false with upscaler:'off'. */
+  /** FXAA on the native-resolution display image. Set false to keep hard pixels. */
   antialias?: boolean;
-  /** Render quality preset or options (`rt` defaults to `false`; `ddgi` defaults on for managed lit raster when RayQuery hardware is available, off for unlit-flat or picture:false, set `ddgi: false` or `THREEDOG_NATIVE_DDGI=0` to disable). */
-  quality?: 'auto' | 'low' | 'medium' | 'high' | 'ultra' | { preset?: 'auto' | 'low' | 'medium' | 'high' | 'ultra'; rt?: boolean; ddgi?: boolean; postBuffers?: boolean;
+  /** Resident Native frame. true selects ray queries. 'pathtrace' adds progressive secondary paths. */
+  quality?: 'auto' | 'low' | 'medium' | 'high' | 'ultra' | { preset?: 'auto' | 'low' | 'medium' | 'high' | 'ultra'; rt?: NativeRaySelection; ddgi?: boolean; planarReflections?: boolean; postBuffers?: boolean;
     /** Anisotropy on ordinary trilinear UV maps. Defaults to auto independently of picture ownership. Texture values above 1 win. */
     anisotropy?: 'auto' | number;
     /** Fixed EV100 overrides automatic metering. One additional stop halves the multiplier. */
     exposure?: { ev100: number | null };
-    /** Replace scene color after lighting, before exposure and upscaling. Return a TSL vec4. */
-    sceneColor?: (color: Node<"vec4">, ctx: Pick<NativePostContext, 'scenePass' | 'tsl' | 'scene' | 'camera' | 'uv' | 'pixelSize' | 'sample' | 'sampleOffset' | 'projectWorld'>) => Node<"vec4">;
+    /** Linear HDR expression folded into the Native display pass. Use pure TSL color arithmetic and uniforms. */
+    sceneColor?: (color: Node<"vec4">, ctx: Pick<NativePostContext, 'tsl' | 'scene' | 'camera' | 'uv' | 'pixelSize' | 'scenePass' | 'sample' | 'sampleOffset' | 'projectWorld'>) => Node<"vec4">;
     upscaler?: 'auto' | 'dlss' | 'fsr3' | 'off'; [k: string]: any };
-  /** Own the full frame. This holds all gfx.post effects. For GPU filters use gfx.post.add instead. */
+  /** Only for explicit standalone createEngine tools. runGame rejects custom draw callbacks. */
   draw?: ((scene: any, camera: any) => void) | null;
-  /** Enable Streamline DLSS Frame Generation support (`engine.frameGen.enable({ frames: 2 })`). */
+  /** Windowed Native frame generation requires supported hardware. Check frameGen.describe(). */
   frameGen?: boolean;
   fov?: number;
   near?: number;
@@ -386,6 +414,8 @@ export interface NativeEngine extends Pick<CoreEngine,
   'gen' | 'grids' | 'level' | 'triggers' | 'settings' | 'interactions' | 'dialogue' |
   'inventory' | 'pickups' | 'quests' | 'content' | 'hud'> {
   scene: import('three/webgpu').Scene;
+  /** Installed automatically for managed game frames. Use touch() for unobserved writes. */
+  readonly renderWorld?: { edit(object: import('three/webgpu').Object3D): RenderWorldEdit };
   camera: import('three/webgpu').PerspectiveCamera | import('three/webgpu').OrthographicCamera;
   /** In headless mode renderer.setSize(width, height) updates the host surface. Draw before capture. */
   readonly renderer: any;
@@ -398,18 +428,22 @@ export interface NativeEngine extends Pick<CoreEngine,
   readonly hot?: NativeHotHandle;
   /** DLSS Frame Generation controller (when `frameGen: true`). */
   readonly frameGen: NativeFrameGen;
-  readonly quality: any;
+  /** After start(), assign the same options here to change the next Native frame. */
+  readonly quality: { rt: NativeRaySelection; ddgi: boolean; planarReflections: boolean; [key: string]: any };
   readonly draw: ((scene: NativeEngine['scene'], camera: NativeEngine['camera']) => void) | null;
-  /** Temporarily replace the complete draw. remove() restores managed output with fresh history. */
-  takeDraw(fn: NonNullable<NativeEngine['draw']>): { remove(): void };
+  /** @deprecated Game frame ownership is fixed. This call throws. */
+  takeDraw(fn: NonNullable<NativeEngine['draw']>): never;
   /** Visible camera-layer scene inputs. Counts distinct materials, not GPU draws. */
   inspectLighting(): {
     /** Active path, separate from device support and the source of each request. */
     path: {
-      path: 'rays' | 'raster'; requested: 'rays' | 'raster'; rayUse: RayUse; rtSource: string; rayHardware: boolean;
+      path: 'rays' | 'raster' | 'pathtrace'; requested: 'rays' | 'raster' | 'pathtrace'; rayUse: RayUse; rtSource: string; rayHardware: boolean;
       gi: string; sunShadow: string; gtao: boolean; rtSpecular: boolean; rtShadow: boolean;
+      rtSunShadows?: boolean; rtLocalShadows?: boolean; planarReflections?: boolean;
+      owner?: 'native'; cascades?: number; mirrors?: number; shadowMapSize?: number;
+      toneMapping?: string; antialias?: 'fxaa' | 'off';
       giState: { state: string; hardware: boolean; requested: string; actualPath: string; ddgiRequested: boolean;
-        ddgiSource: string; mounted: boolean; enabled: boolean; updated: boolean; contributing: boolean | 'unknown';
+        ddgiSource: string; mounted: boolean; enabled: boolean; updated: boolean; contributing: boolean | 'unknown' | null;
         bricks: number | null; baked: number | null; coveredProbes: number | null };
     } | null;
     /** Mesh counts may overlap. Examples identify up to four meshes, not per-pixel results. */
@@ -508,6 +542,7 @@ type GameplayService<O, K extends 'cameras' | 'rays'> =
     K extends keyof O ? (false extends O[K] ? {} : WithService<K>) : WithService<K>
   : {};
 export type ConfiguredEngine<O> = NativeEngine
+  & (O extends { draw: (...args: any[]) => any } ? {} : WithService<'renderWorld'>)
   & (O extends { gameplay: true } ? WithService<'players' | 'ops' | 'vars' | 'control'> : {})
   & (O extends { state: false } ? {} : O extends { state: true | object } ? WithService<'saves' | 'session'> : {})
   & (O extends { streaming: true } ? WithService<'stream' | 'jobs' | 'threads'> : O extends { threads: true | number | 'auto' } ? WithService<'jobs' | 'threads'> : {})
@@ -528,5 +563,5 @@ export declare function runFrames(engine: NativeEngine, frames: number, opts?: {
   allowBlank?: boolean;
 }): Promise<void>;
 /** Configure a game before startup. The Native launcher owns frames, shots and shutdown. */
-export declare function runGame<const O extends NativeEngineOptions>(options: O, setup: (engine: ConfiguredEngine<O>) => void | Promise<void>): Promise<void>;
+export declare function runGame<const O extends NativeEngineOptions>(options: O & { draw?: null }, setup: (engine: ConfiguredEngine<O>) => void | Promise<void>): Promise<void>;
 export declare function untilDisposed(engine: NativeEngine): Promise<void>;

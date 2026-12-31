@@ -59,7 +59,10 @@ window.overLimit = async () => {
   for (const n of ['a0', 'a1']) g.setAttribute(n, new THREE.Float32BufferAttribute(new Float32Array(vc * 4), 4));
   const own = [0, 1, 2].map(() => instancedBufferAttribute(new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4)));
   const m = new MeshBasicNodeMaterial();
-  m.colorNode = vec4(attribute('uv'), 0, 1).add(attribute('a0')).add(attribute('a1')).add(own[0]).add(own[1]).add(own[2]);
+  // MeshBasicNodeMaterial does not require a normal implicitly. Read all
+  // five promised geometry inputs so this really exceeds the location cap.
+  m.colorNode = vec4(attribute('uv'), 0, 1).add(vec4(attribute('normal', 'vec3'), 0))
+    .add(attribute('a0')).add(attribute('a1')).add(own[0]).add(own[1]).add(own[2]);
   const im = new THREE.InstancedMesh(g, m, N);
   im.name = 'stacked';
   im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(N * 3), 3);

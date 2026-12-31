@@ -64,16 +64,24 @@ export class Prepare {
     // a disposed material lost its program: one a game reuses across builds must compile again when the player walks back
     this._forget = ev => store.known.delete(ev.target);
     /** compileAsync calls made during play (inspect perf, the streaming test) */ this.compiles = 0;
+    /** @internal Synchronous collections reached through a Promise continuation. */ this.chainedCount = 0;
+    /** @internal */ this.chainedMs = 0;
     // WebGPU: one compileAsync at a time (WebGL's parallel compile is safe: render/backend.js compileThrough). Three r188 restores state before a yield. Serialize each mesh and its guide passes as one job so that pending materials have a single readiness promise.
     /** @internal the compile in flight, or null */ this._busy = null;
   }
   /** @internal compileAsync(obj) for what the frame really draws through: the post chain's scene pass, else the canvas (render/passCompile.js) */
-  _compile(obj) {
+  _compile(obj, chained = false) {
     const e = this.engine, r = e.renderer;
+    if (e.host?.nativeFrames) return Promise.resolve(); // The host publishes native surfaces at admission.
     if (e._runtime.closed) return Promise.resolve();   // a chained compile whose engine went away meanwhile
     // Each pass collects synchronously. Never leave culling disabled while
     // another draw or asynchronous pipeline compilation is in progress.
     return compileForFrame(r, obj, e.camera, e.scene, start => {
+      // The initial collection is timed by run(). Chained objects and later
+      // guide passes collect after it returns. Exclude the async wait itself.
+      const deferred = chained;
+      chained = true;
+      const t0 = deferred ? performance.now() : 0;   // measure
       const culled = [], before = programCount(r);
       obj.traverse(o => { if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; } });
       try { return Promise.resolve(start()); } catch (err) { return Promise.reject(err); } finally {
@@ -81,6 +89,13 @@ export class Prepare {
         // Discount only programs made inside this collection, never an intervening draw.
         const after = programCount(r), c = e._runtime.budget?.cost;
         if (before != null && after != null && c?._programs >= 0) c._programs += after - before;
+        if (deferred) {
+          const ms = performance.now() - t0;   // measure
+          this.chainedCount++;
+          this.chainedMs += ms;
+          c?.add('upload', ms);
+          e.jobs?._chargePrepare?.(ms);
+        }
       }
     });
   }
@@ -152,13 +167,14 @@ export class Prepare {
     if (shapes && !fresh.length) release();
     if (fresh.length || (geometry && seen.size)) {
       this.compiles++;
-      // idle: compiled now, inside the caller's job (its node build is timed below). Busy: chained after the one in flight.
-      // shortcut: a chained compile's node build runs in a promise callback, outside the job budget; batch the waiting objects into one call if that shows in applyUploadMs
+      // Keep the readiness chain independent of frames: a halt or disposal
+      // can prevent another jobs.run() while a caller is awaiting preparation.
+      const previous = this._busy;
       const compile = async () => {
-        try { return await this._compile(target); }
+        try { return await this._compile(target, !!previous); }
         finally { if (shapes) release(); }
       };
-      const p = this._busy ? this._busy.then(compile) : compile();
+      const p = previous ? previous.then(compile) : compile();
       // a failed compile leaves no mark: the next object with the material tries again (the renderer reports the error itself, and the object is shown as it would have been)
       const done = p.then(() => true, () => false).then(ok => {
         for (const [m, kind] of fresh) if (this.get(m, kind) === done) { if (ok) this._know(m, kind, true); else this._store.known.get(m).delete(kind); }   // disposed meanwhile: forgotten, stays out

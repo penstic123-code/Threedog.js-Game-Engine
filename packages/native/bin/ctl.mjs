@@ -6,6 +6,18 @@
 import { connect, listSessions, waitForSession } from '../src/control/client.js';
 
 const argv = process.argv.slice(2);
+if (argv.includes('--report') || argv.includes('--before')) {
+  // Handle saved reports before looking for sessions or opening a socket.
+  try {
+    const { benchSummary } = await import('./benchSummary.mjs');
+    const output = JSON.stringify(benchSummary(argv), null, 2);
+    await new Promise(resolve => process.stdout.write(output + '\n', resolve));
+    process.exit(0);
+  } catch (err) {
+    console.error(JSON.stringify({ ok: false, kind: 'report', message: err.message }));
+    process.exit(1);
+  }
+}
 let root = process.cwd(), pid, name, view, timeoutMs = 30000;
 const pos = [];
 for (let i = 0; i < argv.length; i++) {
@@ -16,6 +28,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--view') view = JSON.parse(argv[++i]);
   else if (a === '--timeout') timeoutMs = Number(argv[++i]);
   else if (a === '-h' || a === '--help') {
+    console.log('Offline: node bin/ctl.mjs profiler.optimizations --report after.bench.json [--before before.bench.json]');
     console.log('Usage: node bin/ctl.mjs sessions | status | shot <file.png> [frames] | reload <material|module> <path> | <method> [jsonParams] [--root dir] [--pid N] [--name str] [--view json] [--timeout ms]');
     process.exit(0);
   } else pos.push(a);

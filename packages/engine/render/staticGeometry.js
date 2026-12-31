@@ -8,8 +8,10 @@
 // A game states it outright with `userData.static`: `false` on an object (or an ancestor, the nearest word wins) takes it out; `true` is what a lightmap
 // bake was told (render/lightmap.js) and changes nothing here, since a plain Mesh is already in. Characters mark their root `false`.
 
-import { Material, Object3D } from 'three/webgpu';
+import { BufferGeometry, Layers, Material, Mesh, Object3D } from 'three/webgpu';
+import { isDrawOnly } from '../core/scene/drawOnly.js';
 import { sceneVisitor } from '../core/scene/sceneDelta.js';
+import { listOf } from './materialClone.js';
 
 // Both placement batching and Native draw submission must keep object
 // callbacks and custom material behaviour on the original mesh.
@@ -19,10 +21,59 @@ export function perObjectDraw(m, shadows = true) {
     || m.occlusionTest === true || (shadows && (m.onBeforeShadow !== proto.onBeforeShadow ||
       m.onAfterShadow !== proto.onAfterShadow || m.customDepthMaterial || m.customDistanceMaterial));
 }
+// r188 copies enumerable properties from classic materials onto the node
+// twin. Its shadow pass also reads slots directly from the original.
+// Presence checks never execute a getter or enumerate the whole material.
+/** @internal */
+export function hasDrawNodes(m, allowPatches = false) {
+  if (!m || typeof m !== 'object') return true;
+  if ('maskNode' in m || 'maskShadowNode' in m || 'castShadowNode' in m || 'depthNode' in m ||
+      'geometryNode' in m || 'fragmentNode' in m || 'outputNode' in m || 'mrtNode' in m ||
+      'alphaTestNode' in m || 'opacityNode' in m || 'contextNode' in m || 'normalNode' in m ||
+      'lightsNode' in m || 'lightMapNode' in m || 'aoNode' in m || 'envNode' in m ||
+      'backdropNode' in m || 'backdropAlphaNode' in m || 'receivedShadowNode' in m ||
+      'receivedShadowPositionNode' in m || 'metalnessNode' in m || 'transmissionNode' in m ||
+      'shininessNode' in m || 'specularNode' in m) return true;
+  if ('isMeshPhysicalMaterial' in m && ('clearcoatNode' in m || 'clearcoatRoughnessNode' in m ||
+      'diffuseRoughnessNode' in m || 'clearcoatNormalNode' in m || 'sheenNode' in m || 'sheenRoughnessNode' in m ||
+      'iridescenceNode' in m || 'iridescenceIORNode' in m || 'iridescenceThicknessNode' in m ||
+      'specularIntensityNode' in m || 'specularColorNode' in m || 'iorNode' in m || 'thicknessNode' in m ||
+      'attenuationDistanceNode' in m || 'attenuationColorNode' in m || 'dispersionNode' in m ||
+      'retroreflectivityNode' in m || 'anisotropyNode' in m)) return true;
+  // patchNodes installs these hidden accessors together. Its own patch
+  // list is checked separately by each owner (e.g. wind can be instanced).
+  return ('positionNode' in m || 'castShadowPositionNode' in m || 'vertexNode' in m ||
+    'colorNode' in m || 'roughnessNode' in m || 'emissiveNode' in m) && !(allowPatches && listOf(m)?.length);
+}
 export function sharedDraw(mat) {
   return mat && !mat.transparent && !mat.isShaderMaterial && !mat.isNodeMaterial
+    && !hasDrawNodes(mat, true)
     && !mat.clippingPlanes?.length && mat.onBeforeRender === Material.prototype.onBeforeRender
     && mat.onBeforeCompile === Material.prototype.onBeforeCompile;
+}
+
+// A replacement mesh cannot carry individual camera predicates or Native
+// ray modes. The shared material keeps its own ray settings on both paths.
+export function individualDraw(engine, m) {
+  return m.count !== 1 || m.renderOrder !== 0 || !m.frustumCulled || perObjectDraw(m) ||
+    !hasDirectAttributes(m.geometry) ||
+    m.layers.test !== Layers.prototype.test || m.intersectsFrustum !== Mesh.prototype.intersectsFrustum ||
+    (engine.renderer?.backend?.isNativeBackend && (m.userData.raytrace != null || isDrawOnly(m)));
+}
+
+// RenderObject binds through getAttribute(). An override may return a
+// different stream or execute game code. Do not invoke it speculatively.
+export function hasDirectAttributes(g) {
+  return g?.getAttribute === BufferGeometry.prototype.getAttribute;
+}
+
+export function hasInstanceInputs(g) {
+  if (g.isInstancedBufferGeometry || g.indirect) return true;
+  for (const name in g.attributes) {
+    const a = g.attributes[name];
+    if (a.isInstancedBufferAttribute || a.data?.isInstancedInterleavedBuffer) return true;
+  }
+  return false;
 }
 
 /** The nearest `userData.static` up the tree (true / false), or undefined when nobody said */
@@ -139,23 +190,28 @@ export function thawScene(scene) {
 export function thawContent(root) {
   const held = FROZEN.get(root); if (!held) return;
   root.removeEventListener('removed', removed);
-  releaseWorld.get(root)?.();
+  heldWorlds.get(root)?.release();
   FROZEN.delete(root);
   for (const o of held) o.matrixAutoUpdate = true;
 }
 // A level or a streamed chunk can contain thousands of immutable parts. Three otherwise visits
 // every one even in hidden chunks, once per pass. Never skip the initial or forced walk.
-const releaseWorld = new WeakMap();
+const heldWorlds = new WeakMap();
 /** @internal Fully static generated parts, valid only until a topology change. @param {any} root */
-export const fixedParts = root => releaseWorld.has(root) ? FROZEN.get(root) : undefined;
+export const fixedParts = root => heldWorlds.has(root) ? FROZEN.get(root) : undefined;
+/** @internal Only the installed updater, after its first full walk, owns a held tree. */
+export function readyWorldUpdate(root, update) {
+  const state = heldWorlds.get(root);
+  return state?.update === update && state?.ready === true;
+}
 /** @param {any} root @param {any[]} held */
 function holdWorld(root, held) {
   const walk = root.updateMatrixWorld;
-  let ready = false;
+  const state = { ready: false, update: null, release: null };
   const update = (force = false) => {
-    if (ready && !force && !root.matrixWorldNeedsUpdate && !root.matrixAutoUpdate) return;
+    if (state.ready && !force && !root.matrixWorldNeedsUpdate && !root.matrixAutoUpdate) return;
     walk.call(root, force);
-    ready = true;
+    state.ready = true;
   };
   // Three emits topology changes only on the immediate parent. Share one forwarding
   // function across this tree instead of allocating two listener arrays per part.
@@ -168,11 +224,13 @@ function holdWorld(root, held) {
   const release = () => {
     if (root.updateMatrixWorld === update) delete root.updateMatrixWorld;
     for (const part of held) if (part.dispatchEvent === forward) delete part.dispatchEvent;
-    releaseWorld.delete(root);
+    heldWorlds.delete(root);
   };
   for (const part of held) part.dispatchEvent = forward;
   root.updateMatrixWorld = update;
-  releaseWorld.set(root, release);
+  state.update = update;
+  state.release = release;
+  heldWorlds.set(root, state);
 }
 /** root -> the objects freezeContent turned off (the dev watch reads it) @type {Map<any, any[]>} */
 export const FROZEN = new Map();
@@ -180,3 +238,7 @@ export const FROZEN = new Map();
 /** @internal Native draw collection may skip instanced scene roots for the duration
  *  of the engine draw. A project always sees the real scene, including its originals. */
 export const drawRoots = new WeakMap();
+
+/** @internal A drawing pipeline that updates the original hierarchy owns
+ * the matrix walk. Placement batching still supplies the raster list. */
+export const ownsWorldWalk = Symbol('ownsWorldWalk');

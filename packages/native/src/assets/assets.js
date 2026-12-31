@@ -6,12 +6,13 @@
 import { cloneModel, freeParts } from '../../../engine/core/base/freeParts.js';
 import { Assets } from '../../../engine/core/assets/Assets.js';
 import { trackModelMaterial } from '../../../engine/render/terms.js';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
-import { Box3, DataTexture, Group, LOD, LoadingManager, Texture, Vector3 } from 'three';
+import { Box3, Cache, DataTexture, Group, LOD, LoadingManager, Texture, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { native } from '../addon.js';
 import { lookupShipped, shippedDir } from './bakedIndex.mjs';
@@ -20,15 +21,18 @@ import { isLegacy, loadLegacy } from './legacy.js';
 import { Streamer, needsLevel, streamBusy } from './stream.js';
 import { codedError } from '../../../engine/core/base/errorHints.js';
 import { reportError } from '../../../engine/core/base/errors.js';
-import { meshesOf, levelAt, driveLevels, passRays, releaseLod, resetLevels, copyLevelTable } from '../../../engine/core/assets/assetLod.js';   // the same LOD distance table as engine assets.lod
+import { meshesOf, levelAt, driveLevels, passRays, releaseLod, resetLevels, copyLevelTable,
+  levelLayout, cloneLevelPair, unpair } from '../../../engine/core/assets/assetLod.js';
 import { authoredLayerMask } from '../../../engine/render/occlusion.js';
 import { BATCH_LAYER } from '../../../engine/core/stream/batchGroups.js';
 import { createLeaseRegistry } from './lease.js';
+import { pairDetail } from '../scene/detail.js';
 import { gltfFiles, gltfJson } from '../../../tools/lib/gltf-source.mjs';
 
 // A cold bake inserts a LOD under the delivered group. Both objects can be
 // cloned, but only the delivered root owns the original lease.
 const cloners = new WeakMap();
+let parseId = 0;
 const cloneOwned = root => cloners.get(root)?.(root);
 
 class FileRoot extends Group {
@@ -40,6 +44,10 @@ class FileRoot extends Group {
 // Keep Three's level table, hysteresis and clone. A model enlarged by its parent needs
 // correspondingly more detail, just as its transformed bounding sphere does for streaming.
 export class BakedLOD extends LOD {
+  get isBakedLOD() { return true; }
+  // Preserve the exact provider pairing for admission and clones. The core
+  // ray forwarding table is deliberately private to the picking layer.
+  _nativePairs=new WeakMap();
   constructor(engine) {
     super();
     driveLevels(this, engine, true, cloneOwned);
@@ -52,6 +60,8 @@ const VRAM_FLOOR_MB = 256, VRAM_EVERY = 120;   // streaming never gets less than
 // Same hand-out, removal traversal and shutdown as manifest models. Only file acquisition,
 // streaming and reload need a native device.
 export class NativeAssets extends Assets {
+  /** @internal Manifest levels use the same checks as baked file copies. */
+  _levelLayout(root) { return levelLayout(root); }
   constructor(engine, options) {
     super(engine);
     this._fileOptions = options;
@@ -101,6 +111,7 @@ export class NativeAssets extends Assets {
   describe() { return this._files?.describe() ?? {}; }
   tasks() { return this._files?.tasks() ?? []; }
   get workerCount() { return this._files?.workerCount ?? 0; }
+  get baking() { return !!this._files?.baking; }
   get streamer() { return this._files?.streamer ?? null; }
   update(camera, height) { this._files?.update(camera, height); }
   async settle() { return this._files?.settle() ?? null; }
@@ -124,10 +135,41 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     return (bakeLib ??= await import('./bake.mjs')).lookupBaked(source, { outDir: cacheDir, root });
   };
   const records = new Map();   // source path -> record
+  // Watchers can change the case of a Windows path. A folded name alone
+  // is not an identity on a case-sensitive volume. Confirm only new
+  // spellings and keep the original source for dependencies and bake keys.
+  const spellings = new Map();
+  function recordOf(file) {
+    const path = resolve(file);
+    const direct = records.get(file) ?? records.get(path);
+    if (direct || shipped) return direct ?? null;
+    const bucket = spellings.get(path.toLowerCase());
+    if (!bucket) return null;
+    if (bucket.has(path)) return bucket.get(path);
+    let real;
+    try { real = realpathSync.native(path); } catch { return null; }
+    for (const rec of bucket.values()) {
+      try {
+        if (realpathSync.native(rec.source) !== real) continue;
+        bucket.set(path, rec);
+        return rec;
+      } catch { /* a removed source cannot prove identity */ }
+    }
+    return null;
+  }
   const owners = new WeakMap();   // handed-out root -> its exact provider record and lease
   let closed = false;
   let worker = null, queue = Promise.resolve(), jobId = 0;
   let activeJob = null;   // one bake at a time, including during shutdown
+  // Admit one source (including its dependencies), never each caller of
+  // its shared Promise. Explicit reload can supersede a blocked old read;
+  // don't hold a slot through publication, a nested LOD or a reload hook.
+  const admit = (start, reloadCurrent = null, publish = null) => {
+    const budget = engine._runtime?.workBudget;
+    if (budget) return budget.model(start, reloadCurrent, publish);
+    const result = start();
+    return publish ? Promise.resolve(result).then(value => value == null ? value : publish(value)) : result;
+  };
   let decoder;
   // The streamed-texture budget follows what the OS says is left (DXGI QueryVideoMemoryInfo): what streaming already holds plus `vramShare` of the free video memory
   // (the rest stays for render targets and buffers made later). It is re-read every VRAM_EVERY frames, because other programs take and give memory. When DXGI does not
@@ -145,13 +187,25 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   };
   const streamer = new Streamer({ budgetBytes: VRAM_FLOOR_MB * 1048576 });
 
-  async function makeLoader(rec, stagedTextures = null) {
+  const modelPath = file => dirname(file).split('\\').join('/') + '/';
+  async function makeLoader(rec, file, stagedTextures = null) {
     decoder ??= createRequire(import.meta.url)('meshoptimizer').MeshoptDecoder;
     await decoder.ready;
-    // Node's fetch cannot read a file path: the files a .gltf points at (.bin, images) are handed over as data URLs.
-    // shortcut: whole file base64 in memory, fine for the few external files a .gltf has; upgrade if big external textures appear (read by range / Blob from fs)
+    // Native register.js installs file-aware asynchronous fetch. FileLoader joins
+    // concurrent URLs globally, so isolate a reload from an older in-flight parse.
     const manager = new LoadingManager();
-    manager.setURLModifier(u => { const f = decodeURIComponent(u); return f.startsWith('data:') || !isAbsolute(f) || !existsSync(f) ? u : `data:application/octet-stream;base64,${readFileSync(f).toString('base64')}`; });
+    const base = modelPath(file), suffix = '?threedogParse=' + ++parseId;
+    manager.setURLModifier(u => {
+      if (!u.startsWith(base)) return u;
+      // Only the URI came from JSON. The OS directory may contain literal % and #.
+      const path = decodeURIComponent(u.slice(base.length).split(/[?#]/, 1)[0]);
+      return pathToFileURL(base + path).href + suffix;
+    });
+    manager.onProgress = url => {
+      if (!url.endsWith(suffix)) return;
+      Cache.remove('file:' + url);
+      Cache.remove('image-bitmap:' + url);
+    };
     const loader = new GLTFLoader(manager);
     loader.setMeshoptDecoder(decoder);
     loader.register(p => new BakedTextures(p, {
@@ -181,7 +235,7 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     try {
       buf ??= await readFile(file);
       const bytes = buf.byteLength === buf.buffer.byteLength ? buf.buffer : buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-      return await loader.parseAsync(bytes, dirname(file).split('\\').join('/') + '/');
+      return await loader.parseAsync(bytes, modelPath(file));
     } catch (e) {
       throw loadError(file, e);
     }
@@ -190,7 +244,7 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   async function readRaw(rec, file, stagedTextures, bytes, inputs) {
     try {
       if (!isLegacy(file)) {
-        const gltf = await parse(await makeLoader(rec, stagedTextures), file, bytes);
+        const gltf = await parse(await makeLoader(rec, file, stagedTextures), file, bytes);
         for (const p of gltfFiles(file, gltf.parser.json)) inputs.add(p.toLowerCase());
         return withClips(gltf);
       }
@@ -255,7 +309,8 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   }
 
   async function loadBaked(rec, found, stagedTextures = null) {
-    const loader = await makeLoader(rec, stagedTextures), gltf = await parse(loader, join(found.dir, 'model.glb'));
+    const file = join(found.dir, 'model.glb');
+    const loader = await makeLoader(rec, file, stagedTextures), gltf = await parse(loader, file);
     return withClips(gltf);
   }
   /** The loaded scene with its clips at three's place for them (Object3D.animations, as core assets.model does): batching reads which parts they move, a mixer plays them */
@@ -266,6 +321,9 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     const { dir, report } = rec.baked, lease = copy.lease, source = rec.sourceLease;
     const files = report.lods?.files ?? [];
     if (!files.length || !copy.lod) return;
+    // Capture before waiting for reduced files. An edit during loading
+    // must not be mistaken for a transform authored in both assets.
+    const layout = copy.layout ??= levelLayout(copy.core);
     const full = meshesOf(copy.model);
     const diag = new Box3().setFromObject(copy.model).getSize(new Vector3()).length() || 1;
     for (const [i, file] of files.entries()) {
@@ -273,9 +331,15 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
       if (!rec.copies.has(copy) || lease !== copy.lease) return;
       if (!rec.levels.has(file)) {
         const loader = new GLTFLoader().setMeshoptDecoder(decoder);
-        const task = parse(loader, join(dir, file)).then(({ scene }) => {
+        const previous = i ? rec.levels.get(files[i - 1]) : rec.scene;
+        const task = admit(() => rec.sourceLease === source ? parse(loader, join(dir, file)) : null, null, async result => {
+          const { scene } = result;
+          const prior = await previous;
           if (rec.sourceLease !== source) { drop(rec, acquire(scene, false)); return null; }
-          for (const m of meshesOf(scene)) retain(source, m.geometry);
+          const meshes = meshesOf(scene);
+          for (const m of meshes) retain(source, m.geometry);
+          // Pair the provider's originals, never a released or edited copy.
+          if (prior) pairDetail(meshesOf(prior), meshes);
           return scene;
         });
         rec.levels.set(file, task);
@@ -286,7 +350,9 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
       if (low.length !== full.length) continue;
       for (const m of low) retain(lease, m.geometry);
       for (const m of low) m.userData.lodLevel = i + 1;
-      passRays(level, full, low);
+      const reduced=levelLayout(level);
+      copy.lod._nativePairs.set(level,{full,low,source:layout,reduced});
+      passRays(level, full, low, layout, reduced);
       copy.lod.addLevel(level, levelAt(diag, i));
       copy.nextLevel = i + 1;
     }
@@ -382,8 +448,9 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   }
   function acquire(scene, placed = true, label = placed ? 'copy' : 'source', borrowed = false) {
     const token = leases.acquireOwner(label);
-    const lease = { token, owned: new Set(), skins: new Set(), untrack: placed ? streamer.track(scene) : null };
+    const lease = { token, triangles:0, owned: new Set(), skins: new Set(), untrack: placed ? streamer.track(scene) : null };
     scene.traverse(o => {
+      if (o.isMesh) lease.triangles+=(o.geometry.index?.count??o.geometry.attributes.position?.count??0)/3;
       if (o.isSkinnedMesh || o.isInstancedMesh || o.isBatchedMesh) lease.skins.add(o);
       if (!borrowed || leases.refCount(o.geometry)) retain(lease, o.geometry);
       for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
@@ -490,7 +557,11 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
       notify(() => copy.core.remove(copy.model));
       if (!rec.copies.has(copy)) continue;
       if (copy.lod) {
-        for (const lv of copy.lod.levels.splice(1)) notify(() => lv.object.removeFromParent());
+        for (const lv of copy.lod.levels.splice(1)) {
+          unpair(lv.object);
+          notify(() => lv.object.removeFromParent());
+        }
+        copy.layout = null;
         copy.core.visible = true;
       }
       // A cold bake can deliver levels after the game has received the root.
@@ -562,33 +633,33 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   }
 
   /** The baked version is ready: every live copy gets it in place. `defer(fn)` runs fn at a moment the caller picks (hot reload: the tick boundary) and resolves after it ran */
-  async function swapIn(rec, gen, found, defer = fn => fn()) {
+  async function swapIn(rec, gen, found, defer = fn => fn(), reloadCurrent = null) {
     const stagedTextures = [];
-    const baked = await loadBaked(rec, found, stagedTextures);
-    const installed = await publish(rec, gen, baked, defer, () => {
-      rec.baked = found;
-      rec.inputs = bakedInputs(rec.source, found);
-      rec.report = found.report;
-      rec.state = 'baked'; rec.task = 'streaming';
-      rec.rawBytes ??= rec.report?.vram?.before;
-    }, { baking: true, stagedTextures, replaceTextures: false });
-    if (!installed) return false;
+    const installed = await admit(() => current(rec, gen) ? loadBaked(rec, found, stagedTextures) : null, reloadCurrent,
+      baked => publish(rec, gen, baked, defer, () => {
+        rec.baked = found;
+        rec.inputs = bakedInputs(rec.source, found);
+        rec.report = found.report;
+        rec.state = 'baked'; rec.task = 'streaming';
+        rec.rawBytes ??= rec.report?.vram?.before;
+      }, { baking: true, stagedTextures, replaceTextures: false }));
+    if (!installed || !current(rec, gen)) return false;
     for (const copy of rec.copies) queueLevels(rec, copy);
     return true;
   }
 
   /** Bakes `rec` in the worker and swaps the result in when done. A newer reload (rec.gen) makes an older bake's result stale: it is dropped.
    * @param rec
-   * @param {{ force?: boolean, defer?: Defer, onBaked?: () => void }} [options]
+   * @param {{ force?: boolean, defer?: Defer, onBaked?: () => void, reloadCurrent?: () => boolean }} [options]
    */
-  function startBake(rec, { force = false, defer, onBaked } = {}) {
+  function startBake(rec, { force = false, defer, onBaked, reloadCurrent } = {}) {
     const gen = rec.gen, source = rec.source;
     rec.t0 = performance.now(); rec.error = null;
     rec.baking = bakeInBackground(rec, source, force).then(async m => {
       if (!current(rec, gen)) return false;
       rec.bakeMs = Math.round(performance.now() - rec.t0);
       if (!m.ok) { rec.state = 'failed'; rec.task = 'done'; rec.error = m.error; const err = bakeError(source, m); reportError(engine, err, `bake of ${basename(source)}`); return false; }
-      const installed = await swapIn(rec, gen, { dir: m.dir, report: m.report, inputs: m.inputs }, defer);
+      const installed = await swapIn(rec, gen, { dir: m.dir, report: m.report, inputs: m.inputs }, defer, reloadCurrent);
       if (installed) onBaked?.();
       return installed && current(rec, gen);
     }).catch(e => { if (!current(rec, gen)) return false; rec.state = 'failed'; rec.task = 'done'; rec.error = e.message; const err = codedError('asset-bake-failed', `${basename(source)}: ${e.message}`); reportError(engine, err, `bake of ${basename(source)}`); return false; });
@@ -598,8 +669,15 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   async function model(nameOrPath, { raw = false, batch } = {}) {
     if (closed) throw codedError('asset-load-failed', 'assets.model called after disposal');
     const source = resolveSource(nameOrPath);
-    let rec = records.get(source);
-    if (!rec) records.set(source, rec = { name: nameOrPath, source, gen: 0, loading: 0, state: 'raw', task: 'reading', copies: new Set(), textures: new Set(), report: null, baked: null, problems: [], reading: null, scene: null, sourceLease: null, t0: performance.now(), bakeMs: null, rawBytes: 0 });
+    let rec = recordOf(source);
+    if (!rec) {
+      records.set(source, rec = { name: nameOrPath, source, gen: 0, loading: 0, state: 'raw', task: 'reading', copies: new Set(), textures: new Set(), report: null, baked: null, problems: [], reading: null, scene: null, sourceLease: null, t0: performance.now(), bakeMs: null, rawBytes: 0 });
+      if (!shipped) {
+        const key = resolve(source).toLowerCase();
+        if (!spellings.has(key)) spellings.set(key, new Map());
+        spellings.get(key).set(resolve(source), rec);
+      }
+    }
     rec.loading++;
     try { return await loadCopy(rec, nameOrPath, raw, batch); }
     finally { rec.loading--; forgetUnused(rec); }
@@ -608,6 +686,11 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
   function forgetUnused(rec) {
     if (rec.loading || rec.copies.size || records.get(rec.source) !== rec) return;
     records.delete(rec.source);
+    if (!shipped) {
+      const key = resolve(rec.source).toLowerCase(), bucket = spellings.get(key);
+      for (const [path, owner] of bucket) if (owner === rec) bucket.delete(path);
+      if (!bucket.size) spellings.delete(key);
+    }
     setSource(rec, null);
   }
 
@@ -620,10 +703,10 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
       if (!m.ok) throw bakeError(source, m);
       found = { dir: m.dir, report: m.report, inputs: m.inputs };
     }
-    if (!current(rec, gen)) return;
+    if (!current(rec, gen)) return false;
     const stagedTextures = [], inputs = found ? bakedInputs(source, found) : new Set();
     const scene = found ? await loadBaked(rec, found, stagedTextures) : await readRaw(rec, source, stagedTextures, bytes, inputs);
-    if (!current(rec, gen) || rec.scene) { drop(rec, acquire(scene, false)); return; }
+    if (!current(rec, gen) || rec.scene) { drop(rec, acquire(scene, false)); return false; }
     commitStagedTextures(rec, stagedTextures, false);
     setSource(rec, scene);
     rec.inputs = inputs;
@@ -634,37 +717,44 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
       rec.state = 'raw'; rec.task = 'reading'; rec.rawBytes = rawTextureBytes(scene);
       if (bake) startBake(rec);
     }
+    return true;
   }
 
   async function loadCopy(rec, nameOrPath, raw, batch) {
     const { source } = rec;
-    let scene;
     for (;;) {
       if (closed || records.get(source) !== rec) throw codedError('asset-load-failed', 'assets disposed during model load');
       if (raw) {
         // Explicit raw reads bypass the source cache, including during hot reload.
         const gen = rec.gen;
         const inputs = new Set();
-        scene = await readRaw(rec, source, null, undefined, inputs);
-        if (current(rec, gen)) {
+        const root = await admit(() => current(rec, gen) ? readRaw(rec, source, null, undefined, inputs) : null, null, candidate => {
+          if (!current(rec, gen)) { drop(rec, acquire(candidate, false)); return null; }
           rec.inputs ??= inputs;
-          if (!rec.scene) rec.rawBytes = rawTextureBytes(scene);
-          break;
-        }
-        drop(rec, acquire(scene, false));
+          if (!rec.scene) rec.rawBytes = rawTextureBytes(candidate);
+          // The generation check and registration share one turn. A
+          // watcher can run before the caller resumes after publication.
+          return registerCopy(rec, candidate, nameOrPath, raw, batch);
+        });
+        if (root) return root;
       } else if (rec.scene) {
-        scene = cloneModel(rec.scene);
-        break;
+        return registerCopy(rec, cloneModel(rec.scene), nameOrPath, raw, batch);
       } else {
-        rec.reading ??= prepareSource(rec).finally(() => { rec.reading = null; });
+        const gen = rec.gen;
+        rec.reading ??= admit(() => current(rec, gen) && prepareSource(rec)).finally(() => { rec.reading = null; });
         await rec.reading;
       }
     }
+  }
+
+  function registerCopy(rec, scene, nameOrPath, raw, batch) {
     const core = new FileRoot(); core.name = nameOrPath; core.add(scene); core.animations = scene.animations;
     const copy = { raw, core, model: scene, root: core, lod: null, lease: acquire(scene) };
+    if (raw && copy.lease.triangles>=1000)
+      engine.quality?.limit?.('explicit raw models bypass baked LOD and compression. See profiler.optimizations.rawModels');
     if (!raw && rec.state === 'baked' && (rec.report.lods?.files?.length ?? 0)) { copy.root = copy.lod = createLOD(core); }
     // the shared rule (Batching.markRepeats): a model repeating a part inside itself draws those as InstancedMeshes; batch: false keeps plain meshes; a LOD copy is never batched
-    if (batch !== false && !copy.lod) engine.gfx?.batching?.markRepeats(core);
+    if (!engine.host?.nativeFrames && batch !== false && !copy.lod) engine.gfx?.batching?.markRepeats(core);
     copy.root.animations = scene.animations;
     copy.root.userData.assetName = nameOrPath;
     return register(rec, copy);
@@ -690,12 +780,15 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     const copy = { raw: source.raw, core, model, root: core, lod: null, nextLevel: source.nextLevel };
     if (source.lod) {
       const original = source.lod, lod = copy.lod = new BakedLOD(engine);
+      copy.layout = source.layout;
       const full = meshesOf(model), children = new Set();
       copyLevelTable(original, lod, object => {
         children.add(object);
         if (object === source.core) return core;
         const level = cloneModel(object);
-        passRays(level, full);
+        cloneLevelPair(level, full, object);
+        const pair=original._nativePairs.get(object);
+        if (pair) lod._nativePairs.set(level,{...pair,full,low:meshesOf(level)});
         return level;
       });
       for (const child of original.children) if (!children.has(child)) lod.add(child.clone());
@@ -712,8 +805,6 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     return register(rec, copy);
   }
 
-  /** The record whose source file is `file` (path compared case-insensitively: Windows file watchers report their own spelling), or null */
-  const recordOf = file => [...records.values()].find(r => r.source.toLowerCase() === resolve(file).toLowerCase()) ?? null;
   /** Source models referencing an external image, buffer or material library. */
   const modelsUsingImage = file => {
     const path = resolve(file).toLowerCase();
@@ -732,26 +823,36 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     if (!rec) return false;
     const gen = ++rec.gen;
     const stagedTextures = [], inputs = new Set();
-    let scene;
+    const reloadCurrent = () => current(rec, gen);
+    const bakeOptions = { force, defer, reloadCurrent, onBaked: () => onStage('baked') };
+    let publishing = false;
+    const install = scene => {
+      publishing = true;
+      return publish(rec, gen, scene, defer, () => {
+        rec.inputs = inputs;
+        rec.report = null; rec.baked = null; rec.problems = rec.problems.filter(p => p.code !== 'reload-failed');
+        rec.rawBytes = rawTextureBytes(scene); rec.state = 'raw'; rec.task = 'reading';
+      }, { baking: false, stagedTextures, replaceTextures: true, stageCopy: _stageCopy });
+    };
     try {
-      const bytes = await readForBake(rec.source);
-      if (!current(rec, gen)) return false;
-      if (bakeFirst(rec.source, bytes)) {
-        return await startBake(rec, { force, defer, onBaked: () => onStage('baked') });
-      }
-      scene = await readRaw(rec, rec.source, stagedTextures, bytes, inputs);
+      // Release the source slot before the bake worker, its own loadBaked
+      // admission or a deferred swap. A queued old generation does no I/O.
+      let needsBake = false;
+      const installed = await admit(async () => {
+        const bytes = await readForBake(rec.source);
+        if (!reloadCurrent()) return null;
+        needsBake = bakeFirst(rec.source, bytes);
+        return needsBake ? null : readRaw(rec, rec.source, stagedTextures, bytes, inputs);
+      }, reloadCurrent, install);
+      if (!installed) return needsBake && reloadCurrent() ? await startBake(rec, bakeOptions) : false;
     } catch (e) {
+      if (publishing) throw e;
       if (!current(rec, gen)) return false;
       rec.problems.push({ code: 'reload-failed', msg: e.message }); reportError(engine, e, `reload of ${basename(rec.source)}`); throw e;
     }
-    const installed = await publish(rec, gen, scene, defer, () => {
-      rec.inputs = inputs;
-      rec.report = null; rec.baked = null; rec.problems = rec.problems.filter(p => p.code !== 'reload-failed');
-      rec.rawBytes = rawTextureBytes(scene); rec.state = 'raw'; rec.task = 'reading';
-    }, { baking: false, stagedTextures, replaceTextures: true, stageCopy: _stageCopy });
-    if (!installed) return false;
+    if (!reloadCurrent()) return false;
     onStage('raw');
-    if (bake) await startBake(rec, { force, defer, onBaked: () => onStage('baked') }).catch(() => {});   // startBake reports its own failures in rec.error
+    if (bake && reloadCurrent()) await startBake(rec, bakeOptions).catch(() => {});   // startBake reports its own failures in rec.error
     return true;
   }
 
@@ -765,6 +866,7 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
     if (copy.lod) cloners.delete(copy.lod);
     rec.copies.delete(copy);
     releaseLod(copy.lod);
+    if (copy.lod) for (const { object } of copy.lod.levels.slice(1)) unpair(object);
     engine.assets.removeStatic(obj);
     if (detach) obj.removeFromParent();
     drop(rec, copy.lease, detach || closed);
@@ -791,6 +893,8 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
       const rep = rec.report;
       out[rec.name] = {
         provider: 'native', copies: rec.copies.size,
+        rawCopies: Array.from(rec.copies).filter(copy=>copy.raw).length,
+        lodCopies: Array.from(rec.copies).filter(copy=>copy.lod?.levels.length>1).length,
         source: rec.source.split('\\').join('/'), state: rec.state,
         vram: { before: MB(rep?.vram?.before ?? rec.rawBytes), after: rep ? MB(rep.vram.after) : null, resident: rec.state === 'baked' ? MB(resident) : MB(rec.rawBytes) },
         textures: { count: entries.length, topLevels: entries.map(e => `${e.info.levels[e.top].width}x${e.info.levels[e.top].height}/${e.info.levels[0].width}x${e.info.levels[0].height}`).slice(0, 8) },
@@ -819,9 +923,10 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
 
   return {
     get workerCount() { return Number(!!worker); },
+    get baking() { return activeJob !== null; },
     model, release, reload, recordOf, modelsUsingImage, describe, tasks, settle, streamer, refreshVram,
     /** Per frame, before rendering */
-    update(camera, viewH) { if (++vramFrames % VRAM_EVERY === 0) refreshVram(); streamer.update(camera, viewH); },
+    update(camera, viewH) { if (++vramFrames % VRAM_EVERY === 0) refreshVram(); streamer.update(camera, viewH, engine._runtime?.workBudget); },
     /** the video memory numbers the streaming budget comes from (engine.describe().vram) */
     vram: () => ({ ...vram }),
     dispose() {
@@ -840,6 +945,7 @@ function createAssets(engine, { root = process.cwd(), cacheDir = join(root, '.th
         if (rec.sourceLease) attempt(errors, () => setSource(rec, null));
       }
       records.clear();
+      spellings.clear();
       for (const error of errors) engine.faults.resourceFailed(error);
     },
   };

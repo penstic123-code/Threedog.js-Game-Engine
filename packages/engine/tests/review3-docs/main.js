@@ -59,6 +59,12 @@ async function kitchen() {
 const withTime = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('TIMEOUT block did not settle')), ms))]);
 
 window.hasImport = (src, name) => !(src in MODS) || name in MODS[src];
+// Cards name installed packages, never the reader's relative example files.
+window.cardFactory = (src, name) => {
+  if (!Object.hasOwn(MODS, src) || !Object.hasOwn(MODS[src], name) || typeof MODS[src][name] !== 'function')
+    throw new Error(`${src} does not export a factory named ${name}`);
+  return MODS[src][name];
+};
 window.freshKitchen = kitchen;
 window.TD = TD;
 

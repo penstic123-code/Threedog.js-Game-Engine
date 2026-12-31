@@ -1,0 +1,184 @@
+// Native host only. One timeline covers lighting, resource retirement,
+// exclusion layers and post controls without permitting a JS scene pass.
+import '../src/register.js';
+import assert from 'node:assert/strict';
+const { createEngine,runFrames,THREE:T,TSL,setReflectionView }=await import('../src/index.js');
+const { native }=await import('../src/addon.js');
+const e=createEngine({headless:true,width:320,height:192,threads:0,urlState:false,autoExposure:true,ao:true,
+  quality:{preset:'high',rt:{localShadows:true},ddgi:true,upscaler:'off'},lights:false});
+const {renderer:r,scene,camera}=e;
+const forbidden=()=>assert.fail('native host called into JS rendering');
+r.render=r.compute=r.compileAsync=forbidden;
+scene.background=new T.Color(0x182233);
+camera.position.set(0,0,0);
+camera.lookAt(0,0,-4);
+const sun=new T.DirectionalLight(0xffffff,4);
+sun.castShadow=true;
+sun.position.set(2,7,4);
+scene.add(sun,new T.HemisphereLight(0xcad9f2,0x846247,.42));
+const mirror=TSL.reflector({resolutionScale:.5,bounces:false});
+mirror.target.position.z=-4;
+const glass=new T.MeshBasicNodeMaterial();
+glass.colorNode=TSL.mix(TSL.color(0x111111),mirror,.84);
+const receiver=new T.Mesh(new T.PlaneGeometry(3,2.3),glass);
+receiver.position.z=-4;
+const marker=new T.Mesh(new T.BoxGeometry(2,2,.2),new T.MeshBasicMaterial({color:0xff1801}));
+marker.position.z=2;
+const hidden=new T.Mesh(marker.geometry,new T.MeshBasicMaterial({color:0x0cff01}));
+hidden.position.z=1;
+setReflectionView(mirror,{exclude:new Set([hidden])});
+const mat=new T.MeshStandardMaterial({color:0x999999,roughness:.56});
+const floor=new T.Mesh(new T.BoxGeometry(18,.35,14),mat);
+floor.position.set(0,-1.65,-3);
+floor.receiveShadow=true;
+const cube=new T.Mesh(new T.BoxGeometry(1.3,2.25,1.4),mat.clone());
+cube.castShadow=cube.receiveShadow=true;
+cube.position.set(2.35,-.35,-4);
+scene.add(mirror.target,receiver,marker,hidden,floor,cube);
+function pixels() {
+  const f=r.backend._frame;
+  const data=native.readTexture(f.color,f.width,f.height);
+  const j=(f.width*Math.floor(f.height/2)+Math.floor(f.width/2))*4;
+  return Array.from(data.slice(j,j+3));
+}
+async function draw(n=1) {
+  await runFrames(e,n);
+  const f=r.frame.describe(),w=f.scene.renderWorld;
+  assert.equal(f.memory.aliasViolations,0);
+  assert.equal(f.scene.unreadyDraws,0);
+  assert.equal(w.owner,'native');
+  assert.equal(w.nativeSegments,1);
+  assert.equal(f.scene.optimizations.frame.reflectionDraws,w.frameReflectionDraws);
+  return w;
+}
+try {
+  await e.start();
+  const q=e.quality;
+  if(q.caps.rayHardware) {
+    const spot=new T.PointLight(0xffaa88,4,8);
+    spot.castShadow=true;
+    scene.add(spot);
+    await draw();
+    assert.equal(q.describe().path.rtLocalShadows,true);
+    assert.equal(q.describe().path.sunShadow,'cascades');
+    assert.equal(q.describe().path.rtSpecular,false);
+    q.planarReflections=false;
+    const noMirror=await draw();
+    assert.equal(noMirror.frameMirrorViews,0);
+    assert.equal(noMirror.frameReflectionDraws,0);
+    assert.equal(noMirror.frameCascades,4);
+    assert.ok(noMirror.frameProbeUpdates>0);
+    const [red,green]=pixels();
+    assert.ok(Math.abs(red-green)<4,'disabled mirror uses the authored base');
+    q.rt={sunShadows:true};
+    const solar=await draw();
+    assert.equal(solar.raySun,1);
+    assert.equal(solar.frameCascades,0);
+    assert.equal(q.describe().path.rtLocalShadows,false);
+    assert.equal(q.describe().path.sunShadow,'ray queries');
+    q.rt={reflections:true};
+    const reflected=await draw();
+    assert.equal(reflected.frameCascades,4);
+    assert.equal(reflected.rayScans,0);
+    assert.equal(q.describe().path.rtShadow,false);
+    assert.equal(q.describe().path.rtSpecular,true);
+    assert.throws(()=>{q.rt={reflections:'true'};},/reflections/);
+    assert.throws(()=>{q.rt={reflecions:true};},/reflecions/);
+    q.ddgi=false;
+    assert.equal((await draw()).frameProbeUpdates,0);
+    assert.equal(q.describe().path.rtSpecular,true);
+    e.mod.get('render.rayTracing').setBase(false);
+    assert.equal((await draw()).frameRayInstances,0);
+    e.mod.get('render.rayTracing').setBase(true);
+    await draw();
+    assert.equal(q.describe().path.rtShadow,false);
+    assert.equal(q.describe().path.rtSpecular,true);
+    q.planarReflections=true;
+    q.ddgi=true;
+    q.rt={sunShadows:true,localShadows:true};
+    const combined=await draw();
+    assert.equal(combined.frameCascades,4,'mirror still needs cascades');
+    assert.equal(combined.frameMirrorViews,1);
+    assert.ok(combined.frameProbeUpdates>0);
+    assert.equal(q.describe().path.rtSpecular,false);
+    scene.remove(spot);
+  }
+  q.rt=false;
+  const base=await draw(5);
+  const path=e.inspectLighting().path;
+  console.log('native picture',path,base.frameShadowDraws,base.frameReflectionDraws,pixels());
+  assert.equal(path.owner,'native');
+  assert.equal(path.cascades,4);
+  assert.equal(path.gtao,true);
+  assert.equal(path.antialias,'fxaa');
+  assert.equal(e.gfx.post.antialias,'fxaa');
+  assert.ok(!e.gfx.post._pipe);
+  assert.equal(base.frameShadowDraws,0);
+  assert.equal(base.reusedCascades,4);
+  assert.equal(base.frameMirrorViews+base.reusedReflections,1);
+  if(e.quality.caps.rayHardware) {
+    assert.ok(base.frameReflectionDraws>0);
+    assert.equal(base.reflectionDynamic,1);
+  }
+  assert.equal(base.framePostDraws,3);
+  assert.equal(base.rasterReads,0);
+  assert.equal(e.quality.describe().exposure.mode,'auto');
+  const gain=await e.quality.readExposure();
+  assert.ok(gain>0 && Number.isFinite(gain));
+  if(e.quality.caps.rayHardware) {
+    assert.equal(path.rayUse,'ddgi-probes');
+    assert.equal(base.raysReused,1);
+    assert.equal(base.frameRayInstances,2);
+    assert.equal(base.frameProbeUpdates,2048);
+  } else assert.equal(base.frameProbeUpdates,0);
+  const [red,green,blue]=pixels();
+  assert.ok(red>green+30 && red>blue+30,'reflection includes marker behind camera and excludes foreground');
+  marker.material.color.setHex(0x0045ff);
+  cube.position.x+=.5;
+  const moved=await draw();
+  assert.equal(moved.rasterReads,0);
+  assert.equal(moved.reusedCascades,0);
+  assert.ok(moved.frameShadowDraws>0 && moved.frameReflectionDraws>0);
+  if(e.quality.caps.rayHardware) {
+    assert.equal(moved.rayScans,0);
+    assert.ok(moved.rayPatches>0 && moved.rayUpdates===1);
+  }
+  const [r2,,b2]=pixels();
+  assert.ok(b2>r2+30,'mirror must use the current material');
+  receiver.visible=false;
+  cube.visible=false;
+  sun.castShadow=false;
+  e.gfx.post.antialias='off';
+  e.gfx.post.get('ao').enabled=false;
+  e.gfx.post.get('autoExposure').enabled=false;
+  const off=await draw();
+  assert.equal(off.frameMirrorViews+off.frameShadowDraws,0);
+  assert.equal(e.inspectLighting().path.gtao,false);
+  assert.equal(off.framePostDraws,2);
+  assert.equal(e.inspectLighting().path.antialias,'off');
+  if(e.quality.caps.rayHardware) assert.equal(off.frameRayInstances,1);
+  r.setSize(272,160);
+  receiver.visible=cube.visible=sun.castShadow=true;
+  e.gfx.post.antialias='fxaa';
+  e.gfx.post.get('ao').enabled=true;
+  e.gfx.post.get('autoExposure').enabled=true;
+  const first=await draw();
+  assert.equal(first.frameMirrorViews,1);
+  assert.ok(first.frameShadowDraws>0);
+  assert.equal(first.reusedCascades,0);
+  const restored=await draw(2);
+  assert.equal(restored.frameMirrorViews+restored.reusedReflections,1);
+  assert.equal(restored.reusedCascades,4);
+  assert.equal(restored.framePostDraws,3);
+  assert.equal(e.inspectLighting().path.antialias,'fxaa');
+  assert.equal(e.inspectLighting().path.gtao,true);
+  assert.ok(pixels()[2]>pixels()[0]+30);
+  assert.equal(restored.rasterReads,0);
+  console.log('restored',restored.frameCascades,restored.frameRayInstances,restored.frameMirrorViews,pixels());
+} finally {
+  await e.dispose();
+  const receipt=native.gpuValidationReceipt(false);
+  console.log('validation',receipt.observed,receipt.counts,receipt.liveHandles,receipt.outstanding.total,receipt.unreleasedAtShutdown.total);
+  assert.equal(receipt.counts.error+receipt.counts.corruption,0);
+  assert.equal(receipt.liveHandles+receipt.outstanding.total+receipt.unreleasedAtShutdown.total,0);
+}

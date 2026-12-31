@@ -2,6 +2,11 @@
 
 What changed in each version and how a game upgrades.
 
+## Unreleased
+
+- Native only. Experimental `sceneContract: 'resident'` supports explicit updates through `engine.renderWorld.edit(object)`. Existing Native games keep their current Three behavior. The shared placement batcher tracks changes to its drawing proxies.
+- Projects upgrading from before 4.0.1 should also read the migration notes below for `dev.inspect`, `gfx.prepare`, `jobs.add`, `inventory.of` and the `bloom`, `dof`, `grain`, `lut`, `outline` and `vignette` types. Those APIs retain their 4.0.1 behavior.
+
 ## 4.0.1 (2026-12-29)
 
 ### Runtime and tools

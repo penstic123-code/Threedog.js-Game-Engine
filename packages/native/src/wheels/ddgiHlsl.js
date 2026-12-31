@@ -523,3 +523,17 @@ ${HLSL_DDGI_PROBE_ADDRESS}
 }`;
   return { sampleSrc: HLSL_DDGI_SAMPLE_SRC, traceSrc: HLSL_DDGI_TRACE_SRC, updateSrc: HLSL_DDGI_UPDATE_SRC };
 }
+
+export const DDGI_CASCADES = 3;
+export const DDGI_GRID = [16, 8, 16];
+export const DDGI_SPACINGS = [0.75, 1.5, 4.0];
+export const DDGI_RAYS_PER_PROBE = 64;
+export const DDGI_DIST_N = 8;
+export const DDGI_DIST_TEXELS = DDGI_DIST_N * DDGI_DIST_N;
+export const DDGI_PROBES_PER_CASCADE = DDGI_GRID[0] * DDGI_GRID[1] * DDGI_GRID[2];
+export const DDGI_TOTAL_PROBES = DDGI_CASCADES * DDGI_PROBES_PER_CASCADE;
+
+export const probeKernels = buildDdgiHlsl({
+  cascades: DDGI_CASCADES, grid: DDGI_GRID, spacings: DDGI_SPACINGS, probesPerCascade: DDGI_PROBES_PER_CASCADE,
+  raysPerProbe: DDGI_RAYS_PER_PROBE, distN: DDGI_DIST_N, distTexels: DDGI_DIST_TEXELS,
+});

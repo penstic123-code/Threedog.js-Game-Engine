@@ -137,6 +137,8 @@ export class Occlusion {
   get enabled() { return this._on; }
   set enabled(v) {
     if (typeof v !== 'boolean') throw codedError('engine-misuse', `engine.gfx.occlusion.enabled is true or false, got ${JSON.stringify(v)}`);
+    // An explicit off also vetoes Native's automatic same-view culling.
+    this._manual = true;
     if (v === this._on) return;
     this._on = v;
     if (v) {

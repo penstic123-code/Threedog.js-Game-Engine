@@ -53,10 +53,10 @@ declare class Lane {
     threads: any;
     create: any;
     local: any;
-    name: string;
-    priority: number;
+    name: any;
+    priority: any;
     wants: boolean;
-    timeout: number;
+    timeout: any;
     max: number;
     /** @type {{ w: Worker, busy: number, last: number, drain?: boolean }[]} */ workers: {
         w: Worker;

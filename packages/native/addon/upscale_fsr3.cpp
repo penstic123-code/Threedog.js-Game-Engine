@@ -149,11 +149,10 @@ Napi::Value QueryUpscale(const Napi::CallbackInfo& i) {
     return out;
 }
 
-Napi::Value UpscaleFsr3(const Napi::CallbackInfo& i) {
+void recordUpscaleFsr3(const Napi::Object& o) {
     std::string reason;
     if (!queryFsr3(reason)) fail("fsr3-unsupported: adapter \"" + g_adapterName + "\" (" + reason + ")");
 
-    auto o = i[0].As<Napi::Object>();
     auto* colorTex = get<ITexture>((uint32_t)num(at(o, "color")));
     auto* depthTex = get<ITexture>((uint32_t)num(at(o, "depth")));
     auto* velTex = get<ITexture>((uint32_t)num(at(o, "velocity")));
@@ -240,5 +239,10 @@ Napi::Value UpscaleFsr3(const Napi::CallbackInfo& i) {
             fail("fsr3-dispatch-failed: ffxDispatch returned " + std::to_string(rc));
         }
     });
+    return;
+}
+
+Napi::Value UpscaleFsr3(const Napi::CallbackInfo& i) {
+    recordUpscaleFsr3(i[0].As<Napi::Object>());
     return i.Env().Undefined();
 }

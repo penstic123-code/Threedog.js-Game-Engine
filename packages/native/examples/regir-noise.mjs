@@ -38,12 +38,12 @@ if (process.argv.includes('--child')) {
   const [width, height] = size.split('x').map(Number);
   const lights = +arg('--lights'), cand = +arg('--cand', '8'), mode = arg('--mode', 'restir'), out = arg('--out'), regir = arg('--regir', 'off');
   await import('../src/register.js');
-  const { createEngine } = await import('../src/engine.js');
+  const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
   const { runFrames } = await import('../src/scripted.js');
   const { build } = await import('../scene/manylights.js');
   const { scene, camera } = build({ lights });
   // 固定曝光：曝光不进 radiance，但自动曝光按墙钟收敛，固定掉省得两次运行的管线状态有差别
-  const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, restir: mode === 'reference' ? 'reference' : 'on', regir, exposure: { ev100: exposureToEv100(1) } } });
+  const engine = standaloneQuality({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, restir: mode === 'reference' ? 'reference' : 'on', regir, exposure: { ev100: exposureToEv100(1) } } });
   try {
     if (await startRays(engine)) await measure();
   } finally { await engine.dispose(); }

@@ -26,7 +26,7 @@ async function pixels(frame, withUI) {
 }
 
 export function frameCapture(engine) {
-  let worker, queued, writing;
+  let worker, queued, writing, encoding = false;
   function encode(data) {
     const w = worker ??= new Worker(new URL('./pngWorker.js', import.meta.url), { execArgv: [] });
     w.ref();
@@ -47,11 +47,14 @@ export function frameCapture(engine) {
     if (!frame) throw codedError('native-before-first-render', 'Cannot capture without a rendered surface');
     const { width, height } = frame;
     const rgba = await pixels(frame, q.withUI);
-    await encode({ rgba, width, height, path: q.path, allowBlank: q.allowBlank });
+    encoding = true;
+    try { await encode({ rgba, width, height, path: q.path, allowBlank: q.allowBlank }); }
+    finally { encoding = false; }
     return { frame: number, path: q.path, width, height };
   }
   return {
     get workerCount() { return Number(!!worker); },
+    get encoding() { return encoding; },
     async request(file, { withUI = true, allowBlank = false } = {}) {
       if (engine._closing || engine.phase === 'disposed') throw codedError('native-readback-disposed', 'Cannot request a frame while closing');
       if (!engine.ready) throw codedError('native-before-first-render', 'Call capturePng from an active game, after engine.start()');

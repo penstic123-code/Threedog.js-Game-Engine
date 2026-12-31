@@ -11,6 +11,7 @@ import { replaceSunLights, restoreSunLights } from 'three/addons/lighting/LightP
 import { mulberry32 } from '../core/base/mulberry32.js';
 import { freshFrame, borrowRenderer, sceneLights } from './backend.js';
 import { staticSets } from './staticGeometry.js';
+import { visIndexOf } from './probeVisIndex.js';
 import { compileForTarget } from './passCompile.js';
 
 /** Probes drawn per ArrayCamera call (same as three bake's PROBES_PER_BATCH): shared by visibility and SH capture */
@@ -340,7 +341,7 @@ function captureState(e, o) {
       const hide = [], lights = sceneLights(scene);
       // include() is game code: record every restoration target before the first visibility edit.
       was = { hide, undo: null, context: r.contextNode, xr: r.xr?.enabled, insp: r.inspector?.enabled,
-        autoMat: scene.matrixWorldAutoUpdate, shadows: [], suns: null };
+        autoMat: scene.matrixWorldAutoUpdate, shadows: [], suns: null, restoreLevels: visIndexOf(scene).saveLevels() };
       for (const x of lights) if (x.visible && (x.isLightProbe || (x.isLightProbeGrid && !o.live?.includes(x)))) { x.visible = false; hide.push(x); }
       if (o.hidden) { for (const x of o.hidden()) if (x.visible) { x.visible = false; hide.push(x); } }
       else if (o.include) { const { statics, others } = staticSets(scene); for (const set of [statics, others]) for (const x of set) if (x.visible && !o.include(x)) { x.visible = false; hide.push(x); } }
@@ -370,7 +371,7 @@ function captureState(e, o) {
       if (r.xr) r.xr.enabled = w.xr;
       if (r.inspector) r.inspector.enabled = w.insp;
       try { w.undo?.(); }
-      finally { for (const x of w.hide) x.visible = true; }
+      finally { for (const x of w.hide) x.visible = true; w.restoreLevels?.(); }
     },
   };
 }

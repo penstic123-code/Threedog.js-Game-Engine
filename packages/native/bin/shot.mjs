@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Headless render of a shared scene on D3D12 (NVRHI), written as PNG.
-// Usage: node bin/shot.mjs <scene> <out.png> [--bench (managed, >=60 frames)] [--style realistic|paint|toon] [--warp] [--no-loading-ui (headless examples)] [--rt] [--no-rt-shadow] [--sun-move] [--skip-warp] [--upscale off|fsr3|dlss|dlss-rr] [--quality auto|low|medium|high|ultra (managed scenes: bedroom) | quality|balanced|performance (upscale scene)] [--frames N] [--skip-unsupported] [--rt-quality (explicit opt-in to heavy per-pixel RT)] [--no-rt-quality (raster)] [--physical-sky (static managed scene)] [--auto-gi (managed raster interior, waits for baked probes)] [--lights N (manylights)] [--moving M (manylights: M lights move every frame)] [--restir auto|on|off|reference] [--regir auto|on|off] [--restir-spatial biased|unbiased] [--frame-stats] [--grain (managed scenes: frame-to-frame mean squared difference)] [--size WxH (output size instead of the scene's, e.g. 3840x2160)] [--query "a=1&b=2" (a browser example: shot.mjs <example dir or main.js> <out.png> runs it through bin/run.mjs with this address query)] [--reference <spp> (path-traced reference image instead of the realtime pipeline; also writes <out>.pfm, linear float)]
+// Usage: node bin/shot.mjs <scene> <out.png> [--bench (managed, >=60 frames)] [--style realistic|paint|toon] [--warp] [--no-loading-ui (headless examples)] [--rt] [--no-rt-shadow] [--sun-move] [--skip-warp] [--upscale off|fsr3|dlss|dlss-rr] [--quality auto|low|medium|high|ultra (managed scenes: bedroom) | quality|balanced|performance (upscale scene)] [--frames N] [--skip-unsupported] [--rt-quality (explicit opt-in to heavy per-pixel RT)] [--no-rt-quality (raster)] [--physical-sky (static managed scene)] [--auto-gi (require resident DDGI updates)] [--lights N (manylights)] [--moving M (manylights: M lights move every frame)] [--restir auto|on|off|reference] [--regir auto|on|off] [--restir-spatial biased|unbiased] [--frame-stats] [--grain (managed scenes: frame-to-frame mean squared difference)] [--size WxH (output size instead of the scene's, e.g. 3840x2160)] [--query "a=1&b=2" (a browser example: shot.mjs <example dir or main.js> <out.png> runs it through bin/run.mjs with this address query)] [--reference <spp> (path-traced reference image instead of the realtime pipeline; also writes <out>.pfm, linear float)]
 import '../src/register.js';
 import { exposureToEv100 } from '../../engine/render/units.js';
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -87,8 +87,10 @@ let engine = null, renderer, quality = null;
 if (useQuality) {
   const { createEngine } = await import('../src/engine.js');
   try {
-    engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: qualityArg || 'auto', ...(noRtQuality ? { rt: false } : rtQuality ? { rt: true } : {}), upscaler: rasterUpscaler || 'auto', restir: flagValue('--restir') || 'auto', restirSpatial: flagValue('--restir-spatial') || 'biased', regir: flagValue('--regir') || 'auto', ...(exposureArg > 0 && { exposure: { ev100: exposureToEv100(exposureArg) } }) } });
-    if (autoGI) engine.gfx.gi.set({ auto: true });
+    engine = createEngine({ headless: true, lights: false, warp, ...SIZE, quality: { preset: qualityArg || 'auto', ...(autoGI?{ddgi:true}:{}), ...(noRtQuality ? { rt: false } : rtQuality ? { rt: true } : {}), upscaler: rasterUpscaler || 'auto', restir: flagValue('--restir') || 'auto', restirSpatial: flagValue('--restir-spatial') || 'biased', regir: flagValue('--regir') || 'auto', ...(exposureArg > 0 && { exposure: { ev100: exposureToEv100(exposureArg) } }) } });
+    engine.scene=scene;
+    engine.camera=camera;
+    built.configureShadows?.(engine);
     await engine.start();
   } catch (e) {
     if (!skipWarp || !/not available/.test(e.message)) throw e;
@@ -97,15 +99,12 @@ if (useQuality) {
   }
   renderer = engine.renderer;
   quality = engine.quality;
-  if (rtQuality && skipUnsupported && quality.caps.path !== 'rays') {
+  if (rtQuality && skipUnsupported && !quality.caps.rayHardware) {
     console.log(`skip: --rt-quality unsupported on ${quality.caps.adapter} (${quality.caps.why})`);
     await engine.dispose();
     process.exit(0);
   }
-  engine.scene = scene;
-  engine.camera = camera;
-  built.configureShadows?.(engine);
-  if (!frames) frames = quality.upscaleMode ? 8 : 1;
+  if (!frames) frames = quality.temporal().mode ? 8 : 1;
 } else {
   const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
   renderer = await new NativeRenderer({ ...SIZE, warp, reversedDepthBuffer: true }).init();   // the shipped depth direction (src/engine.js), so the measure is the game's road
@@ -167,23 +166,11 @@ ${SIZE.width} ${SIZE.height}
   if (beforeRender) await beforeRender(renderer);
   if (!quality && exposureArg > 0) renderer.toneMappingExposure *= exposureArg;
   if (style) await (await import('../tools/daylightAudit.mjs')).styleScene(scene, style);
-  if (quality) await quality.prepare(scene, camera);   // before the clock starts: effects that read the scene's content are built here
-  if (autoGI) {
-    // Static interior comparison: do not count asynchronous placement as
-    // steady rendering or silently label an empty pool as indirect light.
-    const begin = performance.now();
-    let stable = 0, pool;
-    for (let i = 0; i < 4000 && stable < 12; i++) {
-      await engine._step(1 / 60, { describe: false });
-      pool = engine.describe().render.gi.pool;
-      stable = pool?.auto?.baked > 0 && pool.auto.baked === pool.auto.bricks && pool.cover.ready && !pool.unsettled && !pool.cover.queued ? stable + 1 : 0;
-      if (i % 100 === 0) {
-        console.log('GI preparation', i, pool?.auto?.baked, pool?.unsettled, pool?.cover?.lands);
-        await new Promise(r => setImmediate(r));
-      }
-    }
-    if (stable < 12) throw Error('No stable automatic interior GI bake: ' + JSON.stringify(pool?.auto));
-    console.log('GI preparation ms', Math.round(performance.now() - begin));
+  if (quality) {
+    const { runFrames }=await import('../src/scripted.js');
+    await runFrames(engine,autoGI?3:1);
+    if (autoGI && !quality.describe().path.giState.updated)
+      throw Error('No DDGI probe updates. Check ray hardware and eligible scene geometry.');
   }
 
   const meter = bench ? (await import('../src/frameMeter.js')).meter(engine, 30, physicalSky ? 'Hillaire 2020 (static)' : null) : null;
@@ -239,8 +226,7 @@ ${SIZE.width} ${SIZE.height}
   // --grain: temporal noise of a static camera = mean squared difference (8-bit units) between the last frame and one more frame drawn after it, in one run
   // (two separate runs differ by more than that: GPU timing feeds auto exposure and upscaler history)
   if (quality && argv.includes('--grain')) {
-    renderer.beginFrame();
-    quality.render(scene, camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
     const next = renderer.readPixels();
     let sq = 0, n = 0;
     for (let p = 0; p < rgba.length; p += 4) for (let c = 0; c < 3; c++) { const d = next[p + c] - rgba[p + c]; sq += d * d; n++; }
@@ -261,21 +247,20 @@ if (process.argv.includes('--frame-stats')) {
   console.log('frame:', JSON.stringify(f0, null, 1));
   const rs = (f0.passes || f0.nodes || []).filter(n => n.name?.startsWith('restir.'));
   if (rs.length) console.log(`restir passes (GPU ms): ${rs.map(n => `${n.name.slice(7)} ${n.gpuMs}`).join(', ')}; frame total ${f0.gpuMs ?? 'n/a'} ms`);
-  if (quality) console.log(`regir: ${JSON.stringify(quality.describe().regir)}`);
+  if (quality) console.log('native frame',JSON.stringify(quality.describe()));
 }
 // 临时贴图别名（渲染图 G3）：每张临时贴图各自要多少、别名堆实际多大、省了多少
 const mem = renderer.frame.describe().memory;
-if (autoGI) console.log('automatic GI:', JSON.stringify(engine.describe().render.gi.pool?.auto));
+if (autoGI) console.log('automatic GI', JSON.stringify(quality.describe().path.giState));
 if (mem?.aliasMode) console.log(`memory: transientMB ${mem.transientMB} / peakMB ${mem.peakMB} / savedMB ${mem.savedMB} (${mem.transients} transient textures, mode ${mem.aliasMode}, rebuilds ${mem.aliasRebuilds}, violations ${mem.aliasViolations})`);
 const tags = [];
 if (quality) {
   const q = quality.describe();
-  tags.push(`quality=${q.levels.shadows}/${q.levers.upscalePreset}`, `upscale=${q.levers.upscaleMode}`,
-    `gi=${q.levers.gi}`, `localLights=${q.levers.localLights}`);
+  tags.push('quality='+q.preset,'upscale='+q.levers.upscaleMode,'gi='+q.path.giState.state,'localLights='+q.path.localLights);
 }
 if (exposure != null) tags.push(`exposure=${exposure.toPrecision(5)}`);
 else if (exposureArg > 0) tags.push(`exposure=${exposureArg} (given)`);
-if (quality) tags.push('rt=' + (quality.caps.path === 'rays' ? 'on' : 'off'));
+if (quality) tags.push('rt=' + quality.describe().path.rayUse);
 else if (rt && !referenceInfo) tags.push(noRtShadow ? 'rt=reflect' : 'rt=shadow+reflect');
 if (sunMove) tags.push('sun-move');
 if (!useQuality && upscaleMode) tags.push(`${upscaleMode}/${upscaleQuality}`);
@@ -284,12 +269,7 @@ else tags.push(`${frames}f`, `${(renderMs / frames).toFixed(1)}ms/f`, `steady ${
 console.log(`wrote ${out} on ${renderer.backend.adapter} (${tags.join(', ')})`);
 if (referenceInfo) console.log(`reference: linear radiance middle 21x21 ${referenceInfo.center.map(v => v.toFixed(4)).join(' ')}, image mean ${referenceInfo.mean.map(v => v.toFixed(4)).join(' ')}, float dump ${referenceInfo.pfm}`);
 if (visible !== null) console.log(`gpuCull: visible=${visible}/${totalInstances}`);
-if (quality) console.log(`quality: ${quality.caps.why}
-cascades: ${engine?.gfx.shadows.csm ? `${engine.gfx.shadows.csm.cascades} maps, reach ${engine.gfx.shadows.csm.maxFar} m` : 'none'}`);
-if (quality?.lighting) {
-  const d = quality.lighting.describe(), tbl = (await import('../src/raytracing.js')).getLightTable(renderer.backend);
-  console.log(`lights: analytic ${d.analytic} / clustered ${d.clustered} / other ${d.other} / buffer ${tbl ? `${tbl.count} (${tbl.dirCount} directional)` : 'n/a (no rays at this tier)'}`);
-}
+if (quality) console.log('Native quality', JSON.stringify(quality.describe().path));
 const lp = scene.userData.lightPool;
 if (lp && process.argv.includes('--frame-stats')) console.log(`lightPool: ${JSON.stringify(quality?.describe().lightPool || lp.describe())}
 light CPU per frame: ${lp.takeCpuMs().toFixed(3)} ms (JS around pool update + sync + upload, steady frames)`);

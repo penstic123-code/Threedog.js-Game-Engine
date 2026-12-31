@@ -33,23 +33,34 @@ export const specs = [
   {
     name: '展示客栈：区域名齐全，三角形和绘制调用在预算内，墙有真实的窗洞',
     url: '/showcase-inn.html',
-    async run({ page, check, ev, frames }) {
+    async run({ page, check, ev }) {
       await open(page);
-      await frames(3);
+      // The budget covers completed game renders. Between renders GI also
+      // submits probe cameras, which append to the same live r188 counters.
+      const samples = await ev(() => new Promise(resolve => {
+        const draws = [];
+        const hook = engine.onRender(({ renderer }) => {
+          const info = renderer.info.render;
+          draws.push({ calls: info.drawCalls, triangles: info.triangles, passes: info.frameCalls });
+          if (draws.length === 3) { hook.remove(); resolve(draws); }
+        }, { when: 'after' });
+      }));
       console.log('PROBE', JSON.stringify(await ev(() => ({ lights: engine.describe().showcaseInn.lights, sh: engine.describe().shadows, ex: engine.renderer.toneMappingExposure, sky: engine.describe().sky?.sun }))));
       const s = await ev(() => {
         const names = new Set(); let noRegion = [];
         window.showcaseInn.root.traverse(o => { if (o.userData?.region) names.add(o.userData.region); else if (o.isMesh) noRegion.push(o.name); });
         let pointLights = 0;
         engine.scene.traverse(o => { if (o.isPointLight || o.isSpotLight) pointLights++; });   // the sky module zeroes the engine's placeholder hemisphere light
-        const d = engine.describe().showcaseInn, info = engine.renderer.info.render;
-        return { names: [...names], noRegion, pointLights, poolLights: engine.gfx.lightPool.lights.length, d, calls: info.drawCalls ?? info.calls, tris: info.triangles };
+        const description = engine.describe(), info = engine.renderer.info.render, pool = description.render.gi?.pool;
+        return { names: [...names], noRegion, pointLights, poolLights: engine.gfx.lightPool.lights.length, d: description.showcaseInn,
+          live: { calls: info.drawCalls, triangles: info.triangles, passes: info.frameCalls, gi: pool?.cpu, pending: pool?.pending } };
       });
+      console.log('inn frame samples', JSON.stringify({ samples, after: s.live }));
       const missing = REGIONS.filter(r => !s.names.includes(r));
       check('第 4.3 节的区域名都有网格带 userData.region', missing.length === 0, `missing ${missing.join(',')}`);
       check('每个网格都带区域名', s.noRegion.length === 0, s.noRegion.slice(0, 5).join(','));
       check('三角形 <= 60 万', s.d.triangles <= 600000, `${s.d.triangles}`);
-      check('绘制调用 <= 800', s.calls <= 800, `${s.calls}`);
+      check('绘制调用 <= 800', samples.length === 3 && samples.every(s => Number.isInteger(s.calls) && s.calls > 0 && s.calls <= 800), JSON.stringify(samples));
       check('场景里的点光、聚光正好是 14 盏灯的 lightPool 光（没有手设的补光）', s.pointLights === 14 && s.poolLights === 14, `${s.pointLights} ${s.poolLights}`);
 
       // a ray from the street (x = -5) along +x at 2.1 m: through the middle of each lobby window it travels past the wall (first hit inside the room, x > 0.7);

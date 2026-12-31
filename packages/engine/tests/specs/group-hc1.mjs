@@ -203,18 +203,25 @@ export const specs = [
     },
   },
   {
-    name: '[guard] group HC1e: a part registered late whose data a save cannot hold is an engine error, also with validate:false',
+    name: '[guard] group HC1e: a late part needs an opening value and collect reports nonfinite data even with validate:false',
     url: PAGE,
     async run({ check, ev }) {
       const r = await ev(async BOOT_SRC => {
         const E = await (0, eval)(BOOT_SRC)('hc1e2', null, { validate: false });
+        let reads = 0, refused, omitted;
+        const part = { save: () => { reads++; return { n: NaN }; }, load() {} };
+        try { E.saves.define('hcLate', part); } catch (err) { refused = err.code; }
+        const released = !E.saves.providers.has('hcLate');
+        E.saves.define('hcLate', { ...part, initial: { n: 0 } });
+        const before = reads;
         const quiet = console.error; console.error = () => {};
-        try { E.saves.define('hcLate', { save: () => ({ n: NaN }), load: () => {} }); } finally { console.error = quiet; }
-        const out = { code: E.dev.error?.code ?? null, where: E.dev.error?.where ?? null };
+        try { omitted = !Object.hasOwn(E.saves.collect().parts, 'hcLate'); } finally { console.error = quiet; }
+        const out = { refused, released, before, reads, omitted, code: E.dev.error?.code ?? null, where: E.dev.error?.where ?? null };
         E.dev.error = null; E.mod.get('freeze').release('error'); E.dispose();
         return out;
       }, BOOT);
-      check('engine.dev.error names the part with save-part-threw', r.code === 'save-part-threw' && /hcLate/.test(r.where ?? ''), JSON.stringify(r));
+      check('missing initial is refused, releases the key and never reads live progress', r.refused === 'save-initial-required' && r.released && r.before === 0, JSON.stringify(r));
+      check('collect omits the bad part and engine.dev.error names it with save-part-threw', r.reads === 1 && r.omitted && r.code === 'save-part-threw' && /hcLate/.test(r.where ?? ''), JSON.stringify(r));
     },
   },
   {

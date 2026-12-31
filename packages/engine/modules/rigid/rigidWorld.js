@@ -90,6 +90,7 @@ function putState(entry, s) {
   b.setLinvel({ x: s[7], y: s[8], z: s[9] }, false);
   b.setAngvel({ x: s[10], y: s[11], z: s[12] }, false);
   setLocalPose(m, { x: s[0], y: s[1], z: s[2] }, { x: s[3], y: s[4], z: s[5], w: s[6] });
+  entry._pose?.changed(); // loading can draw a sleeping body before the next fixed step
   entry._x = s[0];
   entry._z = s[2];
 }

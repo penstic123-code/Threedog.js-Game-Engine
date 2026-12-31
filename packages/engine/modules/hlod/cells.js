@@ -12,9 +12,9 @@
 // A member the game hid (show false, another zone) is absent: it is left out of the merge, so the proxy does not draw what the player cannot have (the old
 // "a hidden building keeps its cell near" rule, which fought the merge, is this one rule). Proxies are never ray targets: world's ray provider answers for records.
 import * as THREE from 'three/webgpu';
-import { fixedParts } from '../../render/staticGeometry.js';
+import { fixedParts, sharedDraw } from '../../render/staticGeometry.js';
 import { mergeCommon, cloneTransformedGeometry } from '../../render/mergeCommon.js';
-import { movesVertices } from '../../render/patches.js';
+import { listOf, movesVertices } from '../../render/materialClone.js';
 import { holdFar, releaseFar, noRaycast } from '../../render/occlusion.js';
 import { viewDistance } from '../../core/assets/assetLod.js';
 import { NEAR_HYSTERESIS } from '../../core/stream/standInTable.js';
@@ -25,6 +25,16 @@ const PARTS_PER_STEP = 200;
 const _m = new THREE.Matrix4(), _s = new THREE.Vector3();
 const bytesOf = g => Object.values(g.attributes).reduce((n, a) => n + a.array.byteLength, 0) + (g.index?.array.byteLength ?? 0);
 const trianglesOf = g => (g.index?.count ?? g.attributes.position.count) / 3;
+
+// A world-space bake loses the source transform and per-object material hooks.
+/** @internal */
+export function bakeableMaterial(mat) {
+  if (Array.isArray(mat) || !sharedDraw(mat) || mat.displacementMap || movesVertices(mat)) return false;
+  // A patch can move vertices even if it never requested a depth twin.
+  const patches = listOf(mat);
+  if (patches) for (const p of patches) if (p.tsl?.position || p.tsl?.shadowPosition || p.tsl?.clipPosition) return false;
+  return true;
+}
 
 /** @internal */
 export class StandInCells {
@@ -129,7 +139,7 @@ export class StandInCells {
         center.add(_s.setFromMatrixPosition(at)); near = Math.min(near, T.nearOf(m)); covered.push(m);
         for (const part of far.parts) {
           const world = new THREE.Matrix4().multiplyMatrices(at, part.matrix), mat = part.material;
-          if (Array.isArray(mat) || movesVertices(mat) || world.determinant() < 0) loose.push({ geometry: part.geometry, material: mat, matrix: world });
+          if (!bakeableMaterial(mat) || world.determinant() < 0) loose.push({ geometry: part.geometry, material: mat, matrix: world });
           else (byMat.get(mat) ?? byMat.set(mat, []).get(mat)).push(cloneTransformedGeometry(part.geometry, world));
           if (++n % PARTS_PER_STEP === 0) yield;
         }

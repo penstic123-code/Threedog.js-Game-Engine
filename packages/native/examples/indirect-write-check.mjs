@@ -142,6 +142,199 @@ async function runCase(name, kind, dirtyFirst, want) {
   check(logs.length >= 2 && logs.every(l => l === want), `${name}: target is UAV for A only, SRV before B (states per call: ${logs.join(' , ')}; want ${want})`);
 }
 
+async function runHoistedWriteCase() {
+  // The earlier dispatch consumed the dirty bit. A nested upload recorded
+  // *after* the outer dispatch still executes before it in the graph.
+  const run = native.executeStream;
+  let words;
+  renderer.beginFrame();
+  native.executeStream = (data, n, ...args) => {
+    words = data.slice(0, n);
+    return run(data, n, ...args);
+  };
+  try { renderer.compute(readB); } finally { native.executeStream = run; }
+  assertDispatch(words);
+  const handle = backend.get(target.value).id;
+  const payload = Uint32Array.of(0x01234567);
+  renderer.beginFrame();
+  native.debugWatchStates(handle);
+  renderer.compute(touchC);
+  native.beginNode('outer read');
+  native.executeStream(words, words.length);
+  native.writeBuffer(handle, 0, payload);
+  native.endNode();
+  const got = readResult()[0], states = native.debugWatchStates(0);
+  check(got === payload[0] && states === 'S|oS|',
+    `nested upload is visible to an already recorded outer read (got ${states}, data ${got})`);
+}
+
+// Kept VB/IB buffers already begin the command list with SRV access. A
+// bindless scene must not re-enumerate all its static geometry per node.
+function runGeometryReads() {
+  const ids = [];
+  function sample() {
+    renderer.beginFrame();
+    for (let i = 0; i < 16; ++i) renderer.compute(touchC);
+    renderer.beginFrame();
+    return native.frameStats(true).graph;
+  }
+  const prior = sample();
+  for (let i = 0; i < 128; ++i) {
+    const id = native.createBuffer(64, i % 2 ? 'index' : 'vertex');
+    native.getHeapIndex(id);
+    ids.push(id);
+  }
+  const steady = sample();
+  check(steady.nodes >= 16 && steady.indirectVisits === prior.indirectVisits &&
+    steady.ops - prior.ops <= 16 && steady.barrierStates === prior.barrierStates,
+    `128 kept VB/IB in 16 nodes add ${steady.indirectVisits - prior.indirectVisits} table visits, ${steady.ops - prior.ops} ops, ${steady.barrierStates - prior.barrierStates} declarations`);
+  const changed = Uint32Array.of(1);
+  const measure = (count, early) => {
+    renderer.beginFrame();
+    const previous = early && native.debugEarlyReplayBytes(0);
+    const unregistered = [];
+    try {
+      if (early) for (let i = 0; i < count; ++i) {
+        const id = native.createBuffer(64, 'vertex');
+        unregistered.push(id);
+        native.writeBuffer(id, 0, changed);
+        renderer.compute(touchC);
+      }
+      else {
+        for (let i = 0; i < count; ++i) native.writeBuffer(ids[0], 0, changed);
+        renderer.compute(touchC);
+      }
+      renderer.beginFrame();
+      const { indirectVisits, geometryProbes, geometryRestores } = native.frameStats(true).graph;
+      check(geometryProbes === (early ? count : 1) && geometryRestores === (early ? 0 : 1),
+        `${count} ${early ? 'unregistered uploads' : 'partial writes'} cost ${geometryProbes} membership checks, ${geometryRestores} restores`);
+      return indirectVisits;
+    } finally {
+      if (early) native.debugEarlyReplayBytes(previous);
+      for (const id of unregistered) native.release(id);
+    }
+  };
+  const once = measure(1, false), repeated = measure(64, false);
+  check(once === repeated, `same VB written 1 vs 64 times, visits ${once} vs ${repeated}`);
+  const few = measure(4, true), many = measure(32, true);
+  check(many <= 8 * few, `4 vs 32 early replays of new unrelated VBs, visits ${few} vs ${many}`);
+  for (const id of ids) native.release(id);
+  const after = sample();
+  check(after.indirectVisits === prior.indirectVisits && after.ops === prior.ops, 'release restores indirect membership');
+
+  const rawCode = new CodeNode('uint _iwRaw( uint h ) { ByteAddressBuffer b = ResourceDescriptorHeap[NonUniformResourceIndex( h )]; return b.Load(0); }');
+  const handle = uniform(0, 'uint');
+  class RawRead extends Node {
+    constructor() { super('uint'); }
+    generate(builder) {
+      rawCode.build(builder);
+      builder.addInclude(rawCode);
+      return `_iwRaw( ${handle.build(builder, 'uint')} )`;
+    }
+  }
+  const read = Fn(() => { result.element(instanceIndex).assign(new RawRead()); })().compute(1, [1]);
+  read.name = 'iw.raw';
+  const another = native.createBuffer(64, 'index');
+  native.getHeapIndex(another);
+  for (const kind of ['vertex', 'index']) {
+    const id = native.createBuffer(64, kind);
+    const payload = Uint32Array.of(0xdef007);
+    native.debugWatchStates(id);
+    const previous = native.debugEarlyReplayBytes(0);
+    try {
+      native.writeBuffer(id, 0, payload);
+      if (kind === 'index') {
+        renderer.compute(touchC);
+        native.writeBuffer(another, 0, payload);
+      }
+    } finally { native.debugEarlyReplayBytes(previous); }
+    // Heap registration can happen after an upload has already been
+    // replayed, still on the same command list.
+    handle.value = native.getHeapIndex(id);
+    renderer.compute(read);
+    const first = readResult()[0], initial = native.debugWatchStates(0);
+    check(first === payload[0] && initial === (kind === 'index' ? 'o|S|' : 'oS|'),
+      `${kind} first registration after early upload (${initial})`);
+
+    renderer.beginFrame();
+    native.debugWatchStates(id);
+    renderer.compute(read);
+    const ticket = native.readBufferAsync(id, 0, 4);
+    renderer.compute(read);
+    const data = readResult()[0], copied = new Uint32Array(1), states = native.debugWatchStates(0);
+    check(native.readbackPoll(ticket, new Uint8Array(copied.buffer)) && copied[0] === data &&
+      data === payload[0] && states.endsWith('|oS|'), `${kind} copy switches back to SRV (${states})`);
+
+    renderer.beginFrame();
+    const run = native.executeStream;
+    let words;
+    native.executeStream = (data, n, ...args) => {
+      words = data.slice(0, n);
+      return run(data, n, ...args);
+    };
+    try { renderer.compute(read); } finally { native.executeStream = run; }
+    assertDispatch(words);
+    renderer.beginFrame();
+    native.debugWatchStates(id);
+    renderer.compute(touchC);
+    native.beginNode('raw outer read');
+    native.executeStream(words, words.length);
+    payload[0]++;
+    native.writeBuffer(id, 0, payload); // hoisted ahead of the dispatch
+    native.endNode();
+    native.release(id); // keep the recorded access alive through submission
+    const got = readResult()[0], last = native.debugWatchStates(0);
+    check(got === payload[0] && last.endsWith('|oS|'), `${kind} hoisted write and deferred release (${last}, data ${got})`);
+  }
+  native.release(another);
+}
+
+function assertDispatch(words) {
+  if (!words?.length) throw Error('expected a warmed compute dispatch');
+}
+
+async function runAlternatingSlicesCase() {
+  const rt = new THREE.RenderTarget(16, 16, { depth: 2, depthBuffer: false });
+  rt.texture.isArrayTexture = true;
+  const cameras = [0, 1].map(() => { const c = quadCam.clone(); c.updateMatrixWorld(); return c; });
+  const camera = new THREE.ArrayCamera(cameras);
+  camera.position.z = .5;
+  const sc = new THREE.Scene(), geo = new THREE.PlaneGeometry(1, 2);
+  const a = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+  const b = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
+  const left = new THREE.Mesh(geo, a), right = new THREE.Mesh(geo, b);
+  left.position.x = -.5; right.position.x = .5;
+  sc.add(left, right);
+  const step = backend._stream.step;
+  try {
+    renderer.setRenderTarget(rt);
+    renderer.beginFrame();
+    renderer.render(sc, camera);
+    const id = backend.get(rt.texture).id;
+    native.getHeapIndex(id);
+    for (const split of [true, false]) {
+      backend._stream.step = split;
+      renderer.beginFrame();
+      native.debugWatchStates(id);
+      renderer.render(sc, camera);
+      renderer.beginFrame();
+      const log = native.debugWatchStates(0);
+      const draws = log.split('|');
+      check(draws.length === 5 && draws.slice(1, 4).every(s => s.includes('o') && s.includes('S')),
+        `each 0/1/0/1 layer switch restores RT and leaves the other slice readable, split=${split} (${log})`);
+      for (let layer = 0; layer < 2; ++layer) {
+        const bytes = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, 16, 16, 0, layer);
+        check(bytes[4 * (8 * 16 + 3)] > 200 && bytes[4 * (8 * 16 + 12) + 1] > 200,
+          `both meshes present in layer ${layer}, split=${split}`);
+      }
+    }
+  } finally {
+    backend._stream.step = step;
+    renderer.setRenderTarget(null);
+    rt.dispose(); geo.dispose(); a.dispose(); b.dispose();
+  }
+}
+
 async function runParentMultiViewReleaseCase() {
   // Parent storage buffer has TWO indirect views (v1, v2). Release v1, then writeBuffer(parent).
   // g_indirectParents refcount must stay 1 so writeBuffer(parent) STILL dirties indirect state before v2 heap read!
@@ -182,6 +375,53 @@ async function runParentMultiViewReleaseCase() {
 
   native.release(v2);
   native.release(parentId);
+}
+
+async function runBufferReadbackCase() {
+  // Async copies change resource state on this list without changing the bytes.
+  renderer.beginFrame();
+  const handle = backend.get(target.value).id;
+  native.debugWatchStates(handle);
+  renderer.compute(readB);
+  const ticket = native.readBufferAsync(handle, 0, 4);
+  renderer.compute(readB);
+  const first = readResult()[0];
+  const states = native.debugWatchStates(0);
+  const copied = new Uint32Array(1);
+  check(native.readbackPoll(ticket, new Uint8Array(copied.buffer)) && copied[0] === first && first === expected(pattern.value, 0),
+    'async buffer read and subsequent indirect lookup see the same write');
+  check(states === 'S|oS|', `buffer readback restores SRV before next heap read (got ${states})`);
+}
+
+async function runDiscardedDeclarationCase() {
+  // Capture a valid, warmed dispatch from the public command encoder. Append
+  // an invalid opcode so the pass is abandoned *after* recording its reads.
+  const run = native.executeStream;
+  let commands;
+  renderer.beginFrame();
+  native.executeStream = (words, count, ...rest) => {
+    commands = new Uint32Array(count + 1);
+    commands.set(words.subarray(0, count));
+    commands[count] = 77;
+    return run(words, count, ...rest);
+  };
+  try { renderer.compute(touchC); } finally { native.executeStream = run; }
+  if (!commands) throw Error('expected one compute stream');
+  const color = native.createTexture(8, 8, 'rgba8unorm', true, 1, {});
+  const id = backend.get(target.value).id;
+  const payload = Uint32Array.of(0x4203fe15);
+  renderer.beginFrame();
+  native.debugWatchStates(id);
+  native.writeBuffer(id, 0, payload);
+  native.beginPass({ colors: [color], viewport: [0, 0, 8, 8] });
+  let refused = false;
+  try { native.executeStream(commands, commands.length); }
+  catch (error) { refused = /unknown stream opcode/.test(error.message); }
+  renderer.compute(readB);
+  const first = readResult()[0], log = native.debugWatchStates(0);
+  check(refused && first === payload[0] && log === 'oS|',
+    `discarded dispatch cannot satisfy a later bindless declaration (got ${log}, value ${first})`);
+  native.release(color);
 }
 
 async function runRtvIndirectTextureCase() {
@@ -245,6 +485,107 @@ async function runRtvIndirectTextureCase() {
   check(stateLog === 'o||S|', `p0-3 rtv indirect texture: stays RT across 2 draws then SRV before compute (got ${stateLog}, want o||S|)`);
   check(Math.abs(rgba[0] - 51) <= 3 && Math.abs(rgba[1] - 204) <= 3 && Math.abs(rgba[2] - 102) <= 3,
     `p0-3 rtv indirect texture: compute readback matches rendered color (got [${[...rgba]}], want ~[51,204,102,255])`);
+
+  const copy = native.createTexture(16, 16, 'rgba8unorm', true, 1, {});
+  renderer.beginFrame();
+  native.debugWatchStates(rtTexId);
+  renderer.compute(readTexClean);
+  native.copyTexture({ src: rtTexId, dst: copy, srcX: 0, srcY: 0, srcZ: 0, dstX: 0, dstY: 0, dstZ: 0,
+    width: 16, height: 16, depth: 1, srcLevel: 0, dstLevel: 0 });
+  renderer.compute(readTexClean);
+  native.readBuffer(backend.get(outColor.value).id, 0, rgba.byteLength, new Uint8Array(rgba.buffer));
+  const copyStates = native.debugWatchStates(0);
+  check(copyStates === 'S|oS|' && Math.abs(rgba[1] - 204) <= 3,
+    `texture copy restores SRV before next heap read (got ${copyStates})`);
+  native.release(copy);
+
+  // A raw DISPATCH in the render node is ordered between draws, unlike
+  // renderer.compute(), whose nested graph node is hoisted before the pass.
+  // Snapshot the public encoder's warmed commands, including any UNIFORMs.
+  const execute = native.executeStream, step = backend._stream.step;
+  const capture = fn => {
+    const parts = [];
+    native.executeStream = (words, count, ...rest) => {
+      parts.push(words.slice(0, count));
+      return execute(words, count, ...rest);
+    };
+    try { fn(); } finally { native.executeStream = execute; }
+    if (parts.length !== 1 || !parts[0].length) throw Error('expected one warmed command stream');
+    return parts[0];
+  };
+  let drawWords, dispatchWords;
+  renderer.beginFrame();
+  try {
+    backend._stream.step = true; // an ordinary DRAW, independent of resident template storage
+    m2.visible = false;
+    renderer.setRenderTarget(indRt);
+    drawWords = capture(() => renderer.render(twoDrawScene, quadCam));
+    renderer.setRenderTarget(null);
+    dispatchWords = capture(() => renderer.compute(readTexClean));
+  } finally {
+    backend._stream.step = step;
+    m2.visible = true;
+    renderer.setRenderTarget(null);
+  }
+  for (const [priorDraw, repeat] of [[false, false], [true, false], [true, true]]) {
+    const pair = dispatchWords.length + drawWords.length;
+    const offset = priorDraw ? drawWords.length : 0;
+    const words = new Uint32Array(offset + pair * (repeat ? 2 : 1));
+    if (priorDraw) words.set(drawWords);
+    words.set(dispatchWords, offset);
+    words.set(drawWords, offset + dispatchWords.length);
+    if (repeat) words.copyWithin(offset + pair, offset, offset + pair);
+    renderer.beginFrame();
+    native.debugWatchStates(rtTexId);
+    native.beginPass({ colors: [rtTexId], viewport: [0, 0, 16, 16], clearColors: [[1, 0, 0, 1]] });
+    native.executeStream(words, words.length);
+    native.endPass();
+    native.readBuffer(backend.get(outColor.value).id, 0, rgba.byteLength, new Uint8Array(rgba.buffer));
+    const states = native.debugWatchStates(0), expectedStates = repeat ? 'o|S|o|S|o|' : priorDraw ? 'o|S|o|' : 'oS|o|';
+    const center = (8 * 16 + 8) * 4;
+    const pixel = native.readTexture(rtTexId, 16, 16, { raw: true }).subarray(center, center + 4);
+    const before = priorDraw ? [51, 204, 102] : [255, 0, 0];
+    check(states === expectedStates && before.every((c, k) => Math.abs(rgba[k] - c) <= 3) &&
+      [51, 204, 102].every((c, k) => Math.abs(pixel[k] - c) <= 3),
+      `raw dispatch reads ${priorDraw ? 'draw' : 'clear'} then restores RT (got ${states}, want ${expectedStates}, read ${rgba}, final ${[...pixel]})`);
+  }
+
+  // Vary both axes independently. Registering N additional views must cost one declaration each
+  // on the same attachment, whether the pass has one draw or several dozen.
+  const ids = [], many = 32;
+  for (let i = 2; i < many; i++) {
+    const mesh = new THREE.Mesh(m1.geometry, mat1);
+    mesh.renderOrder = i;   // distinct draws even when instancing is available
+    twoDrawScene.add(mesh);
+  }
+  function draw(count) {
+    twoDrawScene.children.forEach((mesh, i) => { mesh.visible = i < count; });
+    renderer.setRenderTarget(indRt); renderer.render(twoDrawScene, quadCam); renderer.setRenderTarget(null);
+    renderer.beginFrame();
+    return native.frameStats(true).graph;
+  }
+  renderer.beginFrame();
+  draw(many);
+  const one = draw(1), all = draw(many);
+  for (let n = 0; n < 128; n++) {
+    const id = native.createBuffer(64, 'structured', 4);
+    ids.push(id);
+    native.getHeapIndex(id);
+  }
+  const oneMore = draw(1), allMore = draw(many);
+  const singleCost = oneMore.ops - one.ops, manyCost = allMore.ops - all.ops;
+  check(all.ops > one.ops && singleCost === ids.length && manyCost === singleCost,
+    `additional graph uses with ${ids.length} bindless buffers, 1 vs ${many} draws: ${singleCost} vs ${manyCost}`);
+  check(allMore.indirectVisits - all.indirectVisits === ids.length &&
+    allMore.indirectVisits === oneMore.indirectVisits,
+    `indirect table visits with 1 vs ${many} draws: ${oneMore.indirectVisits} vs ${allMore.indirectVisits}`);
+  renderer.compute(Array(many).fill(touchC));
+  renderer.beginFrame();
+  const dispatches = native.frameStats(true).graph;
+  check(dispatches.indirectVisits === oneMore.indirectVisits,
+    `unrelated UAV writes across ${many} dispatches visit the table once (${dispatches.indirectVisits})`);
+  for (const id of ids) native.release(id);
+  m1.geometry.dispose(); m2.geometry.dispose(); mat1.dispose(); mat2.dispose();
   indRt.dispose();
 }
 
@@ -380,6 +721,11 @@ try {
   await runCase('draw', 'draw', false, 'U|S|');
   await runCase('draw+dirty', 'draw', true, 'U|S|');
   await runCase('one node', 'oneNode', false, 'S|U|S|');
+  await runBufferReadbackCase();
+  await runDiscardedDeclarationCase();
+  await runHoistedWriteCase();
+  runGeometryReads();
+  await runAlternatingSlicesCase();
   await runParentMultiViewReleaseCase();
   await runRtvIndirectTextureCase();
   await runMsaaDepthResolveIndirectCase();

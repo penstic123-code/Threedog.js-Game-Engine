@@ -12,7 +12,11 @@ const MAT_MAP = 1, MAT_NORMAL = 2, MAT_ROUGH = 4, MAT_METAL = 8, MAT_EMISSIVE = 
 function texHeap(state, renderer, backend, native, tex) {
   if (!tex) return 0;
   renderer.initTexture(tex);
-  const id = backend.get(tex).id;
+  const td = backend.get(tex), id = td.id;
+  if (state.resources) td.raySnapshot = state.resources;
+  if (renderer.renderWorld && (id === undefined || renderer._textures.get(tex).isDefaultTexture ||
+      tex.isVideoTexture || tex.isExternalTexture || tex.isRenderTargetTexture || tex.isStorageTexture))
+    state.dynamicTexture = true;
   return id === undefined ? 0 : heapOf(state, native, id);
 }
 

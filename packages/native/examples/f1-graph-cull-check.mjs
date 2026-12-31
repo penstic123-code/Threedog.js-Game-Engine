@@ -185,7 +185,7 @@ if (process.argv.includes('--child-alias-off')) {
   try {
     engine.scene = built.scene;
     engine.camera = built.camera;
-    await engine.quality.prepare(built.scene, built.camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
     for (let f = 0; f < 40; f++) {
       await engine.dev.step(1 / 60);
     }
@@ -279,7 +279,7 @@ for (const cfg of sceneConfigs) {
   try {
     engine.scene = built.scene;
     engine.camera = built.camera;
-    await engine.quality.prepare(built.scene, built.camera);
+    await (await import('../src/scripted.js')).runFrames(engine,1);
 
     const cpSet = new Set(cfg.checkpoints);
     const timeline = [];
@@ -348,9 +348,9 @@ for (const cfg of sceneConfigs) {
       autoGI: cfg.autoGI,
       size: SIZE,
       quality: {
-        preset: qDesc.levels?.shadows,
+        preset: qDesc.preset,
         upscaler: qDesc.levers?.upscaleMode,
-        gi: qDesc.levers?.gi,
+        gi: qDesc.path?.giState?.state,
         path: qDesc.path,
       },
       meanLum: Number(meanLum.toFixed(4)),

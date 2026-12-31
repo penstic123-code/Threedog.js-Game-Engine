@@ -93,10 +93,14 @@ export class NativeFrameGen {
 
   /** The draw of one frame with Reflex's markers around it (host.render in engine.js; the SL token comes from beginFrame, presenting from host.present). @internal */
   drawFrame(scene, camera, draw) {
+    this._beginSubmit();
+    try { this._render(scene, camera, draw); }
+    finally { this._mark('renderEnd'); }
+  }
+
+  _beginSubmit() {
     this._mark('simEnd');
     this._mark('renderStart');
-    this._render(scene, camera, draw);
-    this._mark('renderEnd');
   }
 
   _render(scene, camera, draw) {

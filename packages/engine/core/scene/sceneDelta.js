@@ -62,7 +62,7 @@ if (!P[KEY] && patchOn('scene-add-hook')) {
     if (child?.parent !== this) return remove.apply(this, a);
     try { return remove.apply(this, a); }
     finally {
-      t.left(child);   // even if only descendants remain counted after a material swap
+      t.left(child, true, true);   // even if only descendants remain counted after a material swap
       // A removed listener may reattach and flush the destination before this leave.
       if (child.parent && trackerOf(child) === t) t.pending.add(child);
       if (t.rootLeaves.size && this === t.scene && child.parent !== this) for (const f of t.rootLeaves) f(child);
@@ -191,10 +191,13 @@ class Tracker {
     }
   }
   /** An object left (removed, or its material swapped when deep = false): every seen object in its subtree leaves */
-  left(root, deep = true) {
+  left(root, deep = true, detached = false) {
     const stack = [root];
     while (stack.length) {
       const o = stack.pop();
+      // Attachment lifetime is independent of visitor membership. This
+      // includes unflushed additions and objects awaiting a material swap.
+      if (detached && this.detach?.size) for (const fn of this.detach) fn(o);
       if (this.seen.has(o)) {
         this.seen.delete(o);
         for (const v of this.visitors) if (!v.full) v.spec.leave?.(o);
@@ -219,8 +222,9 @@ class Tracker {
  * Register a visitor on a scene. enter(o) runs once for every object in the scene and every object that enters it later, leave(o) once
  * for each of those that leaves (o.material is still the old one when a material swap is the reason). Call sync() on the frame the
  * visitor needs to be up to date; it costs one size check when nothing entered.
+ * detach is for attachment lifetime only. It includes unflushed removals and excludes material swaps and reenter().
  * @param {THREE.Object3D} scene
- * @param {{ enter(o: THREE.Object3D): void, leave?(o: THREE.Object3D): void }} spec
+ * @param {{ enter(o: THREE.Object3D): void, leave?(o: THREE.Object3D): void, detach?(o: THREE.Object3D): void }} spec
  */
 export function sceneVisitor(scene, spec) {
   const t = shared.trackers.get(scene) ?? new Tracker(scene);
@@ -239,9 +243,14 @@ export function sceneVisitor(scene, spec) {
     /** Stop visiting; the scene stops being watched when no visitor is left */
     remove() {
       t.visitors.delete(v);
+      if (v.detach) t.detach.delete(v.detach);
       if (!t.visitors.size && !t.roots.size && shared.trackers.get(scene) === t) shared.trackers.delete(scene);
     },
   };
+  if (spec.detach) {
+    v.detach = o => spec.detach(o);
+    (t.detach ??= new Set()).add(v.detach);
+  }
   t.visitors.add(v);
   return v;
 }

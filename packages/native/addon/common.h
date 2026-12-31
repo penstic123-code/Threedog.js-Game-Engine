@@ -2,6 +2,7 @@
 // Shared state and declarations for threedog-native addon modules (API-agnostic NVRHI; D3D12 lives only in d3d12_ext.cpp).
 #include <napi.h>
 #include <nvrhi/nvrhi.h>
+#include "uniform_ring.h"
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -85,7 +86,9 @@ enum class HandleKind : uint8_t {
 static constexpr uint32_t kFramesInFlight = 3;
 static constexpr uint32_t kPersistResCap = 32768;
 static constexpr uint32_t kDynResPerFrame = 32768;
-static constexpr uint32_t kTotalResTableCap = kPersistResCap + kFramesInFlight * kDynResPerFrame;
+static constexpr uint32_t kUniformPageBase = kPersistResCap + kFramesInFlight * kDynResPerFrame;
+static constexpr uint32_t kUniformPageSlots = 4096;
+static constexpr uint32_t kTotalResTableCap = kUniformPageBase + kUniformPageSlots;
 
 struct FrameSlot {
     nvrhi::CommandListHandle cl;
@@ -96,14 +99,6 @@ struct FrameSlot {
     std::vector<nvrhi::ResourceHandle> pendingRelease;
     std::vector<uint32_t> pendingResFree;
     std::vector<uint32_t> pendingSampFree;
-};
-
-struct UniformEntry {
-    std::vector<uint8_t> data;
-    uint64_t version = 1;
-    uint64_t lastFrameId = 0;
-    uint64_t lastVersion = 0;
-    uint32_t lastHeapIdx = 0;
 };
 
 // Device & frame pipeline (device.cpp)
@@ -147,10 +142,29 @@ extern std::unordered_map<uint32_t, uint32_t> g_viewParent;   // 存储视图句
 extern std::unordered_map<uint32_t, uint32_t> g_slotNum;
 extern std::unordered_map<uint32_t, uint8_t> g_slotKind;   // 1 = resource table, 2 = sampler table
 extern std::vector<uint32_t> g_resFree, g_sampFree;
-extern std::unordered_set<uint32_t> g_indirectIds;
+// Partition the heap registry once. Raw VB/IBs start in VB/IB | SRV and
+// have no writable view. The graph only has to restore displaced ones.
+struct IndirectHandles {
+    std::unordered_set<uint32_t> geometry, views;
+    bool empty() const { return geometry.empty() && views.empty(); }
+    bool count(uint32_t id) const { return views.count(id) || geometry.count(id); }
+    bool erase(uint32_t id) { return views.erase(id) || geometry.erase(id); }
+    void clear() { geometry.clear(); views.clear(); }
+};
+extern IndirectHandles g_indirectIds;
 extern std::unordered_map<uint32_t, uint32_t> g_indirectParents;
 extern bool g_indirectDirty;
 extern uint32_t g_next;
+// IDs increase across device resets. Cached packets revalidate a handle
+// only after a release or teardown could have removed it.
+extern uint64_t g_releaseEpoch;
+// Short history for resident surfaces. A zero, a device reset or a gap
+// beyond the retained interval always falls back to full validation.
+constexpr size_t ReleaseHistorySize=256;
+extern uint32_t g_recentReleases[ReleaseHistorySize];
+inline void advanceReleaseEpoch(uint32_t id=0) {
+    g_recentReleases[++g_releaseEpoch%ReleaseHistorySize]=id;
+}
 void markIndirectAdded(uint32_t id);
 void markIndirectRemoved(uint32_t id);
 void touchIndirectParent(uint32_t resId);
@@ -266,6 +280,7 @@ nvrhi::DeviceHandle d3d12CreateDevice(bool warp, bool enableDebug, uint32_t srvH
                                bool& outIsSoftware, LUID& outLuid, std::string& outAdapterName);
 void d3d12AdapterInfo(uint32_t& vendorId, uint32_t& vramMB);
 bool d3d12VideoMemory(uint64_t& budget, uint64_t& usage);
+void d3d12SampleSensors(Napi::Object out);
 void d3d12DestroyDevice();
 bool d3d12HasDevice();
 void* d3d12GetNativeDevice();
@@ -313,8 +328,9 @@ bool d3d12DeviceLost();
 // 交换链：返回 IDXGISwapChain3*（带一个引用，d3d12DestroySwapChain 放掉）。streamline 为真走 SL 代理工厂（只给 0 号窗口），否则系统工厂
 void* d3d12CreateSwapChain(void* hwnd, uint32_t w, uint32_t h, uint32_t bufferCount, bool streamline, bool& outTearing);
 void d3d12DestroySwapChain(void*& sc);
-// 无头时替 SL 的延迟释放跑 presentCommon（隐藏的 8x8 代理交换链 Present count 次）；有真交换链时什么也不做。失败返回 false（显存回收不了，不影响画面）
-bool d3d12SlPresentPump(uint32_t count);
+enum class SlPumpResult { Presented, Windowed, Busy, Failed };
+SlPumpResult d3d12SlPresentPump(uint32_t count, bool nonblocking = false);
+void finishHeadlessDlssFrame();
 void d3d12DestroySlPresentPump();
 bool d3d12DrainPresents();
 void d3d12ResizeSwapChain(void* sc, bool tearing, uint32_t bufferCount, uint32_t w, uint32_t h);
@@ -326,6 +342,7 @@ void* d3d12GetFfxBackendDesc();
 void d3d12FillFfxResource(nvrhi::ITexture* tex, uint32_t state, bool isDepth, void* outRes);
 void d3d12AliasingBarriers(nvrhi::ICommandList* cl, nvrhi::ITexture* const* after, uint32_t n);
 void d3d12DiscardTexture(nvrhi::ICommandList* cl, nvrhi::ITexture* tex);
+void d3d12ClearDepthRegions(nvrhi::ICommandList* cl, nvrhi::ITexture* depth, float value, const std::vector<uint32_t>& rects);
 
 // Helpers
 void dumpDebug();
@@ -342,10 +359,11 @@ void fsOnOpen();
 void fsBeforeSubmit();
 void fsAfterSubmit();
 void fsNextFrame();
+extern double g_slotWaitTotalMs; // cumulative CPU wall time inside the frame-slot fence wait
 void fsPoll();
 void fsCountFlush();
 void fsShutdown();
-nvrhi::ITimerQuery* fsPassBegin(const std::string& name, const char* kind);   // 返回要在节点开头打的计时器（可能为空）
+nvrhi::ITimerQuery* fsPassBegin(const std::string& name, const char* kind, uint32_t view);   // 返回要在节点开头打的计时器（可能为空）
 void fsPassAbandon();
 nvrhi::ITimerQuery* fsPassEnd(std::vector<uint64_t>& acc, bool insideParent);   // acc：(id << 3) | 1 读 | 2 写 | 4 几何
 extern uint64_t g_dynResAllocTotal;   // device.cpp：累计分配过的动态描述符数
@@ -364,11 +382,11 @@ struct RgDraw {
     nvrhi::IBuffer* ib = nullptr;
     nvrhi::Format ibFmt = nvrhi::Format::R32_UINT;
     nvrhi::IBuffer* indirect = nullptr;
-    uint32_t count = 0, inst = 0, first = 0, firstInst = 0, indOff = 0;
+    uint32_t indOff = 0; // direct arguments live on each draw op sharing this state
 };
 // name 为空 = 无名散项（上传、拷贝、回读）：不计时、不进 pass 表。site 是录它的入口函数名，只给切分追踪
 // （THREEDOG_NATIVE_RG_TRACE）认出是谁，不影响录制
-void rgBegin(const std::string* name, const char* kind, const char* site = nullptr);
+void rgBegin(const std::string* name, const char* kind, const char* site = nullptr, uint32_t view = 0);
 void rgEnd();
 void rgAbandon();                                        // 出错展开时丢掉当前节点，不回放半截的活
 struct RgScope {                                         // 一个入口函数里录的活，作用域结束时交出
@@ -391,16 +409,18 @@ void rgGeometry(uint32_t id);
 void rgUseTex(uint32_t id, nvrhi::ITexture* t, const nvrhi::TextureSubresourceSet& s, nvrhi::ResourceStates st);
 void rgUseBuf(uint32_t id, nvrhi::IBuffer* b, nvrhi::ResourceStates st);
 void rgUseAccel(uint32_t id, nvrhi::rt::IAccelStruct* as, nvrhi::ResourceStates st);
-void rgBinding(uint32_t id);                  // 绑定表里的句柄：按种类定读写和状态
+HandleKind rgBinding(uint32_t id);            // 绑定表里的句柄：按种类定读写和状态
+void rgReadBindingHits(uint32_t hits);
 void rgIndirectRefs();                        // 光追间接引用的资源（g_indirectIds）脏了就补状态
+void rgRegisterGeometry(uint32_t id);         // An upload can have been replayed before heap registration.
 void rgSetActiveDrawFb(nvrhi::IFramebuffer* fb); // 当前正在录制绑定的 draw 帧缓冲（仅本层 pass 有效）
 void rgAttachment(uint32_t id);               // render pass 的颜色 / 深度 / resolve 目标：整个节点期间都算写
 void rgPassFramebuffer(nvrhi::IFramebuffer* fb);     // render pass 的帧缓冲：附件状态，切开后的新段自动重新声明
-void rgUseFramebuffer(nvrhi::IFramebuffer* fb);      // 某个 draw 换了帧缓冲（数组的别的层）：只声明这一次
+void rgUseFramebuffer(nvrhi::IFramebuffer* fb);      // 图外绘制步骤所用的附件，常规 draw 的切层由 rgGfx 处理
 void rgSync();                                // 用途范围边界：之后的状态不并进之前那批
 uint32_t rgGfx(const RgDraw& d);
 uint32_t rgVbs(nvrhi::IBuffer* const* vbs, uint32_t n);
-void rgDrawCall(uint32_t drawIdx);
+void rgDrawCall(uint32_t drawIdx, uint32_t count, uint32_t inst, uint32_t first, uint32_t firstInst);
 void rgPush(const void* data, uint32_t bytes);
 void rgCompute(const nvrhi::ComputeState& cs);
 void rgDispatch(uint32_t x, uint32_t y, uint32_t z);
@@ -422,6 +442,7 @@ void aliasTextureCreated(uint32_t id, nvrhi::ITexture* tex);   // 候选：单�
 void aliasForget(uint32_t id);
 void aliasPin(uint32_t id);                    // 永不当临时：有存储视图、CPU 回读过、帧生成要读到 present
 bool aliasPinned(uint32_t id);                 // 钉住过（不看别名开没开）：剪枝也把它当外部资源
+bool aliasRetain(uint32_t id, bool requested);
 bool aliasEnabled();
 uint32_t aliasClearTarget(nvrhi::ITexture* t, const nvrhi::TextureSubresourceSet& s, bool allAspects);   // 整张清除的候选贴图 id，否则 0
 void aliasNoteChunk(const std::vector<uint64_t>& acc, const std::vector<uint32_t>* clears);   // 一段按回放顺序交出
@@ -441,6 +462,8 @@ size_t cullStandInCount();
 void cleanupCull();
 void cullStats(Napi::Env env, Napi::Object& out);
 Napi::Value RgGates(const Napi::CallbackInfo& i);
+uint64_t graphHistoryRevision();
+Napi::Value HistoryRevision(const Napi::CallbackInfo& i);
 Napi::Value RgPrunable(const Napi::CallbackInfo& i);
 void cleanupAlias();
 void evictFramebuffers(uint32_t id);
@@ -456,7 +479,22 @@ void reclaimCompletedSlots();
 void reclaimOldestInFlightSlot();
 uint32_t uploadUniform(UniformEntry& u);
 void uploadArgs(const uint32_t* args, uint32_t count, uint32_t& outSrvHeapIdx, uint32_t& outFirstElem);
-uint32_t resolveBinding(uint32_t id);
+// Only valid within one executeStream, one active framebuffer and one
+// uninterrupted sequence of graphics reads. A collision is just a miss.
+struct DrawReads {
+    struct Entry { uint32_t id, heap; };
+    Entry slots[64]{};
+    nvrhi::IFramebuffer* fb = nullptr;
+    uint32_t hits = 0;
+    void reset(nvrhi::IFramebuffer* next) {
+        if (fb) for (auto& s : slots) s.id = 0;
+        fb = next;
+    }
+};
+uint32_t resolveBinding(uint32_t id, bool* drawPage = nullptr, DrawReads* reads = nullptr);
+uint32_t resolveDrawUniform(uint32_t id, UniformEntry& u, bool& pageDeclared);
+void recordUniformPage();
+void resetUniformPage();
 void reserveDynRes(uint32_t n);
 void splitFrameBetweenPasses();   // BeginPass 开头调：环用了一半以上就在 pass 之间换帧
 nvrhi::Format textureFormat(const std::string& f);
@@ -557,6 +595,7 @@ Napi::Value ResolveOcclusionQueries(const Napi::CallbackInfo& i);
 Napi::Value FrameStats(const Napi::CallbackInfo& i);
 Napi::Value FrameGpuMs(const Napi::CallbackInfo& i);
 Napi::Value BeginNode(const Napi::CallbackInfo& i);
+Napi::Value AbortNode(const Napi::CallbackInfo& i);
 Napi::Value EndNode(const Napi::CallbackInfo& i);
 Napi::Value DebugMarker(const Napi::CallbackInfo& i);
 Napi::Value DebugReplayFault(const Napi::CallbackInfo& i);
@@ -580,6 +619,11 @@ Napi::Value ResourceStats(const Napi::CallbackInfo& i);
 Napi::Value CreateBLAS(const Napi::CallbackInfo& i);
 Napi::Value UpdateBLAS(const Napi::CallbackInfo& i);
 Napi::Value BuildTLAS(const Napi::CallbackInfo& i);
+Napi::Value SceneWalk(const Napi::CallbackInfo& i);
+Napi::Value SceneWorld(const Napi::CallbackInfo& i);
+Napi::Value InstanceEdges(const Napi::CallbackInfo& i);
+Napi::Value InstanceRanges(const Napi::CallbackInfo& i);
+Napi::Value SurfaceRanges(const Napi::CallbackInfo& i);
 Napi::Value SceneCull(const Napi::CallbackInfo& i);   // scene_cull.cpp
 size_t applyRecordPatch(const uint32_t* words, size_t pos, size_t len);   // scene_patch.cpp：命令流 PATCH，返回读完后的位置
 Napi::Value CompactBLAS(const Napi::CallbackInfo& i);

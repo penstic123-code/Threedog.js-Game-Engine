@@ -90,11 +90,19 @@ export const specs = [
           await E.assets.store.ready();
           for (const c of cells) await E.gen.get('buildings', c);
           await E.assets.store.flush();
-          const d = E.gen.describe(), out = { runs: d.runs, byKind: Object.fromEntries(Object.entries(d.byKind).map(([k, v]) => [k, v.runs])), hits: d.hits, local: E.assets.store.local?.describe() };
+          const d = E.gen.describe(), out = { runs: d.runs, byKind: Object.fromEntries(Object.entries(d.byKind).map(([k, v]) => [k, v.runs])), hits: d.hits, local: E.assets.store.local?.describe(), tables: Object.keys(d.chunks) };
           E.dispose();
           return out;
         };
-        const kinds = Object.fromEntries(Object.entries(gens).filter(([, k]) => k.engine !== 'proxy'));
+        // Only the requested cells participate in this cache test. A visible
+        // cell's fixed-tick collision fallback must not wait for Cache Storage.
+        // Preserve the non-enumerable bundled code hash on the data-only copy.
+        const kinds = Object.fromEntries(Object.entries(gens).filter(([, k]) => k.engine !== 'proxy').map(([name, kind]) => {
+          if (!kind.show) return [name, kind];
+          const descriptors = Object.getOwnPropertyDescriptors(kind);
+          delete descriptors.show;
+          return [name, Object.defineProperties({}, descriptors)];
+        }));
         const first = await session(kinds, 'a'), second = await session(kinds, 'b');
         // one generator changed (its code, not its output): a plain copy has no build-time code hash, so it hashes its own source text
         const edited = { ...kinds, district: { ...kinds.district, run: ctx => kinds.district.run(ctx) } };
@@ -102,6 +110,7 @@ export const specs = [
         return { first, second, third, persisted: first.local?.persisted };
       });
       const { first, second, third } = r;
+      check('only explicit requests contributed to generation counts', [first, second, third].every(s => s.tables.length === 0), JSON.stringify(r));
       check('the first start generated and wrote to the cache', first.runs > 0 && first.local?.writes > 0, JSON.stringify(first));
       check('the second start (same cache, no dev server) generated 0 and hit every instance', second.runs === 0 && second.hits > 0, JSON.stringify(second));
       const ran = Object.entries(third.byKind).filter(([, n]) => n > 0).map(([k]) => k);

@@ -164,6 +164,7 @@ export const specs = [
         let val = 0, midReplacing = null, queuedLoad = null, directQueued = null;
         const order = [];
         E.saves.define('cb1Turn', {
+          initial: { val: 0 },
           save: () => ({ val }),
           async load(d, ctx) {
             order.push('start:' + d.val);

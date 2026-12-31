@@ -7,7 +7,9 @@ const THREE = await import('three/webgpu');
 const { uniform, vec3 } = await import('three/tsl');
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
 
-const renderer = await new NativeRenderer({ width: 96, height: 96, warp: true }).init();
+// Isolate the two measured channels. The default AgX transform mixes
+// different green values into red, even with replay disabled.
+const renderer = await new NativeRenderer({ width: 96, height: 96, warp: true, toneMapping: THREE.NoToneMapping }).init();
 let failed = false;
 const check = (ok, msg) => { if (!ok) { failed = true; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 

@@ -30,20 +30,27 @@ export class StepPoses {
   add(o, place = null, gone = null, owner = () => 'another owner') {
     const had = this.map.get(o);
     if (had) throw codedError('rigid-misuse', `This object already has a physics owner: ${had.owner()}. One object has one owner of its pose (a rigid body, a character); ${owner()} cannot also take it. Remove the first (its remove() / dispose()) or give ${owner()} an object of its own`);
-    const p = { o, owner, place, gone, last: o.position.clone(), lastRot: o.quaternion.clone(), pos: o.position.clone(), rot: o.quaternion.clone(), moved: false };
+    const p = { o, owner, place, gone, last: o.position.clone(), lastRot: o.quaternion.clone(), pos: o.position.clone(), rot: o.quaternion.clone(), moved: false, revision: 0 };
     this.map.set(o, p);
-    return { remove: () => { if (this.map.get(o) === p) this.map.delete(o); } };
+    return { changed: () => { ++p.revision; }, remove: () => { if (this.map.get(o) === p) this.map.delete(o); } };
   }
   /** o and all under it left for good (engine.remove): a level's root takes the crates placed in it along, and a solver must not keep them solid and unseen */
   forget(o) { if (this.map.size) o.traverse(c => this.map.get(c)?.gone?.()); }
   /** A write moves o outside any step: the object goes there, and whatever solves it too, or the solver's next pose would undo the write */
-  place(o, at) { o.position.copy(at); this.map.get(o)?.place?.(at); }
+  place(o, at) {
+    o.position.copy(at);
+    const p = this.map.get(o);
+    if (p) { ++p.revision; p.place?.(at); }
+  }
   /** End of a fixed step: the latest pose becomes the start of the blend */
   end() {
     for (const p of this.map.values()) {
       const { o, last, lastRot, pos, rot } = p;
       last.copy(pos); lastRot.copy(rot); pos.copy(o.position); rot.copy(o.quaternion);
       p.moved = !last.equals(pos) || !lastRot.equals(rot);
+      // A teleport or a second, stationary step clears moved. Readers that
+      // last saw the earlier pose must still see that the solver wrote it.
+      if (p.moved) ++p.revision;
       if (p.moved && last.distanceToSquared(pos) > JUMP2) { last.copy(pos); lastRot.copy(rot); p.moved = false; }
     }
   }

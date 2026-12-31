@@ -61,6 +61,8 @@ export class Jobs {
     /** @internal Release jobs (add(..., { release: true })): their own heap, so the per-frame floor can pick one without a scan */ this.releases = new Heap(before);
     /** @internal */ this._seq = 0;
     /** @internal Total finished jobs (for describe) */ this.doneCount = 0;
+    /** @internal Synchronous prepare work since the last run, in ms. */ this._prepareMs = 0;
+    /** @internal The queue or a fixed-tick fallback owns the current step. */ this._running = false;
     /** @internal ms the steps of this run declared for work later in the frame (add's cost); run() counts it against the budget */ this._later = 0;
     /** @internal jobs whose still() is false while saves.replacing is true, deferred until the run ends so rollback can restore them without stepping them invalidly */ this._deferred = [];
   }
@@ -78,7 +80,12 @@ export class Jobs {
   /** Number of jobs not yet finished @returns {number} @experimental */
   get pending() { return this.heap.size + this.releases.size; }
   /** @internal Drop queued jobs (called by engine.dispose; their Promises never settle) */
-  dispose() { this.heap.clear(); this.releases.clear(); }
+  dispose() { this.heap.clear(); this.releases.clear(); this._deferred.length = 0; this._prepareMs = 0; }
+  /** @internal Reserve at most the next slice for work already done between frames. */
+  _chargePrepare(ms) {
+    if (this.engine.ready && !this._wide && !this.engine._runtime?.headless && this.live)
+      this._prepareMs = Math.min(this.frameMs, this._prepareMs + ms);
+  }
   /**
    * Add a job: a plain function runs in one go, a generator may pause at each yield until the next frame; higher priority runs first; returns the job's result.
    * release: true marks work that frees something (an unload): it runs behind every other job, but each real-time frame runs one release step first, so a
@@ -109,6 +116,12 @@ export class Jobs {
   }
   /** @internal Not done by the due tick: run the remaining steps now and return the result */
   _finishNow(j) {
+    const running = this._running;
+    this._running = true;
+    try { return this._completeDue(j); } finally { this._running = running; }
+  }
+  /** @internal */
+  _completeDue(j) {
     // same cap as run(): the fixed step cannot wait for "next frame", so an endless generator fails here instead of hanging the page
     for (let n = 0; !j.finished && !j.failed; n++) {
       if (n >= this.maxSteps) { this._fail(j, codedError('jobs-endless', fmt(STRINGS.endless, { who: jobName(j), n: this.maxSteps }))); break; }
@@ -124,10 +137,28 @@ export class Jobs {
    * @param {{ deterministic?: boolean }} [opts]
    */
   run(opts = {}) {
+    // The current job stays on the heap through next(). A nested drain
+    // would run it twice and reset the frame's measured and reserved costs.
+    if (this._running) return;
+    this._running = true;
+    try { this._drain(opts); } finally { this._running = false; }
+  }
+  /** @internal */
+  _drain(opts) {
     const { deterministic = false } = opts;
+    const prepareMs = this._prepareMs;
+    this._prepareMs = 0;   // even an idle or stepped frame retires the charge
+    const budget = this.engine._runtime?.workBudget;
+    const last = this._lastRun;
     if (deterministic) this._lastRun = 0;
     else this._measure();
-    if (!this.pending) return;
+    const elapsed = !deterministic && last ? this._lastRun - last : 0;
+    if (deterministic) budget?.frame(true, 0, 0, 0);
+    if (!this.pending) {
+      if (!deterministic) budget?.frame(false, elapsed, this.frameMs, prepareMs);
+      return;
+    }
+    const slice = deterministic ? 0 : this.frameMs;
     try {
       if (deterministic) {
         let n = 0;
@@ -135,17 +166,34 @@ export class Jobs {
         if (this.pending) warnOnce(coded('jobs-slow', fmt(STRINGS.tooMany, { n: this.maxSteps, who: jobName(this._top()) })));
         return;
       }
-      const end = performance.now() + this.frameMs;   // measure: frame budget
-      this._later = 0;   // the declared cost (add's cost) of steps whose work lands later in this frame
+      const end = performance.now() + slice;   // measure: frame budget
+      this._later = 0;
       // the floor: one release step before any build, so a stream of builds that fills every frame never leaves far objects loaded for good
       let first = true;
-      if (this.releases.size) { first = false; this._step(this.releases.top()); }
+      // A cancelled unload frees nothing. Skip stale entries within the
+      // original slice so busy builds cannot permanently pin valid releases.
+      while (this.releases.size && (first || performance.now() + this._later < end)) {   // measure
+        first = false;
+        if (this._step(this.releases.top())) break;
+      }
+      if (prepareMs && this.engine.ready && !this._wide) {
+        // Cancelled or deferred entries are not builds. Skip them only while
+        // the original budget allows, preserving one actual build step.
+        while (this.heap.size && (first || performance.now() + this._later < end)) {   // measure
+          first = false;
+          if (this._step(this.heap.top())) break;
+        }
+        this._later += prepareMs;
+      }
       while (this.pending && (first || performance.now() + this._later < end)) { first = false; this._stepTop(); }   // measure: frame budget
     } finally {
+      // Restore rollback candidates before a budget callback can start
+      // other work, dispose the queue, or throw.
       if (this._deferred.length) {
         const list = this._deferred.splice(0);
         for (const j of list) if (!j.finished && !j.failed) j.heap.push(j);
       }
+      if (!deterministic && budget) budget.frame(false, elapsed, slice, performance.now() - this._lastRun + this._later);   // measure
     }
   }
   /** @internal Time since the last real-time run, smoothed: the frame interval the budget is a share of. Down fast, up slow: a shorter frame is taken at once
@@ -162,7 +210,7 @@ export class Jobs {
   _top() { return this.heap.size ? this.heap.top() : this.releases.top(); }
   /** @internal Advance the next job by one step */
   _stepTop() { this._step(this._top()); }
-  /** @internal */
+  /** @internal True when a step ran, false for discarded or deferred entries. */
   _step(j) {
     const t0 = performance.now();   // measure: step time
     try {
@@ -178,7 +226,7 @@ export class Jobs {
           j.heap.remove(j);
           this._deferred.push(j);
         }
-        return;
+        return false;
       }
       if (j.cost != null) this._later += typeof j.cost === 'function' ? j.cost() : j.cost;
       if (!j.it) {
@@ -210,6 +258,7 @@ export class Jobs {
     if (j.stats) j.stats.maxStepMs = Math.max(j.stats.maxStepMs ?? 0, ms);
     const slow = this.slowStepMs;
     if (ms > slow && this.engine.ready) warnOnce(coded('jobs-slow', fmt(STRINGS.slow, { who: jobName(j), ms: Math.round(ms), max: Math.round(slow * 10) / 10 })));
+    return true;
   }
   /** @internal */
   _fail(j, err) { j.heap.remove(j); j.ticket?.remove(); j.failed = true; j.error = err; j.rej(err); }

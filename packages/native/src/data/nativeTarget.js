@@ -1,6 +1,6 @@
 // Native execution target of the data world (createWorld({ native })): C++ printing, background MSVC compilation, content-hash DLL cache, addon loader.
 // Files here: the C++ printer (IR -> one kernel source), the MSVC cache/compile steps, the addon loader; addon/ holds the addon source and msvc-env.cmd.
-// shortcut: Windows MSVC x64 only (cl /O2 /arch:AVX2 /LD); add Linux/clang path when porting off Windows.
+// Windows MSVC x64 only. Keep vcvars64's baseline SSE2, including for packaged kernels.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -215,17 +215,22 @@ function cleanupTemps(tmpDll, tmpObj) {
 }
 
 const published = file => fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+const kernelFlags = '/nologo /O2 /fp:precise /LD /EHsc';
 
 function prepareCompile(cpp) {
   const cacheDir = getCacheDir();
-  const hash = crypto.createHash('sha256').update(cpp).digest('hex').slice(0, 16);
+  const hash = crypto.createHash('sha256').update('msvc-x64-sse2 ' + kernelFlags + '\n').update(cpp).digest('hex').slice(0, 16);
   const cppPath = path.join(cacheDir, `${hash}.cpp`);
   const dllPath = path.join(cacheDir, `${hash}.dll`);
   if (published(dllPath)) return { cached: true, dllPath, cppPath, hash };
   if (isPackedBuild()) throw artifactMissing(hash, cacheDir);
 
   if (!fs.existsSync(cppPath)) fs.writeFileSync(cppPath, cpp, 'utf8');
-  const tag = `${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+  return { cached: false, cacheDir, dllPath, cppPath, hash };
+}
+
+function compilerOptions({ cppPath, cacheDir, hash }) {
+  const tag = `${process.pid}_${crypto.randomUUID()}`;
   const tmpDll = path.join(cacheDir, `${hash}.${tag}.dll`);
   const tmpObj = path.join(cacheDir, `${hash}.${tag}.obj`);
   const env = {
@@ -235,8 +240,10 @@ function prepareCompile(cpp) {
     TD_DLL: tmpDll,
     TD_OBJ: tmpObj,
   };
-  const cmdLine = 'call "%TD_MSVC_ENV%" && cl /nologo /O2 /arch:AVX2 /LD /EHsc /Fe:"%TD_DLL%" /Fo:"%TD_OBJ%" "%TD_CPP%"';
-  return { cached: false, cacheDir, cmdLine, env, dllPath, tmpDll, tmpObj, cppPath, hash };
+  // CL and _CL_ can inject /arch or floating point overrides before or after the command.
+  for (const key of Object.keys(env)) if (/^(CL|_CL_)$/i.test(key)) delete env[key];
+  const cmdLine = 'call "%TD_MSVC_ENV%" && cl ' + kernelFlags + ' /Fe:"%TD_DLL%" /Fo:"%TD_OBJ%" "%TD_CPP%"';
+  return { cmdLine, env, tmpDll, tmpObj };
 }
 
 function finalizeDll(tmpDll, tmpObj, dllPath) {
@@ -253,6 +260,7 @@ function finalizeDll(tmpDll, tmpObj, dllPath) {
 export function compileNativeSync(cpp) {
   const prep = prepareCompile(cpp);
   if (prep.cached) return prep.dllPath;
+  Object.assign(prep, compilerOptions(prep));
 
   const r = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${prep.cmdLine}"`], {
     env: prep.env,
@@ -270,23 +278,70 @@ export function compileNativeSync(cpp) {
   return prep.dllPath;
 }
 
-// Compiles on a background process and reports through onDone(err, dllPath) only (one channel, no promise: a rejected
-// promise nobody awaits would kill the Node process on a compile failure). A cache hit also calls onDone, synchronously
-// before returning, so callers handle both cases in the same place.
+// One compiler per JS host. Map insertion order is the cold queue. A killed
+// process retains its slot until close but cannot publish over a new request.
+const builds = new Map();
+let running = null;
+function compileStats() {
+  return { active: running ? 1 : 0, pending: builds.size - (running?.listeners.size ? 1 : 0) };
+}
+
 export function compileNativeAsync(cpp, onDone) {
   const prep = prepareCompile(cpp);
-  let cancelled = false;
   if (prep.cached) {
     onDone?.(null, prep.dllPath);
     return { dllPath: prep.dllPath, cancel() {} };
   }
+  let job = builds.get(prep.dllPath);
+  if (!job) {
+    job = { prep, listeners: new Set(), child: null };
+    builds.set(prep.dllPath, job);
+  }
+  const listener = { onDone };
+  job.listeners.add(listener);
+  pumpCompiler();
+  return {
+    dllPath: prep.dllPath,
+    cancel() {
+      if (!job.listeners.delete(listener) || job.listeners.size || builds.get(prep.dllPath) !== job) return;
+      builds.delete(prep.dllPath);
+      try { job.child?.kill(); } catch {}
+    },
+  };
+}
 
-  const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${prep.cmdLine}"`], {
-    env: prep.env,
-    cwd: prep.cacheDir,
-    windowsHide: true,
-    windowsVerbatimArguments: true,
-  });
+function finishCompile(job, failure) {
+  const { dllPath } = job.prep;
+  if (builds.get(dllPath) === job) builds.delete(dllPath);
+  running = null;
+  job.child = null;
+  try {
+    for (const listener of job.listeners) listener.onDone?.(failure ?? null, failure ? null : dllPath);
+  } finally {
+    job.listeners.clear();
+    pumpCompiler();
+  }
+}
+
+function pumpCompiler() {
+  if (running || !builds.size) return;
+  const job = running = builds.values().next().value;
+  const { prep, listeners } = job;
+  let options;
+  try {
+    if (published(prep.dllPath)) return queueMicrotask(() => finishCompile(job));
+    options = compilerOptions(prep);
+    job.child = spawn('cmd.exe', ['/d', '/s', '/c', `"${options.cmdLine}"`], {
+      env: options.env,
+      cwd: prep.cacheDir,
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+  } catch (error) {
+    return queueMicrotask(() => finishCompile(job, error));
+  }
+  const { child } = job;
+  const { tmpDll, tmpObj } = options;
   let output = '';
   child.stdout.on('data', d => { output += d; });
   child.stderr.on('data', d => { output += d; });
@@ -294,28 +349,43 @@ export function compileNativeAsync(cpp, onDone) {
   let failure;
   child.on('error', err => { failure ??= err; });
   child.once('close', code => {
-    if (cancelled || failure || code !== 0) {
-      cleanupTemps(prep.tmpDll, prep.tmpObj);
-      try { fs.unlinkSync(prep.tmpDll); } catch {}
-      if (cancelled) return;
+    if (!listeners.size || failure || code !== 0) {
+      cleanupTemps(tmpDll, tmpObj);
+      try { fs.unlinkSync(tmpDll); } catch {}
       failure ??= codedError('native-msvc-compile-failed', `MSVC compile failed (exit ${code}): ${output}`);
     } else {
-      try { finalizeDll(prep.tmpDll, prep.tmpObj, prep.dllPath); } catch (err) { failure = err; }
+      try { finalizeDll(tmpDll, tmpObj, prep.dllPath); } catch (err) { failure = err; }
     }
-    onDone?.(failure ?? null, failure ? null : prep.dllPath);
+    finishCompile(job, failure);
   });
+}
 
-  return {
-    dllPath: prep.dllPath,
-    cancel() {
-      cancelled = true;
-      try { child.kill(); } catch {}
-    },
-  };
+// Implicit trials must preserve JS column results. One f32 add/subtract or
+// multiply rounds once into the destination (products fit in 48 significant
+// bits). Chained arithmetic, float dt, params, mixed widths, signed overflow
+// and math library calls stay on JS unless the application selects a target.
+function preservesJs(ir, specs) {
+  if (!ir.length || new Set(specs.map(c => c.arr)).size !== specs.length) return false;
+  const types = new Map(specs.map(c => [c.varName, c.type]));
+  return ir.every(statement => {
+    const e = statement.expr;
+    if (statement.op !== 'expr') return false;
+    if (e.op === 'update') return e.arg.op === 'col' && ['u8', 'u32'].includes(types.get(e.arg.varName));
+    if (e.op !== 'assign' || e.left.op !== 'col') return false;
+    const type = types.get(e.left.varName), r = e.right;
+    if (e.operator === '=' && r.op === 'col') return types.get(r.varName) === type;
+    if (type !== 'f32' && type !== 'f64') return false;
+    const exact = a => a.op === 'col' ? types.get(a.varName) === type :
+      a.op === 'num' && Number.isFinite(a.value) && (type === 'f64' || Math.fround(a.value) === a.value);
+    if (e.operator === '=' && r.op === 'binary') return ['+', '-', '*'].includes(r.operator) && exact(r.left) && exact(r.right);
+    return ['=', '+=', '-=', '*='].includes(e.operator) && exact(r);
+  });
 }
 
 /** The object createWorld({ native }) takes: what the world needs from a native target, nothing else */
 export const nativeTarget = {
+  preservesJs,
+  compileStats,
   poolStats: () => cachedAddon ? { capacity: cachedAddon.threadCount(), workers: cachedAddon.workerCount?.() ?? null, lastWorkers: cachedAddon.lastWorkers?.() ?? null } : null,
   print: (ir, colSpecs, paramNames, highWords) => generateCpp(ir, colSpecs, paramNames, highWords),
   compileAsync: compileNativeAsync,

@@ -1,4 +1,5 @@
 import './register.js';
+import { optimizationPolicy } from './scene/optimizationPolicy.js';
 import { managedScene, launchPolicy, settleDaylight } from './picturePolicy.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -7,8 +8,8 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MAX_STEPS = 64;
-const VALUE_FLAGS = new Set(['--quality', '--width', '--height', '--save-dir', '--dev-root', '--frames', '--shot', '--press', '--query', '--observe', '--observe-steps', '--watch', '--pixel']);
-export const USAGE = '[--headless] [--no-loading-ui] [--bench] [--no-upscale] [--no-ddgi] [--warp] [--dev] [--play] [--fresh] [--quality tier] [--no-rt | --rt-quality] [--width n] [--height n] [--save-dir dir] [--dev-root dir] [--frames n | --frames n,m --shot name.png] [--press spec] [--shot [out.png]] [--observe file.json [--observe-steps a,b,c]] [--query "a=1&b=2"] [--allow-blank]';
+const VALUE_FLAGS = new Set(['--optimizations', '--quality', '--width', '--height', '--save-dir', '--dev-root', '--frames', '--shot', '--press', '--query', '--observe', '--observe-steps', '--watch', '--pixel']);
+export const USAGE = '[--headless] [--no-loading-ui] [--bench] [--optimizations auto|off|no-<path>,...] [--no-upscale] [--no-ddgi] [--warp] [--dev] [--play] [--fresh] [--quality tier] [--no-rt | --rt-quality] [--width n] [--height n] [--save-dir dir] [--dev-root dir] [--frames n | --frames n,m --shot name.png] [--press spec] [--shot [out.png]] [--observe file.json [--observe-steps a,b,c]] [--query "a=1&b=2"] [--allow-blank]';
 
 // Both diagnostics and PNGs index completed steps. Keep observation's explicit final frame.
 function parseSteps(spec, option, end = null) {
@@ -98,6 +99,7 @@ export async function importEntry(path, create, search = null) {
 }
 
 export async function runGame(options, setup) {
+  if (options?.draw != null) throw new Error('runGame uses the native frame. Custom draw callbacks require a standalone renderer.');
   const start = async create => {
     const managed = !options?.scene && !options?.draw && options?.picture !== false;
     const engine = create(managed ? { ...options, [managedScene]: true } : options);
@@ -234,6 +236,7 @@ async function launchEntry(entryAbs, rawArgs, start, { flags, values }, saveDir)
   const frames = steps?.at(-1) ?? intOpt('--frames');
   const output = values.has('--shot') ? resolve(values.get('--shot')) : null;
   const bench = flags.has('--bench');
+  const optimizations = optimizationPolicy(values.get('--optimizations'));
   const press = values.get('--press') ?? null;
   const search = values.get('--query') ?? '';   // the page's URL query, what a browser page reads from its address (host.params())
 
@@ -268,6 +271,7 @@ async function launchEntry(entryAbs, rawArgs, start, { flags, values }, saveDir)
         projectQuality: opts?.quality,
         projectPreset,
         cliPreset: quality,
+        optimizations,
         cliNoRt: noRt,
         cliNoDdgi: noDdgi,
         cliNoUpscale: noUpscale,

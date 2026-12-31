@@ -7,6 +7,7 @@ import { invalidateScreen } from '../host/devBridge.js';
 import { describeCapabilities } from '../capabilities.js';
 import { sourceStatus } from './devSources.js';
 import { startupTimings } from '../frameMeter.js';
+import { inspectOptimizations } from '../scene/optimizationReport.js';
 
 const MAX_LOGS = 512;
 
@@ -85,15 +86,17 @@ export function registerEngineMethods(reg, engine, ctx) {
         lastInstallFailure: engine.hot?._lastInstallFailure ?? null,
         lastSwap: swap ? { kind: swap.kind, file: swap.file, ms: swap.ms, version: swap.version, replaced: swap.replaced } : null,
       };
+      if ((sources || detail) && engine.ready && engine.renderer?._nativeDrawing)
+        base.optimizations = inspectOptimizations(engine, true);
       if (!detail) return base;
       const quality = engine.quality?.describe?.() ?? null;
       return {
         ...base,
         nodeVersion: process.version,
-        raytracing: quality?.path?.path ? quality.path.path === 'rays' : null,
+        raytracing: quality?.path?.path ? ['rays','pathtrace'].includes(quality.path.path) : null,
         rayUse: quality?.path?.rayUse ?? 'unknown',
         method: engine._backend?.method ?? null,
-        vram: engine.describe?.().vram ?? null,
+        vram: engine.describe?.('vram')?.vram ?? null,
         quality,
         memoryMB: {
           rss: +(process.memoryUsage().rss / 1048576).toFixed(1),

@@ -25,12 +25,12 @@ if (process.argv.includes('--child')) {
   const [width, height] = size.split('x').map(Number);
   const mode = arg('--mode'), out = arg('--out');
   await import('../src/register.js');
-  const { createEngine } = await import('../src/engine.js');
+  const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
   const { runFrames } = await import('../src/scripted.js');
   const { build } = await import('../scene/restir-leak.js');
   const { scene, camera } = build();
   const ref = mode === 'reference';
-  const engine = createEngine({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, restir: ref ? 'reference' : 'on', restirSpatial: ref ? 'biased' : mode, exposure: { ev100: exposureToEv100(1) } } });
+  const engine = standaloneQuality({ headless: true, lights: false, width, height, quality: { preset: 'high', rt: true, restir: ref ? 'reference' : 'on', restirSpatial: ref ? 'biased' : mode, exposure: { ev100: exposureToEv100(1) } } });
   try {
     if (await startRays(engine)) await measure();
   } finally { await engine.dispose(); }

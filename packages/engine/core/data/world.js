@@ -48,7 +48,8 @@ const AUTO_CUT_MS = 20;          // a trial tick slower than this and 10x the be
 const AUTO_REEVAL = 4;           // re-measure when the entity count grows or shrinks by this factor since the pin
 const AUTO_MIN_GAIN = 0.9;       // a non-JS target must beat JS by 10%: JS is the reference and floats differ across targets by 1e-4
 
-export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', seed = 0, compile = null, native = null, time = null } = {}) {
+export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', seed = 0, compile = null, native = null, time = null,
+  autoGpu = true, dataWorkerLimit = null, submitGpu = (renderer, nodes) => renderer.compute(nodes) } = {}) {
   const worldTarget = target;
   const worldSeed = seed >>> 0; // rand(k) input; fixed per world so every target draws the same numbers
   const components = new Map();
@@ -98,7 +99,9 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   let gpu = null;
   const maskGpuNodes = [];   // [k] = GPU copy of mask word k, made when a GPU system first reads that word
   let maskDirty = false;
+  let dispatchId = 0, pendingDispatch = null;
   let readbackCount = 0;
+  let dataEpoch = 0;
   let disposed = false;
 
   // Resource failures must not stop other releases or interrupt restoration of data and handles.
@@ -139,11 +142,13 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
 
   // Over the device's storage-buffer limit three only says the pipeline layout is invalid: count first and name the system.
   function buildGpu(s) {
-    const { used, written } = usedColumns(s.ir);
+    const { used, written } = s.access;
     checkComputeStorage(s.name, { columns: used.size, maskWords: 1 + s.high.length }, gpu.renderer);
     const bound = s.colSpecs.filter(c => used.has(c.varName));
     const state = buildTslCompute(s.name, s.ir, bound, getMaskGpuNode(), gpuColumn, gpu.tsl, s.paramNames, s.high.map(h => ({ node: getMaskGpuNode(h.word), req: h.req })));
     state.outputs = bound.filter(c => written.has(c.varName));
+    state.inputs = [...new Set([...s.reads, ...s.stores])].map(name => components.get(name));
+    state.stores = [...s.stores].map(name => components.get(name));
     return state;
   }
 
@@ -163,26 +168,56 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     return node;
   }
 
+  // Share the physical copies only while they refer to the same GPU writes.
+  // A renderer that may fill the destination later must not hold a live
+  // column across a restore, another dispatch, or the end of this world.
+  function readColumns(comp) {
+    const { renderer, readbackWritesNow } = gpu;
+    const staged = [], reads = [];
+    for (const field of comp.gpuWrites) {
+      const arr = comp.columns[field], bytes = highWater * arr.BYTES_PER_ELEMENT;
+      const dest = readbackWritesNow?.(renderer) ? arr.buffer : new ArrayBuffer(bytes);
+      if (dest !== arr.buffer) staged.push([arr, dest]);
+      readbackCount++;
+      try { reads.push(renderer.getArrayBufferAsync(comp.gpuNodes[field].value, dest, 0, bytes)); }
+      catch (error) { reads.push(Promise.reject(error)); break; }
+    }
+    const pending = Promise.all(reads).then(() => {
+      if (comp.readback !== pending) return;
+      comp.readback = null;
+      for (const [arr, data] of staged) new Uint8Array(arr.buffer, 0, data.byteLength).set(new Uint8Array(data));
+      comp.where = 'cpu';
+    }, error => {
+      if (comp.readback === pending) comp.readback = null;
+      throw error;
+    });
+    return comp.readback = pending;
+  }
+
+  // Block access to queued outputs until their dispatch is accepted.
+  function gpuOwned(comp) {
+    return comp.where === 'gpu' || pendingDispatch?.writes.has(comp);
+  }
+
   async function sync(...compNames) {
-    const targets = compNames.length > 0 ? compNames : [...components.keys()];
+    const targets = compNames.length > 0 ? new Set(compNames) : null;
+    if (targets) for (const name of targets) {
+      if (!components.has(name)) throw codedError('data-world', `world.sync: unknown component '${name}'`);
+    }
+    if (pendingDispatch && (!targets || compNames.some(name => pendingDispatch.writes.has(components.get(name))))) {
+      const epoch = dataEpoch;
+      await pendingDispatch.accepted;
+      if (epoch !== dataEpoch) return;
+    }
     const promises = [];
-    const synced = [];
-    for (const name of targets) {
+    for (const name of targets ?? components.keys()) {
       const comp = components.get(name);
-      if (!comp) throw codedError('data-world', `world.sync: unknown component '${name}'`);
       if (comp.where !== 'gpu') continue;
       requireGpu('world.sync');
-      if (highWater > 0) {
-        for (const field of comp.gpuWrites) {
-          const arr = comp.columns[field];
-          readbackCount++;
-          promises.push(gpu.renderer.getArrayBufferAsync(comp.gpuNodes[field].value, arr.buffer, 0, highWater * arr.BYTES_PER_ELEMENT));
-        }
-      }
-      synced.push(comp);
+      if (highWater && comp.gpuWrites.size) promises.push(comp.readback ?? readColumns(comp));
+      else comp.where = 'cpu';
     }
     if (promises.length > 0) await Promise.all(promises);
-    for (const comp of synced) comp.where = 'cpu';
   }
 
   // Installers can write through existing typed array references before defining a component.
@@ -192,7 +227,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     const slots = freeN ? free.slice(0, freeN) : null;
     const masks = maskWords.map(w => w.slice(0, end)), values = new Map();
     for (const comp of components.values()) {
-      if (comp.where === 'gpu') throw codedError('data-world-gpu', 'Sync data before editing systems');
+      if (gpuOwned(comp)) throw codedError('data-world-gpu', 'Sync data before editing systems');
       for (const arr of Object.values(comp.columns)) values.set(arr, arr.slice(0, end));
     }
     return () => {
@@ -290,7 +325,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
         Object.defineProperty(pubCols, field, {
           enumerable: true,
           get() {
-            if (comp.where === 'gpu') {
+            if (gpuOwned(comp)) {
               throw codedError('data-world-gpu', `world.columns.${name}.${field}: data is latest on GPU; call await world.sync('${name}') first`);
             }
             comp.where = 'cpu';
@@ -302,7 +337,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
         enumerable: true,
         configurable: true, // reset() / schema hot-swap redefine it
         get() {
-          if (comp.where === 'gpu') {
+          if (gpuOwned(comp)) {
             throw codedError('data-world-gpu', `world.columns.${name}: data is latest on GPU; call await world.sync('${name}') first`);
           }
           comp.where = 'cpu';
@@ -318,7 +353,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       const comp = components.get(compName);
       if (!comp) throw codedError('data-world', `world.spawn: unknown component '${compName}'`);
       if (!values || typeof values !== 'object') throw codedError('data-world', `world.spawn: '${compName}' needs a field object`);
-      if (comp.where === 'gpu') {
+      if (gpuOwned(comp)) {
         throw codedError('data-world-gpu', `world.spawn: component '${compName}' is latest on GPU; call await world.sync('${compName}') first`);
       }
     }
@@ -363,7 +398,9 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     entry.nativeReason = null;
   }
 
-  function system(name, { reads = [], writes = [], target: sysTarget = worldTarget, params: paramDefaults = {}, helpers = {}, rows = false, skip = null }, fn) {
+  function system(name, { reads = [], writes = [], target: requested, params: paramDefaults = {}, helpers = {}, rows = false, skip = null }, fn) {
+    let sysTarget = requested === undefined ? worldTarget : requested;
+    const cpuOnly = !autoGpu && requested === undefined && sysTarget === 'auto';
     if (!['js', 'auto', 'native', 'gpu'].includes(sysTarget)) throw codedError('data-world', `system '${name}': unknown target '${sysTarget}'`);
     const writeSet = new Set(writes);
     const readSet = new Set(reads);
@@ -417,16 +454,25 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       }
       compiled = compile(fn, compNames, components, { paramNames, helpers, high });
       // the native source is printed from the same IR the js loop came from; no native target = no candidate
-      if (compiled.ir && native && (sysTarget === 'native' || sysTarget === 'auto')) {
+      if (compiled.ir && native && (sysTarget === 'native' || sysTarget === 'auto') && !(cpuOnly && capacity < AUTO_SMALL)) {
         try {
           if (typeof native === 'function') native = native();
-          compiled.cpp = native.print(compiled.ir, compiled.colSpecs, paramNames, high.length);
+          if (cpuOnly && !native.preservesJs?.(compiled.ir, compiled.colSpecs)) {
+            compiled.nativeReason = 'default CPU selection requires JS precision';
+          } else compiled.cpp = native.print(compiled.ir, compiled.colSpecs, paramNames, high.length);
         } catch (err) {
           if (sysTarget !== 'auto') throw err;
           compiled.nativeReason = err.message;
         }
       }
       if (!native && !compiled.nativeReason) compiled.nativeReason = 'no native target (createWorld({ native }) was not given)';
+    }
+    const access = compiled.ir ? usedColumns(compiled.ir) : null;
+    // Keep declared scheduling order, but both backends must publish actual
+    // IR stores even when a system declared that component in reads only.
+    const stores = new Set(writes);
+    if (access) for (const col of compiled.colSpecs) {
+      if (access.written.has(col.varName)) stores.add(col.compName);
     }
     const entry = {
       name,
@@ -449,6 +495,9 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       paramNames,
       cpp: compiled.cpp,
       ir: compiled.ir,
+      access,
+      stores,
+      cpuOnly,
       auto: null,
       nativeReason: compiled.nativeReason,
       nativeHandle: null,
@@ -462,7 +511,14 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     let ready = Promise.resolve();
 
     // pack prewarm: an 'auto' system's native build normally compiles only once it is evaluated; while prewarming it compiles now, so the pack collects all of them
-    if (compiled.cpp && native.isCollecting()) native.compileSync(compiled.cpp);
+    if (sysTarget === 'auto' && compiled.cpp && native.isCollecting()) {
+      try { native.compileSync(compiled.cpp); }
+      catch (error) {
+        if (!cpuOnly) throw error;
+        entry.cpp = null;
+        entry.nativeReason = error.message;
+      }
+    }
 
     if (sysTarget === 'gpu') {
       if (!gpu) {
@@ -483,7 +539,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
       entry.target = 'native';
     } else if (sysTarget === 'auto') {
       entry.auto = { started: false, pinned: false, n: 0, queue: [], cur: null, samples: [], t0: null, results: {}, excluded: {}, reason: 'not evaluated yet', hold: 'js', evals: 0, nativeMs: 0, nativeFailed: null };
-    } else if (sysTarget === 'js') {
+    } else if (sysTarget === 'js' && !rows) {
       entry.nativeReason = null;
     }
 
@@ -516,30 +572,52 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   }
 
   function prepareGpuSystem(s, dt) {
-    for (const compName of s.reads) {
-      const comp = components.get(compName);
-      if (comp.where === 'cpu') {
-        for (const node of Object.values(comp.gpuNodes)) node.value.needsUpdate = true;
-        comp.where = 'both';
-      }
-    }
-    for (const compName of s.writes) {
-      const comp = components.get(compName);
-      if (comp.where === 'cpu') {
-        for (const node of Object.values(comp.gpuNodes)) node.value.needsUpdate = true;
-      }
-      if (comp.where !== 'gpu') comp.gpuWrites.clear();
-      comp.where = 'gpu';
-    }
     const gs = s.gpuState;
-    // Accumulate only bindings of dispatched systems until CPU ownership resumes.
-    for (const c of gs.outputs) components.get(c.compName).gpuWrites.add(c.field);
+    for (const comp of gs.inputs) {
+      if (comp.where === 'cpu' && comp.uploadId !== dispatchId) {
+        for (const node of Object.values(comp.gpuNodes)) node.value.needsUpdate = true;
+        comp.uploadId = dispatchId;
+      }
+    }
     gs.uReq.value = s.reqMask;
     gs.uDt.value = dt;
     gs.uSeed.value = worldSeed;
     gs.uTick.value = readTick();
     s.paramValues.forEach((v, i) => { if (gs.uParams[i]) gs.uParams[i].value = v; });
     gs.computeNode.count = scanEnd;
+  }
+
+  // Recording can fail before any of this batch's writes reach the renderer.
+  // Only accepted work can supersede a CPU restore or an outstanding readback.
+  function publishGpuBatch(states) {
+    for (const gs of states) {
+      for (const comp of gs.inputs) if (comp.where === 'cpu') comp.where = 'both';
+      for (const comp of gs.stores) {
+        if (comp.where !== 'gpu') comp.gpuWrites.clear();
+        comp.readback = null;
+        comp.where = 'gpu';
+      }
+      for (const c of gs.outputs) components.get(c.compName).gpuWrites.add(c.field);
+    }
+  }
+
+  // Three can defer compute until renderer initialization. Only that path
+  // needs an in-flight record. sync waits for acceptance, a queued step also
+  // waits for the consumers that follow this batch in the current tick.
+  function awaitGpuBatch(result, states, epoch, resume) {
+    const writes = new Set();
+    for (const gs of states) for (const comp of gs.stores) writes.add(comp);
+    const pending = pendingDispatch = { writes, accepted: null, done: null };
+    pending.accepted = Promise.resolve(result).then(() => {
+      if (epoch !== dataEpoch) return;
+      pendingDispatch = null;
+      publishGpuBatch(states);
+    }, error => {
+      if (epoch === dataEpoch) { pendingDispatch = null; maskDirty = true; }
+      throw error;
+    });
+    pending.done = pending.accepted.then(() => epoch === dataEpoch ? resume() : undefined);
+    return pending.done;
   }
 
   // ---- target 'auto' -------------------------------------------------------------------------------------------
@@ -569,9 +647,11 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     // js is timed last: it is the likeliest to be far slower on big worlds, and a trial that is clearly worse is cut short (see recordSample)
     if (!s.cpp) a.excluded.native = s.nativeReason || 'not compilable';
     else { ensureNativeCompile(s); a.queue.push('native'); }
-    if (!gpu) a.excluded.gpu = 'no GPU context';
+    if (s.cpuOnly) a.excluded.gpu = 'default CPU selection keeps columns synchronously readable';
+    else if (!gpu) a.excluded.gpu = 'no GPU context';
     else if (!s.ir) a.excluded.gpu = s.nativeReason || 'not compilable';
     else a.queue.push('gpu');
+    if (s.cpuOnly && !a.queue.length) return pin(s, 'js', a.excluded.native);
     // With many rows, establish a fast baseline before risking a full CPU trial.
     if (n >= 65536 && a.queue.includes('gpu')) a.queue.reverse();
     a.queue.push('js');
@@ -586,7 +666,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
 
   // Compare only pure numeric kernels, never callbacks. Screen obvious CPU losses on private copies.
   // The selected target still advances every live slot exactly once on this tick.
-  function screenCpu(s, dt) {
+  function screenCpu(s, dt, runNative) {
     const a = s.auto;
     const candidate = a.cur;
     const best = a.results[a.hold];
@@ -594,7 +674,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     const n = candidate === 'js' ? AUTO_SMALL : 8 * AUTO_SMALL;
     const src = candidate === 'js' ? s.colArrays : s.nativeCols;
     const cols = src.map(arr => arr.slice(0, n));
-    const run = candidate === 'js' ? s.trialJs : (...args) => native.exec(s.nativeHandle, ...args);
+    const run = candidate === 'js' ? s.trialJs : () => runNative(s, cols, n);
     let fastest = Infinity;
     for (let pass = 0; pass < 3; pass++) {
       if (pass) for (let j = 0; j < src.length; j++) cols[j].set(src[j].subarray(0, n));
@@ -672,29 +752,39 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     a.cur = null;
   }
 
-  // A GPU tick is only finished once the result is readable. That wait includes the readback latency (a pinned GPU
-  // system is never waited on), so the GPU is slightly under-rated; syncing the written columns to the CPU is added
-  // when another system that is not on the GPU touches them.
-  async function finishGpuTrial(s, t0) {
-    const node = getMaskGpuNode(); // Every dispatch binds the entity mask, even if its first field is unused.
-    const probe = () => gpu.renderer.getArrayBufferAsync(node.value, new ArrayBuffer(4), 0, 4);
-    await probe();
-    if (disposed || s.removed) return;
-    let ms = performance.now() - t0; // measure
-    if (ordered.some(t => t !== s && t.target !== 'gpu' && (t.reads.some(c => s.writeSet.has(c)) || t.writes.some(c => s.writeSet.has(c))))) {
-      const t2 = performance.now(); // measure
-      await sync(...s.writes);
-      if (disposed || s.removed) return;
-      ms += performance.now() - t2; // measure
+  // A CPU writer takes ownership of the entire component. Only pure IR
+  // readers can prove that no live GPU output is consumed. Row callbacks
+  // and unrestricted JS may inspect any declared field.
+  function needsReadback(s, name) {
+    const c = components.get(name);
+    if (c.where !== 'gpu') return false;
+    if (s.stores.has(name) || !s.access) return true;
+    return s.colSpecs.some(col => col.compName === name && s.access.used.has(col.varName) && c.gpuWrites.has(col.field));
+  }
+
+  // A required readback also fences the timed dispatch. Avoid a separate
+  // mask read and leave unrelated results available for later GPU consumers.
+  async function finishGpuTrial(s, t0, epoch) {
+    const required = [...s.stores].filter(c => ordered.some(t => t !== s && t.target !== 'gpu' &&
+      (t.readSet.has(c) || t.writeSet.has(c)) && needsReadback(t, c)));
+    if (required.some(c => components.get(c).gpuWrites.size)) await sync(...required);
+    else {
+      readbackCount++;
+      await gpu.renderer.getArrayBufferAsync(getMaskGpuNode().value, new ArrayBuffer(4), 0, 4);
     }
-    recordSample(s, ms);
+    if (disposed || s.removed || epoch !== dataEpoch) return;
+    recordSample(s, performance.now() - t0); // measure
   }
 
   function step(dt = 1 / tickRate) {
     if (disposed || (time && !ordered.length && !bornThisTick.length)) return undefined;
+    if (pendingDispatch) {
+      const generation = dataEpoch;
+      return pendingDispatch.done.then(() => generation === dataEpoch ? step(dt) : undefined);
+    }
     // Registration replaces the schedule and removal marks its old entries.
     // An async readback must resume this tick, even if reset installed a new scene.
-    const scheduled = ordered;
+    const scheduled = ordered, epoch = dataEpoch;
     const mask = maskWords[0];
     // Entities born since the last step become runnable now; the ones this step spawns stay NEW until the next step starts.
     if (bornThisTick.length > 0) {
@@ -709,15 +799,27 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     // Route system execution through Commits so results land at the tick boundary.
     let stepPromise;
     for (const s of scheduled) if (s.auto) s.target = autoPick(s);
+    // Resolve at most once per synchronous portion of a step. Explicit
+    // targets, small calls and ordinary worlds keep the nine-argument ABI.
+    let limit;
+    function runNative(s, cols, n) {
+      if (s.cpuOnly && n >= 4096 && dataWorkerLimit) {
+        if (limit === undefined) limit = dataWorkerLimit() ?? null;
+        if (limit !== null) return native.exec(s.nativeHandle, cols, mask, s.reqMask, n, dt, s.paramValues, worldSeed, readTick(), 0, limit);
+      }
+      return native.exec(s.nativeHandle, cols, mask, s.reqMask, n, dt, s.paramValues, worldSeed, readTick());
+    }
     function runFrom(startIdx) {
-      // Stop async sync/trial continuations if the world was disposed mid-step.
-      if (disposed) return undefined;
+      // A restore keeps the same system objects but replaces their data.
+      if (disposed || epoch !== dataEpoch) return undefined;
+      limit = undefined;
       let i = startIdx;
       while (i < scheduled.length) {
         const s = scheduled[i];
         if (s.removed) { i++; continue; }
         if (s.target === 'gpu') {
-          const batch = [];
+          const batch = [], states = [];
+          dispatchId++;
           let trial = null;
           const t0 = performance.now(); // measure
           while (i < scheduled.length && scheduled[i].target === 'gpu') {
@@ -727,6 +829,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
             if (scanEnd > 0) {
               prepareGpuSystem(g, dt);
               batch.push(g.gpuState.computeNode);
+              states.push(g.gpuState);
             }
             i++;
             if (g.auto?.cur) { trial = g; break; }
@@ -736,27 +839,35 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
               for (const node of maskGpuNodes) if (node) node.value.needsUpdate = true;
               maskDirty = false;
             }
-            gpu.renderer.compute(batch.length === 1 ? batch[0] : batch);
-            if (trial) return finishGpuTrial(trial, t0).then(() => runFrom(i));
+            let result;
+            try { result = submitGpu(gpu.renderer, batch.length === 1 ? batch[0] : batch); }
+            catch (error) { maskDirty = true; throw error; }
+            if (epoch !== dataEpoch) return undefined;
+            if (result && typeof result.then === 'function') {
+              return awaitGpuBatch(result, states, epoch, () =>
+                trial ? finishGpuTrial(trial, t0, epoch).then(() => runFrom(i)) : runFrom(i));
+            }
+            publishGpuBatch(states);
+            if (trial) return finishGpuTrial(trial, t0, epoch).then(() => runFrom(i));
           }
           continue;
         }
         if (s.auto?.cur && s.auto.t0 === null) s.auto.t0 = performance.now(); // measure: includes any GPU->CPU sync this candidate causes
         const needSync = [];
-        for (const c of s.reads) if (components.get(c).where === 'gpu') needSync.push(c);
-        for (const c of s.writes) if (components.get(c).where === 'gpu' && !s.readSet.has(c)) needSync.push(c);
+        for (const c of s.reads) if (needsReadback(s, c)) needSync.push(c);
+        for (const c of s.writes) if (!s.readSet.has(c) && needsReadback(s, c)) needSync.push(c);
         if (needSync.length > 0) {
           return sync(...needSync).then(() => runFrom(i));
         }
-        if (s.auto?.cur && !s.auto.samples.length && screenCpu(s, dt)) continue;
+        if (s.auto?.cur && !s.auto.samples.length && screenCpu(s, dt, runNative)) continue;
         if (s.target === 'native') {
-          native.exec(s.nativeHandle, s.nativeCols, mask, s.reqMask, scanEnd, dt, s.paramValues, worldSeed, readTick());
+          runNative(s, s.nativeCols, scanEnd);
         } else if (ids && s.runSparse) {
           s.runSparse(mask, s.reqMask, count, dt, s.paramValues, worldSeed, readTick(), ids);
         } else {
           s.runJs(mask, s.reqMask, scanEnd, dt, s.paramValues, worldSeed, readTick());
         }
-        for (const c of s.writes) components.get(c).where = 'cpu';
+        for (const c of s.stores) components.get(c).where = 'cpu';
         if (s.auto?.cur) recordSample(s, performance.now() - s.auto.t0); // measure
         i++;
       }
@@ -780,6 +891,8 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   }
 
   function dispose() {
+    dataEpoch++;
+    pendingDispatch = null;
     disposed = true;
     for (const s of systems) freeSystem(s);
     for (const node of maskGpuNodes) if (node) releaseResource(() => node.value.dispose());
@@ -787,6 +900,7 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     for (const comp of components.values()) {
       for (const node of Object.values(comp.gpuNodes)) releaseResource(() => node.value.dispose());
       comp.gpuNodes = Object.create(null);
+      comp.readback = null;
       comp.where = 'cpu';
     }
   }
@@ -820,13 +934,14 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
   }
 
   function hasGpuColumns() {
+    if (pendingDispatch?.writes.size) return true;
     for (const c of components.values()) if (c.where === 'gpu') return true;
     return false;
   }
 
   function snapshot() {
     for (const [name, comp] of components) {
-      if (comp.where === 'gpu') throw codedError('data-world-gpu', `world.snapshot() while ${name} is newest on the GPU; await world.sync('${name}') first`);
+      if (gpuOwned(comp)) throw codedError('data-world-gpu', `world.snapshot() while ${name} is newest on the GPU; await world.sync('${name}') first`);
     }
     const entities = [];
     for (let id = 0; id < highWater; id++) {
@@ -895,6 +1010,9 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
 
   function restore(snap, { strict = false } = {}) {
     if (strict) checkSnapshot(snap);
+    dataEpoch++;
+    pendingDispatch = null;
+    for (const s of ordered) if (s.auto) s.auto.t0 = null;
     if (!time && Number.isInteger(snap.tick)) host.time.tick = snap.tick;
     for (const w of maskWords) w.fill(0);
     bornThisTick.length = 0;
@@ -925,7 +1043,10 @@ export function createWorld({ capacity = 1024, tickRate = 30, target = 'auto', s
     for (let id = 0; id < highWater; id++) {
       if (!aliveIds.has(id)) (free ??= new Int32Array(capacity))[freeN++] = id;
     }
-    for (const comp of components.values()) comp.where = 'cpu'; // CPU now newest: re-upload before next GPU system
+    for (const comp of components.values()) {
+      comp.readback = null;
+      comp.where = 'cpu'; // CPU now newest: re-upload before next GPU system
+    }
     maskDirty = true;
   }
 

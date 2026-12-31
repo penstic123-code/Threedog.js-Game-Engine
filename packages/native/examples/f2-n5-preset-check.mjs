@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const THREE = await import('three/webgpu');
-const { createEngine } = await import('../src/engine.js');
+const { standaloneQuality } = await import('./fixtures/standaloneQuality.mjs');
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
 const { Quality, presetSettings, devicePreset, resolveMethod } = await import('../src/quality.js');
 const { describeRaytracingScene } = await import('../src/raytracing.js');
@@ -405,7 +405,7 @@ async function runF2LifecycleConvergence() {
 
 async function runF2AssetRecovery() {
   console.log('\n=== F2.2: Asset Load-Failure & Retry Recovery ===');
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'f2-asset-recovery',
     width: 320,
     height: 180,
@@ -473,7 +473,7 @@ async function runF2LowSpecDegradation() {
 
   const origQueryAdapter = native.queryAdapter;
   native.queryAdapter = () => ({ ...origQueryAdapter(), vramMB: 2048 });
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'f2-low-vram-sim',
     width: 640,
     height: 360,
@@ -587,7 +587,7 @@ async function runF2LowSpecDegradation() {
 // =============================================================================
 async function runN5DefaultRasterCheck() {
   console.log('\n=== N5.1: Fresh High Preset Defaults to Raster (Zero RT/TLAS Allocation) ===');
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: 'n5-default-high',
     width: 640,
     height: 360,
@@ -623,7 +623,7 @@ async function runN5AblationStep(stepSpec) {
   const W = 960, H = 540;
   const { scene, camera } = buildCourtyard({ cam: 'hall' });
   const dl = staticDaylight(scene);
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: `n5-ablation-${stepSpec.id}`,
     width: W,
     height: H,
@@ -776,7 +776,7 @@ async function runN5MatrixCase(spec) {
   } else if (spec.useDaylight) {
     dl = staticDaylight(scene);
   }
-  const engine = createEngine({ tools: true,
+  const engine = standaloneQuality({ tools: true,
     title: `n5-matrix-${spec.id}`,
     width: W,
     height: H,

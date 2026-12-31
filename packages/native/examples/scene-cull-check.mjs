@@ -85,6 +85,10 @@ for (const reversedDepthBuffer of [false, true]) {
   lod.position.set(-3, 0, -4);
   scene.add(lod);
   scene.add(new THREE.PointLight(0x00aaff, 1, 5));
+  const maskedLight = new THREE.PointLight(0x00ffaa, .5, 5);
+  maskedLight.layers.test = () => false;
+  maskedLight.add(new THREE.PointLight(0xaaff00, .25, 4));
+  scene.add(maskedLight); // the light is masked, its child is still visible
   const clip = new ClippingGroup(); clip.enabled = false;
   clip.add(new THREE.Mesh(box, mat(0x777777)));
   clip.position.set(3, -1, -2);

@@ -19,6 +19,7 @@ export const bindings = {
     attachData: ['../../engine/core/data/engineData.js','attachData'],
     createWorld: ['./data/index.js','createWorld'],
     dataPoolStats: ['./data/index.js','dataPoolStats'],
+    dataCompileStats: ['./data/index.js','dataCompileStats'],
   },
   brickGi: { createGi: ['../../engine/render/gi.js','createGi'] },
 };

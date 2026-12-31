@@ -2,6 +2,8 @@
 
 # Windows Native
 
+> 当前工作区的 Native 游戏由 C++ 自动绘制，无需配置 sceneContract。内置线性 HDR、PBR、级联阴影、GTAO、硬件 DDGI、同场景平面反射、曝光和 FXAA。任意 TSL、用户后处理节点、逐像素光追与升频仍未迁入。请先读[正式入口与限制](packages/native/docs/guides/07-performance.md)。
+
 首次使用先[构建插件](packages/native/README.md)。在仓库根目录用 PowerShell 运行
 
 ```powershell

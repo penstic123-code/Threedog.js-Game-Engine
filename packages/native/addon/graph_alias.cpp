@@ -35,6 +35,11 @@ std::unordered_map<uint32_t, Cand> g_cand;
 std::unordered_map<ITexture*, uint32_t> g_byPtr;
 std::unordered_set<uint32_t> g_pins;      // pinned textures (tracked regardless of alias mode; cull treats them as external)
 std::unordered_set<uint32_t> g_conflict;  // placed textures that violated layout contract during the current frame
+// release() retires a handle immediately, but recorded draws can still
+// need the placed texture's activation barrier. Keep only those identities
+// until the graph is empty, including through synchronous readbacks.
+std::unordered_map<uint32_t, TextureHandle> g_retired;
+uint32_t g_retiredActivations = 0;
 
 struct Life { uint32_t first = 0, last = 0, seg = 0; bool clearFirst = false, multiSeg = false; };
 std::unordered_map<uint32_t, Life> g_life;
@@ -47,6 +52,10 @@ uint32_t g_placedCount = 0;
 uint32_t g_lastCandidates = 0, g_lastOverlaps = 0, g_lastExcluded = 0;
 uint64_t g_sig = 0, g_pendingSig = 0;
 uint32_t g_pendingFrames = 0, g_rebuilds = 0, g_violations = 0, g_preBlocked = 0;
+struct AliasConflict {
+    uint32_t id = 0;
+    bool pinned = false, history = false, multiSeg = false, indirect = false;
+} g_lastConflict;
 bool g_forceRebuild = false;
 
 // Deterministic test fault-injection counter: fail on the N-th staged item during rebuild() (0 = disabled).
@@ -284,22 +293,32 @@ void aliasTextureCreated(uint32_t id, ITexture* tex) {
 }
 
 void aliasForget(uint32_t id) {
+    auto it = g_cand.find(id);
+    if (it != g_cand.end() && it->second.placed) {
+        g_retired.try_emplace(id, it->second.tex);
+        return;
+    }
     g_pins.erase(id);
     g_conflict.erase(id);
-    auto it = g_cand.find(id);
     if (it == g_cand.end()) return;
     g_byPtr.erase(it->second.tex);
     g_cand.erase(it);
     g_life.erase(id);
 }
 
-void aliasPin(uint32_t id) {
-    g_pins.insert(id);
+// A potential history needs its own storage before the alias planner
+// learns a layout. Only an actual history request is an external read
+// for graph culling. Until that point, the pass can still be pruned.
+bool aliasRetain(uint32_t id, bool requested) {
+    if (requested) g_pins.insert(id);
     auto it = g_cand.find(id);
-    if (it == g_cand.end() || it->second.pinned) return;
+    if (it == g_cand.end()) return requested;
     it->second.pinned = true;
     if (it->second.placed) g_forceRebuild = true;
+    return requested && !it->second.placed;
 }
+
+void aliasPin(uint32_t id) { aliasRetain(id, true); }
 
 bool aliasPinned(uint32_t id) { return g_pins.count(id) > 0; }
 
@@ -369,6 +388,7 @@ uint32_t aliasPickActivations(ITexture* tex, ITexture** out, uint32_t n, uint32_
     if (it == g_byPtr.end()) return n;
     Cand& c = g_cand[it->second];
     if (!c.placed || c.activeStamp == g_stamp) return n;
+    if (!g_retired.empty() && g_retired.count(it->second)) ++g_retiredActivations;
     c.activeStamp = g_stamp;
     out[n] = tex;
     return n + 1;
@@ -406,6 +426,7 @@ void aliasFrameEnd() {
         if (c == g_cand.end()) continue;
         if (!l.clearFirst) c->second.history = true;
         if (l.multiSeg) c->second.multiSeg = true;
+        if (!g_retired.empty() && g_retired.count(id)) continue;
         if (c->second.history || c->second.multiSeg || c->second.pinned || g_indirectIds.count(id)) {
             excluded++;
             continue;
@@ -438,8 +459,27 @@ void aliasFrameEnd() {
             if (violated) break;
         }
     }
-    if (violated) g_violations++;
+    if (violated) {
+        ++g_violations;
+        g_lastConflict = {};
+        // Keep no texture references. The first conflicting handle is
+        // sufficient to map the hazard to a pass in a frame capture.
+        for (auto id : g_conflict) {
+            const auto found = g_cand.find(id);
+            if (found == g_cand.end() || (g_lastConflict.id && id >= g_lastConflict.id)) continue;
+            const auto& c = found->second;
+            g_lastConflict = { id, c.pinned, c.history, c.multiSeg, g_indirectIds.count(id) != 0 };
+        }
+    }
     g_conflict.clear();
+    // Validation has consumed the old lifetimes. Rebuild must not try
+    // to replace a handle that has already left the resource table.
+    for (const auto& [id, tex] : g_retired) {
+        g_pins.erase(id);
+        g_byPtr.erase(tex.Get());
+        g_cand.erase(id);
+    }
+    g_retired.clear();
 
     std::sort(ends.begin(), ends.end());
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
@@ -488,9 +528,21 @@ void aliasStats(Napi::Env env, Napi::Object& mem) {
     mem["aliasRebuilds"] = Napi::Number::New(env, g_rebuilds);
     mem["aliasViolations"] = Napi::Number::New(env, g_violations);
     mem["aliasPreBlocked"] = Napi::Number::New(env, g_preBlocked);
+    mem["aliasRetiredActivations"] = Napi::Number::New(env, g_retiredActivations);
+    if (g_lastConflict.id) {
+        auto detail = Napi::Object::New(env);
+        detail["texture"] = Napi::Number::New(env, g_lastConflict.id);
+        detail["pinned"] = Napi::Boolean::New(env, g_lastConflict.pinned);
+        detail["history"] = Napi::Boolean::New(env, g_lastConflict.history);
+        detail["multipleSubmissions"] = Napi::Boolean::New(env, g_lastConflict.multiSeg);
+        detail["indirect"] = Napi::Boolean::New(env, g_lastConflict.indirect);
+        mem["aliasLastConflict"] = detail;
+    }
 }
 
 void cleanupAlias() {
+    g_retired.clear();
+    g_retiredActivations = 0;
     g_cand.clear(); g_byPtr.clear(); g_life.clear(); g_pins.clear(); g_conflict.clear();
     g_heap = nullptr;
     g_heapBytes = g_transientBytes = 0;
@@ -500,6 +552,7 @@ void cleanupAlias() {
     g_pendingFrames = 0;
     g_preBlocked = 0;
     g_violations = 0;
+    g_lastConflict = {};
     g_rebuilds = 0;
     g_seq = g_seg = 0;
     g_forceRebuild = false;

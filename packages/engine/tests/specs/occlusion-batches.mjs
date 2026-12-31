@@ -19,11 +19,11 @@ export const specs = [
         const batches = () => [...O._items].filter(it => it.meshes[0]?.isInstancedMesh);
         const holds = it => it.box && cam.position.x >= it.box.min.x && cam.position.x <= it.box.max.x && cam.position.z >= it.box.min.z && cam.position.z <= it.box.max.z;   // over its footprint
         const inside = batches().filter(holds), outside = batches().filter(it => !holds(it));
-        const out = { batches: batches().length, inside: inside.length, hidden: O.stats.hidden, draws: e.renderer.info.render.calls,
+        const out = { batches: batches().length, inside: inside.length, hidden: O.stats.hidden, draws: e.renderer.info.render.drawCalls,
           insideBoxes: inside.filter(it => it.proxy?.visible).length, insideQueries: inside.filter(it => it.pending || it.open).length,
           outsideBoxes: outside.filter(it => it.proxy?.visible).length };
         O.enabled = false; await frames(2);
-        out.drawsOff = e.renderer.info.render.calls;
+        out.drawsOff = e.renderer.info.render.drawCalls;
         // walk out of the props field: no footprint holds the camera, every batch is tested again
         O.enabled = true;
         cam.position.set(0, 60, 300); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();

@@ -759,6 +759,10 @@ error codes | engine-misuse |
 error codes | engine-terms |
 error codes | engine-two-copies |
 error codes | event-typo |
+error codes | f3-disposed |
+error codes | f3-packed-forbidden |
+error codes | f3-preview-prop |
+error codes | f3-target-not-found |
 error codes | fog-fallback |
 error codes | gameplay-frozen |
 error codes | gen-kind |
@@ -839,6 +843,7 @@ error codes | native-brick-gi-retired |
 error codes | native-camera-not-finite |
 error codes | native-capability-unavailable |
 error codes | native-capture-busy |
+error codes | native-capture-size |
 error codes | native-capture-timeout |
 error codes | native-data-addon-missing |
 error codes | native-devbridge-op |
@@ -864,6 +869,7 @@ error codes | native-fsr3-create-failed |
 error codes | native-fsr3-dispatch-failed |
 error codes | native-fsr3-unsupported |
 error codes | native-hlsl-binding |
+error codes | native-hot-closed |
 error codes | native-hot-module |
 error codes | native-lightpool-option |
 error codes | native-mesh-no-geometry |
@@ -943,6 +949,7 @@ error codes | save-bad-record |
 error codes | save-busy |
 error codes | save-files-disabled |
 error codes | save-import |
+error codes | save-index-pending |
 error codes | save-initial-required |
 error codes | save-key-taken |
 error codes | save-load-threw |
@@ -956,6 +963,7 @@ error codes | save-version |
 error codes | save-write |
 error codes | schema-changed |
 error codes | session-early |
+error codes | session-restart-disabled |
 error codes | session-start-missed |
 error codes | settings-row |
 error codes | settings-tab |
@@ -971,6 +979,7 @@ error codes | skip-amount |
 error codes | skip-busy |
 error codes | sky-no-sun |
 error codes | sky-option |
+error codes | state-closed |
 error codes | state-value |
 error codes | static-moved |
 error codes | step-during-load |

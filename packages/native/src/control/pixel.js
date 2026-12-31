@@ -20,6 +20,13 @@ export function sceneReadAccess(engine) {
 }
 
 export function attachment(engine, channel) {
+  const t=engine.quality?.picture?.targets;
+  if(t) {
+    const id=channel==='linear_hdr' ? t.hdr : channel==='depth' ? t.depth : null;
+    if(!id) return null;
+    const format=channel==='depth'?'depth32float':'rgba16float';
+    return {tex:{name:channel},td:{id,width:t.w,height:t.h,format},kind:channel};
+  }
   const q = engine.quality, rt = q?.scenePass?.renderTarget;
   if (!rt) return null;
   const byName = name => rt.textures.find(t => t.name === name);
@@ -300,11 +307,11 @@ export function pixel(engine, { x, y, withUI = false }) {
   const { exposure, toneMapping } = engine.describe('render').render;
   const { surfaces, areas, ...lighting } = engine.inspectLighting();
   const view = engine._lastScreen?.sample;
-  const sample = view && q?.scenePass?._drawView === view ? depthSample(view, scene.depth, depthId) : null;
+  const sample = view && (q?.picture?.targets?.depth===depthId || q?.scenePass?._drawView === view) ? depthSample(view, scene.depth, depthId) : null;
   const cands = q?.prepared ? candidates(engine, sample, scene.depth, u, v) : null;
   const attribution = q?.prepared ? resolveAttribution(sample, cands, scene.depth?.value?.[0], scene.depth?.format, rgba, composite) : { kind: 'unknown', verified: false, reason: 'no prepared Quality scene' };
   return { ...meta, x,y,width,height, rgba, composite, alias, scene, missing, attribution,
-    current: { owner: q ? 'quality' : 'game', exposure, toneMapping, lighting, effects: engine.gfx.post.status().effects.map(({name,slot,enabled,held}) => ({name,slot,enabled,held})) },
+    current: { owner: q?.picture ? 'native' : q ? 'quality' : 'game', exposure, toneMapping, lighting, effects: engine.gfx.post.status().effects.map(({name,slot,enabled,held}) => ({name,slot,enabled,held})) },
     candidates: cands?.hits ?? [],
     scope: 'Top-left RGBA8 before UI. Optional composite uses current WebView. Scene samples use nearest pixel center before reconstruction. Depth is device depth. Opaque attribution verifies same-frame GPU depth; transparent/particle/UI report multi-contributor or unknown; CPU ray hits remain candidates.' };
 }

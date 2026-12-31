@@ -50,10 +50,14 @@ try {
       let rs = 0, rn = 0, ss = 0, sn = 0;
       for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
         const o = (y * W + x) * 4, r = px[o], g = px[o + 1], b = px[o + 2];
-        if (r > 150 && g < 90 && b < 90) { rs += x; rn++; }
-        else if (r < 90 && g < 90 && b < 90 && Math.abs(r - g) < 25 && x > 3) { ss += x; sn++; }   // 地板上的阴影：深灰（地板铺满画面，没有背景露出）
+        // Native's default AgX maps the red face to about (212,101,90).
+        // Identify it by channel dominance while leaving the real pipeline on.
+        if (r > 150 && r > 1.7 * Math.max(g, b)) { rs += x; rn++; }
+        // The shadow is a cool grey (60,70,90), on a floor near (177,177,180).
+        else if (r + g + b < 270 && Math.abs(r - g) < 25 && Math.abs(r - b) < 45 && x > 3) { ss += x; sn++; }
       }
-      if (rn > 0 && sn > 0) byPose[f % 2].push(ss / sn - rs / rn);
+      if (rn < 100 || sn < 100) throw new Error(`missing box or shadow in ${m} frame ${f}: ${rn}/${sn} px`);
+      byPose[f % 2].push(ss / sn - rs / rn);
     }
     return byPose.map(v => v.reduce((a, c) => a + c, 0) / v.length);
   };

@@ -31,7 +31,7 @@ export const specs = [
         const pictureOp = err(() => engine.use({ name: 'mtPictureOp', type: 'picture', install(e) { e.ops.define('mt.buy', { run() {} }); } }));
         const pictureWorld = err(() => engine.use({ name: 'mtPictureWorld', type: 'picture', install(e) { e.world.add({ kind: 'mtThing', position: { x: 0, y: 0, z: 0 } }); } }));
         const uiKeys = err(() => engine.use({ name: 'mtUiKeys', type: 'ui', install(e, ctx) { ctx.input.define('mtOpen'); ctx.input.bind('mtOpen', ['KeyM']); } }));
-        const uiSave = err(() => engine.use({ name: 'mtUiSave', type: 'ui', install(e) { e.saves.define('mtPanel', { save: () => 1, load() {} }); } }));
+        const uiSave = err(() => engine.use({ name: 'mtUiSave', type: 'ui', install(e) { e.saves.define('mtPanel', { initial: 1, save: () => 1, load() {} }); } }));
         // a hook going against the rule later is seen too (the frame hook runs as the module)
         let hooked = false;
         engine.use({ name: 'mtPictureLater', type: 'picture', frame(dt, e) { if (!hooked) { hooked = true; e.ops.define('mt.later', { run() {} }); } } });
@@ -41,7 +41,7 @@ export const specs = [
         out.thrown = [pictureOp, pictureWorld, uiKeys, uiSave].map(e => e?.message ?? null);
         out.said = said.filter(s => s.includes('[module-type-rule]'));
         out.wentThrough = engine.has('mtPictureOp') && engine.ops.defs.has('mt.buy') && engine.has('mtUiKeys') && engine.saves.providers.has('mtPanel');
-        const fine = err(() => engine.use({ name: 'mtRules', type: 'rules', install(e) { e.ops.define('mt.ok', { run: () => 1 }); e.saves.define('mtRules', { save: () => 1, load() {} }); } }));
+        const fine = err(() => engine.use({ name: 'mtRules', type: 'rules', install(e) { e.ops.define('mt.ok', { run: () => 1 }); e.saves.define('mtRules', { initial: 1, save: () => 1, load() {} }); } }));
         out.rulesFine = !fine && engine.ops.defs.has('mt.ok');
         // 3. requires names a capability: both fixes
         const need = err(() => engine.use({ name: 'mtNeedy', type: 'rules', requires: ['scoreboard'], install() {} }));

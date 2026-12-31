@@ -13,7 +13,7 @@ import ArrayElementNode from 'three/src/nodes/utils/ArrayElementNode.js';
 import MemberNode from 'three/src/nodes/utils/MemberNode.js';
 import GLSLNodeParser from 'three/src/nodes/parsers/GLSLNodeParser.js';
 import { NodeAccess } from 'three/src/nodes/core/constants.js';
-import { FloatType, NearestFilter, Compatibility, ShortType, UnsignedShortType } from 'three/src/constants.js';
+import { Compatibility, ShortType, UnsignedShortType } from 'three/src/constants.js';
 import { GPUShaderStage } from 'three/src/renderers/webgpu/utils/WebGPUConstants.js';
 import { codedError } from '../../engine/core/base/errorHints.js';
 import { assertSingleThreeMaterial, assertSingleThreeNode, assertSingleThreeObject } from './singleThreeGuard.js';
@@ -190,7 +190,7 @@ const bidx = slot => `_bidx(${slot}u)`;
 // HLSL matrix convention: every HLSL matrix stores the transpose of the GLSL/WGSL matrix (H = M^T).
 // #pragma pack_matrix(row_major) makes cbuffer/StructuredBuffer column-major memory load directly as H = M^T,
 // floatNxN(c0, c1, ...) constructors and H[col][row] indexing match GLSL natively, and matrix product a*b becomes mul(b, a).
-const HLSL_PREAMBLE = `#pragma pack_matrix(row_major)
+export const HLSL_PREAMBLE = `#pragma pack_matrix(row_major)
 struct _SB_float2x2 { float2x2 v; };
 struct _SB_float3x3 { float3x4 v; };
 // Select the three data lanes explicitly. DXC can index the padded source after an inline matrix cast.
@@ -272,6 +272,11 @@ export default class HLSLNodeBuilder extends NodeBuilder {
   constructor(object, renderer) {
     super(object, renderer, new HLSLNodeParser());
     this.isHLSLNodeBuilder = true;
+    // Three restores the queued context and target before creating each builder.
+    // Snapshot their agreement before an async build can yield. Attachment count
+    // is already part of RenderContext.buildKey. A null target is the canvas.
+    this._noColorAttachments = renderer?._currentRenderContext?.textures?.length === 0 &&
+      renderer.getRenderTarget?.()?.textures?.length === 0;
     this.samplerNodes = new Set();
     this.uniformGroups = {};
     this.builtins = {};
@@ -1035,21 +1040,25 @@ export default class HLSLNodeBuilder extends NodeBuilder {
     uncov(`storage element type '${hlslType}'`);
   }
 
+  storageLayout(node) {
+    const type=this.getType(node.getNodeType(this));
+    return { elemType:STORAGE_ELEM[type]??type, elemStride:this._hlslByteSize(STORAGE_ELEM_LAYOUT[type]??type) };
+  }
+
   /** The first lines of main(): the uniform loads (getUniforms says why) and the storage buffers and textures as locals */
   _getMainPrelude(shaderStage) {
     const lines = [...this._uniformLoads];
     for (const u of this.uniforms[shaderStage]) {
       if (u.type === 'storageBuffer' || u.type === 'indirectStorageBuffer') {
         const nodeData = this.getDataFromNode(u.node, shaderStage, this.globalCache);
-        const bufType = this.getType(u.node.getNodeType(this));
+        const {elemType,elemStride}=this.storageLayout(u.node);
         const slot = this._slotOf(nodeData.uniformGPU, u.groupNode.name);
-        const elemType = STORAGE_ELEM[bufType] ?? bufType;
         // 与 WGSL 的 var<storage, read> / read_write 一一对应：只读走 SRV（StructuredBuffer），读写走 UAV。
         // 绑定对象上记下读写方式和元素字节数，NativeBackend 按这两项挑（或建）存储缓冲的视图
         const readOnly = this.getNodeAccess(u.node, shaderStage) === NodeAccess.READ_ONLY;
         const binding = nodeData.uniformGPU;
         binding.readOnly = readOnly;
-        binding.elemStride = this._hlslByteSize(STORAGE_ELEM_LAYOUT[bufType] ?? bufType);
+        binding.elemStride = elemStride;
         lines.push(`\t${readOnly ? 'StructuredBuffer' : 'RWStructuredBuffer'}<${elemType}> _sb_${u.name} = ResourceDescriptorHeap[${bidx(slot)}];`);
       } else if (u.type === 'storageTexture' || u.node.isStorageTextureNode === true) {
         const nodeData = this.getDataFromNode(u.node, shaderStage, this.globalCache);
@@ -1117,9 +1126,16 @@ export default class HLSLNodeBuilder extends NodeBuilder {
             flow += `return ${flowSlotData.result};`;
           } else {
             const b = this.getBuiltins('output');
-            stageData.returnType = 'OutputStruct';
-            stageData.structs += `\nstruct OutputStruct {\n\t${this.getType(this.getOutputType())} color : SV_Target0;${b ? '\n\t' + b : ''}\n};\nstatic OutputStruct output;`;
-            flow += `output.color = ${this.format(flowSlotData.result, mainNode.getNodeType(this), this.getOutputType())};\n\n\treturn output;`;
+            const color = !this._noColorAttachments || this.material.alphaToCoverage === true;
+            const type = this.getType(this.getOutputType());
+            const fields = color ? `${type} color : SV_Target0;${b ? '\n\t' + b : ''}` : b;
+            stageData.returnType = fields ? 'OutputStruct' : 'void';
+            if (fields) stageData.structs += `\nstruct OutputStruct {\n\t${fields}\n};\nstatic OutputStruct output;`;
+            // Even the final expression can have side effects. Keep evaluating it
+            // and let DXC eliminate only dead arithmetic on depth-only passes.
+            const dst = color ? 'output.color' : `${type} _unusedColor`;
+            flow += `${dst} = ${this.format(flowSlotData.result, mainNode.getNodeType(this), this.getOutputType())};`;
+            if (fields) flow += '\n\n\treturn output;';
           }
         }
       }

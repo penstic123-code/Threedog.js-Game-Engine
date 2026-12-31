@@ -122,7 +122,7 @@ function getState(backend) {
       diagSeen: new WeakSet(), excluded: new WeakMap(), // Keep warning identities separate from current membership.
       diag: { rayMeshes: 0, rayInstances: 0, rayTriangles: 0, alphaTestMeshes: 0, alphaTestTriangles: 0, opaqueCutoutMeshes: 0, opaqueCutoutTriangles: 0, drawOnlyMeshes: 0, drawOnlyTriangles: 0, autoExcluded: [], derivedMaterials: [] },
       matBufId: 0, matCap: 0, matWords: new Uint32Array(0), matCount: 0, matUploaded: 0, matScratchF: null, matScratchU: null,
-      meshes: [], lights: [], sun: null, hemi: [],
+      meshes: [], lights: [], lightCount: 0, sun: null, hemi: [], hemiCount: 0,
       ambient: new Color(),                 // the sum of the AmbientLights' color * intensity (three's irradiance on every normal), redone each frame
       emit: null,                           // EmitterTable, made when per-pixel GI is first compiled in (emitters.js)
       collect: null,                        // the traverseVisible callback, made once
@@ -169,13 +169,14 @@ function recordNonRayMesh(state, obj) {
 }
 
 function collectObject(state, obj) {
+  if (state.collectLights && obj.isLight) state.collectLights.push(obj);
   if (obj.isMesh) {
     if (!collectRayDraws(obj, state.draws)) recordNonRayMesh(state, obj);
   }
   else if (!state.sun && obj.isDirectionalLight) state.sun = obj;
-  else if (obj.isHemisphereLight) state.hemi.push(obj);
+  else if (obj.isHemisphereLight) state.hemi[state.hemiCount++] = obj;
   else if (obj.isAmbientLight) { const a = state.ambient, c = obj.color, i = obj.intensity; a.setRGB(a.r + c.r * i, a.g + c.g * i, a.b + c.b * i); }
-  else if ((obj.isDirectionalLight || obj.isPointLight || obj.isSpotLight) && obj.intensity > 0 && !obj.userData.lightPoolReal) state.lights.push(obj);   // pool sources live in the store; their real lights are only the three-side stand-ins
+  else if ((obj.isDirectionalLight || obj.isPointLight || obj.isSpotLight) && obj.intensity > 0 && !obj.userData.lightPoolReal) state.lights[state.lightCount++] = obj;   // pool sources live in the store; their real lights are only the three-side stand-ins
 }
 
 /** Bring the ray-traced scene (TLAS, instance and material tables, light table, ray uniforms) up to `scene`. Its owner calls it once per frame for the scene it draws
@@ -189,14 +190,18 @@ export function updateRaytracingScene(renderer, scene, { camera = null } = {}) {
   const backend = renderer.backend;
   const native = backend.native;
   const state = getState(backend);
-  // once per (frame, scene): a second call in one frame would only advance the noise frame index twice
-  if (state.lastFrame === renderer.info.frame && state.lastScene === scene && state.lastRays === rt) return;
+  // Resident writes, resource retirement and level selection can occur
+  // between two consumers of the same frame. Validate them at consumption.
+  const repeated = state.lastFrame === renderer.info.frame && state.lastScene === scene && state.lastRays === rt;
+  if (repeated && renderer.renderWorld?.scene !== scene) return;
+  if (!repeated) state.noiseSample = state.frame;
   state.lastRays = rt;
   state.lastFrame = renderer.info.frame;
   state.lastScene = scene;
   if (camera) { state.regir.cam.setFromMatrixPosition(camera.matrixWorld); state.regir.hasCam = true; }
+  const timer = renderer._nativeDrawing?.resident?.timer, previous = timer?.enter('rays');
   try {
-    syncScene(renderer, backend, native, state, scene);
+    syncScene(renderer, backend, native, state, scene, repeated);
     state.retry = false;
   } catch (error) {
     // CPU rows may already have changed before either upload or the TLAS build failed.
@@ -205,13 +210,87 @@ export function updateRaytracingScene(renderer, scene, { camera = null } = {}) {
     state.lastScene = null;
     state.retry = true;
     throw error;
+  } finally { timer?.enter(previous); }
+}
+
+function probeVisible(m) {
+  if (m.isInstancedMesh || wantsRayGeometry(m) || !m.geometry) return true;
+  if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+  const e = m.matrixWorld.elements;
+  const scale = Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
+  return !((m.geometry.boundingSphere?.radius ?? 1) * scale < .20);
+}
+
+function writeTransform(instXf, slot, mesh) {
+  const e = mesh.matrixWorld.elements, xo = slot * 12;
+  let moved = false;
+  for (let j = 0; j < 12; j++) {
+    const v = Math.fround(e[XF_FROM[j]]);
+    if (instXf[xo + j] !== v) { instXf[xo + j] = v; moved = true; }
   }
+  return moved;
+}
+
+function writeInstances(instXf, im, mesh, slot, count) {
+  const we = mesh.matrixWorld.elements, src = instMatrixOf(mesh), ia = src.array;
+  im.world.set(we);
+  im.matrixAttr = src;
+  im.matrixVer = src.version;
+  let patched = 0;
+  for (let k = 0; k < count; k++) {
+    const mo = k * 16, xo = (slot + k) * 12;
+    let moved = false;
+    for (let r = 0; r < 3; r++) {
+      const ro = xo + r * 4, wr0 = we[r], wr1 = we[4 + r], wr2 = we[8 + r], wr3 = we[12 + r];
+      for (let col = 0; col < 4; col++) {
+        const mc = mo + col * 4;
+        const v = Math.fround(wr0 * ia[mc] + wr1 * ia[mc + 1] + wr2 * ia[mc + 2] + wr3 * ia[mc + 3]);
+        if (instXf[ro + col] !== v) { instXf[ro + col] = v; moved = true; }
+      }
+    }
+    if (moved) patched++;
+  }
+  return patched;
+}
+
+// Consume the changed mesh identities already produced by SceneWorld.
+// No second branch walk. A prior raster consumer can have run first.
+// Validate all sources before writing anything. An absent/tiny mesh may
+// have crossed the probe threshold, requiring a new membership decision.
+function patchRayRows(world, snapshot, state) {
+  const c = world.db.contract;
+  const instances = c.instanceOnly && snapshot.content === c.fromContent && c.meshEdits.size;
+  if (snapshot.revision !== c.revision && (snapshot.revision + 1 !== c.revision ||
+      (snapshot.content !== c.content && !instances) || snapshot.raster !== c.raster ||
+      (!c.poses.size && !instances))) return -1;
+  const changed = snapshot.pending;
+  if (instances) for (const o of c.meshEdits) changed.add(o);
+  for (const o of changed) {
+    const slot = snapshot.rows.get(o);
+    if (snapshot.probeOnly && !probeVisible(o)) {
+      if (slot === undefined) continue;
+      return -1;
+    }
+    if (slot === undefined || slot < 0) return -1;
+    if (o.isInstancedMesh) {
+      const im = state.instMeshes.get(o);
+      if (!im || im.baseSlot !== slot || im.count !== instCountOf(o) || im.stamp !== state.syncStamp) return -1;
+    }
+  }
+  let patched = 0;
+  for (const o of changed) {
+    const slot = snapshot.rows.get(o);
+    if (slot === undefined) continue; // below the probe threshold, checked above
+    if (o.isInstancedMesh) patched += writeInstances(state.instXf, state.instMeshes.get(o), o, slot, instCountOf(o));
+    else if (writeTransform(state.instXf, slot, o)) patched++;
+  }
+  return patched;
 }
 
 /** updateRaytracingScene's work, once the (frame, scene) check let it through. A function of its own, and the uniform writes another (writeRayUniforms):
  *  measured with rt-sync-check.mjs, keeping the checks and the uniform writes in the one function with the per-mesh loop made the optimized sync
  *  box about 50 more bytes of doubles per frame, and only on some runs (V8 inlines and allocates differently from run to run). */
-function syncScene(renderer, backend, native, state, scene) {
+function syncScene(renderer, backend, native, state, scene, repeated) {
   if (!state.samplerId) {
     state.samplerId = native.createSampler({
       addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat',
@@ -220,13 +299,66 @@ function syncScene(renderer, backend, native, state, scene) {
   }
   const smpHeapIdx = heapOf(state, native, state.samplerId);
 
-  scene.updateMatrixWorld();
+  const world = renderer.drawingPipeline === renderer._nativeDrawing && renderer._nativeDrawing?.worldFor(scene);
+  const updated = world && world.update(scene);
+  if (!updated) scene.updateMatrixWorld();
+  const contract = updated && world.db.contract;
+  const published = contract && !contract.pending && !contract.fallback && world.contractRevision === contract.revision &&
+    !renderer.engineGI?.perPixel && renderer._worldViews;
+  const snapshot = state.published;
+  const probeOnly = !!(renderer.raytracing?.probes && !renderer.raytracing?.shadows && !renderer.raytracing?.reflections);
+  // Retain geometry and instance/material rows, never view-dependent
+  // uniforms, light intensities, compaction state or a previous TLAS build.
+  let patches = 0;
+  if (published && snapshot && snapshot.resources.valid && !state.retry && snapshot.owner === contract &&
+      snapshot.rays === renderer.raytracing && snapshot.probeOnly === probeOnly &&
+      snapshot.samplers === backend._samplerGeneration &&
+      snapshot.geometries === state.liveGeoms.size && snapshot.blas === state.blasCount &&
+      snapshot.deforms === state.liveDeforms.length &&
+      snapshot.registration === world.registration && world.rayChanges === snapshot.pending &&
+      ((!snapshot.pending.size && snapshot.revision === contract.revision) || (patches = patchRayRows(world, snapshot, state)) >= 0)) {
+    if (repeated && !patches && snapshot.revision === contract.revision && !state.regir.on && !snapshot.deforms) {
+      snapshot.pending.clear();
+      return;
+    }
+    // The existing deform owner checks bind matrices, bone words and morph
+    // weights even when only the latter changed. A separate sample stamp
+    // keeps the last complete instance-slot registration intact.
+    let deformed = false;
+    if (snapshot.deforms) {
+      const stamp = state.poseSample = (state.poseSample ?? -1) - 1;
+      for (const d of state.liveDeforms) {
+        const result = syncDeformMesh(state, backend, native, d.mesh, d.rec, d.geom, d.alphaTest, stamp, d.skinned, d.morphed);
+        if (result.updated) deformed = true;
+      }
+    }
+    state.lightCount = state.hemiCount = 0;
+    state.sun = null;
+    state.ambient.setRGB(0, 0, 0);
+    for (const light of snapshot.lights) collectObject(state, light);
+    state.lights.length = state.lightCount;
+    state.hemi.length = state.hemiCount;
+    syncAcceleration(state, native, patches > 0 || deformed);
+    published.stats.rayPatches += patches;
+    syncLights(renderer, backend, state, native, scene);
+    snapshot.pending.clear();
+    snapshot.revision = contract.revision;
+    snapshot.content = contract.content;
+    published.stats.raysReused++;
+    return;
+  }
+  state.published = null;
+  if (world) world.rayChanges = null;
+  state.resources = published ? { valid: true } : null;
+  if (contract && renderer._worldViews) renderer._worldViews.stats.rayScans++;
+  const inputs = published ? [] : null;
+  state.collectLights = inputs;
+  state.dynamicTexture = false;
   const { meshes, lights } = state;
-  state.draws.length = 0; lights.length = 0;
-  state.sun = null; state.hemi.length = 0;
+  state.draws.length = 0; state.lightCount = 0;
+  state.sun = null; state.hemiCount = 0;
   state.ambient.setRGB(0, 0, 0);
   const diag = state.diag;
-  const probeOnly = !!(renderer.raytracing?.probes && !renderer.raytracing?.shadows && !renderer.raytracing?.reflections);
   state.rayLabel = probeOnly ? 'ddgi probe scene (per-pixel RT off)' : 'ray scene';
   diag.autoExcluded.length = 0;
   diag.derivedMaterials.length = 0;
@@ -234,22 +366,20 @@ function syncScene(renderer, backend, native, state, scene) {
   state.ignoredNodes.count = 0;
   state.ignoredNodes.list.length = 0;
   diag.drawOnlyMeshes = 0; diag.drawOnlyTriangles = 0;
-  scene.traverseVisible(state.collect);
+  try {
+    if (!updated || !world.visible(state.collect)) scene.traverseVisible(state.collect);
+  } finally { state.collectLights = null; }
   meshes.length = state.draws.length;
-  const { sun, hemi } = state;
+  const { hemi } = state;
+  lights.length = state.lightCount;
+  hemi.length = state.hemiCount;
 
   // Probe-only geometry omits tiny props (world radius < 0.20 m) unless explicitly included.
   if (probeOnly && meshes.length > 0) {
     let keep = 0;
     for (let i = 0; i < meshes.length; i++) {
       const m = raySource(meshes[i]);
-      if (!m.isInstancedMesh && !wantsRayGeometry(m) && m.geometry) {
-        if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
-        const rLocal = m.geometry.boundingSphere?.radius ?? 1;
-        const me = m.matrixWorld.elements;
-        const sx = Math.hypot(me[0], me[1], me[2]), sy = Math.hypot(me[4], me[5], me[6]), sz = Math.hypot(me[8], me[9], me[10]);
-        if (rLocal * Math.max(sx, sy, sz) < 0.20) continue;
-      }
+      if (!probeVisible(m)) continue;
       meshes[keep++] = meshes[i];
     }
     meshes.length = keep;
@@ -291,6 +421,7 @@ function syncScene(renderer, backend, native, state, scene) {
   const matStride = MATERIAL_STRIDE / 4;
   let matCount = 0, matDirty = state.retry, slot = 0;
   const stamp = ++state.syncStamp;   // distinct even on a retry before the noise frame advances
+  const rows = published ? new WeakMap() : null;
   let totalRayTris = 0, alphaTestMeshes = 0, alphaTestTris = 0, opaqueCutouts = 0, opaqueCutoutTris = 0, traced = 0;
 
   for (let i = 0; i < meshCount; i++) {
@@ -352,6 +483,12 @@ function syncScene(renderer, backend, native, state, scene) {
     if (skinned || morphed) {
       if ((skinned && !rec.skinWanted) || (morphed && !rec.morphWanted)) { rec.skinWanted ||= skinned; rec.morphWanted ||= morphed; refreshGeometry(state, backend, native, rec, geom); }
       const dRes = syncDeformMesh(state, backend, native, draw, rec, geom, alphaTest, stamp, skinned, morphed);
+      if (published) {
+        const d = state.deforms.get(draw);
+        d.skinned = skinned;
+        d.morphed = morphed;
+        d.alphaTest = alphaTest;
+      }
       blasId = dRes.blasId;
       posHeap = dRes.posHeap;
       normHeap = dRes.normHeap;
@@ -360,6 +497,7 @@ function syncScene(renderer, backend, native, state, scene) {
       blasId = ensureStaticBlas(state, native, rec, alphaTest);
     }
 
+    if (rows) rows.set(mesh, rows.has(mesh) || draw !== mesh ? -1 : slot);
     if (mesh.isInstancedMesh) {
       let im = state.instMeshes.get(draw);
       if (!im) {
@@ -375,23 +513,7 @@ function syncScene(renderer, backend, native, state, scene) {
       if (xfSame) {
         for (let j = 0; j < 16; j++) { if (mw[j] !== we[j]) { xfSame = false; break; } }
       }
-      if (!xfSame) {
-        for (let j = 0; j < 16; j++) mw[j] = we[j];
-        im.matrixAttr = srcAttr;
-        im.matrixVer = srcAttr.version;
-        const ia = srcAttr.array;
-        for (let k = 0; k < instN; k++) {
-          const mo = k * 16, xo = (slot + k) * 12;
-          for (let r = 0; r < 3; r++) {
-            const ro = xo + r * 4, wr0 = we[r], wr1 = we[4 + r], wr2 = we[8 + r], wr3 = we[12 + r];
-            for (let c = 0; c < 4; c++) {
-              const mc = mo + c * 4;
-              const v = Math.fround(wr0 * ia[mc] + wr1 * ia[mc + 1] + wr2 * ia[mc + 2] + wr3 * ia[mc + 3]);
-              if (instXf[ro + c] !== v) { instXf[ro + c] = v; moved = true; }
-            }
-          }
-        }
-      }
+      if (!xfSame && writeInstances(instXf, im, mesh, slot, instN)) moved = true;
 
       const tlasFlag = instanceFlagsOf(mesh, alphaTest, mode);
       const w0 = posHeap, w1 = normHeap, w2 = rec.idx.attr ? rec.idx.heap : 0, w3 = flags, w4 = uvHeapIdx, w5 = matK;
@@ -421,11 +543,7 @@ function syncScene(renderer, backend, native, state, scene) {
     if (emit) flags |= emit.flagOf(draw, slot);
 
     // transform: 12 numbers of the world matrix (row-major 3x4), written only where different (compared after rounding to float32, as stored)
-    const e = mesh.matrixWorld.elements, xo = slot * 12;
-    for (let j = 0; j < 12; j++) {
-      const v = Math.fround(e[XF_FROM[j]]);
-      if (instXf[xo + j] !== v) { instXf[xo + j] = v; moved = true; }
-    }
+    if (writeTransform(instXf, slot, mesh)) moved = true;
     if (instBlas[slot] !== blasId) { instBlas[slot] = blasId; moved = true; }
     const tlasFlag = instanceFlagsOf(mesh, alphaTest, mode);
     if (instFlags[slot] !== tlasFlag) { instFlags[slot] = tlasFlag; moved = true; }
@@ -468,16 +586,7 @@ function syncScene(renderer, backend, native, state, scene) {
   // Instance table: upload only when something in it changed (material edit, new mesh).
   if (instDirty) native.writeBuffer(state.instBufId, 0, new Uint8Array(instRec.buffer, 0, Math.max(1, totalInstances) * INSTANCE_STRIDE));
 
-  // BLAS compaction once, a few frames after the last new BLAS (compaction moves BLAS memory: the TLAS is rebuilt in full for 4 frames).
-  if (state.compactIn > 0 && --state.compactIn === 0) {
-    native.compactBLAS();
-    state.tlasForce = 4;
-  }
-  // TLAS: native refits when only transforms changed; nothing at all when no instance moved.
-  const rebuild = moved || state.tlasForce > 0 || !state.tlasId;
-  if (state.tlasForce > 0) state.tlasForce--;
-  const tlasId = rebuild ? native.buildTLAS(totalInstances, instXf, instBlas, instFlags) : native.buildTLAS(null);
-  state.tlasId = tlasId;
+  syncAcceleration(state, native, moved);
   meshes.fill(null);
   // Evict SkinRecs not visited this frame so removed SkinnedMeshes with shared geometries cannot leak handles.
   if (state.liveDeforms.length > 0) {
@@ -487,7 +596,29 @@ function syncScene(renderer, backend, native, state, scene) {
     }
   }
   if (emit) emit.end(native, state.heap);
+  syncLights(renderer, backend, state, native, scene);
+  if (published && !state.dynamicTexture && !contract.pending && !contract.fallback) {
+    state.published = { owner: contract, revision: contract.revision, rays: renderer.raytracing, lights: inputs, resources: state.resources,
+      content: contract.content, raster: contract.raster, registration: world.registration, rows, probeOnly,
+      pending: world.rayChanges = new Set(),
+      samplers: backend._samplerGeneration,
+      geometries: state.liveGeoms.size, blas: state.blasCount, deforms: state.liveDeforms.length };
+  }
+}
 
+function syncAcceleration(state, native, moved) {
+  // BLAS compaction moves memory. Keep the original four-frame rebuild window.
+  if (state.compactIn > 0 && --state.compactIn === 0) {
+    native.compactBLAS();
+    state.tlasForce = 4;
+  }
+  const rebuild = moved || state.tlasForce > 0 || !state.tlasId;
+  if (state.tlasForce > 0) state.tlasForce--;
+  state.tlasId = rebuild ? native.buildTLAS(state.instCount, state.instXf, state.instBlas, state.instFlags) : native.buildTLAS(null);
+}
+
+function syncLights(renderer, backend, state, native, scene) {
+  const { lights, sun, hemi, tlasId } = state;
   // Light list (besides the sun): the one array hit shading reads and ReSTIR/RIS samples (lightStore.js). Pool sources are already in it; hand-placed three lights are synced here
   // (a few, compared field by field); only changed records go up, the alias table only when a power changed.
   const store = lightStoreOf(scene), tl = performance.now();
@@ -497,7 +628,9 @@ function syncScene(renderer, backend, native, state, scene) {
   store.cpuMs += performance.now() - tl;
   writeRayUniforms(renderer, state, native, tlasId, state.lightTable, sun, hemi, scene);
   syncRegir(renderer, backend, state, store, state.lightTable);
-  lights.length = 0; state.sun = null; state.hemi.length = 0;   // no reference to scene objects is kept between frames (lastScene, the dedup key, is the one kept)
+  // Release scene references without dropping the backing stores on every
+  // frame. Resetting length to zero makes the next push allocate again.
+  lights.fill(null); state.sun = null; hemi.fill(null);
 }
 
 /** The ReGIR grid for this frame: decide on / off (levers, local light count, a camera seen), place it on the camera and record its build. Recorded here,
@@ -558,7 +691,8 @@ function writeRayUniforms(renderer, state, native, tlasId, table, sun, hemi, sce
     rtUniforms.emitXfIdx.value = heapOf(state, native, emit.xfBufId);
     rtUniforms.emitPowerTotal.value = emit.powerTotal;
   }
-  rtUniforms.frameIndex.value = state.frame++;
+  rtUniforms.frameIndex.value = state.noiseSample;
+  state.frame = state.noiseSample + 1;
   // the engine's cloud shadow (rtNodes.js _rtCloud): this frame's values of the uniforms the 'clouds' patch reads on screen; no engine, no clouds
   const E = boundUniforms(renderer);
   if (E) {

@@ -7,6 +7,8 @@ const THREE = await import('three');
 const { default: NativeRenderer } = await import('../src/NativeRenderer.js');
 
 const renderer = await new NativeRenderer({ width: 96, height: 96, warp: true }).init();
+// Debug mode normally single-steps all draws. This test specifically needs replay.
+renderer.backend._stream.step = false;
 let failed = false;
 const check = (ok, msg) => { if (!ok) { failed = true; console.error(`FAIL ${msg}`); } else console.log(`ok   ${msg}`); };
 
@@ -71,6 +73,15 @@ const checker = new THREE.DataTexture(Uint8Array.from({ length: 8 * 8 * 4 }, (_,
 checker.wrapS = checker.wrapT = THREE.RepeatWrapping; checker.magFilter = THREE.NearestFilter; checker.needsUpdate = true;
 step('material.map set', () => { mat.map = checker; mat.needsUpdate = true; });
 step('map.offset 0 -> 0.3 and repeat 1 -> 2', () => { checker.offset.set(0.3, 0.1); checker.repeat.set(2, 2); });
+function refreshMap(label, minimum) {
+  const before = settled();
+  for (let i = 0; i < checker.image.data.length; i += 4) checker.image.data[i] ^= 255;
+  checker.needsUpdate = true;
+  const after = picture(), summary = renderer.records.summary();
+  check(summary.fast >= minimum, label + ' content update replays after one upload ' + JSON.stringify(summary));
+  check(diff(after, before) > 0 && diff(after, truth()) === 0, label + ' new contents visible in the same frame');
+}
+refreshMap('lit', 3);
 
 // 两个材质同一种着色器（同一个 NodeBuilderState，PMREM 节点共用）、各带一张 envMap，交错着画（z 不同，前后排序 mat、mat2、mat、mat2…），
 // 然后不 needsUpdate 直接互换 envMap：捷径必须在本物体的材质把 PMREM 贴图换上之后再比贴图绑定，否则会沿用前一个物体的贴图判断
@@ -121,6 +132,13 @@ for (const mesh of scene.children) if (mesh.isMesh) mesh.material = unlit[mesh.r
 const basic = settled();
 check(renderer.records.summary().fast >= 6, 'unlit materials reuse interleaved maps');
 check(diff(basic, truth()) === 0, 'unlit interleaved maps match Three');
+refreshMap('unlit', 6);
+checker.wrapS = THREE.MirroredRepeatWrapping;
+checker.magFilter = THREE.LinearFilter;
+checker.needsUpdate = true;
+const changedSampler = picture(), changedStats = renderer.records.summary();
+check(changedStats.reasons.some(s => s.reason === 'texture'), 'sampler changes still refresh affected descriptors');
+check(diff(changedSampler, truth()) === 0, 'sampler change matches Three');
 checker.dispose();
 checker.needsUpdate = true;
 check(diff(picture(), truth()) === 0, 'unlit texture reallocation matches Three');

@@ -36,7 +36,7 @@ export const specs = [
         __own.warns(() => E.unuse('ownUnload'));
         out.unload = [late, E._modTracked.has('ownUnload')];
         // a save part of a module that ran keeps its data on unload: that judgment is not the closed state
-        E.use({ name: 'ownKeep', install(_e, ctx) { ctx.saves.define('ownKeepPart', { save: () => ({ n: 7 }), load() {} }); } });
+        E.use({ name: 'ownKeep', install(_e, ctx) { ctx.saves.define('ownKeepPart', { initial: { n: 7 }, save: () => ({ n: 7 }), load() {} }); } });
         out.keepRunning = E.moduleStates.ownKeep;
         E.unuse('ownKeep');
         out.kept = JSON.stringify(E.saves._foreign.parts.ownKeepPart ?? null);

@@ -17,19 +17,20 @@ import { createGiPass, getGiPass } from './gi/registry.js';
 import './gi/ddgiPass.js';
 import { ensureNativeRt } from './gi/rtLoader.js';
 import { setRegirLevers, describeRegir, describeEmitters, describeIgnoredNodes, describeRayDiagnostics, updateRaytracingScene } from './raytracing.js';
-import { HalfFloatType, UnsignedByteType, DoubleSide, PerspectiveCamera, OrthographicCamera, NodeMaterial } from 'three/webgpu';
+import { UnsignedByteType, DoubleSide, PerspectiveCamera, OrthographicCamera, NodeMaterial } from 'three/webgpu';
 import { LEVELS, POINT_LEVELS, levelIn } from '../../engine/render/graphics.js';
-import { RESERVED_LAYERS } from '../../engine/render/layers.js';
 import { AUTO_EXPOSURE } from '../../engine/render/exposureCore.js';
 import { indirectAO } from '../../engine/render/aoCore.js';
 import { coded, codedError } from '../../engine/core/base/errorHints.js';
 import { warnOnce } from '../../engine/core/base/validate.js';
 import { sceneVisitor } from '../../engine/core/scene/sceneDelta.js';
+import { prepareLevel } from '../../engine/core/assets/assetLod.js';
+import { canDisplayLevel } from './scene/detail.js';
 import { setFramePass, framePassOf, registerGuide } from '../../engine/render/passCompile.js';
 import { restorePostEffects } from '../../engine/render/postSwap.js';
 import { SUN_MAP } from '../../engine/render/shadows.js';
 import { POST_BYTE_BUFFERS, resolvePostBuffers } from './quality/postBuffers.js';
-import { LIGHTS, REGIR, CACHE, levelCap, CACHE_TABLE_DOWN, presetSettings, HIGH, AO_DEFAULTS, PATHS, defaultRays, RES, presetForShare, probeCaps, pickUpscaleMode, resolveMethod, methodChoices, devicePreset, cameraTypeError } from './quality/resolve.js';
+import { probeChoice, LIGHTS, REGIR, CACHE, levelCap, CACHE_TABLE_DOWN, presetSettings, HIGH, AO_DEFAULTS, PATHS, defaultRays, RES, presetForShare, probeCaps, pickUpscaleMode, resolveMethod, methodChoices, devicePreset, cameraTypeError } from './quality/resolve.js';
 import { planPostBuffers, resolveExposure, describeExposure, buildExposure, syncExposure, readExposure, syncAO, setLinearView, readLinearView } from './quality/exposurePost.js';
 import { createPostTransactionManager } from './quality/postTransaction.js';
 import { setupQualityLighting, syncQualityLightingHistory, setupQualityGI, receivesProbes, releaseQualityGI, onQualityLightingJump, applyQualityRestir, syncRestirPool, describeGiState, describeRenderPath, describeGiInfo } from './quality/gi.js';
@@ -80,7 +81,11 @@ export class Quality {
     if (giPass !== null && (typeof giPass !== 'string' || !giPass.trim())) {
       throw codedError('native-quality-option', `quality: giPass must be a non-empty pass id or null, got ${JSON.stringify(giPass)}`);
     }
-    this.giPassOpt = giPass;
+    // An explicit pass selects the GI stage. The launch override must also
+    // remove its probe selector, otherwise setupQualityGI can recreate it.
+    const disableProbes = owner?._attribution?.cliNoDdgi === true;
+    const namedProbe = getGiPass(giPass)?.stage === 'probe';
+    this.giPassOpt = disableProbes && namedProbe ? null : giPass;
     this.exposureOpt = resolveExposure(exposure);
     const { fixed } = this.exposureOpt;
     if (fixed === null && !(clock && Number.isFinite(clock.time))) throw codedError('native-quality-clock', `new Quality(renderer, { clock }): auto exposure adapts on the picture's clock, pass clock: { time } (the engine's ambient time, engine.time.now('ambient'); a tool may pass { get time() { return performance.now() / 1000; } }) or exposure: { ev100 }`, TypeError);
@@ -130,18 +135,19 @@ export class Quality {
     if (this.caps.path === 'rays' || this.caps.upscale === 'dlss-rr' || restir === 'on' || restir === 'reference' || giPass === 'rtgi' || giPass === 'restir') {
       ensureNativeRt(giPass || (this.caps.path === 'rays' ? 'rt' : restir));
     }
-    const envDdgi = process.env.THREEDOG_NATIVE_DDGI;
-    this.ddgiSource = owner?._attribution?.cliNoDdgi ? '--no-ddgi' : ddgi !== undefined ? 'quality.ddgi'
-      : envDdgi !== undefined ? 'THREEDOG_NATIVE_DDGI' : 'profile-auto';
-    this.ddgiOpt = ddgi !== undefined ? !!ddgi : (envDdgi !== undefined ? envDdgi !== '0' && envDdgi !== 'false' : !['unlit-flat', 'game'].includes(owner?._renderProfile?.name));
-    const useProbes = giPass ? getGiPass(giPass)?.stage === 'probe' : this.ddgiOpt;
-    this.ddgiOn = useProbes && this.caps.path === 'raster' && !!this.caps.rayHardware;
-    this._autoProbes = this.ddgiOn && this.ddgiSource === 'profile-auto' && !giPass;
+    const choice = probeChoice(owner,ddgi,giPass,namedProbe,disableProbes);
+    this.ddgiSource = choice.source;
+    this.ddgiOpt = choice.requested;
+    this.ddgiOn = this.ddgiOpt && this.caps.path === 'raster' && !!this.caps.rayHardware;
+    this._autoProbes = this.ddgiOn && this.ddgiSource === 'profile-auto';
     this.upscaleMode = pickUpscaleMode(this.caps, upscaler);
     // At HD and below, a 1.5x scale starts with at most 720p. Resolve at display
     // resolution when the raster driver can do that, retaining the adaptive steps.
     this._nativeAA = !!owner && this.upscaleMode === 'dlss' && this.caps.dlaa && !['low','medium'].includes(this.caps.ceiling);
-    this._resNotch = 0;                  // notches core's adaptive controller took the render resolution down (resolutionStep)
+    // A refused or pending point still contains what the player asked for.
+    // Only the accepted request may change the active DLAA/DLSS resolution.
+    this._upscalerChoice = upscaler;
+    this._autoNotch = this._manualNotch = 0;
     this._lv = this._readLevels();
     this._sig = '';
     this.prepared = false;
@@ -173,9 +179,11 @@ export class Quality {
 
   /** The upscale node of the pipeline (null without an upscaler): frame generation reads its camera jitter. */
   get upscaler() { return this._upscale ?? null; }
+  get _resNotch() { return this._manualNotch + this._autoNotch; }
+
   /** The render-resolution preset in force: the one renderScale asks for, pressed down by the notches auto quality took. */
   get _baseResolution() {
-    if (this._nativeAA && this._lv.renderScale >= 1 && this._owner.mod.get('render.upscaler').value() === 'auto') {
+    if (this._nativeAA && this._lv.renderScale >= 1 && this._upscalerChoice === 'auto') {
       const size = this.renderer.getDrawingBufferSize(_v2);
       if (size.width * size.height <= 1920 * 1080) return 'native';
     }
@@ -231,11 +239,14 @@ export class Quality {
     this._watch?.remove();
     for (const light of this._written.shadows.keys()) this._thaw(light);
     this._sceneLights = new Set();
+    this._managedLods = new Set();
+    this._authoredLods = { observed: 0, selected: 0, reduced: 0, manual: 0, incompatible: 0, excluded: 0 };
     this._probeMeshes = this._autoProbes ? new Set() : null;
     const needsGI = this.caps.path === 'rays' || this.ddgiOn || this.giPassOpt;
     let meshes = 0;
     this._watch = sceneVisitor(scene, {
       enter: o => {
+        if (o.isLOD) this._managedLods.add(o);
         if (o.isMesh) this._probeMeshes?.add(o);
         if (o.isLight) { this._sceneLights.add(o); this._contentDirty = true; }
         if (o.isMesh && needsGI) {
@@ -244,6 +255,7 @@ export class Quality {
         }
       },
       leave: o => {
+        if (o.isLOD) this._managedLods.delete(o);
         this._probeMeshes?.delete(o);
         if (o.isLight) { this._sceneLights.delete(o); this._thaw(o); }
         if (o.isLight || (o.isMesh && needsGI && --meshes === 0 && this._ownedGI)) this._contentDirty = true;
@@ -489,6 +501,11 @@ export class Quality {
       invalidateSceneMaterials(scene);
     }
     this._applyScale();
+    // Match PassNode.updateBefore at startup. A 1x1 target makes the first
+    // draw replace the clustered light buffer and invalidate compiled materials.
+    const size = r.getDrawingBufferSize(_v2);
+    scenePass.setSize(size.width, size.height);
+    aoSet.prePass.setSize(size.width, size.height);
     this._pipelineBuilds++;
     return { previous, prevFramePass };
   }
@@ -537,6 +554,7 @@ export class Quality {
   /** Camera cut with the same object. Ordinary lens and pose updates keep history. */
   resetHistory() {
     this.resetExposure();
+    this.renderer._nativeDrawing?.secondary?.resetHistory();
     this._upscale?.resetHistory();
     this.restir?.reset();
     this.renderer.engineGI?.ddgi?.clear();
@@ -557,9 +575,19 @@ export class Quality {
   _syncAO() { syncAO(this); }
   _applyRestir(t) { applyQualityRestir(this, t); }
 
+  // Query the actual scale after the upscaler has accepted this frame's size.
+  _fitRestir() {
+    const d = this.renderer.getDrawingBufferSize(_v2), [w, h] = renderSizeOf(this._upscale?.ratio ?? 1, d.width, d.height);
+    const fits = this.restir.fits(w, h);
+    if (fits === this._restirFits) return false;
+    this._restirFits = fits;
+    if (this.log) console.warn(`[quality] restir ${fits ? 'back on' : `off: render size ${w}x${h} exceeds its buffers (${this.restir.describe().bufferSize.join('x')}); local lights are clustered`}`);
+    return true;
+  }
+
   /** Push the current levels into the runtime levers. Only uniforms, target sizes and probe state: no shader changes. */
-  _apply() {
-    this._lv = this._readLevels();
+  _apply(levels = this._readLevels()) {
+    this._lv = levels;
     this._sig = this._signature();
     const t = this.levers;
     if (this.caps.path === 'rays') {
@@ -578,10 +606,11 @@ export class Quality {
     this.renderer.frame.gate(this._aoPrePass, aoOn, { why: aoWhy, standIn: null });   // only GTAO reads it
     if (this._aoDenoised) this.renderer.frame.gate(this._aoDenoised, aoOn, { why: aoWhy, standIn: 'white', outputs: [this._aoSet.map.value] });
     if (this.lighting) { this.lighting.analyticSlots = t.lights; this.lighting.rayShadows = t.rtShadow; }   // NativeLightsNode.setLights re-scores against it every frame: fewer shadow-casting local lights keep a map and exact shading
+    if (this._upscale) { this._upscale.setQuality(this.res); this._applyScale(); }
+    if (this.restir) this._fitRestir();
     this._applyRestir(t);
     this.renderer.engineGI?.ddgi?.setLevel?.(this._lv.gi);
     if (this.caps.path === 'rays' || this.ddgiOn) setRegirLevers(this.renderer, { mode: this.regirOpt, maxSlots: this._maxLevers.regir, slots: t.regir });
-    if (this._upscale) { this._upscale.setQuality(this.res); this._applyScale(); }
     // the ray path's shadows (the sun's, point and spot lights': raytracing.js) come from rays, so their maps stop redrawing; the raster path draws them again.
     // The sun's map size and cascades are the engine's (render/lights.js, render/shadows.js), not written here
     for (const l of this._sceneLights) {
@@ -606,12 +635,14 @@ export class Quality {
 
   /** The render resolution as one step of core's adaptive controller (nativeHost resolutionStep): down = the next coarser upscaler preset, up = back; the player's renderScale is the ceiling.
    *  No upscaler, no step (the picture's size is the window's). */
-  resolutionStep() {
+  resolutionStep(automatic = false) {
+    // Explicit Quality steps (e.g. tools) do not belong to the host ladder.
+    const key = automatic ? '_autoNotch' : '_manualNotch';
     const room = () => this._upscale && RES.indexOf(this.res) < RES.length - 1;
     return {
-      down: () => { if (!room()) return false; this._resNotch++; this._apply(); return true; },
-      up: () => { if (this._resNotch > 0) { this._resNotch--; this._apply(); } },
-      lowered: () => this._resNotch > 0,
+      down: () => { if (!room()) return false; this[key]++; this._apply(); return true; },
+      up: () => { if (this[key] > 0) { this[key]--; this._apply(); } },
+      lowered: () => this[key] > 0,
       text: () => `resolution preset ${this._baseResolution} -> ${this.res}`,   // loweredText: the notice names it like the browser's resolution step
     };
   }
@@ -634,15 +665,48 @@ export class Quality {
     this._flushContent();
     this._syncCamera(camera);
     if (this._focus) this._focus.setFromMatrixPosition(this.camera.matrixWorld);
-    if (this.restir) {   // a window grown past the ReSTIR buffers hands the lights to the clustered road until it fits again
-      const d = r.getDrawingBufferSize(_v2), [w, h] = renderSizeOf(this._upscale?.ratio ?? 1, d.width, d.height);
-      const fits = this.restir.fits(w, h);
-      if (fits !== this._restirFits) {
-        this._restirFits = fits;
-        this._applyRestir(this.levers);
-        if (this.log) console.warn(`[quality] restir ${fits ? 'back on' : `off: render size ${w}x${h} exceeds its buffers (${this.restir.describe().bufferSize.join('x')}); local lights are clustered`}`);
+    const levels = this._readLevels();
+    if (this._autoNotch) {
+      const a = this._owner?.view.adaptive;
+      if (!a?.on || (a.steps && !a.steps.includes('resolution')) || levels.renderScale !== this._lv.renderScale) this._autoNotch = 0;
+    }
+    this._lv = levels;
+    if (this._signature() !== this._sig) this._apply(levels);
+    else if (this.restir && this._fitRestir()) this._applyRestir(this.levers);
+    // The scene pass uses a camera copy. Choose authored levels using the
+    // source view before ray collection, once for the entire managed draw.
+    const decisions = this._authoredLods;
+    decisions.observed = decisions.excluded = this._managedLods.size;
+    decisions.selected = decisions.reduced = decisions.manual = decisions.incompatible = 0;
+    if (this._managedLods.size && this._owner?.camera === camera && this._owner.scene === scene) {
+      const selected = this._selectedLevels ??= [];
+      const start = selected.length;
+      try {
+        for (const lod of this._managedLods) {
+          if (!lod.autoUpdate) {
+            decisions.manual++;
+            decisions.excluded--;
+            continue;
+          }
+          const state = prepareLevel(lod, this._owner, canDisplayLevel);
+          if (state) {
+            selected.push(state);
+            decisions.selected++;
+            decisions.excluded--;
+            if (state.incompatible) decisions.incompatible++;
+            if (lod.getCurrentLevel() > 0) decisions.reduced++;
+          }
+        }
+        return this._renderPrepared(scene, camera);
+      } finally {
+        while (selected.length > start) selected.pop().held = false;
       }
     }
+    return this._renderPrepared(scene, camera);
+  }
+
+  _renderPrepared(scene, camera) {
+    const r = this.renderer;
     // Synchronize the raytracing scene once per frame after onBeforeDraw hooks and before the scene pass
     updateRaytracingScene(r, scene, { camera });
     if (r.engineGI) syncQualityLightingHistory(this);
@@ -650,8 +714,6 @@ export class Quality {
     r.engineGI?.perPixel?.cache?.update(r, this.camera, this.levers.cache, CACHE_TABLE_DOWN);
     r.engineGI?.ddgi?.update(r, this.camera);
     r.engineGI?.custom?.update?.(r, this.camera);
-    this._lv = this._readLevels();
-    if (this._signature() !== this._sig) this._apply();
     this._syncAO();
     this._syncExposure();
     // Commit any verified async post candidate strictly at the frame boundary before pipeline.render().
@@ -704,6 +766,17 @@ export class Quality {
     const restoreEffects = () => {
       restorePostEffects(prevEffects);
       if (post) post._pipe = prevPostPipe;
+      if (!this.sceneColor) {
+        this.scenePass.scene = this._aoPrePass.scene = previousScene;
+        this._hdrOutputNode = prevHdr;
+        this._finalOutputNode = prevFinal;
+        this._finalColorTransform = prevCT;
+        if (this._pipeline && (this._pipeline.outputNode !== prevPipeOut || this._pipeline.outputColorTransform !== prevPipeCT)) {
+          this._pipeline.outputNode = prevPipeOut;
+          this._pipeline.outputColorTransform = prevPipeCT;
+          this._pipeline.needsUpdate = true;
+        }
+      }
     };
 
     let retiredPipeline = null;
@@ -721,7 +794,6 @@ export class Quality {
     } catch (error) {
       restoreEffects();
       this.scene = previousScene;
-      if (!this.sceneColor) this.scenePass.scene = this._aoPrePass.scene = previousScene;
       throw error;
     } finally {
       if (post) post._stagingRetire = null;
@@ -736,24 +808,14 @@ export class Quality {
           this._pipelineBuilds = prevBuilds;
           setFramePass(this.renderer, retiredPipeline.prevFramePass);
           this._applyScale();
-        } else {
-          this.scenePass.scene = this._aoPrePass.scene = previousScene;
-          this._hdrOutputNode = prevHdr;
-          this._finalOutputNode = prevFinal;
-          this._finalColorTransform = prevCT;
-          if (this._pipeline && (this._pipeline.outputNode !== prevPipeOut || this._pipeline.outputColorTransform !== prevPipeCT)) {
-            this._pipeline.outputNode = prevPipeOut;
-            this._pipeline.outputColorTransform = prevPipeCT;
-            this._pipeline.needsUpdate = true;
-          }
         }
         this.scene = previousScene;
       },
       commit: () => {
         this._lastDecidedScene = null;
+        this._contentDirty = true;
         this.resetHistory();
         if (this.renderer.engineGI) this._onLightingJump();
-        this._contentDirty = true;
       },
       retire: () => {
         for (const { impl, final } of stagedPost) impl?.dispose?.(final);
@@ -905,6 +967,7 @@ export class Quality {
     this._sourceCamera = null;
     this._owner = null;
     this._sceneLights?.clear();
+    this._managedLods?.clear();
     this._probeMeshes?.clear();
     release('scene watch', () => this._watch?.remove());
     const r = this.renderer;

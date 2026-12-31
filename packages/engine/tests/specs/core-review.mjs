@@ -196,7 +196,7 @@ export const specs = [
         })();
         E.saves._replace.begin(); const undoHeld = E.ops.undo('fr.u', {}, 1).code; E.saves._replace.end();
         let nullLoad = false;
-        E.saves.define('frNull', { atomic: true, save: () => null, load: () => { nullLoad = true; } });
+        E.saves.define('frNull', { initial: {}, atomic: true, save: () => null, load: () => { nullLoad = true; } });
         E.ops.define('fr.bad', { atomic: true, run: () => ({ ok: false, code: 'no' }) });
         E.ops.run('fr.bad');
         let after = 0;

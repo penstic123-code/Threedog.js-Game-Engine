@@ -1,5 +1,5 @@
 // Adapter capability probing, quality level tables, and render-path/upscaler method resolution (split from quality.js).
-import { UPSCALER_CHAIN, UPSCALERS } from './options.js';
+import { UPSCALER_CHAIN, UPSCALERS, RAY_EFFECTS, ALL_RAY_EFFECTS } from './options.js';
 export { defaultRays } from './options.js';
 import { Vector2 } from 'three/src/math/Vector2.js';
 import { native } from '../addon.js';
@@ -33,6 +33,38 @@ export function presetSettings(name) {
 }
 // the 'ao' effect's defaults (render/fx/ao.tsl.js), for a Quality that has no engine to ask
 export const HIGH = presetSettings('high');   // a Quality with no settings source (a tool, the scoreboard) runs the top preset
+export function qualityBoolean(key,value) {
+  if(typeof value!=='boolean') throw codedError('native-quality-option','quality.'+key+' expects a boolean',TypeError);
+  return value;
+}
+
+// Resolve once on request. Only a single scalar crosses the frame boundary.
+export function resolveFrameRays(value) {
+  if(value===false || value===undefined) return 0;
+  if(value===true || value==='pathtrace') return ALL_RAY_EFFECTS;
+  if(!value || typeof value!=='object' || Array.isArray(value) || !Object.keys(value).length)
+    throw codedError('native-quality-option','quality.rt expects a boolean, "pathtrace" or a nonempty selection of '+Object.keys(RAY_EFFECTS).join(', '),TypeError);
+  let mask=0;
+  for(const [key,enabled] of Object.entries(value)) {
+    if(!Object.hasOwn(RAY_EFFECTS,key))
+      throw codedError('native-quality-option','Unknown quality.rt.'+key+'. Choose '+Object.keys(RAY_EFFECTS).join(', '),TypeError);
+    if(qualityBoolean('rt.'+key,enabled)) mask|=RAY_EFFECTS[key];
+  }
+  if(mask && mask!==ALL_RAY_EFFECTS && !native.residentRaySelection)
+    throw codedError('native-scene-contract','Rebuild the Native addon before selecting individual ray effects.');
+  return mask;
+}
+
+// Shared policy for the game frame and standalone Quality tools.
+export function probeChoice(owner, ddgi, giPass, named, disabled) {
+  const env = process.env.THREEDOG_NATIVE_DDGI;
+  if (disabled) return { source:'--no-ddgi', requested:false };
+  if (giPass) return { source:'quality.giPass', requested:named };
+  if (ddgi!==undefined) return { source:'quality.ddgi', requested:!!ddgi };
+  if (env!==undefined) return { source:'THREEDOG_NATIVE_DDGI', requested:env!=='0' && env!=='false' };
+  return { source:'profile-auto', requested:!['unlit-flat','game'].includes(owner?._renderProfile?.name) };
+}
+
 export const AO_DEFAULTS = { radius: 1, intensity: 1, resolutionScale: 1 };
 
 // The two hardware paths: what algorithm lights the picture, the same on every level of the path.
@@ -178,7 +210,7 @@ export function resolveMethod(renderer, { rt, upscaler }) {
  * Unprobed vendor features are left selectable with `available: 'unknown'`.
  * @param {any} renderer @param {{ draw?: boolean }} [o]
  */
-export function methodChoices(renderer, { draw = false } = {}) {
+export function methodChoices(renderer, { draw = false, nativeFrames = false } = {}) {
   const caps = probeCaps(renderer, { rt: false, upscaler: 'off', probe: false });
   const own = 'the game draws its own picture (createEngine({ draw })), there is no render path to pick';
   const ask = (state, why) => {
@@ -191,7 +223,7 @@ export function methodChoices(renderer, { draw = false } = {}) {
   return {
     rayTracing: () => [
       { value: false },
-      { value: true, ...ask(rtState, !caps.rayHardware ? `no ray tracing hardware on ${caps.adapter}` : `no DLSS Ray Reconstruction on ${caps.adapter}`) },
+      { value: true, ...ask(nativeFrames?caps.rayHardware:rtState, !caps.rayHardware ? `no ray tracing hardware on ${caps.adapter}` : `no DLSS Ray Reconstruction on ${caps.adapter}`) },
     ],
     upscaler: () => [
       { value: 'auto', ...ask(true) },

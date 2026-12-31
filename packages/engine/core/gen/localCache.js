@@ -24,7 +24,7 @@ export class LocalCache {
     this.backend = backend;
     this.maxBytes = maxBytes; this.share = share; this.pinned = pinned;
     /** @type {Map<string, { bytes: number, used: number }>} */ this.index = new Map();
-    this.bytes = 0; this._clock = 0; this._chain = Promise.resolve(); this._timer = null; this._due = 0;
+    this.bytes = 0; this._clock = 0; this._chain = Promise.resolve(); this._timer = null; this._due = 0; this._dirty = false;
     /** What the cache did: writes and bytes written, writes left out (no room under the quota or the cap), files evicted, reads that hit @internal for describe().gen */
     this.stats = { writes: 0, skipped: 0, evicted: 0, hits: 0, persisted: null };
   }
@@ -69,7 +69,7 @@ export class LocalCache {
   idle() { return this._chain; }
   async _put(id, bytes, replace) {
     const n = bytes.byteLength, old = this.index.get(id);
-    if (old && !replace) { old.used = ++this._clock; return true; }
+    if (old && !replace) { old.used = ++this._clock; this._save(HIT_FLUSH_MS); return true; }
     const allowed = await this._allowed();
     if (n > allowed) { this.stats.skipped++; return false; }
     const fits = () => this.bytes - (this.index.get(id)?.bytes ?? 0) + n <= allowed;
@@ -105,6 +105,7 @@ export class LocalCache {
   }
   /** @internal save the index within `ms`: a save already due sooner stands, a later one is brought forward @param {number} [ms] */
   _save(ms = FLUSH_MS) {
+    this._dirty = true;
     const due = performance.now() + ms;   // wall-clock
     if (this._timer && this._due <= due) return;
     clearTimeout(this._timer); this._due = due;
@@ -116,9 +117,13 @@ export class LocalCache {
     // Snapshot after earlier writes, including a previous slow index save.
     const save = async () => {
       clearTimeout(this._timer); this._timer = null;
+      if (!this._dirty) return;
+      // Reads may change LRU order during put. Clear before the await so
+      // their changes survive this snapshot, and retry a failed save.
+      this._dirty = false;
       const list = [...this.index].map(([id, e]) => [id, e.bytes, e.used]);
       try { await this.backend.put(INDEX, new TextEncoder().encode(JSON.stringify(list)).buffer); }
-      catch { /* the next flush tries again, an unlisted file is never read */ }
+      catch { this._dirty = true; }
     };
     return this._chain = this._chain.then(save, save);
   }
