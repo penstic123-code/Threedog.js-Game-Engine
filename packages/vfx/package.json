@@ -1,6 +1,6 @@
 {
   "name": "@threedog/vfx",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "CSG booleans (three-bvh-csg), mesh fracture with Rapier rigid bridge (@dgreenheck/three-pinata), watertight manifold WASM (manifold-3d), pure TSL VFX presets, and Verlet cloth/rope for threedog",
   "license": "MIT",
   "repository": {

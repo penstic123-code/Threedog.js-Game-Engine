@@ -1,6 +1,6 @@
 {
   "name": "@threedog/tools",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "The threedog commands (init, shot, check, how, dev, test...), vite preset, rules, doc generators, bake; run them as npx threedog (the command comes with the threedog package)",
   "license": "MIT",
   "repository": {

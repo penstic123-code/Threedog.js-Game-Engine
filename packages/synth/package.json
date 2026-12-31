@@ -1,6 +1,6 @@
 {
   "name": "@threedog/synth",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Procedural WebAudio SFX (zzfx), zero-dependency physical footsteps & weather ambience, and optional adaptive music (tone) sharing engine.audio's single AudioContext for threedog",
   "license": "MIT",
   "repository": {

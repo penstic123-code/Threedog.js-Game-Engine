@@ -1,6 +1,6 @@
 {
   "name": "@threedog/kits",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Optional L3 gameplay and open-world kits for threedog: rpg, open-world, photo and presets (opt-in companion to threedog/core)",
   "license": "MIT",
   "repository": {

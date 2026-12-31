@@ -1,6 +1,6 @@
 {
   "name": "@threedog/arch",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "3D WFC solver, modular buildings, Delaunay+MST dungeons, seeded roads and layout checks for footprints, terrain and connectivity in threedog",
   "license": "MIT",
   "repository": {

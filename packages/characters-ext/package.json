@@ -1,6 +1,6 @@
 {
   "name": "@threedog/characters-ext",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "WebGPU-native VRM loader (MToonNodeMaterial) with Animator bridge and pure TSL 3D world-space text/floating text pool/spatial UI panel for threedog",
   "license": "MIT",
   "repository": {
